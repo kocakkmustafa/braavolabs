@@ -98,6 +98,10 @@ export function boundTarget(conn: Binding, meta: Record<string, unknown>) {
 // refused calls. Never carry through extra fields from provider arguments.
 export function controlInput(name: string, input: unknown) {
   if (name === "list_webhook_targets") return {};
+  if (name === "list_external_automations") {
+    const { connectionId } = (input ?? {}) as Record<string, unknown>;
+    return typeof connectionId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(connectionId) ? { connectionId } : {};
+  }
   if (name !== "external_control") return input;
   const { connectionId, targetId, action } = (input ?? {}) as Record<string, unknown>;
   if (typeof connectionId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(connectionId) ||

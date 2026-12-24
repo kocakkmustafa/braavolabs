@@ -100,10 +100,16 @@ export const n8nAdapter: ExternalAdapter = {
   async discoverWorkflows(cfg: ExternalConnConfig): Promise<ExternalWorkflowSummary[]> {
     const u = await n8nUrl(cfg.baseUrl, "api/v1/workflows");
     u.searchParams.set("limit", "100");
-    const res = await n8nFetch(u, cfg.apiKey);
-    if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
-    const body = (await res.json()) as { data?: any[] };
-    const list = Array.isArray(body.data) ? body.data : [];
+    const list: any[] = [];
+    // n8n names the next page itself. Ten pages are 1000 workflows; more are not listed.
+    for (let page = 0; page < 10; page++) {
+      const res = await n8nFetch(u, cfg.apiKey);
+      if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
+      const body = (await res.json()) as { data?: any[]; nextCursor?: unknown };
+      if (Array.isArray(body.data)) list.push(...body.data);
+      if (typeof body.nextCursor !== "string" || !body.nextCursor) break;
+      u.searchParams.set("cursor", body.nextCursor);
+    }
     return list.map((w) => ({ id: String(w.id), name: w.name ?? `workflow ${w.id}`, active: !!w.active }));
   },
 

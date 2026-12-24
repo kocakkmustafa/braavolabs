@@ -208,7 +208,7 @@ describe("draft decisions respect company lifecycle", () => {
     const { error } = await invoke("post", { send: false });
     expect(error).toBeUndefined();
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1" }, data: { status: "APPROVED" },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } }, data: { status: "APPROVED" },
     });
     expect(draftUpdateMany).toHaveBeenCalledWith({
       where: {
@@ -234,7 +234,7 @@ describe("draft decisions respect company lifecycle", () => {
       outbound: { tenantId: "tenant-1" },
     });
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1" },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } },
       data: { status: "PUBLISHED", publishedAt: expect.any(Date) },
     });
   });
@@ -376,7 +376,7 @@ describe("draft decisions respect company lifecycle", () => {
     });
     expect(draftUpdateMany).toHaveBeenCalledTimes(1);
     expect(draftUpdate).toHaveBeenCalledWith({
-      where: { id: "draft-1" }, data: { status: "APPROVED" },
+      where: { id: "draft-1", company: { tenantId: "tenant-1" } }, data: { status: "APPROVED" },
     });
   });
 
@@ -397,7 +397,7 @@ describe("draft decisions respect company lifecycle", () => {
     const { error } = await invoke("post", { send: true });
     expect(error).toMatchObject({ statusCode: 429 });
     expect(draftUpdateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "draft-1", status: "APPROVED" }, data: { status: "PENDING" },
+      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1" } }, data: { status: "PENDING" },
     });
     expect(sendEmail).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
@@ -437,7 +437,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(draftUpdate).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
     expect(draftUpdateMany).toHaveBeenNthCalledWith(2, {
-      where: { id: "draft-1", status: "APPROVED" }, data: { status: "PENDING" },
+      where: { id: "draft-1", status: "APPROVED", company: { tenantId: "tenant-1" } }, data: { status: "PENDING" },
     });
     expect(entitlementFindMany).toHaveBeenCalledWith({ where: { tenantId: "tenant-1" } });
   });
@@ -723,5 +723,62 @@ describe("outbound legal guards on draft send", () => {
     const { error } = await invoke("post", {});
     expect(error).toBeUndefined();
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("an approval bound to the draft the person read (expectedUpdatedAt)", () => {
+  const READ = "2026-09-23T00:00:00.000Z";
+  const EDITED = new Date("2026-09-23T00:00:00.001Z");
+
+  it.each([false, true])("approves the same version (send: %s), whatever the offset of the time", async (send) => {
+    for (const expectedUpdatedAt of [READ, "2026-09-23T03:00:00.000+03:00"]) {
+      vi.clearAllMocks();
+      draftFindUnique.mockResolvedValue(pendingDraft("ACTIVE"));
+      const { error, res } = await invoke("post", { send, expectedUpdatedAt });
+      expect(error).toBeUndefined();
+      expect(draftUpdateMany.mock.calls[0]![0].where.updatedAt).toEqual(new Date(READ));
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: send ? "PUBLISHED" : "APPROVED" }));
+    }
+  });
+
+  it.each([false, true])("refuses another version with DRAFT_CHANGED before any side effect (send: %s)", async (send) => {
+    draftFindUnique.mockResolvedValue({ ...pendingDraft("ACTIVE"), updatedAt: EDITED });
+    const { error } = await invoke("post", { send, expectedUpdatedAt: READ });
+    expect(error).toMatchObject({ statusCode: 409, code: "DRAFT_CHANGED" });
+    expectNoDecisionSideEffects();
+  });
+
+  it("an edit between the read and the claim stops the claim and is named, and the second read is tenant-scoped", async () => {
+    draftFindUnique.mockResolvedValueOnce(pendingDraft("ACTIVE")).mockResolvedValueOnce({ status: "PENDING", updatedAt: EDITED });
+    draftUpdateMany.mockResolvedValue({ count: 0 });
+    const { error } = await invoke("post", { send: true, expectedUpdatedAt: READ });
+    expect(error).toMatchObject({ statusCode: 409, code: "DRAFT_CHANGED" });
+    expect(draftFindUnique.mock.calls[1]![0].where).toMatchObject({ id: "draft-1", company: { tenantId: "tenant-1" } });
+    expect(draftUpdate).not.toHaveBeenCalled();
+    expect(tenantTxMock).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(activityLogCreate).not.toHaveBeenCalled();
+  });
+
+  it("a draft that somebody decided meanwhile keeps its own answer", async () => {
+    draftFindUnique.mockResolvedValueOnce(pendingDraft("ACTIVE")).mockResolvedValueOnce({ status: "APPROVED", updatedAt: EDITED });
+    draftUpdateMany.mockResolvedValue({ count: 0 });
+    const { error } = await invoke("post", { expectedUpdatedAt: READ });
+    expect(error).toMatchObject({ statusCode: 409, message: "Draft was already decided or the company is inactive." });
+    expect(error.code).toBeUndefined();
+  });
+
+  it("without the field a changed draft is approved as before, with no second read", async () => {
+    draftFindUnique.mockResolvedValue({ ...pendingDraft("ACTIVE"), updatedAt: EDITED });
+    expect((await invoke("post", {})).error).toBeUndefined();
+    expect(draftFindUnique).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a value that is not a time, before any side effect", async () => {
+    for (const expectedUpdatedAt of ["yesterday", "", 5, null]) {
+      draftFindUnique.mockResolvedValue(pendingDraft("ACTIVE"));
+      expect((await invoke("post", { expectedUpdatedAt })).error).toBeInstanceOf(ZodError);
+    }
+    expectNoDecisionSideEffects();
   });
 });

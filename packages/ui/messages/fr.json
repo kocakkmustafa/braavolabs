@@ -125,7 +125,16 @@
       "loadErrorBody": "Le serveur n'a pas répondu correctement, des approbations sont peut-être en attente. Ce n'est pas une liste vide. Réessayez.",
       "refreshErrorTitle": "Impossible d'actualiser les approbations",
       "refreshErrorBody": "La liste ci-dessous est peut-être obsolète. Réessayez.",
-      "retryLoad": "Réessayer"
+      "retryLoad": "Réessayer",
+      "reading": {
+        "makeReplay": "Make répète ceci avec les anciennes données sur la version actuelle du scénario.",
+        "target": "Cible complète",
+        "agentText": "Texte de l’agent",
+        "valuesHidden": "Les valeurs de ces champs ne sont pas affichées ici :",
+        "valuesUnnamed": "Autres valeurs d’entrée non affichées ici : {n}",
+        "changed": "Le contact ou la séquence d’e-mails a changé depuis la demande de l’agent ; les e-mails ne sont donc pas affichés et la demande ne peut pas être approuvée. Vous pouvez toujours la refuser ; l’agent pourra redemander.",
+        "cut": "Ce texte est plus long que ce qui est affiché ici ; il ne peut donc pas être approuvé ici. Vous pouvez toujours le refuser et demander un texte plus court."
+      }
     },
     "companies": {
       "title": "Espaces de travail",
@@ -238,7 +247,37 @@
       "nlCreate": "Créer",
       "nlCreating": "Création…",
       "nlNeedCompany": "Créez d'abord un espace de travail pour ajouter un pipeline.",
-      "nlCancel": "Annuler"
+      "nlCancel": "Annuler",
+      "codeJob": {
+        "title": "Tâche de code pour votre ordinateur",
+        "intro": "Une seule commande que votre propre ordinateur exécute sur un serveur ou dans un conteneur. La créer ne lance rien : vous la lancez dans l’application mobile et y approuvez la commande exacte.",
+        "name": "Nom",
+        "place": "Où elle s’exécute",
+        "ssh": "Serveur (SSH)",
+        "docker": "Conteneur (Docker)",
+        "targetSsh": "Adresse du serveur",
+        "targetDocker": "Nom du conteneur",
+        "targetHint": "Cet emplacement doit aussi être autorisé sur votre ordinateur.",
+        "targetBad": "Utilisez un nom ou une adresse simple, sans espace ni option.",
+        "task": "Ce qu’elle fait",
+        "own": "Ma propre commande",
+        "command": "Commande",
+        "commandHint": "Tout le monde dans l’espace de travail peut lire ceci. N’y écrivez ni mot de passe ni clé.",
+        "folder": "Dossier du projet (facultatif)",
+        "folderHint": "Un chemin sur ce serveur ou dans ce conteneur.",
+        "folderBad": "Utilisez un chemin sans espace et sans ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Commande qui sera exécutée",
+        "noAgent": "Cet espace de travail n’a pas encore d’agent. Ajoutez-en un d’abord ; la tâche est inscrite à son nom.",
+        "commandBad": "Cette commande ne peut pas s’exécuter sur un ordinateur. Utilisez des mots simples, sans tube, redirection, variable ni saut de ligne.",
+        "startOnPhone": "Cette tâche s’exécute sur votre propre ordinateur. Lancez-la dans l’application mobile.",
+        "tasks": {
+          "npm-test": "Lancer les tests (npm)",
+          "npm-build": "Compiler le projet (npm)",
+          "make-test": "Lancer les tests (make)",
+          "pytest": "Lancer les tests (pytest)",
+          "git-status": "Afficher l’état Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -768,6 +807,7 @@
       "emptyBody": "Les brouillons apparaîtront ici quand les agents créeront du contenu.",
       "channelLabel": "Canal :",
       "createdLabel": "Créé :",
+      "wishedLabel": "Heure souhaitée, non approuvée :",
       "scheduledLabel": "Planifié :",
       "approve": "Approuver",
       "approveAndSend": "Approuver et envoyer",
@@ -787,7 +827,10 @@
       "typeEmail": "E-mail",
       "typeBlog": "Article de Blog",
       "typeAd": "Texte Publicitaire",
-      "typeVideo": "Script Vidéo"
+      "typeVideo": "Script Vidéo",
+      "showAll": "Afficher tout le texte",
+      "tags": "Mots-clés",
+      "changed": "Le brouillon a changé après vous avoir été présenté. Cette approbation n’a pas été enregistrée et rien n’a été envoyé. Relisez le brouillon."
     },
     "runDetail": {
       "title": "Détail de l'exécution",
@@ -940,6 +983,20 @@
         "pillApproval": "Accord préalable",
         "waiting": "En pause : le contrôle indépendant de « {name} » est attendu. Reprenez l’exécution une fois le contrôle terminé.",
         "waitingUnnamed": "En pause : un contrôle indépendant est attendu. Reprenez l’exécution une fois le contrôle terminé."
+      },
+      "reviewers": {
+        "note": "Ils signent sur leur téléphone, l’un après l’autre ; l’étape ne commence qu’ensuite. La personne qui lance l’exécution ne peut pas la réviser. Si le workflow s’exécute automatiquement, c’est la dernière personne à l’avoir modifié.",
+        "none": "Aucun réviseur : l’étape commence sans signature.",
+        "add": "Ajouter un réviseur",
+        "nobody": "Personne ne peut encore être choisi. Un réviseur appartient à cette entreprise, peut approuver et a une adresse e-mail confirmée.",
+        "lost": "Ne peut plus approuver. Remplacez cette personne, sinon l’étape ne s’exécutera pas.",
+        "unreadable": "Les réviseurs enregistrés sont illisibles. L’étape ne s’exécutera pas tant que vous ne les aurez pas retirés ou choisis à nouveau.",
+        "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
+        "pill": "Réviseurs : {count}",
+        "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
+        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer.",
+        "errorUnconfirmed": "Confirmez d’abord votre propre adresse e-mail. Sans cela, vous ne pouvez pas lancer un workflow avec des réviseurs.",
+        "errorChanged": "Non enregistré. Les étapes ont été modifiées entre-temps. Rechargez la page et refaites votre modification."
       }
     },
     "connections": {
@@ -980,7 +1037,28 @@
       "triggerWebhook": "Déclencher le webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Terminé",
-      "controlFailed": "Échec de l'action"
+      "controlFailed": "Échec de l'action",
+      "retry": "Relancer",
+      "stop": "Arrêter",
+      "askPause": "Mettre cette automatisation en pause ?",
+      "askResume": "Reprendre cette automatisation ?",
+      "askRetry": "Relancer cette exécution ?",
+      "askStop": "Arrêter cette exécution ?",
+      "effectPause": "Elle ne lance plus rien d’elle-même jusqu’à ce que vous la repreniez.",
+      "effectResume": "Elle fonctionne de nouveau d’elle-même, selon son planning ou son déclencheur.",
+      "effectRetry": "L’exécution en échec est relancée. Des étapes déjà faites peuvent se produire une seconde fois. Vous ne pouvez la relancer d’ici qu’une seule fois.",
+      "effectStop": "L’exécution se termine maintenant. Ce qu’elle a déjà fait reste fait.",
+      "reason": "Motif",
+      "cancel": "Annuler",
+      "controlExpired": "Cette confirmation n’est plus valable. Rien n’a été envoyé. Réessayez.",
+      "controlChanged": "Quelque chose a changé entre-temps. Rien n’a été envoyé. Rechargez la page et vérifiez.",
+      "controlAlready": "Cela a déjà été envoyé une fois. Vérifiez la plateforme avant toute autre action.",
+      "controlUnknown": "La plateforme n’a pas répondu clairement. L’action a peut-être eu lieu. Vérifiez la plateforme avant de réessayer.",
+      "controlNotReached": "La plateforme est injoignable. Rien n’a été modifié.",
+      "controlRefused": "La plateforme a refusé. Rien n’a été modifié.",
+      "makePause": "Make arrête aussi ce scénario s’il est en cours d’exécution.",
+      "makeResume": "Make peut exécuter ce scénario immédiatement.",
+      "makeRetry": "Make la relance avec la dernière version du scénario."
     },
     "runsList": {
       "activity": "Activité",
@@ -1263,7 +1341,11 @@
       "confirmRestore": "Restaurer les étapes à cette version ? Vos étapes actuelles sont d'abord enregistrées comme nouvelle révision.",
       "latest": "La plus récente",
       "versionN": "Version {n}",
-      "stepCount": "{n} étapes"
+      "stepCount": "{n} étapes",
+      "restoreFailed": "Cette version n’a pas pu être restaurée. Réessayez.",
+      "restoreFrozen": "Ce pipeline est un playbook. Ses étapes sont figées, aucune version antérieure ne peut donc être restaurée.",
+      "restoreGone": "Cette version n’est plus disponible. Fermez cette fenêtre et rouvrez l’historique.",
+      "restoreInvalid": "Cette version ne peut pas être restaurée : elle n’a aucune étape enregistrée, ou le nom d’une de ses étapes n’est plus autorisé."
     },
     "compare": {
       "title": "Comparer les modèles",
@@ -2034,6 +2116,12 @@
       "failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré.",
       "recordedVerified": "Coût approuvé jusqu’à {amount} le {date}",
       "recordedUnverified": "Coût approuvé sans limite vérifiée le {date}"
+    },
+    "runPlace": {
+      "label": "S’exécute sur",
+      "server": "Serveur cloud",
+      "computer": "Votre ordinateur",
+      "unknown": "Lieu d’exécution inconnu"
     }
   },
   "static": {
@@ -2375,7 +2463,15 @@
       "nameRequired": "Le nom complet est obligatoire.",
       "orgRequired": "Le nom de l'organisation est obligatoire.",
       "passwordsMismatch": "Les mots de passe ne correspondent pas.",
-      "invalidResetLink": "Lien de réinitialisation invalide."
+      "invalidResetLink": "Lien de réinitialisation invalide.",
+      "rules": {
+        "intro": "Modifiez votre mot de passe. Il doit contenir :",
+        "min": "au moins {n} caractères",
+        "max": "pas plus de {n} caractères",
+        "upper": "une lettre majuscule (A–Z)",
+        "lower": "une lettre minuscule (a–z)",
+        "digit": "un chiffre (0–9)"
+      }
     },
     "strength": {
       "label": "Force du mot de passe :",

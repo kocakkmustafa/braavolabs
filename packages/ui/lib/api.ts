@@ -11,6 +11,7 @@ import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
 import { parseReviewList, parseReviewView } from "./ordered-reviews/parse";
 import { draftKey } from "./one-time-key";
+import { stampRuns } from "./runPlace";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
   captureAuthSession, isAuthSessionCurrent, refreshAuthSession,
@@ -273,6 +274,18 @@ export interface TeamSeats {
   members?: { id: string; name: string | null; email: string; seat: "active" | "suspended" | "none"; purchaser: boolean }[];
 }
 
+export type ReviewedControl = "PAUSE" | "RESUME" | "RETRY" | "STOP";
+export interface ExternalControlReview {
+  reviewId: string;
+  type: ReviewedControl;
+  targetId: string;
+  expiresAt: string;
+  platform: string;
+  label: string;
+  execution: { workflowName: string | null; status: string; startedAt: string | null } | null;
+  reasonRequired: boolean;
+}
+
 export const api = {
   egressRules: async (token: string) => parseEgressView(await apiFetch<unknown>("/egress-rules", { token })),
   approveEgressRule: (token: string, body: EgressApproval) =>
@@ -482,10 +495,10 @@ export const api = {
 
   // Inbox (BRA-P0-04e) — runs by bucket, approvals grouped by run, run actions, receipt
   inboxRuns: (token: string, bucket: InboxBucket, cursor?: string | null, signal?: AbortSignal) =>
-    apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage),
+    apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage).then((page) => stampRuns(page)),
   /** BRA-P0-11a — şirketin işleri (sunucu süzgeci) + kova toplamları (`counts`). */
   companyRuns: (token: string, companyId: string, bucket: InboxBucket, signal?: AbortSignal) =>
-    apiFetch<unknown>(`/runs?companyId=${encodeURIComponent(companyId)}&bucket=${bucket}&limit=25`, { token, signal }).then(parseRunsPage),
+    apiFetch<unknown>(`/runs?companyId=${encodeURIComponent(companyId)}&bucket=${bucket}&limit=25`, { token, signal }).then(parseRunsPage).then((page) => stampRuns(page)),
   inboxApprovalGroups: (token: string, cursor?: string | null, signal?: AbortSignal) =>
     apiFetch<unknown>(`/approvals?status=PENDING&groupBy=run&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseApprovalGroupsPage),
   runAction: (token: string, runId: string, action: "resume" | "retry" | "pause" | "stop") =>
@@ -509,7 +522,11 @@ export const api = {
     apiFetch<any>(`/drafts/${id}`, { method: "PATCH", body: JSON.stringify(data), token }),
 
   // Runs
-  getRun: (token: string, id: string) => apiFetch<any>(`/runs/${id}`, { token }),
+  // The place of work on it is valid for seconds: counted from the question, not from the answer.
+  getRun: (token: string, id: string) => {
+    const asked = Date.now();
+    return apiFetch<any>(`/runs/${id}`, { token }).then((run) => stampRuns(run, asked));
+  },
   /** BRA-P2-05: koşu olay günlüğü (newest first). Ham yanıt döner; ayrıştırma `parseActivity`'de. */
   getRunActivity: (token: string, id: string, limit = 50) =>
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
@@ -629,7 +646,7 @@ export const api = {
 
   // Dashboard extended
   listRuns: (token: string, limit = 50, offset = 0) =>
-    apiFetch<{ runs: any[]; total: number }>(`/dashboard/runs?limit=${limit}&offset=${offset}`, { token }),
+    apiFetch<{ runs: any[]; total: number }>(`/dashboard/runs?limit=${limit}&offset=${offset}`, { token }).then((page) => stampRuns(page)),
   activityLog: (token: string, limit = 50, offset = 0) =>
     apiFetch<{ logs: any[]; total: number }>(`/dashboard/activity?limit=${limit}&offset=${offset}`, { token }),
   riskEvents: (token: string, limit = 50) =>
@@ -735,6 +752,12 @@ export const api = {
       { method: "POST", body: JSON.stringify({ companyId, description, name }), token }
     ),
 
+  /** KOD-02: the templates of a code job for the person's own computer; 404 while the server switch is off. */
+  codeJobTemplates: (token: string) =>
+    apiFetch<{ templates: import("./code-job").CodeJobTemplate[] }>("/pipelines/code-jobs/templates", { token }),
+  createCodeJob: (token: string, job: import("./code-job").CodeJobBody) =>
+    apiFetch<{ id: string; name: string }>("/pipelines/code-jobs", { method: "POST", body: JSON.stringify(job), token }),
+
   // Company — delete (archive)
   archiveCompany: (token: string, id: string) =>
     apiFetch<{ success: boolean }>(`/companies/${id}`, { method: "DELETE", token }),
@@ -770,6 +793,9 @@ export const api = {
   // Pipeline CRUD
   getPipeline: (token: string, id: string) =>
     apiFetch<any>(`/pipelines/${id}`, { token }),
+  /** EKP-08: who can review a step; 404 while the server switch is off. */
+  pipelineReviewers: (token: string, id: string) =>
+    apiFetch<import("./step-reviewers").ReviewerChoice>(`/pipelines/${id}/reviewers`, { token }),
   updatePipeline: (token: string, id: string, data: Record<string, unknown>) =>
     apiFetch<any>(`/pipelines/${id}`, { method: "PATCH", body: JSON.stringify(data), token }),
   deletePipeline: (token: string, id: string) =>
@@ -795,8 +821,9 @@ export const api = {
     }),
 
   // Draft approve/send
-  approveDraft: (token: string, id: string, send = false) =>
-    apiFetch<any>(`/drafts/${id}/approve`, { method: "POST", body: JSON.stringify({ send }), token }),
+  /** `expectedUpdatedAt`: the version the person read; another stored one answers 409 DRAFT_CHANGED and nothing happens. */
+  approveDraft: (token: string, id: string, send = false, expectedUpdatedAt?: string) =>
+    apiFetch<any>(`/drafts/${id}/approve`, { method: "POST", body: JSON.stringify({ send, expectedUpdatedAt }), token }),
 
   // Pipelines — list all for tenant
   listPipelines: (token: string, companyId?: string) =>
@@ -1100,10 +1127,13 @@ export const api = {
       `/external-connections/${id}/workflows`,
       { token },
     ),
+  // OTO-03: what a pause, resume, retry or stop would do. Sends nothing; the answer is confirmed with its reviewId.
+  reviewExternalControl: (token: string, id: string, body: { type: ReviewedControl; targetId: string }) =>
+    apiFetch<ExternalControlReview>(`/external-connections/${id}/control/review`, { method: "POST", body: JSON.stringify(body), token }),
   controlExternalConnection: (
     token: string,
     id: string,
-    body: { type: "TRIGGER" | "PAUSE" | "RESUME" | "STOP"; targetId: string },
+    body: { type: "TRIGGER" | ReviewedControl; targetId: string; reviewId?: string; reason?: string },
   ) =>
     apiFetch<{ ok: boolean; detail?: string }>(`/external-connections/${id}/control`, {
       method: "POST",

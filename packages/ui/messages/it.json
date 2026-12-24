@@ -125,7 +125,16 @@
       "loadErrorBody": "Il server non ha risposto correttamente, quindi potrebbero esserci approvazioni in attesa. Non è un elenco vuoto. Riprova.",
       "refreshErrorTitle": "Impossibile aggiornare le approvazioni",
       "refreshErrorBody": "L'elenco qui sotto potrebbe non essere aggiornato. Riprova.",
-      "retryLoad": "Riprova"
+      "retryLoad": "Riprova",
+      "reading": {
+        "makeReplay": "Make lo ripete con i vecchi dati sulla versione attuale dello scenario.",
+        "target": "Destinazione completa",
+        "agentText": "Testo dell’agente",
+        "valuesHidden": "I valori di questi campi non sono mostrati qui:",
+        "valuesUnnamed": "Altri valori di input non mostrati qui: {n}",
+        "changed": "Il contatto o la sequenza di email è cambiato da quando l’agente ha chiesto, quindi le email non sono mostrate e la richiesta non può essere approvata. Puoi comunque rifiutarla; l’agente potrà chiedere di nuovo.",
+        "cut": "Questo testo è più lungo di quanto mostrato qui, quindi non può essere approvato qui. Puoi comunque rifiutarlo e chiedere un testo più breve."
+      }
     },
     "companies": {
       "title": "Spazi di lavoro",
@@ -238,7 +247,37 @@
       "nlCreate": "Crea",
       "nlCreating": "Creazione…",
       "nlNeedCompany": "Crea prima uno spazio di lavoro per aggiungere una pipeline.",
-      "nlCancel": "Annulla"
+      "nlCancel": "Annulla",
+      "codeJob": {
+        "title": "Attività di codice per il tuo computer",
+        "intro": "Un solo comando che il tuo computer esegue su un server o in un container. Crearla non avvia nulla: la avvii nell’app del telefono e lì approvi il comando esatto.",
+        "name": "Nome",
+        "place": "Dove viene eseguita",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Indirizzo del server",
+        "targetDocker": "Nome del container",
+        "targetHint": "Questo posto deve essere consentito anche sul tuo computer.",
+        "targetBad": "Usa un nome o un indirizzo semplice, senza spazi né opzioni.",
+        "task": "Che cosa fa",
+        "own": "Un mio comando",
+        "command": "Comando",
+        "commandHint": "Tutti nello spazio di lavoro possono leggerlo. Non scrivere qui una password o una chiave.",
+        "folder": "Cartella del progetto (facoltativa)",
+        "folderHint": "Un percorso su quel server o in quel container.",
+        "folderBad": "Usa un percorso senza spazi e senza ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Verrà eseguito questo",
+        "noAgent": "Questo spazio di lavoro non ha ancora un agente. Aggiungine prima uno; l’attività viene scritta a suo nome.",
+        "commandBad": "Questo comando non può essere eseguito su un computer. Usa parole semplici, senza pipe, reindirizzamenti, variabili o interruzioni di riga.",
+        "startOnPhone": "Questa attività viene eseguita sul tuo computer. Avviala nell’app del telefono.",
+        "tasks": {
+          "npm-test": "Esegui i test (npm)",
+          "npm-build": "Compila il progetto (npm)",
+          "make-test": "Esegui i test (make)",
+          "pytest": "Esegui i test (pytest)",
+          "git-status": "Mostra lo stato di Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profilo",
@@ -768,6 +807,7 @@
       "emptyBody": "Le bozze appariranno qui quando gli agenti creeranno contenuti.",
       "channelLabel": "Canale:",
       "createdLabel": "Creazione:",
+      "wishedLabel": "Orario desiderato, non approvato:",
       "scheduledLabel": "Pianificazione:",
       "approve": "Approva",
       "approveAndSend": "Approva e invia",
@@ -787,7 +827,10 @@
       "typeEmail": "Email",
       "typeBlog": "Articolo del blog",
       "typeAd": "Testo pubblicitario",
-      "typeVideo": "Sceneggiatura video"
+      "typeVideo": "Sceneggiatura video",
+      "showAll": "Mostra tutto il testo",
+      "tags": "Etichette",
+      "changed": "La bozza è cambiata dopo che ti è stata mostrata. Questa approvazione non è stata registrata e non è stato inviato nulla. Rileggi la bozza."
     },
     "runDetail": {
       "title": "Dettagli dell’esecuzione",
@@ -940,6 +983,20 @@
         "pillApproval": "Prima l’approvazione",
         "waiting": "In pausa: si attende il controllo indipendente di “{name}”. Riprendi l’esecuzione quando il controllo è finito.",
         "waitingUnnamed": "In pausa: si attende un controllo indipendente. Riprendi l’esecuzione quando il controllo è finito."
+      },
+      "reviewers": {
+        "note": "Firmano sui loro telefoni, uno dopo l’altro; solo allora il passaggio inizia. Chi avvia l’esecuzione non può revisionarla. Se il flusso parte automaticamente, è l’ultima persona che lo ha modificato.",
+        "none": "Nessun revisore: il passaggio inizia senza firme.",
+        "add": "Aggiungi un revisore",
+        "nobody": "Non è ancora possibile scegliere nessuno. Un revisore appartiene a questa azienda, può approvare e ha un indirizzo e-mail confermato.",
+        "lost": "Non può più approvare. Sostituisci questa persona, altrimenti il passaggio non verrà eseguito.",
+        "unreadable": "I revisori salvati non sono leggibili. Il passaggio non verrà eseguito finché non li rimuovi o li scegli di nuovo.",
+        "loadFailed": "Impossibile caricare l’elenco delle persone. Chiudi l’editor e riaprilo.",
+        "pill": "Revisori: {count}",
+        "errorNotAllowed": "Un revisore scelto non può più approvare in questa azienda. Modifica i passaggi e sostituiscilo.",
+        "errorRequester": "Sei responsabile delle esecuzioni di questo flusso, quindi non puoi revisionarle. Scegli un’altra persona. Se viene avviato a mano, può avviarlo un’altra persona.",
+        "errorUnconfirmed": "Conferma prima il tuo indirizzo e-mail. Senza conferma non puoi avviare un flusso con revisori.",
+        "errorChanged": "Non salvato. Nel frattempo i passaggi sono stati modificati. Ricarica la pagina e ripeti la modifica."
       }
     },
     "connections": {
@@ -980,7 +1037,28 @@
       "triggerWebhook": "Attiva webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Fine",
-      "controlFailed": "Azione non riuscita"
+      "controlFailed": "Azione non riuscita",
+      "retry": "Ripeti",
+      "stop": "Interrompi",
+      "askPause": "Mettere in pausa questa automazione?",
+      "askResume": "Riprendere questa automazione?",
+      "askRetry": "Ripetere questa esecuzione?",
+      "askStop": "Interrompere questa esecuzione?",
+      "effectPause": "Non avvia più nulla da sola finché non la riprendi.",
+      "effectResume": "Torna a funzionare da sola secondo la sua pianificazione o il suo attivatore.",
+      "effectRetry": "L’esecuzione non riuscita viene ripetuta. I passaggi già avvenuti possono avvenire una seconda volta. Da qui puoi ripeterla una sola volta.",
+      "effectStop": "L’esecuzione termina ora. Ciò che ha già fatto resta fatto.",
+      "reason": "Motivo",
+      "cancel": "Annulla",
+      "controlExpired": "Questa conferma non è più valida. Non è stato inviato nulla. Riprova.",
+      "controlChanged": "Nel frattempo qualcosa è cambiato. Non è stato inviato nulla. Ricarica la pagina e controlla.",
+      "controlAlready": "È già stato inviato una volta. Controlla la piattaforma prima di fare altro.",
+      "controlUnknown": "La piattaforma non ha risposto in modo chiaro. Potrebbe essere avvenuto. Controlla la piattaforma prima di riprovare.",
+      "controlNotReached": "Impossibile raggiungere la piattaforma. Non è cambiato nulla.",
+      "controlRefused": "La piattaforma non ha accettato. Non è cambiato nulla.",
+      "makePause": "Make interrompe questo scenario anche se è in esecuzione ora.",
+      "makeResume": "Make può eseguire subito questo scenario.",
+      "makeRetry": "Make la ripete con l’ultima versione dello scenario."
     },
     "runsList": {
       "activity": "Attività",
@@ -1263,7 +1341,11 @@
       "confirmRestore": "Ripristinare i passaggi a questa versione? Prima verranno salvati come nuova revisione i passaggi attuali.",
       "latest": "Più recente",
       "versionN": "Versione {n}",
-      "stepCount": "{n} passaggi"
+      "stepCount": "{n} passaggi",
+      "restoreFailed": "Impossibile ripristinare questa versione. Riprova.",
+      "restoreFrozen": "Questa pipeline è un playbook. I suoi passaggi sono bloccati, quindi non si può ripristinare una versione precedente.",
+      "restoreGone": "Questa versione non è più disponibile. Chiudi questa finestra e riapri la cronologia.",
+      "restoreInvalid": "Questa versione non può essere ripristinata: non ha passaggi salvati oppure il nome di un passaggio non è più consentito."
     },
     "compare": {
       "title": "Confronta modelli",
@@ -2034,6 +2116,12 @@
       "failed": "La richiesta di avvio non è riuscita. Controlla le tue esecuzioni prima di riprovare, nel caso sia partita.",
       "recordedVerified": "Costo approvato fino a {amount} il {date}",
       "recordedUnverified": "Costo approvato senza limite verificato il {date}"
+    },
+    "runPlace": {
+      "label": "Viene eseguito su",
+      "server": "Server cloud",
+      "computer": "Il tuo computer",
+      "unknown": "Luogo di esecuzione sconosciuto"
     }
   },
   "static": {
@@ -2375,7 +2463,15 @@
       "nameRequired": "Nome e cognome sono obbligatori.",
       "orgRequired": "Il nome dell’organizzazione è obbligatorio.",
       "passwordsMismatch": "Le password non coincidono.",
-      "invalidResetLink": "Link di reimpostazione non valido."
+      "invalidResetLink": "Link di reimpostazione non valido.",
+      "rules": {
+        "intro": "Modifica la password. Deve avere:",
+        "min": "almeno {n} caratteri",
+        "max": "non più di {n} caratteri",
+        "upper": "una lettera maiuscola (A–Z)",
+        "lower": "una lettera minuscola (a–z)",
+        "digit": "una cifra (0–9)"
+      }
     },
     "strength": {
       "label": "Sicurezza della password:",

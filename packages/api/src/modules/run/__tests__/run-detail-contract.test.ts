@@ -17,6 +17,15 @@ vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+// MOB-04: the marker of a server loop goes to this fake, never to a Redis of the machine.
+const markers = vi.hoisted(() => new Map<string, string>());
+vi.mock("../../../lib/redis", () => ({ redis: {
+  status: "ready",
+  set: async (k: string, v: string) => { markers.set(k, v); return "OK"; },
+  del: async (k: string) => Number(markers.delete(k)),
+  mget: async (ks: string[]) => ks.map(k => markers.get(k) ?? null),
+} }));
+
 const runFindUnique = vi.hoisted(() => vi.fn());
 const activity = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({

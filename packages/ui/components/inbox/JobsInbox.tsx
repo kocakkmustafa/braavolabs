@@ -15,6 +15,8 @@ import { createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRun
 import { actionOkKey, decideResult, decisionMessageKey, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
 import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows";
 import type { InboxBucket } from "@ai-company-os/core";
+import RunPlace from "../RunPlace";
+import { contentCut } from "../../lib/approvalReading";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
 import JobDrawer from "./JobDrawer";
 import WaitingStrip from "./WaitingStrip";
@@ -121,6 +123,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
   };
 
   const decide = async (a: InboxApproval, decision: "APPROVED" | "REJECTED", note?: string) => {
+    if (decision === "APPROVED" && contentCut(a)) return;
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
@@ -203,11 +206,12 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
                     const selected = drawerRun?.id === run.id;
                     return (
                       <li key={run.id} data-testid="job-row" style={{ ...card, ...(selected ? { borderColor: "var(--color-primary)" } : {}) }}>
-                        <button type="button" id={`job-open-${run.id}`} aria-label={t("app.jobs.openJob", { title })} aria-describedby={`job-meta-${run.id}`} aria-expanded={selected}
+                        <button type="button" id={`job-open-${run.id}`} aria-label={t("app.jobs.openJob", { title })} aria-describedby={`job-meta-${run.id} job-place-${run.id}`} aria-expanded={selected}
                           onClick={() => { setMessage(null); setOpen(selected ? null : run); }}
                           style={{ all: "unset", cursor: "pointer", display: "block", width: "100%", boxSizing: "border-box" }}>
                           <strong style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{title}</strong>
                           <span id={`job-meta-${run.id}`} style={{ ...muted, display: "block", marginTop: 2 }}>{meta}</span>
+                          <span id={`job-place-${run.id}`}><RunPlace run={run} /></span>
                         </button>
                       </li>
                     );

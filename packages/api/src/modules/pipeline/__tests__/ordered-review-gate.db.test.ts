@@ -1159,6 +1159,65 @@ d("ordered review in a real sequential run", () => {
       expect(await review(runId)).toBeNull();
     }
     expect(ran.filter(n => n === "publish")).toHaveLength(2);
+
+    // Whoever makes it start on a webhook answers for it: a reviewer who does that signs nothing.
+    for (const action of ["webhook.template.install", "webhook.trigger.set", "webhook.sender.grant"]) {
+      const armed = await unattended("webhook:order", async () => { await changed(owner)(); await changed(first, action)(); });
+      expect(await run(armed)).toMatchObject({ status: "FAILED" });
+      expect(await review(armed)).toBeNull();
+    }
+  }, 90_000);
+
+  it("whoever took part in a run does not review it: a later edit, a resumed company, a credential for its webhooks", async () => {
+    await setPlan([first]);
+    const { tenantId, companyId, pipelineId } = seed;
+    const log = (actor: string, action: string, more: object = {}) => db.activityLog.create({ data: { tenantId, actor, action, resource: "pipeline", resourceId: pipelineId, ...more } });
+    const company = { resource: "company", resourceId: companyId };
+    const later = { createdAt: new Date(Date.now() + 60_000) };
+    const ago = (minutes: number) => ({ createdAt: new Date(Date.now() - minutes * 60_000) });
+    const install = (actor: string, at = {}) => log(actor, "webhook.template.install", { resourceId: "another-pipeline", details: { companyId }, ...at });
+    const intake = (actor: string, action: string, source: string, at = {}) => log(actor, `webhook.${action}`, { ...company, details: { source, companyId }, ...at });
+    const cases: Array<[string, boolean, () => Promise<unknown>]> = [
+      ["scheduled", false, () => log(first, "pipeline.revision", later)],
+      ["scheduled", true, () => log(second, "pipeline.revision", later)],
+      ["scheduled", false, () => log(first, "company.resume", company)],
+      ["scheduled", true, () => install(first)],
+      ["webhook:order", false, () => install(first)],
+      ["webhook:order", true, async () => { await install(first, ago(30)); await install(owner, ago(20)); }],
+      ["webhook:order", false, async () => { await install(first, ago(30)); await install(owner); }],
+      ["webhook:order", true, () => install(first, later)],
+      ["webhook:order", true, () => intake(first, "intake_source.grant", "slack", later)],
+      ["webhook:order", false, async () => { await intake(first, "intake_source.grant", "slack", ago(30)); await intake(first, "intake_source.revoke", "slack", later); }],
+      ["webhook:order", false, async () => { await intake(first, "provider_signature.set", "slack", ago(30)); await intake(first, "provider_signature.revoke", "slack"); }],
+      ["webhook:order", false, () => intake(first, "intake_source.grant", "slack")],
+      ["webhook:order", false, async () => { await intake(first, "intake_source.grant", "slack"); await intake(owner, "provider_signature.revoke", "slack"); }],
+      ["webhook:order", true, async () => { await intake(first, "intake_source.grant", "slack", ago(30)); await intake(owner, "intake_source.revoke", "slack", ago(20)); }],
+    ];
+    for (const [i, [trigger, passes, before]] of cases.entries()) {
+      await db.activityLog.deleteMany({ where: { tenantId, resource: { in: ["pipeline", "company"] } } });
+      await log(owner, "pipeline.update");
+      await before();
+      const { id: runId } = await db.run.create({ data: { tenantId, workspaceId: companyId, pipelineId, status: "PENDING", state: "READY", trigger } });
+      await work(runId);
+      expect((await run(runId)).status, `case ${i}`).toBe(passes ? "WAITING_APPROVAL" : "FAILED");
+      expect(!!await review(runId), `case ${i}`).toBe(passes);
+    }
+    await db.activityLog.deleteMany({ where: { tenantId, resource: { in: ["pipeline", "company"] } } });
+  }, 90_000);
+
+  it("a scheduled run on a person's computer answers to the author, and that person reviews nothing in it", async () => {
+    await setPlan([first]);
+    for (const [ownerUserId, passes] of [[second, true], [first, false]] as const) {
+      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resource: "pipeline", resourceId: seed.pipelineId } });
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "pipeline.update", resource: "pipeline", resourceId: seed.pipelineId } });
+      const { id: runId } = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger: "scheduled", ownerUserId } });
+      await work(runId);
+      if (passes) expect(await review(runId)).toMatchObject({ ownerId: owner });
+      else {
+        expect(await run(runId)).toMatchObject({ status: "FAILED" });
+        expect(await review(runId)).toBeNull();
+      }
+    }
   }, 90_000);
 
   it("lists open reviews and shows them without a key, only to the people named in them", async () => {

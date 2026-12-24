@@ -316,6 +316,37 @@ describe.skipIf(!hasTestDb)("a run for one named computer", { timeout: 60_000 },
     expect((await db.run.findUniqueOrThrow({ where: { id: body.id } })).ownerUserId).toBe(owner.userId);
   });
 
+  it("writes a code job that this launch starts, in one's own company only", async () => {
+    const job = { companyId: seed.companyId, name: "Unit tests", remote: "docker", target: "web", template: "npm-test", folder: "app" };
+    const path = "/pipelines/code-jobs";
+    expect((await call(owner, "GET", path + "/templates")).body.templates.map((one: Json) => one.id)).toContain("npm-test");
+    const made = await call(owner, "POST", path, job);
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    expect(await db.pipeline.findUniqueOrThrow({ where: { id: made.body.id } })).toMatchObject({ companyId: seed.companyId, trigger: "MANUAL", schedule: null,
+      steps: [{ agentRole: "worker", config: { executionHost: "computer", input: { command: "docker exec web npm --prefix app test" } } }] });
+    expect((await call(owner, "GET", `/pipelines/${made.body.id}`)).body).toMatchObject({ computerTask: true, computerWork: made.body.computerWork });
+    expect(await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, resourceId: made.body.id } })).toMatchObject({ actor: owner.userId, action: "pipeline.create" });
+    const started = await call(owner, "POST", `/pipelines/${made.body.id}/run-on-computer`, { targetComputerId: mine.computerId, workHash: made.body.computerWork.hash });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect((await db.run.findUniqueOrThrow({ where: { id: started.body.id } })).input).toMatchObject({ kind: "computer.remote-exec", target: "web" });
+
+    const all = () => db.pipeline.count({ where: { company: { tenantId: { in: [seed.tenantId, foreign.tenantId] } } } });
+    const before = await all();
+    expect((await fetch(base + path + "/templates")).status).toBe(401);
+    expect((await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(job) })).status).toBe(401);
+    expect((await call(stranger, "POST", path, job)).status).toBe(404);
+    const outside = await person(seed, "ADMIN");
+    await db.companyMember.deleteMany({ where: { companyId: seed.companyId, userId: outside.userId } });
+    expect((await call(outside, "POST", path, job, "ADMIN")).status).toBe(404); // same tenant, not a member of this company
+    expect(await call(stranger, "POST", path, { ...job, companyId: foreign.companyId })).toMatchObject({ status: 409, body: { code: "CODE_JOB_AGENT" } });
+    expect(await call(owner, "POST", path, { ...job, template: "own", folder: undefined, command: "a | b" })).toMatchObject({ status: 422, body: { code: "CODE_JOB_COMMAND" } });
+    expect((await call(owner, "POST", path, { ...job, target: "-v" })).status).toBe(400);
+    vi.stubEnv("COMPUTER_TARGET", "");
+    expect((await call(owner, "GET", path + "/templates")).status).toBe(404);
+    expect((await call(owner, "POST", path, job)).status).toBe(404);
+    expect(await all()).toBe(before);
+  });
+
   it("is not there while the switch is off, and the ordinary start refuses a target instead of dropping it", async () => {
     const path = `/pipelines/${seed.pipelineId}`;
     const refused = await call(owner, "POST", path + "/run", { targetComputerId: mine.computerId });

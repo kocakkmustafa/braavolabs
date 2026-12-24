@@ -265,13 +265,16 @@ export function withActingTenant(input: unknown, tenantId: string): Record<strin
   return { ...obj, tenantId };
 }
 
+const COMPANY_SCOPED_TOOLS = new Set(["list_webhook_targets", "schedule_content"]);
+
 /**
- * The acting tenant and, for the webhook target list, the acting company (AJS-12: it names only what that company may
- * use). The model's own values are never read; without a company only tenant-wide targets are listed.
+ * The acting tenant and, for a tool that works only on what its own company has, the acting company (AJS-12: the webhook
+ * target list names only what that company may use; the time of a draft is set only on a draft of that company). The
+ * model's own values are never read; without a company only tenant-wide targets are listed and no draft is changed.
  */
 export function withActingScope(toolName: string, input: unknown, tenantId: string, companyId?: string | null): Record<string, unknown> {
   const scoped = withActingTenant(input, tenantId);
-  return toolName === "list_webhook_targets" ? { ...scoped, companyId: companyId ?? null } : scoped;
+  return COMPANY_SCOPED_TOOLS.has(toolName) ? { ...scoped, companyId: companyId ?? null } : scoped;
 }
 
 function isTenantRowIdKey(key: string): boolean {
@@ -1517,7 +1520,7 @@ export async function executeTool(
     // Internal delegation owns its own resume protocol. A dynamic override
     // never inherits a built-in read exemption merely by choosing its name.
     const repeatable = isOwnTool(dynamicTool) || !dynamicTool && [
-      "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets",
+      "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets", "list_external_automations",
       "fetch_metrics", "compare_performance", "recall_memory", "crm_search_contacts",
       "social_get_analytics", "knowledge_base_search",
     ].includes(toolName);

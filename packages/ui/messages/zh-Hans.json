@@ -125,7 +125,16 @@
       "loadErrorBody": "服务器未正确响应，可能有待处理的审批。这不是空列表。请重试。",
       "refreshErrorTitle": "无法刷新审批",
       "refreshErrorBody": "下方列表可能已过期。请重试。",
-      "retryLoad": "重试"
+      "retryLoad": "重试",
+      "reading": {
+        "makeReplay": "Make 会使用旧数据在当前版本的场景上重新执行。",
+        "target": "完整目标",
+        "agentText": "来自智能体的文本",
+        "valuesHidden": "此处未显示以下字段的值：",
+        "valuesUnnamed": "此处未显示的其他输入值：{n}",
+        "changed": "自智能体提出请求后，联系人或邮件序列已更改，因此不显示邮件，也无法批准。你仍然可以拒绝，智能体随后可以重新请求。",
+        "cut": "此文本比这里显示的更长，因此无法在此处批准。你仍然可以拒绝，并要求提供更短的文本。"
+      }
     },
     "companies": {
       "title": "工作区",
@@ -238,7 +247,37 @@
       "nlCreate": "创建",
       "nlCreating": "正在创建…",
       "nlNeedCompany": "请先创建工作区，再添加流水线。",
-      "nlCancel": "取消"
+      "nlCancel": "取消",
+      "codeJob": {
+        "title": "在你的电脑上运行的代码任务",
+        "intro": "由你自己的电脑在服务器上或容器中运行的一条命令。创建时不会启动任何操作：你在手机应用中启动它，并在那里批准这条确切的命令。",
+        "name": "名称",
+        "place": "运行位置",
+        "ssh": "服务器 (SSH)",
+        "docker": "容器 (Docker)",
+        "targetSsh": "服务器地址",
+        "targetDocker": "容器名称",
+        "targetHint": "你的电脑上也必须允许这个位置。",
+        "targetBad": "请使用不含空格和选项的普通名称或地址。",
+        "task": "执行内容",
+        "own": "我自己的命令",
+        "command": "命令",
+        "commandHint": "工作区中的所有人都能看到此内容。请勿在此填写密码或密钥。",
+        "folder": "项目文件夹（可选）",
+        "folderHint": "该服务器或容器中的路径。",
+        "folderBad": "请使用不含空格和 ~ 的路径 (A–Z a–z 0–9 / . _ - @ % + : ,)。",
+        "preview": "将运行",
+        "noAgent": "此工作区还没有智能体。请先添加一个，任务会记在它的名下。",
+        "commandBad": "这条命令无法在电脑上运行。请使用普通词语，不要使用管道、重定向、变量或换行。",
+        "startOnPhone": "此任务在你自己的电脑上运行。请在手机应用中启动。",
+        "tasks": {
+          "npm-test": "运行测试 (npm)",
+          "npm-build": "构建项目 (npm)",
+          "make-test": "运行测试 (make)",
+          "pytest": "运行测试 (pytest)",
+          "git-status": "显示 Git 状态"
+        }
+      }
     },
     "settings": {
       "navProfile": "个人资料",
@@ -768,6 +807,7 @@
       "emptyBody": "智能体创建内容后，草稿会显示在这里。",
       "channelLabel": "渠道：",
       "createdLabel": "创建时间：",
+      "wishedLabel": "期望时间，未批准：",
       "scheduledLabel": "计划时间：",
       "approve": "批准",
       "approveAndSend": "批准并发送",
@@ -787,7 +827,10 @@
       "typeEmail": "电子邮件",
       "typeBlog": "博客文章",
       "typeAd": "广告文案",
-      "typeVideo": "视频脚本"
+      "typeVideo": "视频脚本",
+      "showAll": "显示全文",
+      "tags": "标签",
+      "changed": "草稿在向您显示后发生了更改。此次批准未被记录，也没有发送任何内容。请重新阅读草稿。"
     },
     "runDetail": {
       "title": "运行详情",
@@ -940,6 +983,20 @@
         "pillApproval": "先批准",
         "waiting": "已暂停：正在等待对“{name}”的独立检查。检查完成后请继续运行。",
         "waitingUnnamed": "已暂停：正在等待独立检查。检查完成后请继续运行。"
+      },
+      "reviewers": {
+        "note": "审核人依次在自己的手机上签名，之后步骤才会开始。启动运行的人不能审核该运行。如果工作流自动运行，则指最后修改它的人。",
+        "none": "没有审核人：步骤无需签名即可开始。",
+        "add": "添加审核人",
+        "nobody": "目前没有可选的人。审核人须是本公司成员、有批准权限，并且电子邮件地址已确认。",
+        "lost": "已不能再批准。请更换此人，否则步骤不会运行。",
+        "unreadable": "无法读取已保存的审核人。在您移除或重新选择之前，步骤不会运行。",
+        "loadFailed": "无法加载人员列表。请关闭编辑器后重新打开。",
+        "pill": "审核人：{count}",
+        "errorNotAllowed": "所选的一位审核人已不能在本公司批准。请编辑步骤并更换此人。",
+        "errorRequester": "此工作流的运行由您负责，因此您不能审核它们。请选择其他人。如果是手动启动，也可以由其他人启动。",
+        "errorUnconfirmed": "请先验证您自己的电子邮件地址。未验证时无法启动带有审核人的工作流。",
+        "errorChanged": "未保存。步骤在此期间已被更改。请重新加载页面，然后再次修改。"
       }
     },
     "connections": {
@@ -980,7 +1037,28 @@
       "triggerWebhook": "触发 Webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "完成",
-      "controlFailed": "操作失败"
+      "controlFailed": "操作失败",
+      "retry": "重试",
+      "stop": "停止",
+      "askPause": "要暂停此自动化吗？",
+      "askResume": "要恢复此自动化吗？",
+      "askRetry": "要重新执行这次运行吗？",
+      "askStop": "要停止这次运行吗？",
+      "effectPause": "在您恢复之前，它不会自行启动新的运行。",
+      "effectResume": "它会按照自己的计划或触发器重新自动运行。",
+      "effectRetry": "失败的运行会重新执行。已经完成的步骤可能会再次发生。从这里只能重试一次。",
+      "effectStop": "运行现在结束。已经完成的操作不会撤销。",
+      "reason": "原因",
+      "cancel": "取消",
+      "controlExpired": "此确认已失效。没有发送任何内容。请重试。",
+      "controlChanged": "期间发生了变化。没有发送任何内容。请重新加载页面并检查。",
+      "controlAlready": "此操作已发送过一次。在进行其他操作之前，请先检查平台。",
+      "controlUnknown": "平台没有给出明确答复。操作可能已经执行。请先检查平台再重试。",
+      "controlNotReached": "无法连接到平台。没有任何更改。",
+      "controlRefused": "平台未接受此操作。没有任何更改。",
+      "makePause": "如果此场景正在运行，Make 也会将其停止。",
+      "makeResume": "Make 可能会立即运行此场景。",
+      "makeRetry": "Make 会使用场景的最新版本重试。"
     },
     "runsList": {
       "activity": "活动",
@@ -1263,7 +1341,11 @@
       "confirmRestore": "是否将步骤恢复到此版本？当前步骤会先保存为新的修订版本。",
       "latest": "最新",
       "versionN": "版本 {n}",
-      "stepCount": "{n} 个步骤"
+      "stepCount": "{n} 个步骤",
+      "restoreFailed": "无法恢复此版本。请重试。",
+      "restoreFrozen": "此流水线是一个 playbook，其步骤已冻结，因此无法恢复早期版本。",
+      "restoreGone": "此版本已不可用。请关闭此窗口并重新打开历史记录。",
+      "restoreInvalid": "无法恢复此版本：它没有已保存的步骤，或其中某个步骤名称已不再允许使用。"
     },
     "compare": {
       "title": "对比模型",
@@ -2034,6 +2116,12 @@
       "failed": "启动请求失败。重试之前请先查看你的运行记录，它可能已经开始。",
       "recordedVerified": "已于 {date} 批准费用，最多 {amount}",
       "recordedUnverified": "已于 {date} 在没有已验证上限的情况下批准费用"
+    },
+    "runPlace": {
+      "label": "运行位置",
+      "server": "云服务器",
+      "computer": "你的电脑",
+      "unknown": "运行位置未知"
     }
   },
   "static": {
@@ -2375,7 +2463,15 @@
       "nameRequired": "请输入姓名。",
       "orgRequired": "请输入组织名称。",
       "passwordsMismatch": "两次输入的密码不一致。",
-      "invalidResetLink": "重置链接无效。"
+      "invalidResetLink": "重置链接无效。",
+      "rules": {
+        "intro": "请修改密码。密码要求：",
+        "min": "至少{n}个字符",
+        "max": "不超过{n}个字符",
+        "upper": "一个大写字母（A–Z）",
+        "lower": "一个小写字母（a–z）",
+        "digit": "一个数字（0–9）"
+      }
     },
     "strength": {
       "label": "密码强度：",

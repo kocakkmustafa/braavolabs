@@ -10,6 +10,7 @@
 import { controlInput } from "../external/webhook";
 import { drainDispatches } from "./resume-claim";
 import { spawn } from "node:child_process";
+import { modelText } from "../../lib/model-text";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { errorForLog } from "../../lib/error-log";
@@ -309,7 +310,10 @@ async function executeLocalTurn(
   const fullSystem = systemPrompt + toolPrompt;
 
   if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
-  const cliResult = await callClaudeCLI(conversationHistory, fullSystem);
+  // EK1-06: personal data leaves as marks and comes back as values (switch MODEL_TEXT_MASKING).
+  const text = modelText(fullSystem, [{ role: "user", content: conversationHistory }]);
+  const answer = await callClaudeCLI(text.messages[0]!.content, text.system);
+  const cliResult = { ...answer, result: text.restoreText(answer.result) };
   // The response has been billed even if parsing, dispatch or a later turn fails.
   callbacks.onPaid?.(cliResult.costUsd);
   callbacks.onUsage?.(cliResult.inputTokens, cliResult.outputTokens);

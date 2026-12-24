@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { authorityIn, currentN8nAuthority, type ControlScope } from "./n8n-authority";
 import { needsPinnedApproval } from "./adapters/types";
+import { issuePermit } from "./control-permit";
 import { boundTarget, companyScope } from "./webhook";
 
 /** A pinned review can be decided and used for this long after the request, on the database clock (OTO-02). */
@@ -160,9 +161,7 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
     if (held.expiresAt ? held.expiresAt <= await grantClockIn(tx) : review) throw new Error("Approval expired");
     return claimed;
   });
-  const permit = review ? {} : undefined;
-  if (permit && review) permits.set(permit, { conn, review });
-  return { permit, effect };
+  return { permit: review ? issuePermit(conn, review) : undefined, effect };
 }
 
 /**
@@ -222,12 +221,4 @@ export async function controlsJustSent(tx: Prisma.TransactionClient, runId: stri
   });
 }
 
-const permits = new WeakMap<object, { conn: Connection; review: z.infer<typeof controlReview> }>();
-
-export function spendN8nPermit(permit: object | undefined, conn: object, actor: string, type: string, targetId: string) {
-  if (!permit) return false;
-  const grant = permits.get(permit);
-  permits.delete(permit);
-  return grant?.conn === conn && grant.review.userId === actor &&
-    grant.review.action === type && grant.review.targetId === targetId;
-}
+export { spendPermit as spendN8nPermit } from "./control-permit";

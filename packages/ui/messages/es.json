@@ -125,7 +125,16 @@
       "loadErrorBody": "El servidor no respondió correctamente, así que puede haber aprobaciones pendientes. No es una lista vacía. Inténtalo de nuevo.",
       "refreshErrorTitle": "No se pudieron actualizar las aprobaciones",
       "refreshErrorBody": "La lista de abajo puede estar desactualizada. Inténtalo de nuevo.",
-      "retryLoad": "Reintentar"
+      "retryLoad": "Reintentar",
+      "reading": {
+        "makeReplay": "Make lo repite con los datos anteriores en la versión actual del escenario.",
+        "target": "Destino completo",
+        "agentText": "Texto del agente",
+        "valuesHidden": "Aquí no se muestran los valores de estos campos:",
+        "valuesUnnamed": "Otros valores de entrada que no se muestran aquí: {n}",
+        "changed": "El contacto o la secuencia de correos ha cambiado desde que el agente preguntó, por lo que los correos no se muestran y esto no se puede aprobar. Aun así puedes rechazarlo; el agente podrá volver a preguntar.",
+        "cut": "Este texto es más largo de lo que se muestra aquí, por lo que no se puede aprobar aquí. Aun así puedes rechazarlo y pedir un texto más corto."
+      }
     },
     "companies": {
       "title": "Espacios de trabajo",
@@ -238,7 +247,37 @@
       "nlCreate": "Crear",
       "nlCreating": "Creando…",
       "nlNeedCompany": "Crea primero un espacio de trabajo para añadir un pipeline.",
-      "nlCancel": "Cancelar"
+      "nlCancel": "Cancelar",
+      "codeJob": {
+        "title": "Tarea de código para tu ordenador",
+        "intro": "Un solo comando que tu propio ordenador ejecuta en un servidor o en un contenedor. Crearla no inicia nada: la inicias en la aplicación del móvil y allí apruebas el comando exacto.",
+        "name": "Nombre",
+        "place": "Dónde se ejecuta",
+        "ssh": "Servidor (SSH)",
+        "docker": "Contenedor (Docker)",
+        "targetSsh": "Dirección del servidor",
+        "targetDocker": "Nombre del contenedor",
+        "targetHint": "Este lugar también debe estar permitido en tu ordenador.",
+        "targetBad": "Usa un nombre o una dirección simple, sin espacios ni opciones.",
+        "task": "Qué hace",
+        "own": "Mi propio comando",
+        "command": "Comando",
+        "commandHint": "Todas las personas del espacio de trabajo pueden leer esto. No escribas aquí una contraseña ni una clave.",
+        "folder": "Carpeta del proyecto (opcional)",
+        "folderHint": "Una ruta en ese servidor o en ese contenedor.",
+        "folderBad": "Usa una ruta sin espacios y sin ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Se ejecutará esto",
+        "noAgent": "Este espacio de trabajo aún no tiene ningún agente. Añade uno primero; la tarea se escribe a su nombre.",
+        "commandBad": "Este comando no puede ejecutarse en un ordenador. Usa palabras simples, sin tuberías, redirecciones, variables ni saltos de línea.",
+        "startOnPhone": "Esta tarea se ejecuta en tu propio ordenador. Iníciala en la aplicación del móvil.",
+        "tasks": {
+          "npm-test": "Ejecutar las pruebas (npm)",
+          "npm-build": "Compilar el proyecto (npm)",
+          "make-test": "Ejecutar las pruebas (make)",
+          "pytest": "Ejecutar las pruebas (pytest)",
+          "git-status": "Mostrar el estado de Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Perfil",
@@ -768,6 +807,7 @@
       "emptyBody": "Los borradores aparecerán aquí cuando los agentes creen contenido.",
       "channelLabel": "Canal:",
       "createdLabel": "Creado:",
+      "wishedLabel": "Hora deseada, sin aprobar:",
       "scheduledLabel": "Programado:",
       "approve": "Aprobar",
       "approveAndSend": "Aprobar y enviar",
@@ -787,7 +827,10 @@
       "typeEmail": "Correo Electrónico",
       "typeBlog": "Entrada de Blog",
       "typeAd": "Texto Publicitario",
-      "typeVideo": "Guion de Vídeo"
+      "typeVideo": "Guion de Vídeo",
+      "showAll": "Mostrar todo el texto",
+      "tags": "Etiquetas",
+      "changed": "El borrador cambió después de que se te mostró. Esta aprobación no se registró y no se envió nada. Vuelve a leer el borrador."
     },
     "runDetail": {
       "title": "Detalle de ejecución",
@@ -940,6 +983,20 @@
         "pillApproval": "Aprobación previa",
         "waiting": "En pausa: falta la comprobación independiente de «{name}». Reanuda la ejecución cuando esté hecha.",
         "waitingUnnamed": "En pausa: falta una comprobación independiente. Reanuda la ejecución cuando esté hecha."
+      },
+      "reviewers": {
+        "note": "Firman en sus teléfonos, una persona tras otra; solo entonces empieza el paso. Quien inicia la ejecución no puede revisarla. Si el flujo se ejecuta automáticamente, es la última persona que lo cambió.",
+        "none": "Sin revisores: el paso empieza sin firmas.",
+        "add": "Añadir un revisor",
+        "nobody": "Todavía no se puede elegir a nadie. Un revisor pertenece a esta empresa, puede aprobar y tiene un correo electrónico confirmado.",
+        "lost": "Ya no puede aprobar. Sustituya a esta persona o el paso no se ejecutará.",
+        "unreadable": "No se pueden leer los revisores guardados. El paso no se ejecutará hasta que los quite o los elija de nuevo.",
+        "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
+        "pill": "Revisores: {count}",
+        "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y sustitúyalo.",
+        "errorRequester": "Usted responde de las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, puede iniciarlo otra persona.",
+        "errorUnconfirmed": "Confirme primero su propia dirección de correo. Sin ello no puede iniciar un flujo con revisores.",
+        "errorChanged": "No se ha guardado. Los pasos han cambiado mientras tanto. Recargue la página y repita su cambio."
       }
     },
     "connections": {
@@ -980,7 +1037,28 @@
       "triggerWebhook": "Ejecutar webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Listo",
-      "controlFailed": "Acción fallida"
+      "controlFailed": "Acción fallida",
+      "retry": "Repetir",
+      "stop": "Detener",
+      "askPause": "¿Pausar esta automatización?",
+      "askResume": "¿Reanudar esta automatización?",
+      "askRetry": "¿Repetir esta ejecución?",
+      "askStop": "¿Detener esta ejecución?",
+      "effectPause": "No iniciará nada por sí sola hasta que la reanudes.",
+      "effectResume": "Vuelve a funcionar por sí sola según su horario o su activador.",
+      "effectRetry": "La ejecución fallida se realiza de nuevo. Los pasos que ya ocurrieron pueden ocurrir otra vez. Desde aquí solo puedes repetirla una vez.",
+      "effectStop": "La ejecución termina ahora. Lo que ya ha hecho no se deshace.",
+      "reason": "Motivo",
+      "cancel": "Cancelar",
+      "controlExpired": "Esta confirmación ya no es válida. No se ha enviado nada. Inténtalo de nuevo.",
+      "controlChanged": "Algo ha cambiado mientras tanto. No se ha enviado nada. Recarga la página y compruébalo.",
+      "controlAlready": "Esto ya se envió una vez. Comprueba la plataforma antes de hacer otra cosa.",
+      "controlUnknown": "La plataforma no respondió con claridad. Puede que haya ocurrido. Comprueba la plataforma antes de volver a intentarlo.",
+      "controlNotReached": "No se pudo contactar con la plataforma. No se ha cambiado nada.",
+      "controlRefused": "La plataforma no lo aceptó. No se ha cambiado nada.",
+      "makePause": "Make también detiene este escenario si se está ejecutando ahora.",
+      "makeResume": "Make puede ejecutar este escenario de inmediato.",
+      "makeRetry": "Make la repite con la última versión del escenario."
     },
     "runsList": {
       "activity": "Actividad",
@@ -1263,7 +1341,11 @@
       "confirmRestore": "¿Restaurar los pasos a esta versión? Tus pasos actuales se guardan primero como una nueva revisión.",
       "latest": "Más reciente",
       "versionN": "Versión {n}",
-      "stepCount": "{n} pasos"
+      "stepCount": "{n} pasos",
+      "restoreFailed": "No se ha podido restaurar esta versión. Inténtalo de nuevo.",
+      "restoreFrozen": "Este pipeline es un playbook. Sus pasos están congelados, así que no se puede restaurar ninguna versión anterior.",
+      "restoreGone": "Esta versión ya no está disponible. Cierra esta ventana y vuelve a abrir el historial.",
+      "restoreInvalid": "Esta versión no se puede restaurar: no tiene pasos guardados o el nombre de uno de sus pasos ya no está permitido."
     },
     "compare": {
       "title": "Comparar modelos",
@@ -2034,6 +2116,12 @@
       "failed": "La solicitud de inicio falló. Revisa tus ejecuciones antes de reintentar, por si sí se inició.",
       "recordedVerified": "Coste aprobado hasta {amount} el {date}",
       "recordedUnverified": "Coste aprobado sin límite verificado el {date}"
+    },
+    "runPlace": {
+      "label": "Se ejecuta en",
+      "server": "Servidor en la nube",
+      "computer": "Tu ordenador",
+      "unknown": "Lugar de ejecución desconocido"
     }
   },
   "static": {
@@ -2375,7 +2463,15 @@
       "nameRequired": "El nombre completo es obligatorio.",
       "orgRequired": "El nombre de organización es obligatorio.",
       "passwordsMismatch": "Las contraseñas no coinciden.",
-      "invalidResetLink": "Enlace de restablecimiento inválido."
+      "invalidResetLink": "Enlace de restablecimiento inválido.",
+      "rules": {
+        "intro": "Ajusta tu contraseña. Debe tener:",
+        "min": "al menos {n} caracteres",
+        "max": "no más de {n} caracteres",
+        "upper": "una letra mayúscula (A–Z)",
+        "lower": "una letra minúscula (a–z)",
+        "digit": "un dígito (0–9)"
+      }
     },
     "strength": {
       "label": "Fortaleza de contraseña:",

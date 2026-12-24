@@ -118,23 +118,27 @@ export async function requireIssuedInputs(tx: Tx, tenantId: string, { runId, ste
 }
 
 const authorActions = ["pipeline.create", "pipeline.created_from_nl", "pipeline.update", "pipeline.revision",
-  "pipeline.revision.restore", "pipeline.schedule.resume"];
+  "pipeline.revision.restore", "pipeline.schedule.resume",
+  // What makes a pipeline start by itself, and what may start it.
+  "webhook.template.install", "webhook.trigger.set", "webhook.sender.grant"];
 
 /**
  * The person who answers for the run and therefore cannot also be one of its reviewers. A run started by hand: who
  * started it, as long as it was never handed to somebody else (the owner is transferable, away and back too). A
  * scheduled or webhook run has no such person: there it is who last created, changed or switched on its pipeline
- * before the run began. Nobody on record, nobody to answer for it: refused.
+ * before the run began. A scheduled run that works on a person's computer (schedule-session.ts) names that person as its
+ * owner, but nobody started it: the same rule, and lockReviewScope keeps its owner out of the reviewers too.
+ * Nobody on record, nobody to answer for it: refused.
  */
 export async function requesterOf(tx: Tx, tenantId: string, runId: string): Promise<string> {
   const run = await tx.run.findFirst({ where: { id: runId, tenantId, pipeline: { company: { tenantId } } },
-    select: { ownerUserId: true, trigger: true, createdAt: true, pipelineId: true } });
+    select: { ownerUserId: true, trigger: true, createdAt: true, pipelineId: true, pipeline: { select: { companyId: true } } } });
   if (!run) deny();
   const origins = await tx.activityLog.findMany({
     where: { tenantId, resource: "run", resourceId: runId, action: { in: ["run.start", "run.owner.assign"] } },
     select: { actor: true, action: true }, take: 2,
   });
-  if (run.ownerUserId) {
+  if (run.ownerUserId && (run.trigger !== "scheduled" || origins.length > 0)) {
     if (origins.length !== 1 || origins[0].action !== "run.start" || origins[0].actor !== run.ownerUserId) deny();
     return run.ownerUserId;
   }
@@ -143,10 +147,46 @@ export async function requesterOf(tx: Tx, tenantId: string, runId: string): Prom
   // The webhook's own start record is best effort and may still be missing.
   if (origins.some(o => !webhook || o.action !== "run.start" || o.actor !== "webhook")) deny();
   const author = await tx.activityLog.findFirst({
-    where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, action: { in: authorActions }, actor: { not: "system" },
-      createdAt: { lte: run.createdAt } },
+    where: { tenantId, actor: { not: "system" }, createdAt: { lte: run.createdAt }, OR: [
+      { resource: "pipeline", resourceId: run.pipelineId, action: { in: authorActions } },
+      // Resuming a company switches its schedules and webhooks on again.
+      { resource: "company", resourceId: run.pipeline.companyId, action: "company.resume" }] },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true } });
   return author?.actor ?? deny();
+}
+
+/** An event may be made into a run a little later than it came: a credential replaced in this time still counts. */
+const DELIVERY_MS = 10 * 60_000;
+
+/**
+ * A reviewer who took part in this run although it answers to somebody else: who changed its steps after it was made (the
+ * steps are read again when it goes on), or, for a webhook run, who gave out or set a credential of the company that was
+ * valid when its event came, and so could have sent it. Such a person would sign their own work.
+ */
+async function tookPart(tx: Tx, tenantId: string, runId: string, companyId: string, reviewers: string[]): Promise<boolean> {
+  const run = await tx.run.findFirst({ where: { id: runId, tenantId, pipeline: { companyId, company: { tenantId } } },
+    select: { trigger: true, createdAt: true, pipelineId: true } });
+  if (!run) deny();
+  if (await tx.activityLog.findFirst({ where: { tenantId, resource: "pipeline", resourceId: run.pipelineId, actor: { in: reviewers },
+    action: { in: ["pipeline.revision", "pipeline.revision.restore"] }, createdAt: { gt: run.createdAt } }, select: { id: true } })) return true;
+  if (!run.trigger.startsWith("webhook:")) return false;
+  // Newest first, up to this run. Whatever happened later says nothing about who could send its event.
+  const until = { tenantId, createdAt: { lte: run.createdAt } };
+  const changes = await tx.activityLog.findMany({ where: { tenantId, OR: [
+    // One secret for the whole company: each install, on whatever pipeline, replaces it.
+    { ...until, resource: "pipeline", action: "webhook.template.install", details: { path: ["companyId"], equals: companyId } },
+    { ...until, resource: "company", resourceId: companyId, action: { in: [
+      "webhook.intake_source.grant", "webhook.intake_source.revoke", "webhook.provider_signature.set", "webhook.provider_signature.revoke"] } },
+  ] }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, action: true, details: true, createdAt: true } });
+  const validFrom = run.createdAt.getTime() - DELIVERY_MS;
+  const replaced = new Map<string, number>();
+  return changes.some(({ actor, action, details, createdAt }) => {
+    const slot = action === "webhook.template.install" ? action
+      : `${action.slice(0, action.lastIndexOf("."))} ${String((details as { source?: unknown } | null)?.source)}`;
+    const validUntil = replaced.get(slot) ?? Infinity;
+    replaced.set(slot, createdAt.getTime());
+    return validUntil >= validFrom && !action.endsWith(".revoke") && reviewers.includes(actor);
+  });
 }
 
 /** The agent's current definition, only inside the run's own company. */
@@ -237,7 +277,8 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     .map(h => [h.id, h.stepIndex, h.status, h.output]))).digest("hex");
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(id).min(1).max(32) }).parse(step.config);
   const users = [owner, ...orderedApprovers];
-  if (new Set(users).size !== users.length) deny();
+  if (new Set(users).size !== users.length || (run.owner && orderedApprovers.includes(run.owner))) deny();
+  if (await tookPart(tx, tenantId, runId, companyId, orderedApprovers)) deny();
 
   // Recheck the entire roster, including prior signers. Rejoining creates a
   // new membership and cannot revive an old challenge.

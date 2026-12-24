@@ -38,6 +38,8 @@ step is refused because a second step would get the first one's settlement as it
 (`computer.effect`: click, text, keys, scroll) is refused: it is bound to one picture or one moment and cannot be stored. The server
 does not know every kind; a host refuses one it does not know.
 
+The one place that writes such a pipeline for a command is `POST /pipelines/code-jobs` (`code-job.md`).
+
 ## What holds the run on its computer
 
 1. The launch locks the credential and the owner's row in the transaction that writes the run, and opens a work session of the owner in

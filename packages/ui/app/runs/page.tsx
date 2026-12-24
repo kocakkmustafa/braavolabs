@@ -23,6 +23,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
 import { useTranslations } from "next-intl";
+import RunPlace from "../../components/RunPlace";
 import { ErrorBox, type T as InboxT } from "../../components/inbox/InboxParts";
 
 type RunStatus =
@@ -320,6 +321,7 @@ export default function RunsPage() {
                     {/* Status */}
                     <span>
                       <StatusLabel status={(r.status ?? "running").toLowerCase()} />
+                      <RunPlace run={r} />
                     </span>
 
                     {/* Started */}

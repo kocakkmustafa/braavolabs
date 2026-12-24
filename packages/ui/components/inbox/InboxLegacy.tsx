@@ -11,6 +11,7 @@ import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "../../lib/inboxState";
 import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
+import { contentCut } from "../../lib/approvalReading";
 import type { InboxBucket } from "@ai-company-os/core";
 import {
   ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, RunRow, type ReceiptState, type T,
@@ -115,6 +116,7 @@ export default function InboxLegacy() {
   };
 
   const decide = async (a: InboxApproval, decision: "APPROVED" | "REJECTED", note?: string) => {
+    if (decision === "APPROVED" && contentCut(a)) return;
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);

@@ -125,7 +125,16 @@
       "loadErrorBody": "Serwer nie odpowiedział poprawnie, więc mogą czekać zatwierdzenia. To nie jest pusta lista. Spróbuj ponownie.",
       "refreshErrorTitle": "Nie udało się odświeżyć zatwierdzeń",
       "refreshErrorBody": "Poniższa lista może być nieaktualna. Spróbuj ponownie.",
-      "retryLoad": "Spróbuj ponownie"
+      "retryLoad": "Spróbuj ponownie",
+      "reading": {
+        "makeReplay": "Make powtarza to ze starymi danymi na obecnej wersji scenariusza.",
+        "target": "Pełny cel",
+        "agentText": "Tekst od agenta",
+        "valuesHidden": "Wartości tych pól nie są tu pokazane:",
+        "valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",
+        "changed": "Kontakt lub sekwencja e-maili zmieniły się od czasu pytania agenta, dlatego e-maile nie są pokazane i nie można tego zatwierdzić. Nadal możesz odmówić; agent może zapytać ponownie.",
+        "cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst."
+      }
     },
     "companies": {
       "title": "Obszary robocze",
@@ -238,7 +247,37 @@
       "nlCreate": "Utwórz",
       "nlCreating": "Tworzenie…",
       "nlNeedCompany": "Najpierw utwórz obszar roboczy, aby dodać pipeline.",
-      "nlCancel": "Anuluj"
+      "nlCancel": "Anuluj",
+      "codeJob": {
+        "title": "Zadanie z kodem dla twojego komputera",
+        "intro": "Jedno polecenie, które twój własny komputer wykonuje na serwerze lub w kontenerze. Utworzenie niczego nie uruchamia: uruchamiasz je w aplikacji na telefonie i tam zatwierdzasz dokładnie to polecenie.",
+        "name": "Nazwa",
+        "place": "Gdzie działa",
+        "ssh": "Serwer (SSH)",
+        "docker": "Kontener (Docker)",
+        "targetSsh": "Adres serwera",
+        "targetDocker": "Nazwa kontenera",
+        "targetHint": "To miejsce musi być dozwolone także na twoim komputerze.",
+        "targetBad": "Podaj zwykłą nazwę lub adres, bez spacji i opcji.",
+        "task": "Co robi",
+        "own": "Własne polecenie",
+        "command": "Polecenie",
+        "commandHint": "Każdy w obszarze roboczym może to przeczytać. Nie wpisuj tu hasła ani klucza.",
+        "folder": "Folder projektu (opcjonalnie)",
+        "folderHint": "Ścieżka na tym serwerze lub w tym kontenerze.",
+        "folderBad": "Podaj ścieżkę bez spacji i bez ~ (A–Z a–z 0–9 / . _ - @ % + : ,).",
+        "preview": "Zostanie wykonane",
+        "noAgent": "Ten obszar roboczy nie ma jeszcze agenta. Najpierw go dodaj; zadanie jest zapisywane na jego nazwę.",
+        "commandBad": "Tego polecenia nie można wykonać na komputerze. Użyj zwykłych słów, bez potoków, przekierowań, zmiennych i podziałów wiersza.",
+        "startOnPhone": "To zadanie działa na twoim własnym komputerze. Uruchom je w aplikacji na telefonie.",
+        "tasks": {
+          "npm-test": "Uruchom testy (npm)",
+          "npm-build": "Zbuduj projekt (npm)",
+          "make-test": "Uruchom testy (make)",
+          "pytest": "Uruchom testy (pytest)",
+          "git-status": "Pokaż stan Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profil",
@@ -768,6 +807,7 @@
       "emptyBody": "Wersje robocze pojawią się tutaj, gdy agenci utworzą treści.",
       "channelLabel": "Kanał:",
       "createdLabel": "Utworzono:",
+      "wishedLabel": "Życzony termin, niezatwierdzony:",
       "scheduledLabel": "Zaplanowano:",
       "approve": "Zatwierdź",
       "approveAndSend": "Zatwierdź i wyślij",
@@ -787,7 +827,10 @@
       "typeEmail": "E-mail",
       "typeBlog": "Wpis na blogu",
       "typeAd": "Tekst reklamy",
-      "typeVideo": "Scenariusz filmu"
+      "typeVideo": "Scenariusz filmu",
+      "showAll": "Pokaż cały tekst",
+      "tags": "Tagi",
+      "changed": "Wersja robocza zmieniła się po tym, jak została Ci pokazana. To zatwierdzenie nie zostało zapisane i nic nie wysłano. Przeczytaj ją ponownie."
     },
     "runDetail": {
       "title": "Szczegóły wykonania",
@@ -940,6 +983,20 @@
         "pillApproval": "Najpierw zgoda",
         "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów wykonanie po jej zakończeniu.",
         "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów wykonanie po jej zakończeniu."
+      },
+      "reviewers": {
+        "note": "Podpisują na swoich telefonach, jedna osoba po drugiej; dopiero potem krok się zaczyna. Osoba, która uruchamia, nie może być recenzentem. Jeśli przepływ działa automatycznie, jest to osoba, która zmieniła go jako ostatnia.",
+        "none": "Brak recenzentów: krok zaczyna się bez podpisów.",
+        "add": "Dodaj recenzenta",
+        "nobody": "Na razie nie można nikogo wybrać. Recenzent należy do tej firmy, może zatwierdzać i ma potwierdzony adres e-mail.",
+        "lost": "Nie może już zatwierdzać. Zastąp tę osobę, inaczej krok się nie uruchomi.",
+        "unreadable": "Nie można odczytać zapisanych recenzentów. Krok nie uruchomi się, dopóki ich nie usuniesz lub nie wybierzesz ponownie.",
+        "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
+        "pill": "Recenzenci: {count}",
+        "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
+        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba.",
+        "errorUnconfirmed": "Najpierw potwierdź własny adres e-mail. Bez tego nie uruchomisz przepływu pracy z recenzentami.",
+        "errorChanged": "Nie zapisano. Kroki zostały w międzyczasie zmienione. Odśwież stronę i wprowadź zmianę ponownie."
       }
     },
     "connections": {
@@ -980,7 +1037,28 @@
       "triggerWebhook": "Wyzwól webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Gotowe",
-      "controlFailed": "Działanie nie powiodło się"
+      "controlFailed": "Działanie nie powiodło się",
+      "retry": "Powtórz",
+      "stop": "Zatrzymaj",
+      "askPause": "Wstrzymać tę automatyzację?",
+      "askResume": "Wznowić tę automatyzację?",
+      "askRetry": "Powtórzyć to wykonanie?",
+      "askStop": "Zatrzymać to wykonanie?",
+      "effectPause": "Nie uruchomi niczego samodzielnie, dopóki jej nie wznowisz.",
+      "effectResume": "Znowu działa samodzielnie według własnego harmonogramu lub wyzwalacza.",
+      "effectRetry": "Nieudane wykonanie zostanie uruchomione ponownie. Kroki, które już się odbyły, mogą odbyć się drugi raz. Stąd można je powtórzyć tylko raz.",
+      "effectStop": "Wykonanie kończy się teraz. To, co już zostało zrobione, pozostaje.",
+      "reason": "Powód",
+      "cancel": "Anuluj",
+      "controlExpired": "To potwierdzenie jest już nieważne. Nic nie wysłano. Spróbuj ponownie.",
+      "controlChanged": "W międzyczasie coś się zmieniło. Nic nie wysłano. Wczytaj stronę ponownie i sprawdź.",
+      "controlAlready": "To już raz wysłano. Sprawdź platformę, zanim zrobisz coś innego.",
+      "controlUnknown": "Platforma nie odpowiedziała jednoznacznie. To mogło się wykonać. Sprawdź platformę, zanim spróbujesz ponownie.",
+      "controlNotReached": "Nie udało się połączyć z platformą. Nic się nie zmieniło.",
+      "controlRefused": "Platforma tego nie przyjęła. Nic się nie zmieniło.",
+      "makePause": "Make zatrzyma ten scenariusz także wtedy, gdy właśnie działa.",
+      "makeResume": "Make może od razu uruchomić ten scenariusz.",
+      "makeRetry": "Make powtórzy je z najnowszą wersją scenariusza."
     },
     "runsList": {
       "activity": "Aktywność",
@@ -1263,7 +1341,11 @@
       "confirmRestore": "Przywrócić kroki do tej wersji? Bieżące kroki zostaną najpierw zapisane jako nowa wersja.",
       "latest": "Najnowsza",
       "versionN": "Wersja {n}",
-      "stepCount": "Kroki: {n}"
+      "stepCount": "Kroki: {n}",
+      "restoreFailed": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
+      "restoreFrozen": "Ten pipeline to playbook. Jego kroki są zamrożone, więc nie można przywrócić wcześniejszej wersji.",
+      "restoreGone": "Ta wersja nie jest już dostępna. Zamknij to okno i otwórz historię ponownie.",
+      "restoreInvalid": "Nie można przywrócić tej wersji: nie ma zapisanych kroków albo nazwa jednego z kroków nie jest już dozwolona."
     },
     "compare": {
       "title": "Porównaj modele",
@@ -2034,6 +2116,12 @@
       "failed": "Żądanie uruchomienia nie powiodło się. Sprawdź swoje wykonania przed ponowną próbą – mogło się rozpocząć.",
       "recordedVerified": "Koszt zatwierdzony do {amount}, {date}",
       "recordedUnverified": "Koszt zatwierdzony bez zweryfikowanego limitu, {date}"
+    },
+    "runPlace": {
+      "label": "Działa na",
+      "server": "Serwer w chmurze",
+      "computer": "Twój komputer",
+      "unknown": "Miejsce wykonywania nieznane"
     }
   },
   "static": {
@@ -2375,7 +2463,15 @@
       "nameRequired": "Imię i nazwisko są wymagane.",
       "orgRequired": "Nazwa organizacji jest wymagana.",
       "passwordsMismatch": "Hasła nie są zgodne.",
-      "invalidResetLink": "Nieprawidłowy link do resetowania hasła."
+      "invalidResetLink": "Nieprawidłowy link do resetowania hasła.",
+      "rules": {
+        "intro": "Popraw hasło. Musi mieć:",
+        "min": "co najmniej {n} znaków",
+        "max": "nie więcej niż {n} znaków",
+        "upper": "wielką literę (A–Z)",
+        "lower": "małą literę (a–z)",
+        "digit": "cyfrę (0–9)"
+      }
     },
     "strength": {
       "label": "Siła hasła:",
