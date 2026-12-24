@@ -527,14 +527,16 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
       throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     }
     // EK1-08: a playbook replays only as captured and never above its inherited cap (fail closed, before the quota claim).
-    const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
+    const askedBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
 
     // MAL-02: with RUN_COST_CONSENT on, the request must echo the current
     // pre-run cost quote (POST /:id/cost-quote) as consent. Checked before the
     // quota claim and before any Run exists; a stale or missing consent gets
     // the fresh quote back so the client can show it again.
+    // The run stores the budget that was approved: a digest ceiling raised or removed before the worker starts changes nothing.
+    const jobBudget = runCostConsentEnabled() ? boundBudget(pipeline, askedBudget) : askedBudget;
     const approved = runCostConsentEnabled()
-      ? await requireRunCostConsent(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, boundBudget(pipeline, jobBudget), req.body?.costConsent)
+      ? await requireRunCostConsent(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, jobBudget, req.body?.costConsent)
       : null;
 
     // ── Atomic quota claim (ISS-010) ────────────────────────────────────

@@ -9,7 +9,8 @@
  *   C4  the worker refuses a run whose approved "verified" limit nothing enforces any more, and only that one
  *   C5  a consent belongs to its person, tenant and run, and cannot be changed
  *   C6  a handover to an address the limit does not cover is refused before the claim, at a retry or resume and by the worker
- *   C7  a digest is quoted at its own ceiling
+ *   C7  a digest is quoted at its own ceiling, and raising it later does not move an approved run
+ *   C8  a provider added while a job works is not used by its next step
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -25,12 +26,13 @@ bindEnvToTestDb();
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
 if (TEST_REDIS_URL) process.env.REDIS_URL = TEST_REDIS_URL;
 
-const wire = vi.hoisted(() => ({ calls: 0 }));
+const wire = vi.hoisted(() => ({ calls: 0, during: undefined as undefined | (() => Promise<unknown>) }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
   safeExternalFetch: async (_url: string, init?: { body?: unknown }) => {
     const body = JSON.parse(String(init?.body)) as { model: string };
     wire.calls += 1;
+    await wire.during?.();
     return new Response(JSON.stringify({ model: body.model, choices: [{ message: { content: "done" }, finish_reason: "stop" }],
       usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
   },
@@ -123,6 +125,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
     vi.stubEnv("RUN_COST_CONSENT", "true");
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     wire.calls = 0;
+    wire.during = undefined;
   });
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
@@ -303,9 +306,40 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
       config: { digest: { maxCostUsd: 0.5 } } } });
     const { quote } = (await call(a, "POST", `/pipelines/${digest.id}/cost-quote`, { budget: { maxUsd: 5 } })).body;
     expect(quote).toMatchObject({ status: "verified", upperBoundUsd: "0.500000", taskBudgetUsd: "0.500000" });
-    const started = await call(a, "POST", `/pipelines/${digest.id}/run`, { budget: { maxUsd: 5 }, costConsent: echo(quote) });
+    const { runQueue } = await import("../../lib/queue");
+    await runQueue.pause(); // the worker has not started when the ceiling is raised
+    let started: Answer;
+    try {
+      started = await call(a, "POST", `/pipelines/${digest.id}/run`, { budget: { maxUsd: 5 }, costConsent: echo(quote) });
+      await db.pipeline.update({ where: { id: digest.id }, data: { config: { digest: { maxCostUsd: 4 } } } });
+    } finally {
+      await runQueue.resume();
+    }
     expect(started.status, JSON.stringify(started.body)).toBe(201);
     const run = await ended(started.body.id);
     expect((run.jobBudget as { maxUsd: number }).maxUsd).toBe(0.5);
+  }, LONG);
+
+  it("C8 a provider added while a job works never serves its next step", async () => {
+    const steps = ["one", "two"].map((name, order) => ({ name, agentRole: "writer", order }));
+    const two = await db.pipeline.create({ data: { companyId: a.companyId, name: "Two steps", steps } });
+    const start = async () => {
+      const { quote } = (await call(a, "POST", `/pipelines/${two.id}/cost-quote`, { budget: { maxUsd: 5 } })).body;
+      const started = await call(a, "POST", `/pipelines/${two.id}/run`, { budget: { maxUsd: 5 }, costConsent: echo(quote) });
+      expect(started.status, JSON.stringify(started.body)).toBe(201);
+      return ended(started.body.id);
+    };
+    expect((await start()).status).toBe("COMPLETED");
+    expect(wire.calls).toBe(2);
+    wire.calls = 0;
+    let added: { id: string } | undefined;
+    wire.during = async () => {
+      added ??= await db.userAIConfig.create({ data: { tenantId: a.tenantId, provider: "CUSTOM", model: "x", baseUrl: "https://example.invalid", isDefault: false } });
+    };
+    const run = await start();
+    await db.userAIConfig.delete({ where: { id: added!.id } });
+    expect(run.status).toBe("FAILED");
+    expect(run.error).toContain("cost-limit-not-enforced");
+    expect(wire.calls).toBe(1);
   }, LONG);
 });

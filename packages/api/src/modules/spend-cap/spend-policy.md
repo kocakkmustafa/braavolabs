@@ -260,10 +260,17 @@ public host. `run.error` then starts with `cost-limit-not-enforced:`, so
 clients can show their own text. The same check (`assertCostLimitEnforced`,
 409 `cost-limit-not-enforced`, with the flag on) stands before anything is
 written in `/runs/:id/resume`, `/retry` (no attempt is used), `/continue` (with
-the target, before the claim: the handoff stays open for another one), the
-approval of a handoff, and a step rerun, which bypasses the worker. Consent to
-an unverified or missing limit promises nothing and is not checked. A provider
-added while a step is working is seen at the next job of the run, not inside it.
+the target, before the claim: the handoff stays open for another one) and a
+step rerun, which bypasses the worker. The approval of a handoff checks before
+the claim, but after the decision is stored: it answers 200 with
+`claimFailed: true`, the run stays stopped and the handoff stays open. Consent
+to an unverified or missing limit promises nothing and is not checked. The
+providers are read anew for every agent loop (each step, manager and worker),
+and the check follows that read: a provider added during a job is refused at
+the next loop, and a loop already working keeps the ones it was checked with.
+
+A run approved for a digest stores the approved ceiling as its own budget, so
+raising or removing the digest's ceiling later does not move it.
 
 Starts without a person at the screen (webhook, schedule, marketplace) are not
 asked and store no consent; their budgets are the limits. A job from Telegram
