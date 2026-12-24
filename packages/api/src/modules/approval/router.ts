@@ -31,6 +31,7 @@ import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
+import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
@@ -88,6 +89,8 @@ for (const operation of ["review", "decide"] as const) {
   });
 }
 
+const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
+
 /**
  * Feature D5: attach the reviewable draft/content artifact to each approval so
  * the queue card can show the actual work product (email subject+body, post
@@ -102,21 +105,24 @@ for (const operation of ["review", "decide"] as const) {
  */
 async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
   approvals: T[],
+  tenantId: string,
 ): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
   // First pass: try the tool input — no extra query needed.
+  const enrolling = approvals.filter(isEnrollment);
+  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => (a.metadata as { input?: unknown }).input)) : [];
   const out = approvals.map((a) => {
     const meta =
       a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
         ? (a.metadata as Record<string, unknown>)
         : {};
-    const artifact = extractArtifactFromInput(meta.input);
+    const artifact = isEnrollment(a) ? cards[enrolling.indexOf(a)] : extractArtifactFromInput(meta.input);
     return { approval: a, artifact, runId: a.runId };
   });
 
   // Second pass: for approvals with no inline content, look up a draft created
   // in the same run's company. Batched by company so N approvals = ≤1 query
   // per distinct company, never one-per-approval.
-  const needsDraft = out.filter((o) => !o.artifact);
+  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval)); // its mails are never some other draft
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
@@ -207,7 +213,7 @@ approvalRouter.get("/", async (req, res, next) => {
       },
     }));
     // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
+    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();

@@ -45,7 +45,7 @@ import { getTool } from "../registry";
 
 const ctx = { runId: "run-1", runStepId: "step-1", companyId: "company-1", tenantId: "tenant-1" };
 const callInput = { voiceAgentId: "va-1", calleeNumber: "+14155550101", prompt: "Confirm the appointment." };
-const enrollInput = { sequenceId: "seq-1", contactId: "contact-1", sequenceName: "Seq", recipientEmail: "lead@example.test", consentBasis: "signed up at the fair" };
+const enrollInput = { sequenceId: "seq-1", contactId: "contact-1", sequenceName: "Seq", contactName: "Lead", recipientEmail: "lead@example.test", consentBasis: "signed up at the fair" };
 
 beforeEach(() => {
   vi.clearAllMocks();

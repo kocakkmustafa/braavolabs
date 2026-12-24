@@ -487,7 +487,7 @@ describe("enroll endpoint: the first step is queued", () => {
     enrollmentFindFirst.mockResolvedValue({ id: "older" });
     expect((await enroll()).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
     expect((enrollmentFindFirst.mock.calls[0]![0] as { where: object }).where).toMatchObject({
-      status: "UNSUBSCRIBED", contact: { company: { tenantId: "tenant-1" } },
+      OR: [{ status: "UNSUBSCRIBED" }, { unsubscribedAt: { not: null } }], contact: { company: { tenantId: "tenant-1" } },
     });
   });
 

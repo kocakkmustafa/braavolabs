@@ -6,8 +6,8 @@ import { AppError } from "../../middleware/error";
 import { z } from "zod";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
 import { normalizeEmail, stopEnrollments, suppressEmail } from "../../lib/email-suppression";
-import { assertSequencesCanSend, consentBasisSchema, enrollContact } from "./enroll";
-import { MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
+import { assertSequencesCanSend, enrollContact } from "./enroll";
+import { consentBasisSchema, MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
 
 export const outreachRouter = Router();
 outreachRouter.use(authMiddleware);

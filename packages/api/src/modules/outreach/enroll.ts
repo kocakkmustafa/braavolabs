@@ -3,7 +3,6 @@
  * the contact and why it may be mailed, then puts the first step in the queue. The runner reads that record again
  * before every mail. Rules and limits: sequences.md.
  */
-import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
 import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { logger } from "../../lib/logger";
@@ -12,11 +11,9 @@ import { assertOutboundFeatureEnabled, legalConfigMissingError, missingEmailLega
 import { countActiveUnansweredEnrollments, isSpamLimitReached } from "../../lib/spam-guard";
 import type { ToolCallContext } from "../../lib/tool-call-context";
 import { AppError } from "../../middleware/error";
+import { enrollToolInput, sameTarget } from "./approval-card";
 import { ENROLL_ACTION, scheduleStep } from "./sequence-runner";
 import { sequenceSteps } from "./steps";
-
-/** When and how the contact agreed. Kept with the enrollment; without it nothing is ever sent. */
-export const consentBasisSchema = z.string().trim().min(3).max(500);
 
 /** The runner drops a step while one of these is missing, so nobody is enrolled into a sequence that cannot send. */
 export function assertSequencesCanSend(): void {
@@ -107,16 +104,13 @@ export async function enrollContact({ tenantId, actor, sequence, contact, consen
   return enrollment;
 }
 
-const toolInput = z.object({
-  sequenceId: z.string().min(1), sequenceName: z.string(), contactId: z.string().min(1), recipientEmail: z.string(),
-  consentBasis: consentBasisSchema,
-});
 
 /** The executor has a person's approval by now (alwaysRequiresApproval). Both ids must belong to the acting company. */
 export async function enrollFromTool(input: unknown, context: ToolCallContext | undefined) {
   assertSequencesCanSend();
   if (!context?.runId) throw new AppError(409, "Enrolling needs an approved step of a run.");
-  const { sequenceId, sequenceName, contactId, recipientEmail, consentBasis } = toolInput.parse(input);
+  const approved = enrollToolInput.parse(input);
+  const { sequenceId, contactId, consentBasis } = approved;
   const company = { id: context.companyId, tenantId: context.tenantId };
   const sequence = await prisma.outreachSequence.findFirst({
     where: { id: sequenceId, company }, include: { company: { select: { status: true } } },
@@ -125,7 +119,7 @@ export async function enrollFromTool(input: unknown, context: ToolCallContext | 
   const contact = await prisma.contact.findFirst({ where: { id: contactId, company }, select: { id: true, email: true, name: true } });
   if (!contact) throw new AppError(404, "Contact not found");
   // A person approved what the card says, so it has to be right about whom and what.
-  if (sequence.name !== sequenceName || normalizeEmail(contact.email ?? "") !== normalizeEmail(recipientEmail)) {
+  if (!sameTarget(approved, sequence, contact)) {
     throw new AppError(409, "The approved recipient or sequence name is not the stored one.", undefined, "APPROVED_TARGET_DIFFERS");
   }
   return enrollContact({ tenantId: context.tenantId, actor: "agent", sequence, contact, consentBasis, runId: context.runId });

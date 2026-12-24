@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * What a sequence says, read from its stored JSON. The API stores { order, channel, template, delayHours, subject };
  * the runner used to read only { type, subject, body, delayDays }, a form no route ever wrote. Both are accepted.
@@ -33,4 +35,18 @@ export function sequenceSteps(raw: unknown): SequenceStep[] | null {
     steps.push({ email, body, delayMs: Math.round(hours * HOUR_MS), ...(row.subject ? { subject: row.subject as string } : {}) });
   }
   return steps;
+}
+
+/** When and how the contact agreed. Kept with the enrollment; without it nothing is ever sent. */
+export const consentBasisSchema = z.string().trim().min(3).max(500);
+
+/**
+ * Simple template interpolation: {{variable}} → value.
+ */
+export function interpolateTemplate(
+  template: string,
+  vars: Record<string, string>,
+  encode: (value: string) => string = (value) => value,
+): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => encode(vars[key] ?? ""));
 }

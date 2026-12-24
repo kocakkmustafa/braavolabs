@@ -202,7 +202,7 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
       autonomy: "AUTONOMOUS", sequential: true, allowedToolNames: ["email_send_sequence"],
     };
     const input = {
-      sequenceId: t.sequence.id, sequenceName: "s", contactId: t.contact.id,
+      sequenceId: t.sequence.id, sequenceName: "s", contactId: t.contact.id, contactName: "Lead",
       recipientEmail: right ? t.contact.email : "someone@example.invalid", consentBasis: "asked for news",
     };
     const call = (over: object = {}) => runWithTenant(t.tenantId, () => executeTool("email_send_sequence", input, { ...context, ...over } as never));
@@ -210,6 +210,19 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(await call()).toMatchObject({ status: "PENDING_APPROVAL" });
     expect(await db.outreachEnrollment.count({ where: { sequenceId: t.sequence.id } })).toBe(0);
     const approval = await db.approval.findFirstOrThrow({ where: { runId } });
+    // what the person sees: the true recipient and the mail, never some other draft of the company
+    await db.draft.create({ data: { companyId: t.companyId, type: "EMAIL", title: "Unrelated", content: { body: "Unrelated" }, channel: "email", status: "PENDING" } });
+    const { approvalRouter } = await import("../../modules/approval/router");
+    const list = (approvalRouter as Router & { stack: any[] }).stack.find((l) => l.route?.path === "/" && l.route.methods.get);
+    const seen = await new Promise<any[]>((resolve, reject) => {
+      const res = { json: resolve, set: () => res, setHeader: () => res, status: () => res };
+      void runWithTenant(t.tenantId, () =>
+        list.route.stack.at(-1).handle({ query: {}, params: {}, auth: { tenantId: t.tenantId, userId: t.userId } }, res, reject));
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].artifact ?? null).toEqual(right
+      ? { kind: "email", source: "action", title: `s → Lead <${t.contact.email}>`, body: "“asked for news”\n\n1 · +0 h · Hello\nOne Lead" }
+      : null);
     await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedAt: new Date() } });
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 

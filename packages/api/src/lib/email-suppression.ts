@@ -30,7 +30,7 @@ export async function hasOptedOut(tenantId: string, email: string): Promise<bool
   const normalized = normalizeEmail(email);
   const unsubscribed = await prisma.outreachEnrollment.findFirst({
     where: {
-      status: "UNSUBSCRIBED",
+      OR: [{ status: "UNSUBSCRIBED" }, { unsubscribedAt: { not: null } }], // a reply once overwrote the status
       contact: {
         email: { equals: normalized, mode: "insensitive" },
         company: { tenantId },

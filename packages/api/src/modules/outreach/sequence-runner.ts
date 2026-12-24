@@ -25,7 +25,7 @@ import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { countUnansweredSends, isSpamLimitReached } from "../../lib/spam-guard";
 import { claimEmailQuota } from "../draft/router";
 import { readActiveLatches, scopeStopEnabled } from "../governance/scope-stop";
-import { sequenceSteps } from "./steps";
+import { interpolateTemplate, sequenceSteps } from "./steps";
 
 const QUEUE_NAME = "outreach-sequence";
 
@@ -297,17 +297,6 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
-/**
- * Simple template interpolation: {{variable}} → value.
- */
-function interpolateTemplate(
-  template: string,
-  vars: Record<string, string>,
-  encode: (value: string) => string = (value) => value,
-): string {
-  return template.replace(/\{\{(\w+)\}\}/g, (_, key) => encode(vars[key] ?? ""));
 }
 
 /**

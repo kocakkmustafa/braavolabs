@@ -9,8 +9,9 @@ While something is missing, enrolling is refused and a queued step is dropped wi
   person's approval at every autonomy level.
 - `consentBasis` (3 to 500 characters) is required: when and how the contact agreed. It is kept in the activity log (`outreach.enroll`)
   with the address and the name of that moment.
-- An agent also states the address and the name of the sequence, so the approval card shows them. If they are not the stored ones,
-  nobody is enrolled.
+- An agent also states the name and address of the contact and the name of the sequence. The approval list shows them with the consent
+  and every mail of the stored sequence (`approval-card.ts`). If they are not the stored ones, the card shows no text and nobody is
+  enrolled.
 - Refused: company or sequence not active, no email step, contact without an address, address opted out anywhere in the workspace,
   three unanswered sequences, already enrolled.
 - The first step is queued with its own delay. If the queue does not take it within ten seconds, the enrollment is taken back and the caller gets 503.
@@ -41,5 +42,5 @@ is never repeated.
 - A step dropped because the switch is off is not queued again when the switch comes back. The enrollment stays ACTIVE without a job.
 - The same happens when the process ends between writing the enrollment and queueing its first step, or when a step fails five times in a
   row (about 75 minutes). No mail goes out for such an enrollment, and nothing looks for them yet.
-- The approval card of the agent tool does not show the contact's name or the mail text.
+- A signed approval on a paired phone does not carry the text of the mails.
 - The Stop of a single agent does not hold sequences it enrolled; the Stop of the company or the workspace does.
