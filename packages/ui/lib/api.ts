@@ -747,6 +747,12 @@ export const api = {
       { method: "POST", body: JSON.stringify({ companyId, description, name }), token }
     ),
 
+  /** KOD-02: the templates of a code job for the person's own computer; 404 while the server switch is off. */
+  codeJobTemplates: (token: string) =>
+    apiFetch<{ templates: import("./code-job").CodeJobTemplate[] }>("/pipelines/code-jobs/templates", { token }),
+  createCodeJob: (token: string, job: import("./code-job").CodeJobBody) =>
+    apiFetch<{ id: string; name: string }>("/pipelines/code-jobs", { method: "POST", body: JSON.stringify(job), token }),
+
   // Company — delete (archive)
   archiveCompany: (token: string, id: string) =>
     apiFetch<{ success: boolean }>(`/companies/${id}`, { method: "DELETE", token }),

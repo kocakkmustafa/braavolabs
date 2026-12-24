@@ -97,6 +97,8 @@ interface PipelineDetail {
   stageGates?: boolean;
   /** EKP-08: the server runs steps with named reviewers; absent while its switch is off. */
   stepReviewers?: boolean;
+  /** KOD-02: a job for the person's own computer: only the phone starts it. Absent while the server switch is off. */
+  computerTask?: boolean;
   company?: { id?: string; name?: string };
   runs?: PipelineRun[];
 }
@@ -664,7 +666,8 @@ export default function PipelineDetailPage() {
               {/* Run now */}
               <button
                 onClick={handleRun}
-                disabled={running || !pipeline}
+                disabled={running || !pipeline || pipeline.computerTask === true}
+                aria-describedby={pipeline?.computerTask ? "computer-task-note" : undefined}
                 className="bv-btn bv-btn-primary bv-btn-sm"
               >
                 {running ? (
@@ -679,6 +682,10 @@ export default function PipelineDetailPage() {
               </button>
             </div>
           </div>
+
+          {pipeline?.computerTask && (
+            <p id="computer-task-note" className="bv-caption" style={{ margin: "0 16px 10px" }}>{t("app.pipelines.codeJob.startOnPhone")}</p>
+          )}
 
           {/* Run error: beside the button that failed, also where the inspector stands under the canvas */}
           {runErr && (

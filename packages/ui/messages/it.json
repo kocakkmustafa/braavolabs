@@ -238,7 +238,37 @@
       "nlCreate": "Crea",
       "nlCreating": "Creazione…",
       "nlNeedCompany": "Crea prima uno spazio di lavoro per aggiungere una pipeline.",
-      "nlCancel": "Annulla"
+      "nlCancel": "Annulla",
+      "codeJob": {
+        "title": "Attività di codice per il tuo computer",
+        "intro": "Un solo comando che il tuo computer esegue su un server o in un container. Crearla non avvia nulla: la avvii nell’app del telefono e lì approvi il comando esatto.",
+        "name": "Nome",
+        "place": "Dove viene eseguita",
+        "ssh": "Server (SSH)",
+        "docker": "Container (Docker)",
+        "targetSsh": "Indirizzo del server",
+        "targetDocker": "Nome del container",
+        "targetHint": "Questo posto deve essere consentito anche sul tuo computer.",
+        "targetBad": "Usa un nome o un indirizzo semplice, senza spazi né opzioni.",
+        "task": "Che cosa fa",
+        "own": "Un mio comando",
+        "command": "Comando",
+        "commandHint": "Tutti nello spazio di lavoro possono leggerlo. Non scrivere qui una password o una chiave.",
+        "folder": "Cartella del progetto (facoltativa)",
+        "folderHint": "Un percorso su quel server o in quel container.",
+        "folderBad": "Usa un percorso senza spazi e senza ~.",
+        "preview": "Verrà eseguito questo",
+        "noAgent": "Questo spazio di lavoro non ha ancora un agente. Aggiungine prima uno; l’attività viene scritta a suo nome.",
+        "commandBad": "Questo comando non può essere eseguito su un computer. Usa parole semplici, senza pipe, reindirizzamenti, variabili o interruzioni di riga.",
+        "startOnPhone": "Questa attività viene eseguita sul tuo computer. Avviala nell’app del telefono.",
+        "tasks": {
+          "npm-test": "Esegui i test (npm)",
+          "npm-build": "Compila il progetto (npm)",
+          "make-test": "Esegui i test (make)",
+          "pytest": "Esegui i test (pytest)",
+          "git-status": "Mostra lo stato di Git"
+        }
+      }
     },
     "settings": {
       "navProfile": "Profilo",
