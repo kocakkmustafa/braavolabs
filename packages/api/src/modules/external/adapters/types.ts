@@ -14,6 +14,8 @@ export type NormalizedStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | 
 export interface NormalizedExecution {
   /** The external system's own execution id — natural upsert key. */
   externalId: string;
+  /** OTO-03: the platform's id of the workflow or scenario that ran. A retry is bound to it; without it none is allowed. */
+  workflowId?: string;
   workflowName?: string;
   status: NormalizedStatus;
   startedAt?: string;
@@ -64,13 +66,30 @@ export function runAuthorityEnabled(platform: string): boolean {
 }
 
 /**
+ * OTO-03: whether RETRY and STOP of one execution exist on this platform now. n8n with EXTERNAL_RETRY_STOP; Make only
+ * together with its own authority switch, because without it Make has no pinned approval that could carry them.
+ */
+export function executionControlEnabled(platform: string): boolean {
+  return retryStopEnabled() && (platform === "N8N" || (platform === "MAKE" && runAuthorityEnabled(platform)));
+}
+
+/**
  * Controls that need a fresh pinned run approval and are never direct: every n8n control, and with
- * MAKE_RUN_AUTHORITY ON the pause and resume of a Make scenario. A Make TRIGGER keeps its own
- * bound approval; without the switch Make works as before.
+ * MAKE_RUN_AUTHORITY ON the pause and resume of a Make scenario, plus (EXTERNAL_RETRY_STOP) retry and
+ * stop of one Make execution. A Make TRIGGER keeps its own bound approval; without the switch Make
+ * works as before.
  */
 export function needsPinnedApproval(platform: string, action: string): boolean {
-  return platform === "N8N" ||
-    (platform === "MAKE" && (action === "PAUSE" || action === "RESUME") && runAuthorityEnabled(platform));
+  if (platform === "N8N") return true;
+  if (platform !== "MAKE") return false;
+  return action === "RETRY" || action === "STOP" ? executionControlEnabled(platform)
+    : (action === "PAUSE" || action === "RESUME") && runAuthorityEnabled(platform);
+}
+
+/** A provider id as text when it is one of sane length, else undefined (external_runs.workflow_id takes 1 to 256). */
+export function providerId(value: unknown): string | undefined {
+  const id = typeof value === "string" ? value : typeof value === "number" && Number.isSafeInteger(value) ? String(value) : "";
+  return id.length >= 1 && id.length <= 256 ? id : undefined;
 }
 
 /** The platform answered with a status that is not a success. The status decides what is known about the action. */
@@ -150,6 +169,11 @@ export interface ExternalAdapter {
   setActive?(cfg: ExternalConnConfig, targetId: string, active: boolean): Promise<ControlResult>;
   stopExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
   retryExecution?(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult>;
+  /**
+   * What the platform says about one execution right now. Read before a retry or a stop is sent, because the
+   * mirrored row is only as new as the last poll. Required when capabilities.retryExecution is true.
+   */
+  readExecution?(cfg: ExternalConnConfig, targetId: string): Promise<{ workflowId?: string; status: NormalizedStatus; retried?: boolean }>;
 }
 
 // ── Shared outbound-URL validation ──

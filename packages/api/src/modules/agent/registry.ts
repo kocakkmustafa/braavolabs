@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { companyScope, webhookId } from "../external/webhook";
-import { retryStopEnabled } from "../external/adapters/types";
+import { executionControlEnabled, retryStopEnabled } from "../external/adapters/types";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
@@ -1666,7 +1666,7 @@ registerTool({
         return retryStopEnabled() ? ["TRIGGER", "PAUSE", "RESUME", "RETRY", "STOP"] : ["TRIGGER", "PAUSE", "RESUME"];
       }, get description() {
         return "TRIGGER a run, PAUSE the automation, or RESUME it." + (retryStopEnabled()
-          ? " n8n only: RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER."
+          ? (executionControlEnabled("MAKE") ? " n8n and Make only:" : " n8n only:") + " RETRY one FAILED execution or STOP one RUNNING execution; each needs its own approval and RETRY is never a TRIGGER."
           : "");
       } },
       targetId: { type: "string", get description() {

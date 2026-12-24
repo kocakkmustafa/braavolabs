@@ -5,11 +5,11 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { currentPolicyRevision } from "../approval/scoped-policy";
 import { needsPinnedApproval, retryStopEnabled, runAuthorityEnabled } from "./adapters/types";
-import { allowedTarget } from "./webhook";
+import { allowedTarget, makeScenario } from "./webhook";
 import type { Prisma } from "@prisma/client";
 
 // The only issuer of run authority for an external control: every n8n control and
-// (ENT-10, MAKE_RUN_AUTHORITY) PAUSE/RESUME of a Make scenario; one mechanism. Preferences, request fields and model
+// (ENT-10, MAKE_RUN_AUTHORITY) PAUSE/RESUME of a Make scenario and (OTO-03) RETRY/STOP of its executions; one mechanism. Preferences, request fields and model
 // arguments never reach it. One RepeatableRead snapshot checks together:
 //   user:       the trigger-recorded, immutable manual initiator of the run
 //               (mcp_run_actors), still the run owner, still tenant ADMIN/OWNER
@@ -48,7 +48,7 @@ export interface ControlScope {
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const versions = { N8N: "n8n-authority.v2", MAKE: "make-authority.v1" };
-const executionVersion = "n8n-execution-control.v1";
+const executionVersion = "execution-control.v2";
 
 export async function currentN8nAuthority(scope: ControlScope): Promise<{
   userId: string;
@@ -126,9 +126,15 @@ export async function authorityIn(tx: Prisma.TransactionClient, scope: ControlSc
     // tenant's current policy epoch (ONY-06). Any change burns the review.
     const run = await tx.externalRun.findFirst({
       where: { connectionId: conn.id, externalId: targetId, connection: { tenantId } },
-      select: { id: true, status: true },
+      select: { id: true, status: true, workflowId: true },
     });
     if (!run || run.status !== (action === "RETRY" ? "FAILED" : "RUNNING")) return null;
+    // A retry starts work again, so the workflow it belongs to must be known. Every Make call names the scenario in
+    // its path: the row must be of the one the connection stands for now. An n8n STOP only ends the execution it names.
+    if (action === "RETRY" || conn.platform === "MAKE") {
+      if (!run.workflowId || (conn.platform === "MAKE" && run.workflowId !== makeScenario(conn.baseUrl))) return null;
+      bound.push(run.workflowId);
+    }
     const epoch = await currentPolicyRevision(tx, tenantId);
     if (!epoch) return null;
     bound.push(executionVersion, action, targetId, run.id, run.status, epoch);

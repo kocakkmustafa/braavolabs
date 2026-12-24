@@ -33,7 +33,11 @@ export async function pinN8n(conn: Connection, scope: ControlScope, tx?: Prisma.
       // RETRY/STOP pass only when currentN8nAuthority binds the execution (OTO-03 flag ON).
       !["PAUSE", "RESUME", "RETRY", "STOP"].includes(action)) return null;
   const visible = deriveApprovalDetails("EXTERNAL_CONTROL", { action, connectionId, targetId }).dataTransferStructured;
-  if (visible?.kind !== "external_control" || visible.connectionId !== connectionId || visible.targetId !== targetId) return null;
+  if (visible?.kind !== "external_control" || visible.connectionId !== connectionId) return null;
+  // Make's execution ids are 32 hex characters, which the card details hold back as a possible key. For RETRY and STOP
+  // authorityIn accepts only an execution that the platform itself listed, so such an id may stand in the card's text.
+  const listed = (action === "RETRY" || action === "STOP") && visible.targetId === undefined && /^[0-9a-f]{32,64}$/i.test(targetId);
+  if (visible.targetId !== targetId && !listed) return null;
   const grant = await (tx ? authorityIn(tx, scope) : currentN8nAuthority(scope));
   if (!grant?.revision || !id.safeParse(grant.userId).success) return null;
   // The grant binds the connection's config_version (ENT-10 b): any real
