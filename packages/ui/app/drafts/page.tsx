@@ -58,12 +58,14 @@ export default function DraftsPage() {
   const decisionInFlight = useRef(false);
 
   useEffect(() => {
-    if (!hydrated || !token) return;
-    let cancelled = false;
+    // Also when the person signs out: nothing of the account before stays for the next one.
     setCompanies([]);
     setSelectedCompany("");
     setDrafts([]);
     setSelectedDraft(null);
+    setOpenedVersion(null);
+    if (!hydrated || !token) return;
+    let cancelled = false;
     api.listCompanies(token).then((list) => {
       if (cancelled) return;
       setCompanies(list);

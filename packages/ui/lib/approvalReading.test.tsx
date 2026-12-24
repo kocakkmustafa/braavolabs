@@ -28,6 +28,10 @@ describe("the rule", () => {
     expect(contentCut(row({ additionalText: "short …" }))).toBe(false);
     expect(contentCut(row())).toBe(false);
   });
+  it("an escape without a readable target is not here as a whole", () => {
+    expect(contentCut(row({ type: "SANDBOX_ESCAPE" }))).toBe(true);
+    expect(contentCut(row({ type: "SANDBOX_ESCAPE", details: { dataTransferStructured: { kind: "sandbox_escape", target: "/a" } } }))).toBe(false);
+  });
   it("an older server only leaves the sign at a fixed length", () => {
     expect(contentCut(row({ artifact: own({ shows: undefined, body: "x".repeat(8_000) + "…" }) }))).toBe(true);
     expect(contentCut(row({ artifact: own({ shows: undefined, body: "and so on…" }) }))).toBe(false);

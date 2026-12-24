@@ -15,6 +15,7 @@ import { formatNumber, formatCurrency, formatDateTime } from "../../i18n/locales
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { sounds } from "../../lib/sounds";
+import RunPlace from "../../components/RunPlace";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 
 const STATUS_STYLES: Record<string, { bg: string; color: string; border: string }> = {
@@ -440,6 +441,7 @@ function RunRow({ run, expanded, detail, onToggle }: {
             <span className="bv-dot" style={{ background: s.color, width: 5, height: 5 }} />
             {stateLabel(run.status)}
           </span>
+          <RunPlace run={run} />
         </span>
         {/* Steps */}
         <span className="bv-mono" style={{ fontSize: 12, color: "var(--color-outline)" }}>{run._count?.steps ?? 0}</span>

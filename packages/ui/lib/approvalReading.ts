@@ -4,6 +4,7 @@
  * server keeps to itself is named, never shown. Rejecting is always possible.
  */
 export interface ReadableApproval {
+  type?: string;
   details?: unknown;
   artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; shows?: string[] } | null;
   /** The agent's own words of a sandbox escape. */
@@ -44,6 +45,8 @@ const cutBehind = (value: unknown, length: number) => typeof value === "string" 
 /** Something of what would be approved is not here: no yes is offered. An older server only ends a text with a sign, behind a fixed length. */
 export function contentCut(a: ReadableApproval): boolean {
   if (a.descriptionCut) return true;
+  // What an escape would reach is not here at all: a stored target that the server could not read.
+  if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
   if (cutBehind(a.additionalText, 2_000) || (typeof a.additionalText === "string" && a.additionalText.length === 200)) return true;
   const own = ownContent(a.artifact);
   return !!own && (!!own.cut || (!own.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))));

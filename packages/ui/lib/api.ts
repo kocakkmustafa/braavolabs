@@ -510,7 +510,11 @@ export const api = {
     apiFetch<any>(`/drafts/${id}`, { method: "PATCH", body: JSON.stringify(data), token }),
 
   // Runs
-  getRun: (token: string, id: string) => apiFetch<any>(`/runs/${id}`, { token }).then((run) => stampRuns(run)),
+  // The place of work on it is valid for seconds: counted from the question, not from the answer.
+  getRun: (token: string, id: string) => {
+    const asked = Date.now();
+    return apiFetch<any>(`/runs/${id}`, { token }).then((run) => stampRuns(run, asked));
+  },
   /** BRA-P2-05: koşu olay günlüğü (newest first). Ham yanıt döner; ayrıştırma `parseActivity`'de. */
   getRunActivity: (token: string, id: string, limit = 50) =>
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),

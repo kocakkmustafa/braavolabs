@@ -206,12 +206,12 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
                     const selected = drawerRun?.id === run.id;
                     return (
                       <li key={run.id} data-testid="job-row" style={{ ...card, ...(selected ? { borderColor: "var(--color-primary)" } : {}) }}>
-                        <button type="button" id={`job-open-${run.id}`} aria-label={t("app.jobs.openJob", { title })} aria-describedby={`job-meta-${run.id}`} aria-expanded={selected}
+                        <button type="button" id={`job-open-${run.id}`} aria-label={t("app.jobs.openJob", { title })} aria-describedby={`job-meta-${run.id} job-place-${run.id}`} aria-expanded={selected}
                           onClick={() => { setMessage(null); setOpen(selected ? null : run); }}
                           style={{ all: "unset", cursor: "pointer", display: "block", width: "100%", boxSizing: "border-box" }}>
                           <strong style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{title}</strong>
                           <span id={`job-meta-${run.id}`} style={{ ...muted, display: "block", marginTop: 2 }}>{meta}</span>
-                          <RunPlace run={run} />
+                          <span id={`job-place-${run.id}`}><RunPlace run={run} /></span>
                         </button>
                       </li>
                     );

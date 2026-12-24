@@ -733,7 +733,7 @@ export default function CompanyDetailPage() {
                   padding: "14px 18px", textDecoration: "none", borderRadius: 12,
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", minWidth: 0 }}>
                   <span className={dotCl} />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{r.id.slice(0, 10)}</span>
                   <span className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>
