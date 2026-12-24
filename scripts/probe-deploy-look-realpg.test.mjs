@@ -532,7 +532,7 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   const strict = REMOTE.match(/^no_zero="([A-Z0-9_ ]+)"$/m)[1].split(" ");
-  assert.ok(strict.length >= 9, "the exact list is compared with the API and the deploy script in the text test above");
+  assert.ok(strict.length >= 10, "the exact list is compared with the API and the deploy script in the text test above");
   for (const n of strict) for (const line of [`${n}=0`, `${n}="0"`]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);

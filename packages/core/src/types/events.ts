@@ -110,6 +110,10 @@ export interface StepFailedEvent extends RunEventBase {
   type: "STEP_FAILED";
   stepId: string;
   error: string;
+  /** Only when a customer limit refused the step (MAL-04). Any other failure carries no code. */
+  code?: "SPEND_STOPPED";
+  /** With `code`: the limit that refused it. */
+  scope?: "tenant" | "company" | "project" | "agent" | "run" | "job";
 }
 
 export interface ToolCallStartEvent extends RunEventBase {

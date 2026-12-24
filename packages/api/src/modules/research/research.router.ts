@@ -28,6 +28,7 @@ import { listCompareSelectionOptions } from "../../services/compare-options";
 import { bindConversation, closeConversation, conversationUsageEnabled, openConversation, readConversationUsage } from "./conversation-usage";
 
 import { withTeamActor } from "../../services/team-model-policy";
+import { askOptionsOfCompany, assertAskAllowed, modelAuthorityEnabled } from "../company/model-authority";
 
 export const researchRouter = Router();
 researchRouter.use(authMiddleware);
@@ -59,6 +60,7 @@ researchRouter.post("/", startLimiter, async (req, res, next) => {
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startResearch({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -123,6 +125,7 @@ researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (re
       where: { id: body.companyId, ...memberCompany(req.auth!) },
     });
     if (!company) throw new AppError(404, "Company not found");
+    await assertAskAllowed(req.auth!, body.companyId);
     const { sessionId } = await withTeamActor(req.auth!, body.companyId, () => startCompare({
       tenantId: req.auth!.tenantId,
       companyId: body.companyId,
@@ -204,6 +207,7 @@ researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
   try {
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? cascadeSchema.extend(conversationField) : cascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId);
     const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantCascade(req.auth!.tenantId, body.prompt, {
@@ -223,6 +227,12 @@ researchRouter.get("/cascade/options", async (req, res, next) => {
   try {
     const selections = await listCompareSelectionOptions(req.auth!.tenantId);
     res.set("Cache-Control", "private, no-store");
+    // MAL-08: asked for one company, every choice says whether that company may use it now. Older phones do not ask.
+    const companyId = modelAuthorityEnabled() && req.query.companyId !== undefined ? z.string().min(1).parse(req.query.companyId) : undefined;
+    if (companyId !== undefined) {
+      res.json({ selectionContract: "exact-single-v1", companyId, selections: await askOptionsOfCompany(req.auth!, companyId, selections) });
+      return;
+    }
     res.json({ selectionContract: "exact-single-v1", selections });
   } catch (err) { next(err); }
 });
@@ -240,6 +250,7 @@ researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) 
   try {
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =
       (conversationUsageEnabled() ? selectedCascadeSchema.extend(conversationField) : selectedCascadeSchema).parse(req.body);
+    await assertAskAllowed(req.auth!, body.companyId, body.selection.provider);
     const scope = await cascadeScope(req.auth!, body.companyId);
     const calls = await conversationCalls(req.auth!, body.conversationId);
     const result = await withTeamActor(req.auth!, body.companyId, () => runTenantSelectedCascade(req.auth!.tenantId, body.prompt, body.selection, {
