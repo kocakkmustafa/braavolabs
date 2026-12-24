@@ -7,10 +7,13 @@ While something is missing, enrolling is refused and a queued step is dropped wi
 
 - A person enrolls through `POST /outreach/sequences/:id/enroll`; an agent through the tool `email_send_sequence`, which waits for a
   person's approval at every autonomy level.
-- `consentBasis` (3 to 500 characters) is required: when and how the contact agreed. It is kept in the activity log (`outreach.enroll`).
+- `consentBasis` (3 to 500 characters) is required: when and how the contact agreed. It is kept in the activity log (`outreach.enroll`)
+  with the address and the name of that moment.
+- An agent also states the address and the name of the sequence, so the approval card shows them. If they are not the stored ones,
+  nobody is enrolled.
 - Refused: company or sequence not active, no email step, contact without an address, address opted out anywhere in the workspace,
   three unanswered sequences, already enrolled.
-- The first step is queued with its own delay. If that fails, the enrollment is taken back and the caller gets 503.
+- The first step is queued with its own delay. If the queue does not take it within ten seconds, the enrollment is taken back and the caller gets 503.
 
 ## Every step (`sequence-runner.ts`), in this order
 
@@ -18,7 +21,7 @@ While something is missing, enrolling is refused and a queued step is dropped wi
 2. Enrollment active, account open, steps readable.
 3. The consent record exists; otherwise PAUSED.
 4. Global Stop, paused company or disabled sequence: asked again in an hour.
-5. Address opted out (suppression list, or unsubscribed from any sequence): UNSUBSCRIBED.
+5. The contact still has the address the consent was given for; otherwise PAUSED. Address opted out (suppression list, or unsubscribed from any sequence): UNSUBSCRIBED.
 6. Three unanswered mails to the address: ends.
 7. The mail can be built with its opt-out link; otherwise asked again in an hour.
 8. The daily number of mails of the plan, shared with drafts: full means again after 00:00 UTC.
@@ -26,10 +29,17 @@ While something is missing, enrolling is refused and a queued step is dropped wi
 
 Only email steps are sent. LinkedIn, X and TikTok steps are logged as `outreach.step_skipped`: they are work for a person.
 
-When it is not certain whether a mail was accepted, the enrollment is PAUSED with `delivery_uncertain` and the mail is never repeated.
+An opt-out is for the person: the link in a mail and the unsubscribe route both put the address on the suppression list and end its
+other sequences. Marking a reply afterwards does not take it back.
+
+When a mail was refused, or it is not certain whether it was accepted, the enrollment is PAUSED with `delivery_uncertain` and the mail
+is never repeated.
 
 ## Known limits
 
 - There is no route that resumes a PAUSED enrollment.
 - A step dropped because the switch is off is not queued again when the switch comes back. The enrollment stays ACTIVE without a job.
-- The approval card of the agent tool shows ids and the consent basis, not the contact's name or the mail text.
+- The same happens when the process ends between writing the enrollment and queueing its first step, or when a step fails five times in a
+  row (about 75 minutes). No mail goes out for such an enrollment, and nothing looks for them yet.
+- The approval card of the agent tool does not show the contact's name or the mail text.
+- The Stop of a single agent does not hold sequences it enrolled; the Stop of the company or the workspace does.

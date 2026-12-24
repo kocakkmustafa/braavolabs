@@ -171,7 +171,9 @@ beforeEach(() => {
   enrollmentUpdateMany.mockResolvedValue({ count: 1 });
   enrollmentFindFirst.mockResolvedValue(null);
   enrollmentDeleteMany.mockResolvedValue({ count: 1 });
-  activityLogFindFirst.mockResolvedValue({ details: { consentBasis: "signed up at the fair" } });
+  activityLogFindFirst.mockResolvedValue({
+    details: { consentBasis: "signed up at the fair", contactEmail: "lead@example.test", contactName: "Lead" },
+  });
   claimEmailQuota.mockResolvedValue({ ok: true, sent: 1, limit: 200 });
   queueAdd.mockResolvedValue({});
 });
@@ -200,9 +202,10 @@ describe("outreach API — B-06 gate", () => {
     const { error, json } = await invoke("/enrollments/:id/unsubscribe", {}, { id: "enr-1" });
     expect(error).toBeUndefined();
     expect(json).toHaveBeenCalledWith({ success: true });
-    expect(enrollmentUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ status: "UNSUBSCRIBED" }),
-    }));
+    expect(enrollmentUpdateMany).toHaveBeenCalledWith({
+      where: { id: "enr-1", sequence: { company: { tenantId: "tenant-1" } } },
+      data: { status: "UNSUBSCRIBED", unsubscribedAt: expect.any(Date) },
+    });
   });
 
   it("restores create and enroll when the flags are \"true\" and the legal config is there", async () => {
@@ -375,7 +378,7 @@ describe("reply endpoint: records outreach.reply_received for the spam guard", (
     expect(error).toBeUndefined();
     expect(json).toHaveBeenCalledWith({ success: true });
     expect(enrollmentUpdateMany).toHaveBeenCalledWith({
-      where: { id: "enr-1", repliedAt: null },
+      where: { id: "enr-1", repliedAt: null, sequence: { company: { tenantId: "tenant-1" } }, status: { not: "UNSUBSCRIBED" } },
       data: { repliedAt: expect.any(Date), status: "COMPLETED" },
     });
     expect(activityLogCreate).toHaveBeenCalledWith({
@@ -389,7 +392,7 @@ describe("reply endpoint: records outreach.reply_received for the spam guard", (
   });
 
   it("double call: only the call that flips repliedAt writes one record", async () => {
-    enrollmentUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    enrollmentUpdateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
     const a = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
     const b = await invoke("/enrollments/:id/reply", {}, { id: "enr-1" });
     expect(a.error).toBeUndefined();
@@ -488,6 +491,22 @@ describe("enroll endpoint: the first step is queued", () => {
     });
   });
 
+  it("the queue does not answer: told after ten seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      queueAdd.mockReturnValue(new Promise(() => undefined));
+      const call = enroll();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await call).error).toMatchObject({ code: "OUTREACH_QUEUE_UNAVAILABLE" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("the queue reports an error but the job has run: the enrollment stands", async () => {
+    queueAdd.mockRejectedValue(new Error("redis"));
+    enrollmentDeleteMany.mockResolvedValue({ count: 0 });
+    expect((await enroll()).res.status).toHaveBeenCalledWith(201);
+  });
+
   it("enrolled twice: 409, and no second job", async () => {
     enrollmentCreate.mockRejectedValue(Object.assign(new Error("unique"), { code: "P2002" }));
     expect((await enroll()).error).toMatchObject({ statusCode: 409, code: "ALREADY_ENROLLED" });
@@ -529,6 +548,7 @@ describe("outreach worker: what is asked before a mail", () => {
   });
   it("steps that cannot be read: paused", async () => { row({ sequence: { steps: [{}] } }); await run(); pausedFor("steps_unreadable"); });
   it("an archived company: paused", async () => { row({ company: { status: "ARCHIVED" } }); await run(); pausedFor("company_not_active"); });
+  it("the contact has another address now: paused", async () => { row({ contact: { email: "b@example.test" } }); await run(); pausedFor("address_changed"); });
   it("the contact lost its address: paused", async () => { row({ contact: { email: null } }); await run(); pausedFor("contact_without_email"); });
 
   it.each([[{ company: { status: "PAUSED" } }], [{ sequence: { enabled: false } }]])("%j: the same step is asked again in an hour", async (over) => {
@@ -589,6 +609,17 @@ describe("outreach worker: what is asked before a mail", () => {
     expect(sendEmail).not.toHaveBeenCalled();
     queued(1, 10_800_000);
   });
+  it("the job came again while another one is sending: tried again later, nothing is paused", async () => {
+    row({ currentStep: 1, sequence: { steps: twoSteps } });
+    enrollmentFindUnique.mockResolvedValue({ ...(await enrollmentFindUnique()), lastSentAt: new Date() });
+    activityLogFindFirst.mockResolvedValue(null);
+    await expect(run(0)).rejects.toThrow("being sent");
+    expect(enrollmentUpdateMany).not.toHaveBeenCalled();
+    // the question is about this very step
+    expect(activityLogFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ tenantId: "tenant-1", resourceId: "enr-1", details: { path: ["step"], equals: 0 } }),
+    }));
+  });
   it("the job came again and no send is recorded: paused for a person", async () => {
     row({ currentStep: 1, sequence: { steps: twoSteps } });
     activityLogFindFirst.mockResolvedValue(null);
@@ -611,7 +642,9 @@ describe("outreach worker: what is asked before a mail", () => {
   });
 
   it("a name cannot bring HTML into the mail", async () => {
-    row({ contact: { name: '<a href="x">y</a>' } });
+    activityLogFindFirst.mockResolvedValue({
+      details: { consentBasis: "asked", contactEmail: "lead@example.test", contactName: '<a href="x">y</a>' },
+    });
     await run();
     expect((sendEmail.mock.calls[0]![0] as { body: string }).body).toMatch(/^Hi &lt;a href=&quot;x&quot;&gt;y&lt;\/a&gt;<hr>/);
   });

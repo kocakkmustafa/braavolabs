@@ -53,13 +53,17 @@ interface SequenceJobData {
 /** Written by enroll.ts with details.consentBasis; read again before every mail. */
 export const ENROLL_ACTION = "outreach.enroll";
 const HOUR_MS = 60 * 60 * 1000;
+/** A send that takes longer than this has ended one way or the other. */
+const SENDING_MS = 10 * 60 * 1000;
+/** An add on a lost Redis connection waits for minutes; the caller is told after this. */
+const ADD_TIMEOUT_MS = 10_000;
 
 /**
  * Queue one step. A repeated job cannot send twice (the step is claimed in the database), so a failed one may be
  * tried again. The id holds the hour it is due: the same step is not queued twice for the same time.
  */
 export async function scheduleStep(data: Required<SequenceJobData>, delayMs: number): Promise<void> {
-  await outreachQueue.add("process-step", data, {
+  const added = outreachQueue.add("process-step", data, {
     delay: delayMs,
     jobId: `${data.enrollmentId}-${data.step}-${Math.floor((Date.now() + delayMs) / HOUR_MS)}`,
     attempts: 5,
@@ -67,6 +71,15 @@ export async function scheduleStep(data: Required<SequenceJobData>, delayMs: num
     removeOnComplete: 100,
     removeOnFail: 50,
   });
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Outreach queue did not answer")), ADD_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([added, late]);
+  } finally {
+    clearTimeout(timer);
+  }
   logger.info({ enrollmentId: data.enrollmentId, step: data.step, delayMs }, "Outreach step scheduled");
 }
 
@@ -147,11 +160,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   };
 
   // Nobody in the workspace has an open account any more: nothing goes out in its name.
-  if (await closureOfWork(tenantId)) {
-    await move({ status: "PAUSED" });
-    logger.warn({ enrollmentId }, "Outreach sequence paused — account closed");
-    return;
-  }
+  if (await closureOfWork(tenantId)) return pause("account_closed");
 
   const steps = sequenceSteps(sequence.steps);
   if (!steps) return pause("steps_unreadable");
@@ -175,7 +184,11 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
       },
       select: { id: true },
     });
-    if (!done) return pause("delivery_uncertain");
+    if (!done && steps[step]?.email !== false) {
+      // Another job may be sending it right now: this one is tried again later.
+      if (Date.now() - (enrollment.lastSentAt?.getTime() ?? 0) < SENDING_MS) throw new Error("Outreach step is being sent by another job");
+      return pause("delivery_uncertain");
+    }
     if (step + 1 === currentStep) await finishOrGoOn();
     return;
   }
@@ -194,8 +207,8 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     where: { tenantId, action: ENROLL_ACTION, resource: "outreach_enrollment", resourceId: enrollmentId },
     select: { details: true },
   });
-  const consent = (enrolled?.details as { consentBasis?: unknown } | null | undefined)?.consentBasis;
-  if (typeof consent !== "string" || !consent.trim()) return pause("consent_not_recorded");
+  const agreed = (enrolled?.details ?? {}) as { consentBasis?: unknown; contactEmail?: unknown; contactName?: unknown };
+  if (typeof agreed.consentBasis !== "string" || !agreed.consentBasis.trim()) return pause("consent_not_recorded");
 
   // --- A stopped or paused company sends nothing; its sequence goes on when it does. ---
   if (scopeStopEnabled()) {
@@ -218,6 +231,8 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   const to = contact.email?.trim();
   if (!to) return pause("contact_without_email");
   const recipientEmail = normalizeEmail(to);
+  // The consent was given for one address; a CRM import or an edit can put another one there.
+  if (recipientEmail !== agreed.contactEmail) return pause("address_changed");
 
   // --- An opted-out / bounced / complained address is never mailed ---
   if (await hasOptedOut(tenantId, to)) {
@@ -236,7 +251,8 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   }
 
   // Built before anything is claimed: a mail that cannot be built was not sent, so its step just waits.
-  const names = { contactName: contact.name ?? "", companyName: company.name };
+  // The name of the enrollment, not the one of now: an agent may change a contact without asking.
+  const names = { contactName: typeof agreed.contactName === "string" ? agreed.contactName : "", companyName: company.name };
   let body: string;
   try {
     // Opt-out link + sender address from the configured legal texts.
@@ -270,10 +286,8 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     logger.error({ enrollmentId, step, error }, "Outreach step failed");
-    // The provider may have accepted it: never sent again by itself.
-    if (error.includes("bounce") || error.includes("invalid")) await move({ status: "BOUNCED" });
-    else await pause("delivery_uncertain");
-    return;
+    // Refused, or perhaps accepted: never sent again by itself, a person looks.
+    return pause("delivery_uncertain");
   }
 
   await record("outreach.email_sent", { step, recipientEmail, ...(current.subject ? { subject: current.subject } : {}) });

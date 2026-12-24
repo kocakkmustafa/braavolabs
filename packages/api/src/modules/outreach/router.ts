@@ -5,7 +5,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
-import { normalizeEmail } from "../../lib/email-suppression";
+import { normalizeEmail, stopEnrollments, suppressEmail } from "../../lib/email-suppression";
 import { assertSequencesCanSend, consentBasisSchema, enrollContact } from "./enroll";
 import { MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
 
@@ -19,7 +19,7 @@ const createSequenceSchema = z.object({
   steps: z.array(z.object({
     order: z.number(),
     channel: z.enum(["EMAIL", "LINKEDIN", "TWITTER", "TIKTOK"]),
-    template: z.string(),
+    template: z.string().regex(/\S/, "Write the text of the step"),
     delayHours: z.number().min(0).max(MAX_DELAY_HOURS),
     subject: z.string().optional(),
   })).min(1).max(MAX_STEPS),
@@ -103,7 +103,7 @@ outreachRouter.post("/sequences/:id/enroll", async (req, res, next) => {
         id: contactId,
         company: memberCompany(req.auth!),
       },
-      select: { id: true, companyId: true, email: true },
+      select: { id: true, companyId: true, email: true, name: true },
     });
     if (!contact) {
       throw new AppError(404, "Contact not found");
@@ -157,10 +157,15 @@ outreachRouter.post("/enrollments/:id/reply", async (req, res, next) => {
     // retry still counts. Spam guard (rule 6) reads `contactEmail`.
     // tenantTx, not prisma.$transaction (BRA-204 F1): both writes on one tenant-bound connection.
     await tenantTx(async (tx) => {
-      const flipped = await tx.outreachEnrollment.updateMany({
-        where: { id: enrollment.id, repliedAt: null },
+      const row = { id: enrollment.id, repliedAt: null, sequence: { company: { tenantId: req.auth!.tenantId } } };
+      const ended = await tx.outreachEnrollment.updateMany({
+        where: { ...row, status: { not: "UNSUBSCRIBED" } },
         data: { repliedAt: new Date(), status: "COMPLETED" },
       });
+      // A reply never takes an opt-out back: such a row keeps its status.
+      const flipped = ended.count === 1
+        ? ended
+        : await tx.outreachEnrollment.updateMany({ where: { ...row, status: "UNSUBSCRIBED" }, data: { repliedAt: new Date() } });
       if (flipped.count === 1) {
         await tx.activityLog.create({
           data: {
@@ -184,16 +189,23 @@ outreachRouter.post("/enrollments/:id/unsubscribe", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
       where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
-      include: { sequence: { include: { company: true } } },
+      include: { sequence: { include: { company: true } }, contact: { select: { email: true } } },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Enrollment not found");
     }
 
-    await prisma.outreachEnrollment.update({
-      where: { id: enrollment.id },
+    // The person opted out, not one row: the address goes on the list and its other sequences end too.
+    const { tenantId } = req.auth!;
+    await prisma.outreachEnrollment.updateMany({
+      where: { id: enrollment.id, sequence: { company: { tenantId } } },
       data: { unsubscribedAt: new Date(), status: "UNSUBSCRIBED" },
     });
+    const email = enrollment.contact?.email?.trim();
+    if (email) {
+      await suppressEmail(tenantId, email, "UNSUBSCRIBE");
+      await stopEnrollments(tenantId, email);
+    }
 
     res.json({ success: true });
   } catch (err) { next(err); }

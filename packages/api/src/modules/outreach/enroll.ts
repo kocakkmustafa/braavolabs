@@ -5,7 +5,7 @@
  */
 import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
-import { hasOptedOut } from "../../lib/email-suppression";
+import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { logger } from "../../lib/logger";
 import { appendLegalFooter } from "../../lib/outbound-footer";
 import { assertOutboundFeatureEnabled, legalConfigMissingError, missingEmailLegalConfig } from "../../lib/outbound-gates";
@@ -30,7 +30,7 @@ interface EnrollInput {
   /** User id, or "agent". */
   actor: string;
   sequence: { id: string; steps: unknown; enabled: boolean; company: { status: string } };
-  contact: { id: string; email: string | null };
+  contact: { id: string; email: string | null; name: string | null };
   consentBasis: string;
   runId?: string;
 }
@@ -72,7 +72,11 @@ export async function enrollContact({ tenantId, actor, sequence, contact, consen
     await tx.activityLog.create({
       data: {
         tenantId, actor, action: ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id,
-        details: { sequenceId: sequence.id, contactId: contact.id, consentBasis, ...(runId ? { runId } : {}) },
+        details: {
+          sequenceId: sequence.id, contactId: contact.id, consentBasis, ...(runId ? { runId } : {}),
+          // The runner mails this address only, under this name.
+          contactEmail: normalizeEmail(email), contactName: contact.name ?? "",
+        },
       },
     });
     return row;
@@ -85,10 +89,12 @@ export async function enrollContact({ tenantId, actor, sequence, contact, consen
     await scheduleStep({ tenantId, enrollmentId: enrollment.id, step: 0 }, steps[0].delayMs);
   } catch (err) {
     // Without its first step the enrollment would stand still for ever and could not be made again. Nothing was sent.
-    logger.error({ err, enrollmentId: enrollment.id }, "First outreach step could not be queued; enrollment taken back");
-    await prisma.outreachEnrollment.deleteMany({
+    logger.error({ err, enrollmentId: enrollment.id }, "First outreach step could not be queued");
+    const undone = await prisma.outreachEnrollment.deleteMany({
       where: { id: enrollment.id, status: "ACTIVE", currentStep: 0, sequence: { company: { tenantId } } },
     });
+    // The job did arrive and has moved the enrollment already.
+    if (undone.count === 0) return enrollment;
     await prisma.activityLog.create({
       data: {
         tenantId, actor, action: "outreach.enroll_undone", resource: "contact", resourceId: contact.id,
@@ -101,19 +107,26 @@ export async function enrollContact({ tenantId, actor, sequence, contact, consen
   return enrollment;
 }
 
-const toolInput = z.object({ sequenceId: z.string().min(1), contactId: z.string().min(1), consentBasis: consentBasisSchema });
+const toolInput = z.object({
+  sequenceId: z.string().min(1), sequenceName: z.string(), contactId: z.string().min(1), recipientEmail: z.string(),
+  consentBasis: consentBasisSchema,
+});
 
 /** The executor has a person's approval by now (alwaysRequiresApproval). Both ids must belong to the acting company. */
 export async function enrollFromTool(input: unknown, context: ToolCallContext | undefined) {
   assertSequencesCanSend();
   if (!context?.runId) throw new AppError(409, "Enrolling needs an approved step of a run.");
-  const { sequenceId, contactId, consentBasis } = toolInput.parse(input);
+  const { sequenceId, sequenceName, contactId, recipientEmail, consentBasis } = toolInput.parse(input);
   const company = { id: context.companyId, tenantId: context.tenantId };
   const sequence = await prisma.outreachSequence.findFirst({
     where: { id: sequenceId, company }, include: { company: { select: { status: true } } },
   });
   if (!sequence) throw new AppError(404, "Sequence not found");
-  const contact = await prisma.contact.findFirst({ where: { id: contactId, company }, select: { id: true, email: true } });
+  const contact = await prisma.contact.findFirst({ where: { id: contactId, company }, select: { id: true, email: true, name: true } });
   if (!contact) throw new AppError(404, "Contact not found");
+  // A person approved what the card says, so it has to be right about whom and what.
+  if (sequence.name !== sequenceName || normalizeEmail(contact.email ?? "") !== normalizeEmail(recipientEmail)) {
+    throw new AppError(409, "The approved recipient or sequence name is not the stored one.", undefined, "APPROVED_TARGET_DIFFERS");
+  }
   return enrollContact({ tenantId: context.tenantId, actor: "agent", sequence, contact, consentBasis, runId: context.runId });
 }

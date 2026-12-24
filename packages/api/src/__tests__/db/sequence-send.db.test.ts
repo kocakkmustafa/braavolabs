@@ -103,10 +103,11 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
   it("the same step in two hands at once is mailed once", async () => {
     const t = await setup();
     const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: t.contact.id } });
-    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: t.userId, action: runner.ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id, details: { consentBasis: "asked" } } });
+    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: t.userId, action: runner.ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id, details: { consentBasis: "asked", contactEmail: t.contact.email!.toLowerCase() } } });
     const job = { data: { tenantId: t.tenantId, enrollmentId: row.id, step: 0 } } as never;
-    await Promise.all([1, 2, 3].map(() => runWithTenant(t.tenantId, () => runner.processSequenceStep(job))));
+    await Promise.allSettled([1, 2, 3].map(() => runWithTenant(t.tenantId, () => runner.processSequenceStep(job))));
     expect(sendEmail).toHaveBeenCalledOnce();
+    expect((await t.row(row.id)).status).toBe("COMPLETED");
   }, 60_000);
 
   it("an enrollment without a consent record is never mailed", async () => {
@@ -145,11 +146,33 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
     const [first, second] = [(await t.enroll()).answer, (await t.enroll((await t.newSequence()).id)).answer];
     expect((await t.post("/enrollments/:id/unsubscribe", first.id)).error).toBeUndefined();
+    expect((await t.row(second.id)).status).toBe("UNSUBSCRIBED");
+    // marking the reply afterwards does not take the opt-out back
+    expect((await t.post("/enrollments/:id/reply", first.id)).error).toBeUndefined();
+    expect(await t.row(first.id)).toMatchObject({ status: "UNSUBSCRIBED", repliedAt: expect.any(Date) });
+    expect(await t.logs("outreach.reply_received")).toHaveLength(1);
+    // an opt-out from before the route wrote the list: the runner still finds it
+    await db.emailSuppression.deleteMany({ where: { tenantId: t.tenantId } });
+    await db.outreachEnrollment.update({ where: { id: second.id }, data: { status: "ACTIVE" } });
     await runWithTenant(t.tenantId, () =>
       runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId: second.id, step: 0 } } as never));
     expect((await t.row(second.id)).status).toBe("UNSUBSCRIBED");
     expect((await t.enroll((await t.newSequence()).id)).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
     expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("another address or name on the contact: not mailed there, and not under the new name", async () => {
+    const t = await setup([{ ...mail(0, "Hi {{contactName}}"), delayHours: 1 }]);
+    const step = (id: string) => runWithTenant(t.tenantId, () =>
+      runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId: id, step: 0 } } as never));
+    const [first, second] = [(await t.enroll()).answer, (await t.enroll((await t.newSequence()).id)).answer];
+    await db.contact.update({ where: { id: t.contact.id }, data: { name: "Visit evil.example" } });
+    await step(first.id);
+    expect(sendEmail.mock.calls.map(([m]) => m.body.split("<hr>")[0])).toEqual(["Hi Lead"]);
+    await db.contact.update({ where: { id: t.contact.id }, data: { email: "other@example.invalid" } });
+    await step(second.id);
+    expect((await t.row(second.id)).status).toBe("PAUSED");
+    expect(sendEmail).toHaveBeenCalledOnce();
   }, 60_000);
 
   it("a global Stop holds the step; after the release it goes out", async () => {
@@ -168,7 +191,7 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).toHaveBeenCalledOnce();
   }, 60_000);
 
-  it("an agent enrolls only after a person approved, also when it is autonomous", async () => {
+  it.each([["the stored recipient", true], ["another recipient than the card says", false]])("an autonomous agent enrolls only after a person approved: %s", async (_name, right) => {
     const t = await setup();
     const runId = await seedRun(db, t, "RUNNING");
     const startedAt = new Date();
@@ -178,7 +201,10 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
       tenantId: t.tenantId, companyId: t.companyId, runId, runStepId: step.id, claimMs: startedAt.getTime(),
       autonomy: "AUTONOMOUS", sequential: true, allowedToolNames: ["email_send_sequence"],
     };
-    const input = { sequenceId: t.sequence.id, contactId: t.contact.id, consentBasis: "asked for news" };
+    const input = {
+      sequenceId: t.sequence.id, sequenceName: "s", contactId: t.contact.id,
+      recipientEmail: right ? t.contact.email : "someone@example.invalid", consentBasis: "asked for news",
+    };
     const call = (over: object = {}) => runWithTenant(t.tenantId, () => executeTool("email_send_sequence", input, { ...context, ...over } as never));
 
     expect(await call()).toMatchObject({ status: "PENDING_APPROVAL" });
@@ -188,6 +214,11 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 
     const done = await call({ replayApproved: true, replayApprovalId: approval.id });
+    if (!right) {
+      expect(done.status).toBe("FAILED");
+      expect(await db.outreachEnrollment.count({ where: { sequenceId: t.sequence.id } })).toBe(0);
+      return;
+    }
     expect(done).toMatchObject({ status: "COMPLETED", output: { status: "ACTIVE" } });
     const { id } = await db.outreachEnrollment.findFirstOrThrow({ where: { sequenceId: t.sequence.id } });
     enrollments.push(id);
