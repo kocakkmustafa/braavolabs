@@ -857,6 +857,7 @@
       "fixInEditor": "Correggi nell’editor della pipeline"
     },
     "computerScope": {
+      "seat": "Non salvato. Per consentire a un passaggio di usare il tuo computer ti serve un posto in questo team. Chiedilo a un amministratore dell’area di lavoro.",
       "title": "Azioni sul tuo computer",
       "note": "Indica le app in cui l’agente di un passaggio può chiedere un clic, un testo, un tasto o uno scorrimento sul tuo computer. Questo non approva nulla: ogni azione aspetta il tuo sì sul telefono.",
       "reads": "Cosa consenti: questo passaggio e il suo agente come sono ora",

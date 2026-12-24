@@ -857,6 +857,7 @@
       "fixInEditor": "Pipeline düzenleyicide düzelt"
     },
     "computerScope": {
+      "seat": "Kaydedilmedi. Bir adımın bilgisayarını kullanmasına izin vermek için bu ekipte koltuğun olmalı. Çalışma alanı yöneticisinden koltuk iste.",
       "title": "Bilgisayarınızda işlemler",
       "note": "Bir adımın ajanının kendi bilgisayarınızda hangi uygulamalarda tıklama, metin, tuş ya da kaydırma isteyebileceğini yazın. Bu hiçbir şeyi onaylamaz: her işlem telefonunuzdaki onayınızı bekler.",
       "reads": "İzin verdiğiniz şey: bu adımın ve ajanının şu anki hâli",
