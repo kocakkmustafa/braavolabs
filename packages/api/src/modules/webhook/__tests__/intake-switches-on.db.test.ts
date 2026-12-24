@@ -631,9 +631,16 @@ d("webhook intake with every switch on", () => {
     expect((await status("sent")).body).toMatchObject({ ignored: "event_mismatch" });
     expect((await status("delivered")).body.triggeredRuns).toHaveLength(1);
 
-    await hookPipeline({ webhookSource: "sendgrid", webhookEvents: ["delivered"] });
+    const label = await hookPipeline({ webhookSource: "sendgrid", webhookEvents: ["delivered"] });
+    // Written last, but the oldest: the record follows the age, not the place in the table.
+    await owner.pipeline.updateMany({ where: { id: label, companyId: a.companyId }, data: { createdAt: new Date(0) } });
     expect((await relay("delivered", { id: 1 }, companySecret)).body.triggeredRuns).toEqual([]);
-    expect((await reasons()).at(-1)).toBe("email_origin_unverified");
+    const [last] = await owner.activityLog.findMany({ where: { tenantId: a.tenantId, action: "webhook.origin_gate" }, orderBy: { createdAt: "desc" }, take: 1 });
+    expect((last.details as any).refused).toEqual([
+      { pipelineId: label, reason: "email_origin_unverified" },
+      { pipelineId: deals, reason: "event_not_bound" },
+      { pipelineId: texts, reason: "event_not_bound" },
+    ]);
   });
 
   it("Jira's published example: this phrase over this text gives this signature", async () => {
