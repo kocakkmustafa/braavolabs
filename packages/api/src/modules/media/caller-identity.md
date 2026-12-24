@@ -111,28 +111,62 @@ like a secret, credential, URL, e-mail or long digit run
 logs or stores the input; it hashes the body only to verify the signature.
 Restricted history and ledger from #648 are unchanged.
 
-## Clients (not in this change)
+## Other routes (`generation-caller.ts`)
 
-Each app signs with the key it already holds: mobile with its paired key
-(same Secure Enclave / Keystore key as pairing), desktop and CLI with their
-executor key. Steps per client: build the canonical body, compute the
+Switch `GENERATION_CALLER_IDENTITY` (off). `generationRoutes` lists every route
+that makes a model answer, starts, continues or steers a run, creates something
+that starts runs by itself, or places a call. The gate stands before all
+routers and matches as they do. For these routes `operation` is
+`<METHOD> <path below /api/v1 as sent, with its query>`, for example
+`POST /pipelines/abc/run`, so a proof for one run opens no other. A request
+without a body signs the hash of `null`.
+
+- A person who cannot enroll an app at all (neither owner nor admin, read from
+  the database) passes, and a header is not looked at: an app enrolled before
+  the person lost the role may still send one.
+- With a header: it must be valid, also from a browser. Otherwise the same 403.
+- Without a header it passes only from one of our own web addresses
+  (`Origin`): the browser holds no installation key. Everything else: 403.
+- Limit: `Origin` is set by the browser, but another program can write it too.
+  Somebody with a stolen session can therefore imitate the website. The gate
+  makes our apps provable; it is no second lock on the session itself.
+- The proof says which app asks. Which model answers follows from the agent and
+  the workspace, so there is no grant per model here. Removing the installation
+  shuts the app out at once.
+- An owner or admin whose address is not verified cannot enroll an app yet and
+  gets 403 `EMAIL_VERIFICATION_REQUIRED` instead.
+- While the switch is on, a path with a doubled slash answers 404: the routers
+  would read it as another route than the gate does.
+- A proof covers a JSON body only. Any other content type beside it gets 403.
+- Grants can be changed without a proof: only an owner or admin may do so.
+- Not listed: decisions on approvals (saying no must never depend on a proof),
+  `/telegram/v1/confirm` (asks for the live session of the paired phone), commands to a
+  session on a computer (`/relay`, they also carry the stop), the
+  executor routes (signed themselves), memory search and writes (embeddings,
+  no generated text), starts without a person (webhook, schedule).
+- Admitted requests are in `activity_log` as `caller.verified` with the route
+  and the request id, never the input.
+
+Turn it on only after the apps that sign are in use: an older app of an owner or
+admin gets 403.
+
+## Clients
+
+Each app signs with a key it already holds: desktop and CLI with their executor
+key, a phone with its paired key, which asks for a fingerprint each time; a
+lasting phone key waits for its table. Steps per client: build the canonical body, compute the
 statement, sign, send the header with a new `requestId` per attempt. A retry
 after a lost reply needs a new `requestId` and signature.
 
 ## Open
 
-- No client creates or shows a grant yet.
+- `GET /media/caller-grants/installations` lists what a grant can be given to: `{ installations: [{ applicationId, app, name, enrolledAt }] }`, one's own live ones.
 - Desktop and CLI are told apart by the signed `app` of the enroll statement
-  (executor-contract.md); no client sends it yet, so it is empty.
-- No client signs yet (mobile, desktop, CLI wiring); no device, live or
-  usability evidence.
-- Only `/media/generate` is gated. Other model routes (chat, runs) authenticate
-  the user, not the installation. The web dashboard has no installation key, so
-  gating them would shut the browser out; that needs its own switch.
+  (executor-contract.md); empty for computers enrolled before.
+- No device, live or usability evidence.
 - A phone credential is not bound to the current phone push session.
-- Enrollment authority is inherited: an executor key is enrolled by the owner
-  session plus key possession only (executor-contract.md, Open), so a stolen
-  ADMIN/OWNER session can enroll its own executor. An independent
-  provisioning issuer or step-up is still missing.
+- While `ENROLLMENT_CODE` is off, an executor key is enrolled by the owner
+  session plus key possession only, so a stolen ADMIN/OWNER session can enroll
+  its own executor (executor-contract.md, "Enrollment code").
 - `MEDIA_CALLER_IDENTITY` is read from `process.env` like the other contract
   flags (exact `true`); the compose file passes it.

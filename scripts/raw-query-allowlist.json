@@ -1,5 +1,23 @@
 [
   {
+    "file": "packages/api/src/lib/hold-settlement.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GOZ-04 inside the spend store's tenant transaction. One row lock (FOR NO KEY UPDATE) on the hold's own run, joined to its company's tenant, before the worst-case amount is added; Prisma has no row lock. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction (tenantTx) only. Three row locks in the order every run writer uses: the bound tenant and its own run FOR KEY SHARE, then the caller's own RUNNING step FOR SHARE, joined to its run and its company's tenant, before the cost per model is written under it. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "executeRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction only. One transaction-local lock_timeout, and two upserts of run_model_costs that Prisma cannot express: one raises a row and never lowers it, one adds a worst-case settlement. The tenant is bound on the insert, the step was checked against it in the same transaction, and row-level security applies. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/computer-target.ts",
     "kind": "queryRaw",
     "count": 1,

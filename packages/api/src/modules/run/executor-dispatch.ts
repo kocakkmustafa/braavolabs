@@ -9,6 +9,7 @@ import {
   settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, dispatchVersion, stepDigest,
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
+import { enrollmentCodeEnabled, spendEnrollmentCode } from "./enrollment-code";
 import { effectInputRefused } from "./effect-input";
 import { liveProposal } from "./proposal-run";
 import { current, enabled as assignmentsEnabled, endedBy, reportIn, reserveIn, scoped } from "./execution-assignment";
@@ -87,6 +88,10 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
   const b = parsed.data;
   if (b.computerId !== computerIdFor(actor, b.publicKey)) return null;
   if (!await verifyStatement(b.publicKey, b.signature, statement.enroll(actor, b))) return null;
+  if (enrollmentCodeEnabled()) {
+    if (!b.code) return { error: "code_required" as const };
+    if (!await spendEnrollmentCode(actor, b.computerId, b.code)) return { error: "code_invalid" as const };
+  }
   return guarded(actor.tenantId, async tx => {
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {

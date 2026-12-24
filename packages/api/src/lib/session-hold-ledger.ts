@@ -1,6 +1,7 @@
-// KOD-10 / KOD-11: what the holds of client sessions (spend_session_holds, kind
-// `code`) add to a tenant's or company's month, and how a usage report of the
-// same call takes a hold's place. Reserving and closing: session-hold-store.ts.
+// KOD-10 / KOD-11 / MAL-01: what the holds of calls without a run (spend_session_holds:
+// client sessions, and the server's own research, compare and chat calls) add to a tenant's or company's month, and how a usage report of the
+// same call takes a hold's place. Reserving and closing: session-hold-store.ts,
+// session-call-hold.ts.
 //
 // One call counts once. A usage report is the durable record of a call, so it
 // wins: an open hold is released in the transaction that stores the report. A
@@ -69,7 +70,8 @@ export async function holdOfReport(tx: Tx, tenantId: string, userId: string,
     report: { callId: string; route: string; model: string; companyId: string }): Promise<SpendSessionHold | null | "conflict"> {
   const hold = await tx.spendSessionHold.findUnique({ where: { tenantId_callId: { tenantId, callId: report.callId } } });
   if (!hold) return null;
-  return hold.userId === userId && (hold.companyId === null || hold.companyId === report.companyId) && hold.model === report.model && report.route === "tenant-key"
+  // Only a client's own hold: a report never takes the place of a call the server made.
+  return hold.sessionKind === "code" && hold.userId === userId && (hold.companyId === null || hold.companyId === report.companyId) && hold.model === report.model && report.route === "tenant-key"
     ? hold : "conflict";
 }
 

@@ -123,6 +123,13 @@ async function firstUse(actor: { tenantId: string; userId: string }, claim: Call
   }
 }
 
+// The JSON parser turns "no body" into {}; the client signs what it sent.
+function sentBody(req: Request): unknown {
+  const { "transfer-encoding": chunked, "content-length": length } = req.headers;
+  const nothingSent = chunked === undefined && Number(length ?? 0) === 0;
+  return nothingSent && Object.keys(req.body ?? {}).length === 0 ? null : req.body ?? null;
+}
+
 export interface VerifiedCaller {
   tenantId: string;
   userId: string;
@@ -137,9 +144,11 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   if (!tenantId || !userId) return null;
   const claim = parseCallerHeader(req.headers?.[callerHeader]);
   if (!claim || !fresh(claim.issuedAtMs, now)) return null;
+  // Another kind of body is not parsed, so its hash would say nothing about it.
+  if (req.headers["content-type"] && !/^application\/json\s*(;|$)/i.test(req.headers["content-type"])) return null;
   let bodyHash: string;
   try {
-    bodyHash = sha256(canonical(req.body ?? null));
+    bodyHash = sha256(canonical(sentBody(req)));
   } catch {
     return null;
   }

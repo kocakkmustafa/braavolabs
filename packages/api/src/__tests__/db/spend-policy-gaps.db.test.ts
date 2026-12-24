@@ -203,6 +203,45 @@ describe.skipIf(!hasTestDb)("MAL-01 remaining gaps (founder spending policy)", (
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 60000);
 
+  // The last state: a turn that ended, a step row a crashed worker left behind, and a run nobody picked up again.
+  it.each([["PAUSED", "FAILED", true], ["COMPLETED", "RUNNING", false], ["RUNNING", "RUNNING", false]] as const)(
+  "with the per-model record on, waits while the run or any of its steps is still paying, then settles (%s, %s)", async (lastRun, lastStep, recent) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("RUN_RECEIPT_USAGE", "true");
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply("deepseek-chat", 503));
+      await expect(f.governedOverride({ source: "byok-default" })).rejects.toThrow();
+      const { settleTenantHolds, HOLD_SETTLEMENT_GRACE_MS } = await import("../../lib/hold-settlement");
+      const sweep = () => settleTenantHolds(f.tenantId, { now: Date.now() + HOLD_SETTLEMENT_GRACE_MS + 60_000 });
+      // The sweep's clock is a day ahead: "recent" is a leg that began within the day before it.
+      const at = (run: "RUNNING" | "PAUSED" | "COMPLETED", step: "RUNNING" | "FAILED", began = true) => Promise.all([
+        f.db.run.update({ where: { id: f.runId }, data: { status: run } }),
+        f.db.runStep.updateMany({ where: { runId: f.runId }, data: { status: step, startedAt: new Date(Date.now() + (began ? 3_600_000 : -1_000)) } })]);
+      // A paused run's current turn goes on, and a live manager writes the run while its worker's step has ended.
+      for (const [run, step] of [["RUNNING", "RUNNING"], ["PAUSED", "RUNNING"], ["RUNNING", "FAILED"]] as const) {
+        await at(run, step);
+        expect(await sweep(), `${run} ${step}`).toEqual({ settled: 0, skipped: 1 });
+      }
+      // Just picked up again after a long pause: only the run itself began lately, or a new step row that has not started.
+      const old = new Date(Date.now() - 1_000), soon = new Date(Date.now() + 3_600_000);
+      await at("RUNNING", "FAILED", false);
+      const [step] = await f.db.runStep.findMany({ where: { runId: f.runId }, select: { id: true, createdAt: true } });
+      for (const [startedAt, createdAt] of [[soon, old], [old, soon]]) {
+        await f.db.run.update({ where: { id: f.runId }, data: { startedAt } });
+        await f.db.runStep.update({ where: { id: step.id }, data: { createdAt } });
+        expect(await sweep()).toEqual({ settled: 0, skipped: 1 });
+      }
+      await f.db.runStep.update({ where: { id: step.id }, data: { createdAt: step.createdAt } });
+      expect((await f.holds())[0].state).toBe("open");
+      await at(lastRun, lastStep, recent);
+      expect(await sweep()).toEqual({ settled: 1, skipped: 0 });
+      const [hold] = await f.holds();
+      const rows = await f.db.runModelCost.findMany({ where: { tenantId: f.tenantId, runId: f.runId } });
+      expect(rows.map(r => [r.model, Math.round(Number(r.costUsd) * 1e6)])).toEqual([[hold.model, Number(hold.maximum)]]);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 60000);
+
   it("covers more than 5,000 runs this period instead of failing closed", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     const f = await setup();

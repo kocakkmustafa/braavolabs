@@ -24,6 +24,7 @@ import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
+import { isPlatformAdmin } from "../../lib/platform-admin";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -56,14 +57,8 @@ function requireSigning(): void {
   if (!signingConfigured()) throw new AppError(503, "skill registry signing is not configured");
 }
 
-function isAdminEmail(email: string | null | undefined): boolean {
-  const admins = (process.env.MARKETPLACE_ADMIN_EMAILS ?? "").split(",").map(e => e.trim().toLowerCase()).filter(Boolean);
-  return !!email && admins.includes(email.toLowerCase());
-}
-async function assertAdmin(userId: string): Promise<void> {
-  const me = await prisma.user.findUnique({ where: { id: userId }, select: { email: true, emailVerifiedAt: true } });
-  // Password sign-up does not verify the address, so an allow-listed address alone is not proof of identity.
-  if (!me?.emailVerifiedAt || !isAdminEmail(me.email)) throw new AppError(403, "Skill moderation is restricted to platform admins");
+async function assertAdmin(auth: { userId: string; tenantId: string }): Promise<void> {
+  if (!(await isPlatformAdmin(auth))) throw new AppError(403, "Skill moderation is restricted to platform admins");
 }
 async function audit(req: { auth?: { tenantId: string; userId: string } }, action: string, resourceId: string, details: Record<string, unknown>) {
   try {
@@ -265,7 +260,7 @@ authed.post("/:name/report", async (req, res, next) => {
 
 authed.get("/admin/queue", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const [pending, reports] = await Promise.all([
       prisma.skillVersion.findMany({ where: { state: "NEEDS_REVIEW" }, orderBy: { createdAt: "asc" }, take: 100, select: { id: true, version: true, sha256: true, sourceRepo: true, sourceRef: true, findings: true, skillMd: true, files: true, createdAt: true, package: { select: { name: true, publisher: { select: { handle: true, verified: true } } } } } }),
       prisma.skillReport.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "asc" }, take: 100, include: { version: { select: { version: true, package: { select: { name: true } } } } } }),
@@ -282,7 +277,7 @@ async function versionFor(name: string, version: string) {
 
 authed.post("/:name/versions/:version/approve", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     requireSigning();
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state !== "NEEDS_REVIEW") throw new AppError(409, `version is ${v.state}`);
@@ -301,7 +296,7 @@ authed.post("/:name/versions/:version/approve", async (req, res, next) => {
 
 authed.post("/:name/versions/:version/reject", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const { reason, strike } = z.object({ reason: z.string().min(3).max(300), strike: z.boolean().default(false) }).parse(req.body);
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state !== "NEEDS_REVIEW") throw new AppError(409, `version is ${v.state}`);
@@ -314,7 +309,7 @@ authed.post("/:name/versions/:version/reject", async (req, res, next) => {
 
 authed.post("/:name/versions/:version/revoke", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const { reason } = z.object({ reason: z.string().min(3).max(300) }).parse(req.body);
     const v = await versionFor(req.params.name, req.params.version);
     if (v.state === "REVOKED") throw new AppError(409, "already revoked");
@@ -331,7 +326,7 @@ authed.post("/:name/versions/:version/revoke", async (req, res, next) => {
 
 authed.post("/publisher/:handle/:action", async (req, res, next) => {
   try {
-    await assertAdmin(req.auth!.userId);
+    await assertAdmin(req.auth!);
     const action = req.params.action;
     if (action !== "verify" && action !== "suspend") throw new AppError(404, "not found");
     const p = await prisma.skillPublisher.update({ where: { handle: req.params.handle }, data: action === "verify" ? { verified: true } : { status: "SUSPENDED" } }).catch(() => null);

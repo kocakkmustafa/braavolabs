@@ -33,6 +33,7 @@
  */
 
 import { logger } from "../lib/logger";
+import type { CallSession } from "../lib/session-call-hold";
 import { runAgentLoop } from "../modules/agent/claude";
 import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
 import { failedCallCostUsd } from "./compare-metrics";
@@ -133,6 +134,8 @@ export interface CompareOptions {
    * MAX_DEBATE_ROUNDS. Requires ≥2 surviving candidates (nothing to debate with 1).
    */
   debateRounds?: number;
+  /** MAL-01: what every model call of the compare is held against under the cap. */
+  callSession?: CallSession;
 }
 
 /** Ceiling on debate rounds regardless of the requested value (budget sanity). */
@@ -398,6 +401,7 @@ export async function compareAcrossModels(
         // MAL-01: the tenant link's own source and tenant (customer's key under the cap).
         overrideSource: link.source,
         tenantId,
+        callSession: opts.callSession,
         ...(reasoningEffort !== undefined ? {reasoningEffort} : {}),
       });
       return {
@@ -478,6 +482,7 @@ export async function compareAcrossModels(
             aiConfigOverride: perModelCandidates[idx].link.config,
             overrideSource: perModelCandidates[idx].link.source,
             tenantId,
+            callSession: opts.callSession,
             ...(perModelCandidates[idx].reasoningEffort !== undefined
               ? {reasoningEffort: perModelCandidates[idx].reasoningEffort} : {}),
           });
@@ -550,6 +555,7 @@ export async function compareAcrossModels(
       maxTurns: 1,
       budgetUsd: synthesisBudget,
       tenantId,
+      callSession: opts.callSession,
     });
     const parsed = parseSynthesisReply(synth.finalContent);
     return {
