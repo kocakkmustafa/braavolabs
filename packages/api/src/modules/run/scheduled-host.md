@@ -53,9 +53,17 @@ and its computer steps fail closed, as before.
   step to ask for actions there (`computer-scope`).
 - **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
   under the schedule's lock, the digest, the membership and the seat are checked again, for the new
-  run; a run that already exists keeps its owner when that person loses the seat (parked and approved later, or
-  retried by somebody with a seat). On a mismatch the session closes
+  run. On a mismatch the session closes
   (`schedule_session.close`, with the reason) and the run goes on without a computer until a person saves the schedule again.
+- **A run that already exists** (parked and approved later, or retried, also by somebody with a seat) asks for the seat of
+  its owner again whenever it would use their computer (`mayRunUseComputer`): offer, claim, dispatch, the question to the phone,
+  the release of the work and once more after the grant was used, and the asking of an agent. Without one the step ends as FAILED
+  with the reason, or the agent hears `no_seat`. Work that was dispatched but provably never released (`EXECUTION_GRANTS` on, no grant
+  used) is taken back (`takeBackEffect`), so a retry is free once there is a seat (`/retry` clears
+  the end of the last try: a run with one is offered to no computer). Only the attempt that
+  dispatched takes back: after a pause or a crash in between, the next one ends as unknown and the owner gives the effect up. What a computer already has is waited for
+  and settled. Without `EXECUTION_GRANTS` nobody can tell whether it was read: the step then waits for the settlement and ends as unknown.
+  A run started by hand needs no seat here.
 - **The run** gets that person as its owner and joins the schedule's work session in the same transaction. A session is
   replaced after 50 runs, or when the owner of one of its runs was changed.
 - **Money:** the company pays for the model calls. The owner's own provider key is never used for a run of a schedule.

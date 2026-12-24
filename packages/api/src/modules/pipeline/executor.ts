@@ -405,6 +405,8 @@ function computerFailure(o: ComputerOutcome): string {
     case "unbound": return `Computer ${o.computerId.slice(-12)} settled this step, but no consumed execution grant ` +
       "binds that effect; the result is not accepted.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
+    case "no_seat": return "The person whose computer this run uses has no seat in this team any more, so a run that starts by itself " +
+      "cannot use it. Nothing was handed to the computer. Ask a workspace admin for a seat, then retry the run.";
     case "invalid": return "This step's computer effect is not in the current form (version 2 with the approved picture) " +
       "or is one no phone can show for review yet (typing, keys, scrolling), or its remote command is not one that can be reviewed; " +
       "nothing was dispatched.";
@@ -873,7 +875,11 @@ export async function executeStep(
         // What runs here (this agent, this definition) must be what the owner read, not only what is stored by now.
         const definition = stepDefinition(stepDef, agent, run.pipeline.company.name);
         // A resumed step goes on with the messages it began with: only when it began with this very definition.
-        const refused = found.changed
+        const { withoutSeat } = await import("../run/executor-dispatch");
+        const seatless = !found.changed && await withoutSeat({ tenantId: stepTenantId, userId: run.ownerUserId }, run.id);
+        const refused = seatless
+          ? "The person whose computer this step may use has no seat in this team any more. It cannot ask for anything there; start the run again when they have one."
+          : found.changed
           ? "This step, its agent or the agent's settings changed after the owner allowed it apps on their computer. It cannot ask for anything there until the owner allows it again."
           : takeover ? "This step goes on with another model after a handoff. It cannot ask for anything on the owner's computer; start the run again for that."
           : found.definition !== definition ? "This attempt does not run the step as it is stored (a single step that is run again, or a change meanwhile). It cannot ask for anything on the owner's computer; start the run again for that."

@@ -508,13 +508,19 @@ describe("decide — HANDOFF proposals (02c-3: do not fail a working run)", () =
   it.each([true, false])("APPROVE, flag %s: enqueue fails AFTER the run committed RUNNING → run back to FAILED, ledger reopened with OUR token, claimFailed answer (no RUNNING-without-job, no stuck CLAIMED)", async (on) => {
     flag(on);
     setRun("FAILED", on ? "FAILED" : null);
+    const row = store.row as { completedAt?: Date | null };
+    const ended = new Date("2026-12-20T10:00:00Z");
+    row.completedAt = ended;
     const h = addApproval({ id: "h", type: "HANDOFF" }); serve(h, meta);
-    enqueueRunMock.mockRejectedValueOnce(new Error("redis down"));
+    let going: unknown;
+    enqueueRunMock.mockImplementationOnce(async () => { going = row.completedAt; throw new Error("redis down"); });
     const { res, nextErr } = await decide("h", "APPROVED");
     expect(nextErr).toBeUndefined();
     expect(res.body).toMatchObject({ success: true, decision: "APPROVED", claimFailed: true, error: "redis down" });
     expect(store.row.status).toBe("FAILED");
     if (on) expect(store.row.state).toBe("FAILED");
+    expect([going, row.completedAt]).toEqual([on ? null : ended, ended]);
+    delete row.completedAt;
     expect(reopenMock).toHaveBeenCalledWith("hl-1", CLAIMED_AT);
   });
 

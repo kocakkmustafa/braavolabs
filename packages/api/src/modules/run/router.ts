@@ -46,7 +46,7 @@ import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
+import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -581,10 +581,10 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     }
     await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
-    let startedFrom: JobState = "PAUSED";
+    let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
     try {
       await tenantTx(async (tx) => {
-        startedFrom = (await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true })).from;
+        started = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
@@ -612,7 +612,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       await enqueueRun(run.id);
       await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
-      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => undefined);
+      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared)).catch(() => undefined);
       throw err;
     }
 
@@ -688,6 +688,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const limit = retryLimit(run.jobBudget);
     const tenantScope = { pipeline: { company: { tenantId } } };
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
+    // What the undo puts back: as this transaction found the run, not as it was read above.
+    let found: { from: JobState; completedAt: Date | null } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
@@ -699,12 +701,14 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           status: 409,
           message: "Run cannot be resumed from its current state",
         });
+        found = { from: first.from, ...await endOfLastTry(tx, run.id, tenantId) };
         // Retry accounting + a fresh heartbeat (the old one is stale) in the winner's tx.
         // Koşullu artış: kota kararı CAS öncesi okumaya dayanır; araya başka retry girdiyse
         // sayaç limitin altında kalmazsa artmaz → tx rollback, limit asla aşılmaz.
         const acct = await tx.run.updateMany({
           where: { id: run.id, status: "RUNNING", retryCount: { lt: limit }, ...tenantScope },
-          data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
+          // The end of the last try goes too: a run with one is offered to no computer (executor-worker.ts), so a retry never reached it.
+          data: { retryCount: { increment: 1 }, heartbeatAt: new Date(), completedAt: null },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
         await holdRunResumes(tx, run.id, tenantId);
@@ -737,9 +741,9 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
-        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, cur);
+        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt });
         if (!reverted) return;
-        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(cur), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
+        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);
       throw err;
     }
@@ -938,14 +942,14 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     }
 
     let alreadyRunning = false;
-    let startedFrom: JobState = "PAUSED";
+    let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
     try {
-      startedFrom = (await tenantTx(async (tx) => {
+      started = await tenantTx(async (tx) => {
         const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         return resumed;
-      })).from;
+      });
     } catch (err) {
       if (err instanceof AlreadyRunningError) {
         alreadyRunning = true; // dual write on only: claimed as before, no second enqueue
@@ -1004,7 +1008,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
         // THIS request found it (only while it is still RUNNING and only if our own
         // transition started it) and, ONLY if that happened, give the ledger back by
         // our own claim token. A run that was already RUNNING / moved on is left alone.
-        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, startedFrom)).catch(() => false);
+        const reverted = await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared)).catch(() => false);
         if (reverted) {
           await reopenClaimedHandoff(claimed.id, claimed.claimedAt as Date).catch((e) =>
             logger.warn({ runId: run.id, handoffId: claimed.id, err: e }, "handoff reopen after enqueue failure failed"));
