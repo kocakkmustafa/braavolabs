@@ -96,10 +96,12 @@ itself: its input has one more part, `review`, built by the server
   which is shown by its picture and window title. The phone names what it shows in
   `X-Braavo-Shows`, a comma-separated list, with `paired/review` and `paired/decide`:
   `computer.input.v1` for a text, keys or a scroll, `computer.click.v1` for a click. An app names the
-  click only when it can show its picture. Without the name the answer is
+  click only when it can show its picture; a remote command has its own name too, `computer.command.v1` (EK2-04). Without the name the answer is
   `426 {error:"update_required", message}`: no text is disclosed and no yes is
   taken (a no always is). A host that sends no `target` gets `409` with the same `error`; the terminal
-  (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`.
+  (`surface: "cli"`) has no screen for it and gets `409 {error:"desktop_required", message}`. From the terminal only a
+  remote command in its exact form is asked for (EK2-04); any other step is
+  `409 {error:"not_a_remote_command", message}`.
   A decision that comes any other way (`commitPairedDecision` without `shown`)
   cannot approve it either.
 - **The text may be private.** It is in the grant's stored review, in the answer
@@ -112,6 +114,21 @@ itself: its input has one more part, `review`, built by the server
   approving blindly, it does not prove what a changed app draws.
 - If the `201` answer is lost, the repeat gets `409` like every used request
   id, and the host never showed the text: it must not act. The grant expires.
+
+## Readable review of a command (EK2-04, DGR-04)
+
+The grant of a `computer.remote-exec` step (`executor-contract.md`, "Remote command
+input") has the `review`
+
+`{kind:"computer.command.v1", remote, target, command}`
+
+built from the server's step alone (`remote-input.ts`). A host that sends a `target`
+for it is refused, and the terminal (`surface: "cli"`) may ask, because the command is
+the server's own text. The rules above hold for it too: it is under the signed hash, it is
+compared with the step at every use, and nothing is cut. The phone must name
+`computer.command.v1` in `X-Braavo-Shows`; an app that names only
+`computer.input.v1` gets the `426`. Without a phone link nobody is asked, and the
+computer's wait ends without a run.
 
 ## Consuming (MOB-02 b)
 

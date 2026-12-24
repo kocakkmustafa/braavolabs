@@ -392,13 +392,15 @@ function storedOnComputer(steps: unknown, stepIndex: number, name: string) {
 function computerFailure(o: ComputerOutcome): string {
   switch (o.status) {
     case "failed": return `Computer ${o.computerId.slice(-12)} settled this step as failed.`;
-    case "unknown": return `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
+    // EK2-04: also a computer that gave the step back before it began (no approval in time, stopped by its user).
+    case "unknown": return o.abandoned ? `The effect on computer ${o.computerId.slice(-12)} was released without a result; the step can be tried again.`
+      : `Computer ${o.computerId.slice(-12)} did not settle this step in time; its effect is unknown ` +
       "and the step cannot be dispatched again until it settles or the owner abandons it.";
     case "unbound": return `Computer ${o.computerId.slice(-12)} settled this step, but no consumed execution grant ` +
       "binds that effect; the result is not accepted.";
     case "unclaimed": return "No enrolled computer claimed this step in time; nothing was dispatched.";
     case "invalid": return "This step's computer effect is not in the current form (version 2 with the approved picture) " +
-      "or is one no phone can show for review yet (typing, keys, scrolling); " +
+      "or is one no phone can show for review yet (typing, keys, scrolling), or its remote command is not one that can be reviewed; " +
       "nothing was dispatched.";
     case "blocked": return "An earlier computer effect of this step is still unknown; nothing was dispatched. " +
       "It must settle or the owner must abandon it first.";

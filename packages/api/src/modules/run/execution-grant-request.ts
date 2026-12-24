@@ -10,7 +10,8 @@ import { grantClockIn } from "../approval/grant-clock";
 import { executionGrantEnabled, liveApprovalFor, requestExecutionGrant } from "./execution-grant";
 import { readAssignedWork, readDispatch, readSettlement } from "./executor-dispatch";
 import { effectReviewed, readableStep } from "./effect-input";
-import { inputReview, targetSchema, type InputReview } from "./effect-review";
+import { inputReview, targetSchema, type GrantReview } from "./effect-review";
+import { commandReview, remoteStep } from "./remote-input";
 import { scoped } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executionAnchorPrefix } from "./anchor-run";
@@ -57,6 +58,12 @@ export const desktopOnly = {
   message: "This step types, presses keys or scrolls. Start it in the Braavolabs desktop app: the terminal cannot show you what would be done.",
 } as const;
 
+/** The terminal runs nothing but a remote command in its exact form; asking again gives the same answer. */
+export const notRemote = {
+  error: "not_a_remote_command",
+  message: "This step is not a command that a terminal can run on this computer. Nobody was asked.",
+} as const;
+
 /** What the person would have to read does not fit: asking again gives the same answer. */
 export const reviewTooLong = {
   error: "review_too_long",
@@ -97,14 +104,14 @@ export async function verifiedOwner(req: Request, secret: string): Promise<Scope
 
 export type ExecutionGrantRequested = { approvalId: string; effectId: string; phone: { deviceId: string; keyId: string };
   // The same review the phone shows, for the screen of the computer that asked. Private text.
-  review?: InputReview };
+  review?: GrantReview };
 
 // POST /executor/v1/assignments/:assignmentId/grant. null: refused (one
 // generic answer for flags off, no pairing executor, bad handle, no
 // dispatched unknown effect, no or two phones, a live grant already sent for
 // this assignment, a used requestId, or an inactive host).
 export async function requestEffectGrant(req: Request, assignmentId: string):
-Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeof reviewTooLong | null> {
+Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeof notRemote | typeof reviewTooLong | null> {
   const secret = takePairingHandle(req);
   const transaction = pairingAuthority();
   const parsed = request.safeParse(req.body);
@@ -130,7 +137,11 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeo
     if (step && body.surface !== "desktop") return desktopOnly;
     if (step && !body.target) return hostTooOld;
     if (!step && body.target) return null;
-    const review = step && body.target ? inputReview(step, body.target) : undefined;
+    // EK2-04: a command is the server's own words from end to end; the host adds nothing to it.
+    const command = remoteStep(work.step.input);
+    // The terminal runs nothing else (a command as text, a list): the phone would be asked without being told what for.
+    if (!command && body.surface === "cli") return notRemote;
+    const review = command ? commandReview(command) : step && body.target ? inputReview(step, body.target) : undefined;
     // A proposed action may be bound to one window: nobody is asked for another.
     const proposal = await scoped(actor.tenantId, tx => liveProposal(tx, actor, effect.runId));
     if (!proposal || (proposal !== "other" && proposal.window !== null && step && body.target?.windowTitle !== proposal.window)) return null;
