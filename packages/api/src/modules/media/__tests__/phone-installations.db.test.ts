@@ -22,6 +22,7 @@ async function newKey(): Promise<Key> {
 describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting key of a phone (Postgres, Redis)", () => {
   let db: PrismaClient;
   let pairingDb: PrismaClient;
+  let executor: { disconnect: () => Promise<void> } | null = null;
   let server: Server;
   let base = "";
   let tenantId = "";
@@ -111,7 +112,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     pairingDb = url ? new PrismaClient({ datasources: { db: { url } } }) : db;
     const { configureCredentialExecutor } = await import("../../../lib/device-credential-store");
     const { currentTenantId } = await import("../../../lib/tenant-context");
-    configureCredentialExecutor(action => pairingDb.$transaction(async tx => {
+    // With both restricted logins: the executor exactly as the API starts it, with its own checks of its rights.
+    if (url && process.env.TEST_RUNTIME_DATABASE_URL) {
+      vi.stubEnv("PAIRING_DATABASE_URL", url);
+      vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+      executor = await (await import("../../../lib/pairing-bootstrap")).bootstrapPairing();
+    } else configureCredentialExecutor(action => pairingDb.$transaction(async tx => {
       if (!url) await tx.$executeRawUnsafe("SET LOCAL ROLE aicos_pairing");
       const [bound] = await tx.$queryRaw<{ ok: boolean }[]>`
         SELECT current_user = 'aicos_pairing' AND set_config('app.tenant_id', ${currentTenantId()}, true) IS NOT NULL AS ok`;
@@ -143,6 +149,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     const { redis } = await import("../../../lib/redis");
     redis.disconnect();
     await dropTenants(db, [tenantId, otherTenant]);
+    await executor?.disconnect();
     if (pairingDb !== db) await pairingDb.$disconnect();
     await db.$disconnect();
   });
@@ -372,6 +379,21 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     }, { timeout: 20_000 });
     expect(await answer).toEqual(refusal);
     expect(await db.phoneInstallation.count({ where: { tenantId, userId: me.id, revokedAt: null } })).toBe(0);
+
+    // A removal in the same moment: it waits for the closure, which can still end the key itself.
+    const third = await pair(me);
+    const leaving = await enrolled(me, third);
+    let removed!: ReturnType<typeof remove>;
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`;
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${me.id} FOR UPDATE`;
+      removed = remove(me, leaving.installationId);
+      await waiting("%FROM tenants%FOR KEY SHARE%");
+      await tx.deviceCredential.updateMany({ where: { tenantId, publicKey: third.key.publicKey }, data: { revokedAt: new Date() } });
+    }, { timeout: 20_000 });
+    expect(await removed).toEqual({ status: 200, body: { status: "revoked" } });
+    const ends = await db.activityLog.findMany({ where: { tenantId, action: "phone_installation.revoked", resourceId: leaving.installationId } });
+    expect(ends.map(l => l.details)).toEqual([{ reason: "paired phone revoked" }]);
 
     // A revocation that comes while a key is being replaced ends the new one too.
     const next = await pair(me);

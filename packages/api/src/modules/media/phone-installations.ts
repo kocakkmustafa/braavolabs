@@ -8,6 +8,7 @@ import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { bindingSchema } from "../device-pairing/contract";
 import { derivedId, enrollSchema, fresh, signatureSchema, uuidSchema, verifyStatement } from "../run/executor-contract";
+import { holdTenant } from "../telegram/ownership";
 import { callerEnabled, livePairedKey } from "./caller-identity";
 import { generationCallerEnabled } from "./generation-caller";
 
@@ -70,6 +71,8 @@ export async function enrollPhone(auth: AuthPayload, body: unknown, now = Date.n
 export function revokePhone(actor: Actor, installationId: string): Promise<boolean> {
   const own = { tenantId: actor.tenantId, userId: actor.userId, installationId };
   return tenantTx(async tx => {
+    // The workspace first, as an account closure does; the audit row would ask for it only after the key.
+    await holdTenant(tx, actor.tenantId);
     const done = await tx.phoneInstallation.updateMany({ where: { ...own, revokedAt: null }, data: { revokedAt: new Date() } });
     if (done.count === 1) await audit(tx, actor, "revoked", installationId);
     return done.count === 1 || await tx.phoneInstallation.findFirst({ where: own, select: { installationId: true } }) !== null;
