@@ -273,6 +273,18 @@ export interface TeamSeats {
   members?: { id: string; name: string | null; email: string; seat: "active" | "suspended" | "none"; purchaser: boolean }[];
 }
 
+export type ReviewedControl = "PAUSE" | "RESUME" | "RETRY" | "STOP";
+export interface ExternalControlReview {
+  reviewId: string;
+  type: ReviewedControl;
+  targetId: string;
+  expiresAt: string;
+  platform: string;
+  label: string;
+  execution: { workflowName: string | null; status: string; startedAt: string | null } | null;
+  reasonRequired: boolean;
+}
+
 export const api = {
   egressRules: async (token: string) => parseEgressView(await apiFetch<unknown>("/egress-rules", { token })),
   approveEgressRule: (token: string, body: EgressApproval) =>
@@ -1100,10 +1112,13 @@ export const api = {
       `/external-connections/${id}/workflows`,
       { token },
     ),
+  // OTO-03: what a pause, resume, retry or stop would do. Sends nothing; the answer is confirmed with its reviewId.
+  reviewExternalControl: (token: string, id: string, body: { type: ReviewedControl; targetId: string }) =>
+    apiFetch<ExternalControlReview>(`/external-connections/${id}/control/review`, { method: "POST", body: JSON.stringify(body), token }),
   controlExternalConnection: (
     token: string,
     id: string,
-    body: { type: "TRIGGER" | "PAUSE" | "RESUME" | "STOP"; targetId: string },
+    body: { type: "TRIGGER" | ReviewedControl; targetId: string; reviewId?: string; reason?: string },
   ) =>
     apiFetch<{ ok: boolean; detail?: string }>(`/external-connections/${id}/control`, {
       method: "POST",

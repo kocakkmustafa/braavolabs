@@ -1,4 +1,9 @@
+import { TARGET_LIST_TOOL, targetListEnabled } from "../external/agent-targets";
 import { CONNECTOR_TOOL_NAME_PATTERN, MAX_TOOLS_PER_AGENT, TOOL_NAME_PATTERN } from "../agent/tool-policy-config";
+
+/** OTO-03: `external_control` takes ids, so an agent that holds it also gets the list they come from (switch EXTERNAL_TARGET_LIST). */
+const withCompanions = (names: Set<string>) =>
+  names.has("external_control") && targetListEnabled() ? [...names.add(TARGET_LIST_TOOL)] : [...names];
 
 /** Agent.tools is JSON. Match the write-side shape without inventing a role or granting tools. */
 export function storedToolNames(value: unknown): string[] | null {
@@ -9,7 +14,7 @@ export function storedToolNames(value: unknown): string[] | null {
       names.add(name);
     }
   }
-  return [...names];
+  return withCompanions(names);
 }
 
 export function requireToolNames(names: string[] | null): string[] {
