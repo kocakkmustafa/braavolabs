@@ -1946,7 +1946,8 @@
       "send": "Kirim lagi",
       "sending": "Mengirim…",
       "sent": "Kami mengirim tautan baru ke {email}. Periksa juga folder spam.",
-      "failed": "Email tidak dapat dikirim. Coba lagi nanti atau tulis ke {support}."
+      "failed": "Email tidak dapat dikirim. Coba lagi nanti atau tulis ke {support}.",
+      "verifiedTitle": "Alamat email Anda sudah diverifikasi"
     },
     "orderedReviews": {
       "title": "Tinjauan bertanda tangan",
@@ -2421,7 +2422,8 @@
       "loading": "Memperbarui…",
       "successTitle": "Kata sandi diperbarui!",
       "successDesc": "Mengalihkan ke halaman masuk…",
-      "back": "← Kembali ke halaman masuk"
+      "back": "← Kembali ke halaman masuk",
+      "linkDead": "Tautan ini sudah kedaluwarsa atau sudah digunakan. Minta tautan baru di sini."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Dibuat dengan Claude."

@@ -1946,7 +1946,8 @@
       "send": "Send again",
       "sending": "Sending…",
       "sent": "We sent a new link to {email}. Check your spam folder too.",
-      "failed": "The email could not be sent. Please try again later or write to {support}."
+      "failed": "The email could not be sent. Please try again later or write to {support}.",
+      "verifiedTitle": "Your email address is verified"
     },
     "orderedReviews": {
       "title": "Signed reviews",
@@ -2421,7 +2422,8 @@
       "loading": "Updating...",
       "successTitle": "Password updated!",
       "successDesc": "Redirecting to login...",
-      "back": "← Back to login"
+      "back": "← Back to login",
+      "linkDead": "This link has expired or was already used. Request a new one here."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Built with Claude."

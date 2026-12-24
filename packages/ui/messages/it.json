@@ -1946,7 +1946,8 @@
       "send": "Invia di nuovo",
       "sending": "Invio in corso…",
       "sent": "Abbiamo inviato un nuovo link a {email}. Controlla anche la cartella spam.",
-      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}."
+      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}.",
+      "verifiedTitle": "Il tuo indirizzo e-mail è verificato"
     },
     "orderedReviews": {
       "title": "Revisioni firmate",
@@ -2421,7 +2422,8 @@
       "loading": "Aggiornamento…",
       "successTitle": "Password aggiornata!",
       "successDesc": "Reindirizzamento all’accesso…",
-      "back": "← Torna all’accesso"
+      "back": "← Torna all’accesso",
+      "linkDead": "Questo link è scaduto o è già stato usato. Richiedine uno nuovo qui."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Realizzato con Claude."

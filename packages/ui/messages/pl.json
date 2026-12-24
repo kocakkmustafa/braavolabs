@@ -1946,7 +1946,8 @@
       "send": "Wyślij ponownie",
       "sending": "Wysyłanie…",
       "sent": "Wysłaliśmy nowy link na {email}. Sprawdź też folder ze spamem.",
-      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}."
+      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}.",
+      "verifiedTitle": "Twój adres e-mail jest zweryfikowany"
     },
     "orderedReviews": {
       "title": "Podpisywane przeglądy",
@@ -2421,7 +2422,8 @@
       "loading": "Aktualizowanie…",
       "successTitle": "Hasło zaktualizowane!",
       "successDesc": "Przekierowanie do logowania…",
-      "back": "← Wróć do logowania"
+      "back": "← Wróć do logowania",
+      "linkDead": "Ten link wygasł lub został już użyty. Poproś tutaj o nowy."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Stworzone z Claude."

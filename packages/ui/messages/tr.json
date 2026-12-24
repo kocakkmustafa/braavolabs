@@ -1946,7 +1946,8 @@
       "send": "Yeniden gönder",
       "sending": "Gönderiliyor…",
       "sent": "{email} adresine yeni bir bağlantı gönderdik. Spam klasörüne de bak.",
-      "failed": "E-posta gönderilemedi. Daha sonra yeniden dene ya da {support} adresine yaz."
+      "failed": "E-posta gönderilemedi. Daha sonra yeniden dene ya da {support} adresine yaz.",
+      "verifiedTitle": "E-posta adresin doğrulandı"
     },
     "orderedReviews": {
       "title": "İmzalı incelemeler",
@@ -2421,7 +2422,8 @@
       "loading": "Güncelleniyor...",
       "successTitle": "Şifre güncellendi!",
       "successDesc": "Girişe yönlendiriliyor...",
-      "back": "← Girişe dön"
+      "back": "← Girişe dön",
+      "linkDead": "Bu bağlantının süresi dolmuş ya da bağlantı daha önce kullanılmış. Buradan yenisini iste."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Claude ile geliştirildi."
