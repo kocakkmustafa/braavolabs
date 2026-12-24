@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { proposalPrefix } from "./anchor-run";
-import { teamOf, permittedScope } from "./computer-scope";
+import { covers, teamOf, permittedScope } from "./computer-scope";
 
 // BRA-455 BIL-02: a `pca_` run holds the one action an agent asked for on its owner's
 // computer (computer-proposal.ts). The marker below is written by the server only, and no
@@ -73,7 +73,5 @@ Promise<ProposalMarker | "other" | "changed" | null> {
   const found = permittedScope(row, await teamOf(tx, actor.tenantId, row.companyId), actor.userId, row.stepIndex, row.name);
   if (found?.changed) return "changed";
   const scope = found?.scope;
-  return scope && (!marker.sight || scope.look) && row.app !== null && scope.apps.includes(row.app) &&
-    (scope.window === undefined || scope.window === marker.window) &&
-    (scope.computerId === undefined || scope.computerId === marker.computerId) ? marker : null;
+  return scope && (!marker.sight || scope.look) && row.app !== null && covers(scope, { ...marker, app: row.app }) ? marker : null;
 }

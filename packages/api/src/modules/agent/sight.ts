@@ -9,7 +9,10 @@ export const sightProvider = "ANTHROPIC";
 export const canCarryPicture = (config: Pick<AIClientConfig, "provider"> | null) =>
   config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim() && process.env.MODEL_TEXT_MASKING !== "true";
 
-export type PictureFacts = { number: number; width: number; height: number; pngSha256: string };
+/** `app`, `window` and `computerId`: what it shows, as it was asked for, and the computer that answered. Asked about right before the send. */
+export type PictureFacts = { number: number; width: number; height: number; pngSha256: string; app: string; window: string | null; computerId: string | null };
+/** Said only by the request that really holds the bytes; the stored answer of the look does not say it. */
+export const attachedWords = "The picture is attached to this answer, for this one request.";
 /** Whatever writes this as JSON (a checkpoint, a log, the binding of a paid call) gets the facts, never the bytes. */
 export class Picture {
   #png: Buffer | null;
@@ -17,7 +20,10 @@ export class Picture {
   /** null once it was taken back. */
   base64(): string | null { return this.#png?.toString("base64") ?? null; }
   drop() { this.#png = null; }
-  toJSON() { return { sha256: this.facts.pngSha256, width: this.facts.width, height: this.facts.height }; }
+  /** What the model reads instead when the bytes went away after the request was built. */
+  goneWords() { return `Picture ${this.facts.number} was taken back before it was sent. You have not seen it.`; }
+  /** With the words the request adds, so that its measured size covers them. */
+  toJSON() { return { sha256: this.facts.pngSha256, width: this.facts.width, height: this.facts.height, words: attachedWords }; }
 }
 
 export class Sight {
@@ -28,8 +34,8 @@ export class Sight {
   unused = false;
   /** Looks since the last action. */
   looks = 0;
-  /** `allowed`: may a picture still go out? Asked right before every send. */
-  constructor(private readonly allowed: () => Promise<boolean>) {}
+  /** `allowed`: may this picture still go out? Asked right before every send. */
+  constructor(private readonly allowed: (picture: Readonly<PictureFacts>) => Promise<boolean>) {}
 
   /** A new loop has seen nothing. */
   begin() { this.drop(); this.unused = false; this.looks = 0; }
@@ -51,7 +57,7 @@ export class Sight {
   }
   /** Right before a send, also a repeated one. Not allowed any more, or not known: the request goes without the bytes. */
   async recheck() {
-    if (this.#picture && !await this.allowed().catch(() => false)) this.drop();
+    if (this.#picture && !await this.allowed(this.#picture.facts).catch(() => false)) this.drop();
   }
   /** The model answered. */
   answered() {
@@ -67,7 +73,7 @@ function answerOf(messages: ChatMessage[], number: number): number {
   const ids = new Set(messages[last]?.toolCalls?.filter(c => c.name === lookTool).map(c => c.id));
   return messages.findIndex((m, n) => n > last && m.role === "tool" && ids.has(m.toolCallId ?? "") && numberIn(m.content) === number);
 }
-/** Every other answer of a look: it still says that its picture is attached, which is no longer true. */
+/** Every other answer of a look: its picture is gone. */
 function pastLooks(messages: ChatMessage[], but: number): Map<number, string> {
   const ids = new Set(messages.flatMap(m => m.toolCalls ?? []).filter(c => c.name === lookTool).map(c => c.id));
   const past = new Map<number, string>();

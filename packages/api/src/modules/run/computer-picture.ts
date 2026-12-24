@@ -8,10 +8,10 @@ import { inspectPng } from "../agent/approval-frame";
 import { FRAME_MAX_TTL_MS } from "../agent/approval-frame-store";
 import { ownTool } from "../agent/own-tool";
 import type { ToolDefinition } from "../agent/registry";
-import { lookTool, Picture, Sight, sightProvider } from "../agent/sight";
+import { lookTool, Picture, Sight, sightProvider, type PictureFacts } from "../agent/sight";
 import { grantClockIn } from "../approval/grant-clock";
 import { computerActionsEnabled, liveAssignment, writeRequest, type Asker, type Target } from "./computer-proposal";
-import { computerLookEnabled, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
+import { computerLookEnabled, covers, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
 import { maxLooks, type Turns } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
 import { fresh, seenSchema, statement, uuidSchema, verifyStatement, type Actor } from "./executor-contract";
@@ -98,8 +98,9 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
   return done === true;
 }
 
-/** May a picture still go to the model? The step that asked is still that attempt, its owner still allows looking, and nothing is stopped. */
-export async function mayStillLook(asker: Asker): Promise<boolean> {
+/** May a picture still go to the model? The step that asked is still that attempt, its owner still allows
+ * looking at this app, window and computer, and nothing is stopped. */
+export async function mayStillLook(asker: Asker, picture: Pick<PictureFacts, "app" | "window" | "computerId">): Promise<boolean> {
   if (!computerActionsEnabled() || !computerLookEnabled()) return false;
   const { tenantId, userId, companyId, pipelineId } = asker;
   const found = await runWithTenant(tenantId, () => tenantTx(async tx => {
@@ -108,12 +109,13 @@ export async function mayStillLook(asker: Asker): Promise<boolean> {
     select: { run: { select: { pipeline: { select: { steps: true, config: true } } } } } });
     return parent && permittedScope(parent.run.pipeline, await teamOf(tx, tenantId, companyId), userId, asker.stepIndex, asker.stepName);
   }));
-  return Boolean(found && !found.changed && found.definition === asker.definition && found.scope.look) && !await runStopped(tenantId, asker.runId);
+  return Boolean(found && !found.changed && found.definition === asker.definition && found.scope.look && covers(found.scope, picture)) && !await runStopped(tenantId, asker.runId);
 }
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+type Answered = { seen: Seen; window: string | null; computerId: string | null };
 /** Waits for the computer's answer and closes the look. Never throws. */
-async function follow(t: Target, asker: Asker, opts: ReturnType<typeof waits>): Promise<Seen | AnswerStatus> {
+async function follow(t: Target, asker: Asker, opts: ReturnType<typeof waits>): Promise<Answered | AnswerStatus> {
   const claimBy = Date.now() + opts.claimMs;
   const endBy = claimBy + opts.settleMs;
   const over = async (): Promise<AnswerStatus | null> => {
@@ -137,14 +139,15 @@ async function follow(t: Target, asker: Asker, opts: ReturnType<typeof waits>): 
       } catch (err) { if (tries === 4) throw err; await sleep(100); }
     }
     const run = await scoped(t.tenantId, tx => tx.run.findFirst({ where: { id: t.runId, tenantId: t.tenantId, ownerUserId: t.userId }, select: { input: true } }));
-    return markerOf(run?.input)?.seen ?? end;
+    const marker = markerOf(run?.input);
+    return marker?.seen ? { seen: marker.seen, window: marker.window, computerId: marker.computerId } : end;
   } catch (err) {
     logger.warn({ err, runId: t.runId }, "computer look: could not be closed");
     return "stopped";
   }
 }
 
-export const sightFor = (asker: Asker) => new Sight(() => mayStillLook(asker));
+export const sightFor = (asker: Asker) => new Sight(picture => mayStillLook(asker, picture));
 
 /** The two tools of a step whose owner also allowed looking. They share the turns of `computer_action`. */
 export function computerSightTools(asker: Asker, scope: ComputerScope, turns: Turns, opts = waits()): ToolDefinition[] {
@@ -154,8 +157,10 @@ export function computerSightTools(asker: Asker, scope: ComputerScope, turns: Tu
       input: number => sightSchema.parse(sight === "open" ? { kind: openKind, app } : { kind: pictureKind, app, number, provider: sightProvider }) }, ++turns.ordinal);
     if (typeof written === "string") return written;
     const { runId, stepId, attempt, number } = written;
-    const seen = await follow({ tenantId: asker.tenantId, userId: asker.userId, runId, stepId, attempt }, asker, opts);
-    return typeof seen === "string" ? seen : { ...seen, runId, number };
+    const answered = await follow({ tenantId: asker.tenantId, userId: asker.userId, runId, stepId, attempt }, asker, opts);
+    if (typeof answered === "string") return answered;
+    const { seen, window, computerId } = answered;
+    return { ...seen, window, computerId, runId, number };
   };
   const once = (may: () => AnswerStatus | null, work: (app: string) => Promise<object>) => async (raw: unknown) => {
     const app = (raw as { app?: unknown } | null)?.app;
@@ -182,8 +187,8 @@ export function computerSightTools(asker: Asker, scope: ComputerScope, turns: Tu
       if (seen.outcome !== "picture") return answer(said[seen.outcome]);
       const png = await takeOut(asker.tenantId, seen.runId).catch(() => null);
       if (!png) return answer("no_picture");
-      const { number, width, height, pointsWidth, pointsHeight } = seen;
-      turns.sight!.hold(new Picture({ number, width, height, pngSha256: createHash("sha256").update(png).digest("hex") }, png));
+      const { number, width, height, pointsWidth, pointsHeight, window, computerId } = seen;
+      turns.sight!.hold(new Picture({ number, width, height, app, window, computerId, pngSha256: createHash("sha256").update(png).digest("hex") }, png));
       return answer("looked", { picture: { number, width, height, windowWidthPoints: pointsWidth, windowHeightPoints: pointsHeight,
         toPoints: "computer_action counts in window points: x = pixel x * windowWidthPoints / width, y = pixel y * windowHeightPoints / height" } });
     }),

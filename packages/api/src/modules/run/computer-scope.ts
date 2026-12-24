@@ -31,6 +31,10 @@ export const computerScopeSchema = z.strictObject({
 });
 export const computerLookEnabled = () => process.env.COMPUTER_LOOK === "true";
 export type ComputerScope = z.infer<typeof computerScopeSchema>;
+/** Does the scope still allow this app, window and computer, as they were asked for? */
+export const covers = (scope: ComputerScope, asked: { app: string; window: string | null; computerId: string | null }) =>
+  scope.apps.includes(asked.app) && (scope.window === undefined || scope.window === asked.window) &&
+    (scope.computerId === undefined || scope.computerId === asked.computerId);
 // As it is stored: with the digest of the step the person allowed.
 const storedSchema = computerScopeSchema.extend({ definition: z.string().optional() });
 

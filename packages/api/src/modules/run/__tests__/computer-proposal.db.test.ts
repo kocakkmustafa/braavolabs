@@ -1391,6 +1391,26 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       }
     }, 180_000);
 
+    it.each(["app", "window", "computer"] as const)("the owner allows another %s between the look and the request: the model gets no picture", async other => {
+      await seer();
+      const second = randomUUID();
+      const a = await agent([[look]], { before: async turn => {
+        if (turn !== 1) return;
+        if (other === "computer") await db.executorCredential.create({ data: { ...account, computerId: second, keyId: second,
+          publicKey: "04" + createHash("sha512").update(second).digest("hex") } });
+        expect((await allow({ apps: [other === "app" ? "com.other.app" : app], window: other === "window" ? "Another list" : window, look: true,
+          ...(other === "computer" ? { computerId: second } : {}) })).status).toBe(200);
+      } });
+      try {
+        await a.ended;
+        expect(a.statuses()).toEqual(["looked"]);
+        expect(a.carried).toEqual([[], []]);
+      } finally {
+        await db.executorCredential.updateMany({ where: { ...account, computerId: second }, data: { revokedAt: new Date() } });
+        expect((await allow({ apps: [app], window, look: true })).status).toBe(200);
+      }
+    }, 180_000);
+
     it("a model of another company is not shown anything, and nobody is asked", async () => {
       const { got } = await seer();
       const a = await agent([[look]], { provider: "GROQ" });

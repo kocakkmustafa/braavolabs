@@ -1,19 +1,21 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toAnthropicMessages, type ChatMessage } from "../../../services/ai-client";
 import { Turns } from "../../run/computer-turns";
-import { canCarryPicture, lookTool, Picture, Sight } from "../sight";
+import { covers } from "../../run/computer-scope";
+import { answers } from "../../run/proposal-end";
+import { attachedWords, canCarryPicture, lookTool, Picture, Sight } from "../sight";
 
 // BIL-02, docs/computer-look.md: one picture, one request, one company. Bytes are made up.
 const claude = { provider: "ANTHROPIC" } as const;
 const other = { provider: "GROQ" } as const;
 const bytes = randomBytes(48);
-const facts = { number: 1, width: 16, height: 12, pngSha256: "ab".repeat(32) };
+const facts = { number: 1, width: 16, height: 12, pngSha256: "ab".repeat(32), app: "a.b", window: "List", computerId: null };
 const shown = () => new Picture(facts, Buffer.from(bytes));
 const talk = (number = 1): ChatMessage[] => [
   { role: "user", content: "write" },
   { role: "assistant", content: "", toolCalls: [{ id: "c1", name: lookTool, argumentsJson: "{}" }] },
-  { role: "tool", toolCallId: "c1", content: JSON.stringify({ status: "looked", picture: { number } }) },
+  { role: "tool", toolCallId: "c1", content: JSON.stringify({ status: "looked", message: answers.looked, picture: { number } }) },
 ];
 const carried = (messages: ChatMessage[]) => messages.flatMap(m => m.image?.base64() ?? []);
 afterEach(() => { vi.unstubAllEnvs(); });
@@ -40,15 +42,23 @@ describe("the picture of a look", () => {
     expect(sight.project(messages.slice(0, 1), claude)).toEqual(messages.slice(0, 1));
   });
 
-  it("becomes the picture block of that tool answer, and plain text once it was taken back", () => {
+  it("becomes the picture block of that tool answer, and says so once it was taken back", () => {
     const sight = new Sight(async () => true);
     sight.hold(shown());
     const sending = sight.project(talk(), claude);
     const last = (): unknown => (toAnthropicMessages(sending).at(-1)!.content as { content: unknown }[])[0].content;
-    expect(last()).toEqual([{ type: "text", text: sending[2].content },
+    expect(last()).toEqual([{ type: "text", text: sending[2].content }, { type: "text", text: attachedWords },
       { type: "image", source: { type: "base64", media_type: "image/png", data: bytes.toString("base64") } }]);
+    // The measured size of the request covers the added words.
+    expect(JSON.stringify(sending)).toContain(attachedWords);
     sight.drop();
-    expect(last()).toBe(sending[2].content);
+    expect(last()).toBe("Picture 1 was taken back before it was sent. You have not seen it.");
+  });
+
+  it("the stored answer alone, as after a handoff, a resume or without tools, does not say that a picture is there", () => {
+    const wire = JSON.stringify(toAnthropicMessages(talk()));
+    expect(wire).toContain(answers.looked);
+    expect(wire).not.toMatch(/picture is attached/i);
   });
 
   it("two looks in one answer: only the last is shown, and only that one says so", () => {
@@ -84,14 +94,25 @@ describe("the picture of a look", () => {
 
   it.each([["not allowed any more", async () => false], ["not known", async () => { throw new Error("database"); }]] as const)(
     "is taken back right before the send: %s", async (_name, allowed) => {
-      const sight = new Sight(allowed);
+      const asked = vi.fn(allowed);
+      const sight = new Sight(asked);
       sight.hold(shown());
       const sending = sight.project(talk(), claude);
       await sight.recheck();
+      expect(asked).toHaveBeenCalledWith(facts);
       expect(carried(sending)).toEqual([]);
+      expect(JSON.stringify(toAnthropicMessages(sending))).toContain("was taken back");
+      expect(JSON.stringify(toAnthropicMessages(sending))).not.toMatch(/picture is attached/i);
       sight.answered();
       expect(sight.unused).toBe(false);
     });
+});
+
+it("a scope covers what was asked for only with its app, its window and its computer", () => {
+  const [mine, second] = [randomUUID(), randomUUID()];
+  const asked = { app: "a.b", window: "List", computerId: mine };
+  for (const scope of [{ apps: ["a.b"] }, { apps: ["c.d", "a.b"], window: "List", computerId: mine }]) expect(covers(scope, asked)).toBe(true);
+  for (const scope of [{ apps: ["c.d"] }, { apps: ["a.b"], window: "Other" }, { apps: ["a.b"], computerId: second }]) expect(covers(scope, asked)).toBe(false);
 });
 
 describe("the supervisor: one look, one action", () => {

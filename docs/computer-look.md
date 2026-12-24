@@ -47,7 +47,7 @@ The question tells the owner, in short words, what is **not** recognised:
 | The process that runs the step, memory | one model request; under `PROVIDER_SPEND_CAP` that is one send, without the cap also its retries at the same provider |
 | The model company of this step | by that company's terms; the question on the computer names the company and says this |
 
-The tool's answer holds only words and the number. The bytes sit in an object beside the loop (`agent/sight.ts`) and are put into a projected copy at
+The tool's answer holds only words and the number; that a picture is attached is said only by the request that holds the bytes. The bytes sit in an object beside the loop (`agent/sight.ts`) and are put into a projected copy at
 the moment of the send, never into the loop's messages, because those are saved at every turn boundary. The object is emptied after the request, before any change
 of provider and before the fallback without tools.
 
@@ -98,7 +98,7 @@ The older `agent/computer-loop.ts` (relay path, before the executor contract) ke
 |---|---|
 | computer: before the question, before the capture, before sending | Stop, control session, sign-in, lease, the trial's process, native's own count and time |
 | server: when the picture arrives | live proposal, live assignment, `COMPUTER_LOOK`, the owner's tick, global Stop and agent lock (`runStopped`) |
-| server: right before the send to the model company | the asking run, step and attempt still run, the scope with its tick still stands, `runStopped` |
+| server: right before the send to the model company | the asking run, step and attempt still run, the scope with its tick still stands and allows this app, window and computer, `runStopped` |
 
 Any of them: no picture, the bytes are dropped, and the model reads "the picture was taken back". What cannot be stopped: once the picture has left the computer, Stop **on the computer** does not
 call it back (the server takes it within about a second; Stop in the app or on the phone still works until the send), and a request that was sent cannot be called back; its answer
