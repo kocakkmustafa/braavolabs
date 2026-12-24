@@ -1,5 +1,6 @@
 "use client";
 import { useLocalizedFailure } from "../../lib/localized-error";
+import { draftTimeLabel } from "../../lib/draftWorkflow";
 
 import { useLocale as useDisplayLocale } from "next-intl";
 import { formatDateTime as formatDisplayDateTime, currentTimeZone as displayTimeZone } from "../../i18n/locales";
@@ -363,7 +364,7 @@ export default function DraftsPage() {
                     </div>
                     {activeDraft.scheduledAt && (
                       <div className="bv-mono" style={{ marginTop: 3, color: "var(--color-outline)" }}>
-                        {t("app.drafts.scheduledLabel")} {formatDisplayDateTime(activeDraft.scheduledAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
+                        {t(draftTimeLabel(activeDraft.status))} {formatDisplayDateTime(activeDraft.scheduledAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
                       </div>
                     )}
                   </div>

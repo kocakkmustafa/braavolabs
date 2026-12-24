@@ -127,6 +127,7 @@
       "refreshErrorBody": "The list below may be out of date. Try again.",
       "retryLoad": "Try again",
       "reading": {
+        "makeReplay": "Make repeats this with the old data on today's version of the scenario.",
         "target": "Full target",
         "agentText": "Text from the agent",
         "valuesHidden": "Not shown here are the values of these fields:",
@@ -806,6 +807,7 @@
       "emptyBody": "Drafts will appear here when agents create content.",
       "channelLabel": "Channel:",
       "createdLabel": "Created:",
+      "wishedLabel": "Wished time, not approved:",
       "scheduledLabel": "Scheduled:",
       "approve": "Approve",
       "approveAndSend": "Approve and send",

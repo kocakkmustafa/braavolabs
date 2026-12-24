@@ -58,7 +58,7 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 - An execution stored as running that ends after 50 newer ones were listed is not read again: it keeps showing
   "running" and cannot be retried from here. A stop of it is refused by the live check. Retry it at the platform.
 - n8n repeats with the workflow as it was when it failed (`loadWorkflow: false`). Make has no such choice: a replay uses
-  the old data on the latest version of the scenario. The desktop app says so on the card.
+  the old data on the latest version of the scenario. The desktop app and the web pages say so on the card.
 - A Make execution listed without an `id` of its own cannot be controlled. A Make warning counts as failed.
 - A stop needs a written reason; the desktop app and the web pages ask for it. The phone cannot approve it yet.
 - A successful stop of an execution that Make had not started yet (202) says so. A running module is allowed to finish

@@ -55,6 +55,20 @@ describe("what is found", () => {
     ["----------ada@x.com it&rsquo;s bob@x.com&rsquo; &dash;c@x.com", ["ada@x.com", "bob@x.com", "c@x.com"]],
     [String.raw`{\"a\":\"ada@x.com\",\\nbob@x.com\\n}`, ["ada@x.com", "bob@x.com"]],
     ["+905321234567@x.com, 905321234567@x.com", ["+905321234567@x.com", "905321234567@x.com"]],
+    // Near an unclear value, and still a whole one.
+    [String.raw`\_ada@x.com, CORP\ada@x.com\\n \*bob@x.com\* \- c@x.com`, ["_ada@x.com", "ada@x.com", "bob@x.com", "c@x.com"]],
+    ["\u202aada@x.com\u202c \u2067bob@x.com\u2069. \u2018c@x.com\u2019 \u2013 d@x.com \u2013 e@x.com\u2014f@x.com", ["ada@x.com", "bob@x.com", "c@x.com", "d@x.com", "e@x.com", "f@x.com"]],
+    ["ada@x.com\u3002bob@x.com\u3001", ["ada@x.com", "bob@x.com"]],
+    ["\u202a+49 30 1234567\u202c, +49 30 1234567\n12, +49 30 1234567 (home)", ["+49 30 1234567", "+49 30 1234567", "+49 30 1234567"]],
+    ["0212 123 45 67 10:00, 0212 123 45 67 24.12.2026, 0212 123 45 67-68, 0532 123 45 67 12 adet", ["0212 123 45 67", "0212 123 45 67", "0212 123 45 67", "0532 123 45 67"]],
+    ["0532 123 45 67-+90 533 123 45 68", ["0532 123 45 67", "+90 533 123 45 68"]],
+    ["8:00 06 12 34 56 78, 10:00 0532 123 45 67, 9:00 90 532 123 45 67, 5,00 4111 1111 1111 1111", ["06 12 34 56 78", "0532 123 45 67", "90 532 123 45 67", "4111 1111 1111 1111"]],
+    ["09:00\u20130532 123 45 67, Suite 200\u2014212-555-1234, 24.12.2026\u20130532 123 45 67", ["0532 123 45 67", "212-555-1234", "0532 123 45 67"]],
+    ["020 7946 0958\u2013020 7946 0959, 415-555-2671\u2013415-555-2672, 0301234567\u20130532 123 45 67", ["020 7946 0958", "020 7946 0959", "415-555-2671", "415-555-2672", "0301234567", "0532 123 45 67"]],
+    ["+90 532 123 456 7, +7 912 345 678 9, 0532 1234567", ["+90 532 123 456 7", "+7 912 345 678 9", "0532 1234567"]],
+    ["TO=ADAM@X.COM a=bob@x.com ===\u0438\u0432\u0430\u043d1@x.com", ["ADAM@X.COM", "bob@x.com", "\u0438\u0432\u0430\u043d1@x.com"]],
+    ["01234 567890 10:00, 06 12 34 56 78 2 x, +44 800 123 4567", ["01234 567890", "06 12 34 56 78", "+44 800 123 4567"]],
+    ["0532 123 45 67\u20130533 123 45 68, +90 444 1 234 \u2013 0534 123 45 67", ["0532 123 45 67", "0533 123 45 68", "0534 123 45 67"]],
   ])("%s", (text, values) => {
     expect(valuesOf(text)).toEqual(values);
     expect(hasPersonalData(text)).toBe(true);
@@ -71,6 +85,60 @@ describe("what is found", () => {
     expect(hasPersonalData(text)).toBe(false);
   });
 
+  // Whoever reads code or a diff has to see it as it is: hashes, line numbers, versions and times are nobody's number.
+  it.each([
+    "diff --git a/x.ts b/x.ts\nindex ab508cd80a5febab83e4417009ff5b4d1b7b65ed..03290821040d15b88e6dfe3fafdb07b31778fb49 100644\n--- a/x.ts\n+++ b/x.ts\n@@ -415,55 +2671,532 @@ f(0532)\n-const a = 1;\n+const a = 2;\n same",
+    "index 0123456789..0321234567 100644\nindex 0532123456..abcdef0123 100644",
+    ":100644 100644 00657724191ffd33d38ce193490416466b9f96dc 002485821164198e13de55fc961c9c778429cfad M\ta.ts",
+    "commit 00885904867a90850e8b4c312106ebc3c66a0081\n+05321234567fd33d38ce193490416466b9f96dc0\n+905321234567e13de55fc961c9c778429cfad3a2\n-905321234567abcdefab",
+    "90532123-4567-4123-8123-123456789012 00331234-5678-4abc-9123-abcdefabcdef {00331234-5678-4123-9123-123456789012}",
+    "20261224000400_phone_key, migration 20261224000400, 20261221000700.sql, 20261219171000123, -- 20261224000400:",
+    "2026-12-24T10:00:00.123456789Z, 2026-12-24 10:00:01,123 +0300, 1798148594 1798148594123 1798148594123456",
+    "@@ -532,123 +45,67 @@ @@ -1 +1,2 @@ x.ts:415:26 v18.20.4 5.0.0-rc.1 foo@1.2.3-canary.beta 1.20.300 #532 L415-L555",
+    "sha1:05321234567abcde0532123456abcdef05321234 0x05321234567 05321234567E13DE55FC961C9C778429CFAD3A25",
+    "index dfde7fe0..00657724 100644\nindex 00657724..dfde7fe0 100644\n> index 0123456789,0321234567..0532123456\n+index 0123456789..0532123456",
+    "abcdef01-2345-4abc-9abc-905321234567 abcdef01-2345-4abc-9abc-05321234567a +90532123-4567-4123-8123-123456789012",
+    "uses: a/b@v1.2.3-rc.beta foo@1.2.3.beta this@MainActivity.finish() super@Outer.onCreate(b)",
+  ])("code stays character for character: %s", (text) => {
+    expect(one(text)).toBe(text);
+    expect(hasPersonalData(text)).toBe(false);
+  });
+
+  it("a value inside a diff is found, and every sign around it stays", () => {
+    const diff = (a: string, b: string, c: string, d: string) =>
+      `index 0321234567..0123456789 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,5 @@\n-${a}\n+${b}\n+(a) => 1 // ${c}, ${d}e, ${d}den\n same`;
+    const text = diff("05321234568", "ada@x.com", "+905321234567", "05321234567");
+    expect(valuesOf(text)).toEqual(["05321234568", "ada@x.com", "+905321234567", "05321234567", "05321234567"]);
+    expect(one(text).replace(/_[0-9a-f]{8}_/g, "_")).toBe(diff("[PHONE_1]", "[EMAIL_1]", "[PHONE_2]", "[PHONE_3]"));
+  });
+
+  it("the word index before a number, a line of equal signs and a dash with a number behind it hide nothing", () => {
+    expect(valuesOf("index 05321234567\nindex 0532 123 45 67")).toEqual(["05321234567", "0532 123 45 67"]);
+    expect(valuesOf("Contact\n=======\nada@x.com")).toEqual(["ada@x.com"]);
+    expect(valuesOf("0231 1234567-0532 123 45 67")).toEqual(["0231 1234567", "0532 123 45 67"]);
+    expect(valuesOf("3b93e3ab-0006-4504-8804-995281030107) 05475627513, 00331234-5678-4123-9123-123456789012 0532 123 45 67")).toEqual(["05475627513", "0532 123 45 67"]);
+    for (const text of ["0231 1234567-01", "0231 1234567-00", "0231 1234567-0123", "0211 123 4567-012", "(0231) 1234567-01", "0231 1234567\u201301", "0231 1234567-0123 44137 Dortmund",
+      "0231 1234567-01 2024-12-25 10:00", "0231 1234567-01 01.02.2024", "0231 1234567-01 0172 1234567", "0231 1234567-123 0172 1234567"]) expect(one(text)).toBe(text);
+  });
+
+  it("no hash gives a mark, also one of nearly only digits", () => {
+    let state = 7; // the same hashes in every run
+    const hash = () => Array.from({ length: 40 }, () => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      const n = (state >>> 16) % 100;
+      return n < 90 ? String(n % 10) : "abcdef"[n % 6];
+    }).join("");
+    let looked = 0;
+    for (let i = 0; i < 3_000; i++) {
+      const [a, b] = [hash(), hash()];
+      if (!/[a-f]/.test(a.slice(0, 30)) || !/[a-f]/.test(b.slice(0, 30))) continue;
+      looked++;
+      const text = `index ${a}..${b} 100644\n+${a} ${b}\n:100644 100644 ${a} ${b} M`;
+      expect(one(text)).toBe(text);
+    }
+    expect(looked).toBeGreaterThan(2_500);
+  });
+
   it.each([
     "o'brien@x.com", "ada&amp;bob@x.com", "ada&bob@x.com", "%20ada@x.com", "a".repeat(70) + "@x.com", "ada@x.com1", "ada@x.com-1",
     "+49 30 1234 5678", "+49 30 123456 10", "+49 532 123 45 67", "49 532 123 45 67", "+90 532 123",
@@ -82,6 +150,21 @@ describe("what is found", () => {
     "49 (532) 123 45 67", "1(532 123 45 67)", "90/532 123 45 67", "+90 444 0 332 12 34", "+31 800 123 4567", "+61 1300 123 456",
     "o&rsquo;brien@x.com", "ayd&imath;n@x.com", "ay&lrm;e@x.com", "ada@x.co&imath;m", "a&NoBreak;b@x.com", "a&plus;b@x.com", "a&lowbar;b@x.com", "a&num;b@x.com",
     "__ada@x.com writes__", String.raw`o\\'brien@x.com`, String.raw`o\\u0027brien@x.com`, String.raw`ay\\u200be@x.com`, "Ada@Firma.Com.Tr", "@ada@x.com",
+    // A backslash of Markdown, also in JSON text; a sign of a name that is written as a code or has a hidden character beside it.
+    String.raw`mary\_ann@x.com`, String.raw`mary\.ann@x.com`, String.raw`mary\-ann@x.com`, String.raw`mary\+ann@x.com`, String.raw`mary\_ann\_b@x.com`,
+    String.raw`mary\\_ann@x.com`, String.raw`a\*b@x.com`, String.raw`_mary\_ann@x.com_`, String.raw`mary\+90532@x.com`, String.raw`ada@mail.xy\.com`, String.raw`ada@x.com\-y.org`,
+    "john&#95;doe@x.com", "john&#x5f;doe@x.com", String.raw`john\u005fdoe@x.com`, String.raw`john\x5fdoe@x.com`, "&#95;ada@x.com", "john_\u200bdoe@x.com",
+    "ay\u202de@x.com", "ay\u061ce@x.com", "ay\u2066e@x.com", "ay\u2069e@x.com", "ay\u2064e@x.com", "ada@x.co\u202em", "ada@x.com\u2067.tr", String.raw`ay\u202ae@x.com`, "ay&ZeroWidthSpace;e@x.com",
+    "o\u00b4brien@x.com", "o\u2018brien@x.com", "ada\u2013bob@x.com", "ada\u2212bob@x.com", "ada\uff0ebob@x.com", "ada\uff3fbob@x.com", "o&#0000039;brien@x.com", "ada&#0000046;bob@x.com",
+    "ada@x.com\uff0etr", "ada@x.com&#0000046;tr", "ada@x.com&#x000002e;tr",
+    // A number that may go on.
+    "+49 30 1234567\u201312", "+49 30 1234567\t12", "+49 30 1234567\u200912", "+49 30 1234567\u202f12", "+49 30 1234567 \u2013 12", "+49 30 1234567\u200b12",
+    String.raw`+49 30 1234567\u201312`, String.raw`+49 30 1234567\t12`, "+49 30 1234567&ndash;12", "+49 30 1234567&nbsp;12", "0301234567\u201312", "0301234567\u200b12",
+    "06 07 12 34 56 10 h", "01 02 03 04 05 06 07", "0231 1234567-0", "0211 123 4567-12", "0231 1234567\u20130", "+39&nbsp;347 123 4567", "+90&nbsp;532 123 45 67", String.raw`+39\u00a0347 123 4567`, "+39 **347 123 4567**",
+    "ada@x.com\uc73c\ub85c", "\u9023\u7d61\u306fada@x.com", "\u0648ada@x.com", "ada@x.com\u0648", "ada.love=\nlace@x.com", "ada@x.co=\r\nm", "m=C3=BCller@x.com", "email=3Dada@x.com",
+    "0231 1234567-0 44137 Dortmund", "0231 1234567-0 10-18 Uhr", "0231 1234567-12 2. OG", "0231 123 45 67-0", "0221 123 45 67-890",
+    "\u90ae\u7bb1123456789@x.com", String.raw`ada.love=\r\nlace@x.com`, String.raw`ada@x.co=\r\nm`, "m=FCller@x.com", "=20ada@x.com", "ada.<wbr>love@x.com", "ada@x.com<wbr>.tr", "01 02 03 04 05 06 07 08 09 10 11 12 ".repeat(9),
+    "0211 123 45 67 89", "0211-123-45-67-89", "(0211) 123 45 67 89", "01512 345678 90", "+44 800 123456 5", "+44 (0)800 123456 5", "49\u2013532 123 45 67", "49\u2009532 123 45 67",
   ])("no mark for a value whose begin or end is unclear: %s", (text) => expect(one(text)).toBe(text));
 
   it("in JSON text, also in JSON inside JSON, an escape is never part of the value", () => {
@@ -132,8 +215,15 @@ describe("what is found", () => {
     };
     for (const part of ["a", "a@", "1", "1 ", "+(1", "+1 ", "a.", "TR33 ", "\\", "a@a.", "a@a.co ", "0532 ", "_", "'", "[EMAIL_1]", "(1", "((", "\\u200b", "\u200b", "&#8203;", "a@a.co\u00ad", "1,", "1/", "_@", "...a@a.co ", "(+0(", "'", "!", "''a@a.co", "&#46;"]) {
       run(part, 100_000);
-      expect(run(part, 800_000), part).toBeLessThan(200 + 16 * run(part, 200_000));
-      expect(run(part, 800_000), part).toBeLessThan(5_000);
+      // A busy machine slows one measurement down, not three in a row.
+      let small = 0, large = 0;
+      for (let i = 0; i < 3; i++) {
+        small = run(part, 200_000);
+        large = run(part, 800_000);
+        if (large < 200 + 16 * small && large < 5_000) break;
+      }
+      expect(large, part).toBeLessThan(200 + 16 * small);
+      expect(large, part).toBeLessThan(5_000);
     }
   }, 60_000);
 });

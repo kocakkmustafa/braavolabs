@@ -127,6 +127,7 @@
       "refreshErrorBody": "下方列表可能已过期。请重试。",
       "retryLoad": "重试",
       "reading": {
+        "makeReplay": "Make 会使用旧数据在当前版本的场景上重新执行。",
         "target": "完整目标",
         "agentText": "来自智能体的文本",
         "valuesHidden": "此处未显示以下字段的值：",
@@ -806,6 +807,7 @@
       "emptyBody": "智能体创建内容后，草稿会显示在这里。",
       "channelLabel": "渠道：",
       "createdLabel": "创建时间：",
+      "wishedLabel": "期望时间，未批准：",
       "scheduledLabel": "计划时间：",
       "approve": "批准",
       "approveAndSend": "批准并发送",

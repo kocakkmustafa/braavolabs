@@ -127,6 +127,7 @@
       "refreshErrorBody": "Daftar di bawah mungkin sudah usang. Coba lagi.",
       "retryLoad": "Coba lagi",
       "reading": {
+        "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
         "target": "Target lengkap",
         "agentText": "Teks dari agen",
         "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
@@ -806,6 +807,7 @@
       "emptyBody": "Draf akan muncul di sini saat agen membuat konten.",
       "channelLabel": "Kanal:",
       "createdLabel": "Dibuat:",
+      "wishedLabel": "Waktu yang diinginkan, belum disetujui:",
       "scheduledLabel": "Dijadwalkan:",
       "approve": "Setujui",
       "approveAndSend": "Setujui dan kirim",
