@@ -22,6 +22,25 @@ export async function isEmailSuppressed(tenantId: string, email: string): Promis
   return row !== null;
 }
 
+/**
+ * Did this address opt out anywhere in the tenant? The suppression list, or any enrollment of any contact row with
+ * this address that was unsubscribed (the member's own unsubscribe route writes only the enrollment).
+ */
+export async function hasOptedOut(tenantId: string, email: string): Promise<boolean> {
+  const normalized = normalizeEmail(email);
+  const unsubscribed = await prisma.outreachEnrollment.findFirst({
+    where: {
+      status: "UNSUBSCRIBED",
+      contact: {
+        email: { equals: normalized, mode: "insensitive" },
+        company: { tenantId },
+      },
+    },
+    select: { id: true },
+  });
+  return unsubscribed !== null || (await isEmailSuppressed(tenantId, normalized));
+}
+
 /** Idempotent: an existing row keeps its original reason. */
 export async function suppressEmail(
   tenantId: string,
