@@ -8,6 +8,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import type { ModelCosts } from "./model-cost";
 
 export async function writeStepCostFloor(runStepId: string, tenantId: string, usd: number, claim?: { startedAt: Date }): Promise<void> {
   if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0) return;
@@ -45,7 +46,7 @@ export const STEP_COST_DRAIN = { maxMs: 3000 };
  * STEP_COST_DRAIN) for the one in flight, so no write of this step starts after the step ended.
  * Crash window: between the provider's answer and the arrival of the write at most ONE paid turn can be missing from the row.
  */
-export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number; claimStartedAt?: Date | null }): {
+export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number; claimStartedAt?: Date | null; modelCosts?: Pick<ModelCosts, "finish"> }): {
   schedule: () => void;
   drain: () => Promise<void>;
   finish: () => Promise<void>;
@@ -84,7 +85,7 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
     drain,
     finish: async () => {
       closed = true;
-      await drain();
+      await Promise.all([drain(), o.modelCosts?.finish()]);
     },
   };
 }
