@@ -39,11 +39,12 @@ export async function bootstrapPairing() {
                'approvals','runs','pipelines','companies','company_members',
                'watch_credentials','watch_decision_grants','watch_decisions',
                'telegram_links','telegram_updates',
-               'artifact_drafts','artifact_reviews','review_subjects'))
+               'artifact_drafts','artifact_reviews','review_subjects','phone_installations'))
             OR (c.relname IN ('telegram_links','telegram_updates') AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname IN ('runs','pipelines','companies','company_members','paired_outbox')
               AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))
-            OR (c.relname = 'approvals' AND has_any_column_privilege(c.oid,'UPDATE'))
+            -- EK1-06: the lasting key of a phone is only added here; its guard ends the one before.
+            OR (c.relname IN ('approvals','phone_installations') AND has_any_column_privilege(c.oid,'UPDATE'))
             OR (c.relname = 'paired_approvals' AND has_any_column_privilege(c.oid,'INSERT'))
             OR (c.relname = 'watch_decisions' AND has_any_column_privilege(c.oid,'INSERT,UPDATE'))))
         -- MOB-12: Watch keys and grants change only by a one-way revocation;

@@ -1919,23 +1919,23 @@
         "sections": [
           {
             "title": "Topladığımız Veriler",
-            "body": "Braavolabs, 13 yaşından küçük çocuklara yönelik değildir. Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
+            "body": "Braavolabs yalnızca 18 yaş ve üzeri kişiler içindir. Hesap bilgilerini (ad, e-posta, organizasyon adı), tenant'a bağlı çalışma alanı içeriğini (promptlar, ajan ve pipeline girdileri, çıktılar, çalıştırma kayıtları, yönlendirme mesajları, raporlar ve kullanım etkinliği) ve bildirimler için kullanılan cihaz bilgilerini (push token, platform ve işletim sistemi sürümü) topluyoruz. Apple App Store veya Google Play abonelikleri için ürün, işlem ya da satın alma tokenı, makbuz, durum ve abonelik tarihlerini saklarız. Ham kart bilgilerini almayız; mağaza faturalaması Apple veya Google tarafından işlenir."
           },
           {
             "title": "Verini Nasıl Kullanıyoruz",
-            "body": "Hesap ve tenant'a bağlı çalışma alanı verilerini istenen platform özelliklerini sunmak, iş akışlarını çalıştırmak, çalışma alanı ve çalıştırma geçmişini korumak, kullanımı ölçmek, yetkileri yönetmek ve hesap işlemlerini desteklemek için işleriz. AI özelliklerini kullandığında ilgili promptlar ve içerik bir AI sağlayıcısına iki yoldan biriyle ulaşır. Kendi sağlayıcı anahtarınla aktarım, senin isteğinle seçtiğin sağlayıcıya yapılır ve o sağlayıcı içeriği kendi şartları ve ayarlarıyla işler: çalışma alanına eklediğin anahtar sunucularımızda çözülür, mobil uygulamada saklanmaz ve oradan gönderilmez; masaüstü uygulamasının doğrudan modunda anahtarın sistem anahtar zincirinde kalır ve istek bilgisayarından doğrudan o sağlayıcıya gider. Kendi anahtarın kullanılmadığında kendi anahtarlarımızı kullanırız ve içerik adımıza hizmet sağlayıcılarımız tarafından işlenir: Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq."
+            "body": "Hesap ve tenant'a bağlı çalışma alanı verilerini istenen platform özelliklerini sunmak, iş akışlarını çalıştırmak, çalışma alanı ve çalıştırma geçmişini korumak, kullanımı ölçmek, yetkileri yönetmek ve hesap işlemlerini desteklemek için işleriz. AI özelliklerini kullandığında ilgili promptlar ve içerik bir AI sağlayıcısına iki yoldan biriyle ulaşır. Kendi sağlayıcı anahtarınla aktarım, senin isteğinle seçtiğin sağlayıcıya yapılır ve o sağlayıcı içeriği kendi şartları ve ayarlarıyla işler: çalışma alanına eklediğin anahtar sunucularımızda çözülür, mobil uygulamada saklanmaz ve oradan gönderilmez; masaüstü uygulamasının doğrudan modunda anahtarın sistem anahtar zincirinde kalır ve istek bilgisayarından doğrudan o sağlayıcıya gider. Kendi anahtarın kullanılmadığında kendi anahtarlarımızı kullanırız ve içerik adımıza hizmet sağlayıcılarımız tarafından işlenir: Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq. Verini satmayız, reklam için kullanmayız ve kendi modellerimizi eğitmek için kullanmayız."
           },
           {
             "title": "Veri Saklama",
-            "body": "Hesap ve cihaz kayıtları kullanıcıya; çalışma alanı, etkinlik ve abonelik kayıtları tenant'a bağlı kalır ve bunlar için yayımlanmış sabit bir saklama süresi yoktur. Kullanıcı hesabını silmek kullanıcı kaydını kaldırır. Tenant'ın son üyesiysen tenant çalışma alanı kayıtları hesap ilişkisi üzerinden silinir; diğer üyeler kalırsa çalışma alanı içeriği, etkinlik ve mağaza abonelik kayıtları o tenant ile kalır. Çıkışta bildirim tokenını kaldırma en iyi çabayla yapılır; hesap silme kalan kullanıcıya bağlı cihazları kaldırır."
+            "body": "Hesap ve cihaz kayıtları kullanıcıya; çalışma alanı, etkinlik ve abonelik kayıtları tenant'a bağlı kalır ve bunlar için yayımlanmış sabit bir saklama süresi yoktur. Kullanıcı hesabını silmek kullanıcı kaydını kaldırır. Tenant'ın son üyesiysen tenant çalışma alanı kayıtları hesap ilişkisi üzerinden silinir; diğer üyeler kalırsa çalışma alanı içeriği, etkinlik ve mağaza abonelik kayıtları o tenant ile kalır. Çıkışta bildirim tokenını kaldırma en iyi çabayla yapılır; hesap silme kalan kullanıcıya bağlı cihazları kaldırır. Başka üyelerin kullanmaya devam ettiği bir çalışma alanında bir şirketin tek sahibiysen, o çalışma alanının bir sahibi veya yöneticisi onu devralır; böyle biri yoksa şirket sahipsiz kalır. Web araştırması geçmişi henüz kendiliğinden silinmiyor: silinmesi için bize yaz. Silme işleminden sonra, adın ve e-posta adresin olmadan, karma (hash) değerine dönüştürülmüş tanımlayıcılardan oluşan ayrı bir kayıt tutarız; bu kayıt, bir yedek geri yüklenirse silmeyi yeniden uygulamamıza yardım eder. Silinen veriler mevcut yedek kopyalarda kalabilir."
           },
           {
             "title": "Üçüncü Taraf Hizmetler",
-            "body": "Mağaza faturalaması için Apple App Store ve Google Play; şu anda sunulmayan web faturalaması için Stripe; push iletimi için Expo; işlemsel e-posta için SendGrid; isteğe bağlı kimlik doğrulama için Google OAuth ve opt-in CRM entegrasyonu için HubSpot kullanıyoruz. Sentry çökme, trace ve oturum tanılama olaylarını alabilir. Her sağlayıcı veriyi kendi şartları ve ayarları kapsamında işler. Kendi anahtarlarımızla yapılan AI isteklerini hizmet sağlayıcılarımız olarak Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq işler."
+            "body": "Mağaza faturalaması için Apple App Store ve Google Play; şu anda sunulmayan web faturalaması için Stripe; push iletimi için Expo; işlemsel e-posta için SendGrid; isteğe bağlı kimlik doğrulama için Google OAuth ve onayına bağlı CRM entegrasyonu için HubSpot kullanıyoruz. Amazon Web Services sunucularımızı barındırır ve yedek kopyaları saklar. Cloudflare web sitelerimizi ve API'mizi iletir ve korur. Apple veya GitHub ile giriş yapmayı seçersen kimliğini bize o şirket doğrular. Apple ve Google bildirimleri telefonuna iletir ve telefonun konuşmanı cihazda tanıyamadığında onu işleyebilir. Google veya GitHub profil resimleri onların sunucularından yüklenir. Analitiğe izin verirsen Plausible web sitelerimize yapılan ziyaretleri ölçer. Sentry çökme, trace ve oturum tanılama olaylarını alabilir. Her sağlayıcı veriyi kendi şartları ve ayarları kapsamında işler. Kendi anahtarlarımızla yapılan AI isteklerini hizmet sağlayıcılarımız olarak Anthropic ve abonelik olmayan çalışma alanlarındaki sınırlı sayıda başlangıç çalıştırması için Groq işler."
           },
           {
             "title": "Hakların",
-            "body": "Erişim, dışa aktarma, düzeltme veya silme talebi için privacy@braavolabs.com adresinden bize yazabilirsin. Hesap silme yukarıdaki tenant üyeliği davranışını izler; Apple App Store veya Google Play aboneliğini iptal etmek ayrı bir işlemdir. 30 gün içinde yanıtlarız."
+            "body": "privacy@braavolabs.com adresine yazarak verine erişmeyi, verinin dışa aktarılmasını, düzeltilmesini, silinmesini, işlenmesinin kısıtlanmasını veya başka bir hizmete taşınmasını isteyebilir, işlenmesine itiraz edebilir ve verdiğin rızayı geri alabilirsin. Hesap verinin bir kopyasını web uygulamasında Ayarlar bölümünden kendin de indirebilirsin. Hesap silme yukarıdaki tenant üyeliği davranışını izler; Apple App Store veya Google Play aboneliğini iptal etmek ayrı bir işlemdir. 30 gün içinde yanıtlarız. Ayrıca bir veri koruma kurumuna şikâyette bulunabilirsin: Türkiye'de Kişisel Verileri Koruma Kurumu (KVKK), AB'de kendi ülkendeki kurum."
           },
           {
             "title": "Güvenlik",
@@ -1957,7 +1957,7 @@
         "sections": [
           {
             "title": "1. Kabul",
-            "body": "Hesap oluşturarak veya Braavolabs'ı kullanarak bu Kullanım Şartları'nı kabul etmiş olursun. Platformu bir organizasyon adına kullanıyorsan, o organizasyonu bu şartlara bağlama yetkin olduğunu beyan edersin."
+            "body": "Hesap oluşturarak veya Braavolabs'ı kullanarak bu Kullanım Şartları'nı kabul etmiş olursun. Hesap oluşturmak veya Braavolabs'ı kullanmak için en az 18 yaşında olmalısın. Platformu bir organizasyon adına kullanıyorsan, o organizasyonu bu şartlara bağlama yetkin olduğunu beyan edersin."
           },
           {
             "title": "2. Hizmet Açıklaması",
@@ -1973,7 +1973,7 @@
           },
           {
             "title": "5. Ücretli Planlar",
-            "body": "Uygulama içi abonelikler Apple tarafından App Store veya Google tarafından Google Play üzerinden faturalanır ve ilgili mağazanın faturalama, iptal ve iade kurallarına tabidir. Aboneliği satın aldığın kanalda yönet veya iptal et. İptal, hesabını ya da tenant çalışma alanı verilerini kendiliğinden silmez."
+            "body": "Uygulama içi abonelikler Apple tarafından App Store veya Google tarafından Google Play üzerinden faturalanır ve ilgili mağazanın faturalama, iptal ve iade kurallarına tabidir. Aboneliği satın aldığın kanalda yönet veya iptal et. İptal, hesabını ya da tenant çalışma alanı verilerini kendiliğinden silmez. Abonelikler, iptal etmediğin sürece her dönem mağazada gösterilen fiyatla otomatik olarak yenilenir. App Store'da dönem bitiminden en az 24 saat önce iptal et."
           },
           {
             "title": "6. Veri Sahipliği",
@@ -2011,11 +2011,11 @@
           },
           {
             "title": "Kullandığımız Çerezler",
-            "body": "Kesinlikle gerekli: kimlik doğrulama için JWT oturum token'ı. Tercih: dil tercihini hatırlamak için NEXT_LOCALE. Reklam hedefleme çerezleri çalıştırmıyoruz. Analitik opt-in (Plausible, varsayılan olarak çerezsiz)."
+            "body": "Kesinlikle gerekli: çerezlerde veya tarayıcının yerel depolamasında tutulan giriş oturumun ve başka bir hizmetle girişi koruyan kısa ömürlü çerezler. Analitik tercihin, teman ve yarım kalan kurulum taslağın da tarayıcında tutulur. Tercih: dil tercihini hatırlamak için NEXT_LOCALE. Reklam hedefleme çerezleri çalıştırmıyoruz. Analitik yalnızca onayınla çalışır (Plausible, varsayılan olarak çerezsiz)."
           },
           {
             "title": "Üçüncü Taraf Çerezleri",
-            "body": "HubSpot izleme pikselleri yalnızca opt-in olduğunda çalışır. Google veya GitHub OAuth, giriş sırasında kendi çerezlerini ayarlar — bunlar kendi politikalarına tabidir."
+            "body": "Google, GitHub veya Apple, onlarla giriş yaptığında kendi çerezlerini ayarlayabilir; bunlar kendi politikalarına tabidir."
           },
           {
             "title": "Çerezleri Yönetme",
@@ -2032,48 +2032,48 @@
         ]
       },
       "integrations": {
-        "title": "Gizlilik: Entegrasyonlar, Tanıtım E-postası ve Aramalar",
-        "date": "23 Kasım 2026",
+        "title": "Gizlilik: Entegrasyonlar, E-posta Gönderimi ve Aramalar",
+        "date": "Aralık 2026",
         "sections": [
           {
             "title": "Kapsam",
-            "body": "Bu sayfa Braavolabs Gizlilik Politikası'nı (/privacy) tamamlar; web uygulaması dışında, yani Chrome eklentisi, GitHub Uygulaması, Slack Uygulaması ve komut satırı (CLI) araçları üzerinden Braavolabs'ı kullandığınızda ve bir çalışma alanı giden e-posta (tanıtım/outreach) ile yapay zekâ ile sesli arama özelliklerini kullandığında kişisel verilerin nasıl işlendiğini açıklar. Braavolabs, Yula Lab'ın bir ürünüdür. Bu sayfa ile ana Gizlilik Politikası örtüştüğünde, bu entegrasyonlar için buradaki daha özel ifade geçerlidir. Bu entegrasyonların bir kısmı aşamalı olarak yayımlanabilir; her bölüm, o entegrasyonu kullanmanız hâlinde verilerin nasıl ele alındığını anlatır."
+            "body": "Bu sayfa Braavolabs Gizlilik Politikası'nı (/privacy) tamamlar. Braavolabs'ı Chrome eklentisi, GitHub veya Slack bağlantısı, komut satırı aracı (CLI) ya da masaüstü uygulaması üzerinden kullandığınızda ve bir çalışma alanı e-posta gönderdiğinde veya yapay zekâ ile sesli arama yaptığında kişisel verilerin nasıl ele alındığını açıklar. Bu özelliklerin hepsi henüz kullanılabilir değildir; her bölüm, özelliği kullandığınızda verinize ne olduğunu anlatır. Bu sayfanın Gizlilik Politikası'ndan daha ayrıntılı olduğu yerlerde bu sayfa geçerlidir."
           },
           {
             "title": "Chrome eklentisi",
-            "body": "Braavolabs Chrome eklentisi tarayıcınızı Braavolabs hesabınıza bağlar. Çalışabilmesi için şunları işleyebilir: hesabınızı tanımlayan bir kimlik doğrulama belirteci ile, talep ettiğiniz bir işlem için Braavolabs'a göndermeyi seçtiğiniz sayfa adresi, seçili metin veya sayfa içeriği. Eklenti henüz yayınlanmadı ve kodu bu depoda yer almıyor; bu nedenle aşağıdakiler güncel bir taahhüt değil, planlanan tasarım ilkeleridir: veri talebinizi yerine getirmek ve sonucu size göstermek için kullanılır; eklenti sayfaları arka planda okumak veya gezinme geçmişinizi toplamak için tasarlanmayacaktır. Eklenti yayınlandığında bu sayfa güncellenir ve bağlayıcı beyan o zaman yapılır. Gönderdiğiniz içerik, Gizlilik Politikası'nda anlatılan diğer çalışma alanı içeriği gibi, sizin seçtiğiniz ya da bizim adımıza kullanılan yapay zekâ sağlayıcısı dâhil aynı biçimde ele alınır. Eklentiyi dilediğiniz an kaldırabileceksiniz; bu, yeni veri gönderilmesini durdurur, ayrıca çalışma alanınızda zaten saklanan verilerin silinmesini bizden isteyebilirsiniz."
+            "body": "Braavolabs Chrome eklentisi henüz yayımlanmadı. Yalnızca sizin seçtiğiniz sayfa adresini, seçili metni veya sayfa içeriğini göndermesi, arka planda sayfa okumaması ve gezinme geçmişinizi toplamaması planlanıyor. Eklenti yayımlandığında bu bölüm, eklentinin gerçekte ne yaptığını anlatacak şekilde güncellenecektir."
           },
           {
-            "title": "GitHub Uygulaması",
-            "body": "Braavolabs GitHub Uygulaması'nı bir hesaba veya organizasyona kurarsanız GitHub, Braavolabs'a verdiğiniz depolara ve onayladığınız izinlere erişim sağlar. Başlattığınız bir görev için bir ajanın veya pipeline'ın ihtiyaç duyduğu depo üst verisini (adlar, dallar, issue'lar, pull request'ler, commit bilgisi) ve depo içeriğini işleyebiliriz. GitHub Uygulaması henüz yayınlanmadı ve kodu bu depoda yer almıyor; bu nedenle aşağıdakiler güncel bir taahhüt değil, planlanan tasarım ilkeleridir: veri, istediğiniz görevi yapmak için, örneğin kodu okumak veya pull request açmak için kullanılır. Uygulama yayınlandığında bu sayfa güncellenir ve bağlayıcı beyan o zaman yapılır. Erişim verdiğiniz içerik, görev için kullanılan yapay zekâ sağlayıcısına iletilebilir. Erişimi GitHub üzerinden yönetirsiniz: GitHub ayarlarınızdan verilen depoları değiştirebilir veya Uygulama'yı kaldırabilirsiniz; bu, erişimimizi sona erdirir. GitHub veriyi kendi koşullarına göre işler."
+            "title": "GitHub bağlantısı",
+            "body": "Braavolabs GitHub Uygulaması henüz yayımlanmadı; o zamana kadar CLI'daki GitHub bağlantısı yalnızca kendi GitHub uygulamanızla çalışır. Bu bağlantı kendi bilgisayarınızdan çalışır: erişim belirteci orada tutulur (macOS'te Anahtar Zinciri'nde, diğer sistemlerde yalnızca sizin kullanıcı hesabınızın okuyabildiği bir dosyada) ve Braavolabs sunucularına gönderilmez. CLI, gereken depo verilerini doğrudan GitHub'dan okur ve orada yalnızca siz onayladıktan sonra değişiklik yapar. Bunun yerine web ayarlarından bir çalışma alanına GitHub belirteci eklerseniz sunucularımız onu şifreli olarak saklar ve siz bağlantıyı silene kadar o çalışma alanının görevleri için kullanır. Bir görevin ihtiyaç duyduğu içerik, o görevde kullanılan yapay zekâ sağlayıcısına aktarılabilir. Erişimi GitHub ayarlarınızdan istediğiniz zaman değiştirebilir veya kaldırabilirsiniz. GitHub verileri kendi şartlarına göre işler."
           },
           {
-            "title": "Slack Uygulaması",
-            "body": "Braavolabs Slack Uygulaması'nı bir Slack çalışma alanına eklerseniz Slack, Braavolabs'a sizin veya çalışma alanı yöneticisinin onayladığı kanallara ve izinlere erişim sağlar. İstediğiniz işlemleri yapmak ve sonuçları geri göndermek için, Uygulama'ya gönderdiğiniz veya Uygulama'nın okuyacak şekilde yapılandırıldığı mesajları, komutları ve dosyaları, Slack çalışma alanı, kanal ve kullanıcı tanımlayıcılarıyla birlikte işleyebiliriz. Slack Uygulaması henüz yayınlanmadı ve kodu bu depoda yer almıyor; bu nedenle aşağıdakiler güncel bir taahhüt değil, planlanan tasarım ilkeleridir: Slack içeriği istenen özelliği sunmak için kullanılır. Uygulama yayınlandığında bu sayfa güncellenir ve bağlayıcı beyan o zaman yapılır. İçerik, görev için kullanılan yapay zekâ sağlayıcısına iletilebilir. Slack çalışma alanı yöneticisi Uygulama'yı dilediği an kaldırabilir; bu, erişimimizi sona erdirir. Slack veriyi kendi koşullarına göre işler."
+            "title": "Slack bağlantısı",
+            "body": "Braavolabs Slack Uygulaması henüz yayımlanmadı. Bir Slack çalışma alanına bağlandığında, uygulamadan bahseden mesajları ve uygulamaya gönderilen doğrudan mesajları alır ve mesaj gönderebilir. Sunucularımız, şifreli erişim belirteci dahil kurulum bilgisini ve bir olayın geldiğine dair kaydı saklar; mesajın metnini saklamaz. Uygulamayı Slack'ten kaldırmak kurulum bilgisini siler; olay kayıtları çalışma alanında kalır. Web ayarlarından bir çalışma alanına Slack belirteci veya webhook adresi eklerseniz sunucularımız onu siz bağlantıyı silene kadar şifreli olarak saklar. CLI'da bunun yerine kendi Slack uygulamanızı bağlayabilirsiniz: belirteçleri bilgisayarınızda kalır (macOS'te Anahtar Zinciri'nde, diğer sistemlerde yalnızca sizin kullanıcı hesabınızın okuyabildiği bir dosyada) ve mesajlar doğrudan Slack ile bilgisayarınız arasında geçer. Bir ajana verilen metin, görevde kullanılan yapay zekâ sağlayıcısına aktarılabilir. Slack verileri kendi şartlarına göre işler."
           },
           {
-            "title": "CLI ve tetikleyiciler",
-            "body": "Braavolabs CLI ve masaüstü araçları, sağladığınız kimlik bilgileriyle hesabınıza bağlanır. Uzaktan oturum özelliğini kullandığınızda, yerel oturumunuz ile telefonunuz veya tarayıcınız arasındaki olaylar ve komutlar Braavolabs sunucularından geçer ve en çok bir saat süreyle geçici bir yeniden oynatma tamponunda tutulur. Komutlar kendi bilgisayarınızda çalışır; siz ya da çalıştırdığınız bir ajan bir isteğin parçası olarak göndermedikçe bilgisayarınızdaki dosyaların içeriği yüklenmez. Harici bir olaydan (örneğin GitHub veya Slack'ten gelen bir webhook) bir çalıştırma başlatan tetikleyiciler, harici hizmetin gönderdiği olay verisini işler. Masaüstü uygulamasında doğrudan modda kendi yapay zekâ sağlayıcı anahtarınızı kullanırsanız anahtarınız sistem anahtar zincirinizde kalır ve istekler bilgisayarınızdan doğrudan o sağlayıcıya gider."
+            "title": "CLI, masaüstü uygulaması ve tetikleyiciler",
+            "body": "Braavolabs CLI ve masaüstü uygulaması, verdiğiniz kimlik bilgileriyle hesabınıza bağlanır. Uzaktan oturum özelliğini kullandığınızda bilgisayarınız ile telefonunuz veya tarayıcınız arasındaki olaylar ve komutlar Braavolabs sunucularından geçer ve geçici bir arabellekte tutulur; bu arabellek son kayıttan bir saat sonra silinir. Oturumun adı ve klasör yolu, son etkinlikten sonra en fazla 24 saat tutulur. Komutlar kendi bilgisayarınızda çalışır; oradaki dosyaların içeriği, siz veya çalıştırdığınız bir ajan bir isteğin parçası olarak göndermedikçe yüklenmez. Webhook gibi dış bir olayla çalıştırma başlatan bir tetikleyici, diğer hizmetin gönderdiği olay verisini işler. Masaüstü uygulamasının doğrudan modunda kendi yapay zekâ sağlayıcı anahtarınızı kullanırsanız anahtar sistem anahtar zincirinizde kalır ve istekler bilgisayarınızdan o sağlayıcıya gider."
           },
           {
             "title": "Giden e-posta ve abonelikten çıkma",
-            "body": "Bir çalışma alanı, kişilere e-posta göndermek için (örneğin tanıtım dizileri) Braavolabs'ı kullanabilir. Kimin iletişime geçileceğine e-postayı gönderen çalışma alanı karar verir; Braavolabs e-postayı o çalışma alanı adına gönderir. Bunun için alıcının e-posta adresini ve adını, ileti içeriğini ve durumunu, gönderim, yanıt ve abonelikten çıkma kayıtlarını işleriz. Her e-posta bir abonelikten çıkma bağlantısı ve göndericinin posta adresini içerir; ayrıca tek tıkla çıkış için standart List-Unsubscribe başlıklarını taşır. Bağlantıyı kullanırsanız bir onay sayfası sizden onay ister, ardından adresiniz o çalışma alanı için bir bastırma listesine eklenir ve etkin dizileriniz durdurulur. Bugün bastırma listesine yalnızca abonelikten çıkma otomatik olarak yazılır; geri dönen e-postalar ve şikâyetler otomatik eklenmez (başarısız bir gönderim yalnızca diziyi “geri döndü” olarak işaretler). Bastırma listesindeki bir adrese o çalışma alanı bir daha e-posta göndermez ve çıkış tercihiniz saygı görmeye devam etsin diye bu kayıtları saklarız. Bu e-postalarda açılma ve tıklama takibi varsayılan olarak açıktır. Ayrıca aynı adrese üç e-posta gönderildikten sonra dizi durur; yanıt algılama henüz yok, bu sınır gönderimleri sayar. Abonelikten çıkma bağlantıları yaklaşık 400 gün sonra geçerliliğini yitirir. Başka bir yolla çıkmak veya hakkınızda ne tuttuğumuzu sormak için yula@yulalab.com adresine yazın."
+            "body": "Bir çalışma alanı, kendi kişilerine e-posta göndermek için Braavolabs'ı kullanabilir. Kiminle iletişime geçileceğine çalışma alanı karar verir; Braavolabs e-postayı onun adına gönderir. Bunun için alıcının e-posta adresini ve adını, mesajın içeriğini ve durumunu, gönderim ve abonelikten çıkma kayıtlarını işleriz. Bu e-postaların her biri gönderen olarak Braavolabs'ı gösterir, e-postayı bir Braavolabs kullanıcısının gönderdiğini söyler, abonelikten çıkma bağlantısı içerir ve tek tıkla abonelikten çıkma için standart başlıkları taşır. Abonelikten çıktığınızda adresiniz o çalışma alanının engelleme listesine eklenir, etkin dizileriniz durdurulur ve o çalışma alanı size bir daha e-posta göndermez. Tercihinize uyulmaya devam edilsin diye bu kaydı saklarız. Geri dönen e-postalar ve şikâyetler listeye otomatik olarak eklenmez. Bu e-postalarda açılma ve tıklama takibi varsayılan olarak açıktır. Aynı adrese giden üç e-posta kayıtlı bir yanıt almadığında dizi durur; bu sınır tek tek gönderilen e-postaları kapsamaz. Abonelikten çıkma bağlantılarının süresi yaklaşık 400 gün sonra dolar. Başka bir yolla çıkmak veya hakkınızda ne tuttuğumuzu sormak için yula@yulalab.com adresine yazın."
           },
           {
             "title": "Yapay zekâ ile sesli arama",
-            "body": "Bir çalışma alanı, bir telefon ve ses sağlayıcısı üzerinden yapay zekâ ses ajanıyla giden aramalar yapmak için Braavolabs'ı kullanabilir. Her aramanın başında ses ajanı kendini bir yapay zekâ olarak tanıtır. Aramalar yalnızca operatörün belirlediği izinli arama saatleri içinde yapılır. Bir arama için ilgili telefon numaralarını, arama zamanını, süresini, durumunu ve maliyetini; sağlayıcı sunuyorsa bir döküm (transkript) ve kayıt bağlantısını işleriz. Aranmak istemiyorsanız arayana söyleyin veya yula@yulalab.com adresine yazın; talebi ilgili çalışma alanına iletir ve numaranızın hariç tutulması için çalışırız. Braavolabs henüz telefon numaraları için merkezi bir aranmama listesi tutmamaktadır. Ses ve telefon sağlayıcıları arama verisini kendi koşullarına göre işler."
+            "body": "Bir çalışma alanı, bir telefon ve ses sağlayıcısı üzerinden yapay zekâ ses ajanıyla arama yapmak için Braavolabs'ı kullanabilir. Ajan, yaptığı aramanın başında yapay zekâ olduğunu söyleyecek şekilde ayarlanmıştır ve yalnızca işletmecinin belirlediği saat aralığında arama yapar. Bir arama için ilgili telefon numaralarını, aramanın zamanını, süresini, durumunu ve maliyetini, sağlayıcı sunuyorsa yazılı dökümünü ve kayıt bağlantısını işleriz. Böyle bir ajanın yanıtladığı bir numarayı ararsanız aynı verileri işleriz; otomatik yapay zekâ bildirimi yalnızca ajanın yaptığı aramaları kapsar. Aranmak istemiyorsanız bunu arayana söyleyin veya yula@yulalab.com adresine yazın; talebinizi ilgili çalışma alanına iletiriz. Braavolabs henüz merkezi bir aranmama listesi tutmuyor. Ses ve telefon sağlayıcıları arama verilerini kendi şartlarına göre işler."
           },
           {
             "title": "Hizmet sağlayıcılar ve aktarımlar",
-            "body": "Özelliğe bağlı olarak e-posta gönderim sağlayıcısı (SendGrid), ses ve telefon sağlayıcıları, yapay zekâ sağlayıcıları ile bağladığınız platformlar (Google Chrome ve Chrome Web Mağazası, GitHub, Slack) gibi hizmet sağlayıcılar kullanabiliriz. Bu sağlayıcılar veriyi Türkiye ve Avrupa Ekonomik Alanı dışı dâhil ülkeniz dışında işleyebilir. Hukukun gerektirdiği hâllerde aktarımlar, standart sözleşme hükümleri veya KVKK'nın açık rıza mekanizması gibi hukukun öngördüğü güvencelere dayanır. Kişisel verileri satmayız."
+            "body": "Veriler, özelliğe bağlı olarak bir e-posta gönderim sağlayıcısına (SendGrid), ses ve telefon sağlayıcılarına, yapay zekâ sağlayıcılarına ve GitHub ile Slack gibi bağladığınız platformlara gider. Bu sağlayıcılar verileri, Türkiye ve Avrupa Ekonomik Alanı dışı dahil, ülkenizin dışında işleyebilir. Kişisel verileri satmayız."
           },
           {
             "title": "Saklama",
-            "body": "Her kayıt için sabit bir saklama süresi yayımlamıyoruz. Çalışma alanı içeriği, arama kayıtları ve outreach kayıtları, çalışma alanı tarafından silinene veya Gizlilik Politikası'nda anlatıldığı gibi hesap ya da çalışma alanı silinene kadar çalışma alanında kalır. Bastırma listesi kayıtları, abonelikten çıkma tercihlerine uymak için saklanır. Uzaktan oturum yeniden oynatma tamponu veriyi en çok bir saat tutar. GitHub, Slack, Google veya diğer platformlarda tutulan veri, onların politikalarına göre saklanır."
+            "body": "Her kayıt için tek bir sabit saklama süresi yayımlamıyoruz. Çalışma alanı içeriği, arama kayıtları ve e-posta kayıtları, talebinizle veya çalışma alanıyla birlikte silinene kadar Gizlilik Politikası'nda anlatıldığı gibi kalır. Engelleme listesi kayıtları, abonelikten çıkma tercihine uymak için saklanır. Uzaktan oturum arabelleği son kayıttan bir saat sonra silinir. GitHub, Slack veya diğer platformlardaki veriler onların kendi politikalarına göre saklanır."
           },
           {
             "title": "Haklarınız (KVKK ve GDPR)",
-            "body": "6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) ve AB GDPR kapsamında; verinizin işlenip işlenmediğini öğrenme, erişim isteme, düzeltme veya silme talep etme, işlemeye itiraz etme ve hukukun öngördüğü yerde veri taşınabilirliği isteme haklarına sahipsiniz. İşleme rızanıza dayanıyorsa rızanızı dilediğiniz an geri çekebilirsiniz. Ayrıca bir denetim makamına, yani Türkiye'de Kişisel Verileri Koruma Kurumu'na veya bulunduğunuz AB ülkesindeki makama şikâyette bulunabilirsiniz. Bir Braavolabs çalışma alanının gönderdiği e-posta veya aramanın alıcısıysanız, kimin iletişime geçileceğini çalışma alanı seçer ve biz bu kişi verisini hizmeti sunmak için işleriz; talebinizi bize iletin, yönlendirmeye yardımcı olur ve yapabildiğimiz yerde işlem yaparız. Braavolabs hesap verileri bakımından veri sorumlusu, Gizlilik Politikası'ndaki işletici kaydında gösterildiği üzere Yula Lab'dır. 30 gün içinde yanıt vermeyi hedefleriz."
+            "body": "6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) ve AB GDPR kapsamında verinizin işlenip işlenmediğini sorabilir, erişim, düzeltme veya silme isteyebilir, işlemeye itiraz edebilir ve yasanın öngördüğü durumlarda taşınabilirlik talep edebilirsiniz. İşleme rızanıza dayanıyorsa rızanızı istediğiniz zaman geri alabilirsiniz. Ayrıca bir denetim makamına şikâyette bulunabilirsiniz: Türkiye'de Kişisel Verileri Koruma Kurumu (KVKK), AB'de yerel makamınız. Braavolabs kullanan bir çalışma alanından e-posta veya arama aldıysanız sizinle iletişime geçmeyi o çalışma alanı seçmiştir; talebinizi bize gönderin, ona iletelim ve yapabildiğimiz yerde gereğini yapalım. Braavolabs hesap verilerinin veri sorumlusu Gizlilik Politikası'nda belirtilmiştir. 30 gün içinde yanıtlamayı hedefleriz."
           },
           {
             "title": "Değişiklikler",
@@ -2081,7 +2081,7 @@
           },
           {
             "title": "İletişim",
-            "body": "Bu sayfayla ilgili soru veya talepleriniz için yula@yulalab.com adresine yazın. İşletici ve veri sorumlusu bilgisi Gizlilik Politikası'nda yer alır."
+            "body": "Bu sayfayla ilgili soru veya talepleriniz için yula@yulalab.com adresine yazın. Hizmet sağlayıcı ve veri sorumlusu Gizlilik Politikası'nda belirtilmiştir."
           }
         ]
       }
@@ -2712,10 +2712,10 @@
     "m3977aafcc314": "Şirket",
     "mf519587a824a": "Blog",
     "m46ce898e63fc": "İletişim",
-    "med3b20e61c41": "Braavolabs'tan hesabınızı ve ilişkili kişisel verilerinizi silmesini isteyebilirsiniz. Mevcut açık başvuru kanalı e-postadır. Bu kanal hesap sahipliğini doğrulamamızı ve talebi yazılı olarak teyit etmemizi sağlar.",
+    "med3b20e61c41": "Hesabınızı Braavolabs mobil uygulamasında Ayarlar bölümünden kendiniz silebilirsiniz. Son üyeyseniz çalışma alanı da silinir; başka üyeler kalırsa içeriği kalır. İsterseniz e-posta ile de başvurabilirsiniz; bu yol hesap sahipliğini doğrulamamızı ve talebi yazılı olarak teyit etmemizi sağlar.",
     "m1b2db4796a78": "Hesabınızla ilişkili e-posta adresinden şu adrese mesaj gönderin:",
     "m442ce29a97e5": "Konu:",
-    "m3142da1ab41a": "“Account deletion request”",
+    "m3142da1ab41a": "“Hesap silme talebi”",
     "mc804e0a279e5": ". Hesap e-postasını veya kullanıcı adını ekleyin; ancak asla parola, API anahtarı, erişim tokenı veya ödeme kimlik bilgisi göndermeyin.",
     "m38ad53145e92": "Hesabı kontrol ettiğinizi doğrulamak için ek bilgi isteyebiliriz. Talebi doğrulanmış e-posta kanalı üzerinden teyit eder ve durumunu bildiririz. Geçerli yasal yanıt süreleri uygulanmaya devam eder; bu sayfa otomatik tamamlanma süresi taahhüt etmez.",
     "m29f4515a2181": "Bu açık sitede ayrı bir silme formu yayımlanmaz. Braavolabs mobil uygulamasında hesabını uygulama içinde Ayarlar'dan kendin silebilirsin; silme hemen gerçekleşir ve geri alınamaz. Bunun dışında talebin kaybolmaması veya ilgisiz bir iletişim konusuna gönderilmemesi için yukarıdaki doğrulanmış e-posta kanalını kullanın.",
@@ -2734,7 +2734,7 @@
     "mcf0d0c778c1f": ". Daha geniş veri hakları (erişim, taşınabilirlik, düzeltme) için şu belgeye bakın:",
     "m29492eb1f9b7": "GDPR Bildirimi",
     "m79a0490687e1": "ve",
-    "mf75327b3ab03": "KVKK gizlilik bilgilendirmesi önizlemesi",
+    "mf75327b3ab03": "KVKK bilgilendirmesi",
     "m3b525be54f32": "Hesap ve veri silme",
     "m22af538371f7": "Hesabınızı silmeye hazır mısınız?",
     "mb5f06ea86d5e": "Talebi hesabınızla ilişkili e-posta adresinden gönderin.",
@@ -3370,67 +3370,67 @@
   },
   "surface": {
     "legal": {
-      "previewNotice": "Gizlilik bilgilendirmesi önizlemesi. Bu sayfa, herkese açık hizmet üzerinden kişisel veri toplanması için henüz eksiksiz bir aydınlatma metni değildir. Sorumlu işletmeci aşağıda belirtilmiştir; herkese açık kayıt başlamadan önce fiilî işleme faaliyetleri ve alıcılar, saklama koşulları ve uygulanacak güvenceler tamamlanmalıdır.",
-      "kvkkTitle": "KVKK bilgilendirmesi önizlemesi",
-      "gdprTitle": "GDPR bilgilendirmesi önizlemesi",
+      "previewNotice": "Bu sayfa henüz her işleme faaliyetinin hukuki sebebini ve her sağlayıcı için aktarım güvencesini belirtmiyor. Sorularınızı bu sayfadaki adrese gönderebilirsiniz.",
+      "kvkkTitle": "KVKK bilgilendirmesi",
+      "gdprTitle": "GDPR bilgilendirmesi",
       "kvkk": {
         "veri-sorumlusu": {
-          "title": "Sorumlu işletmeci",
-          "body": "Braavolabs ürünün adıdır. Sorumlu işletmeci (veri sorumlusu) ve posta adresi aşağıda belirtilmiştir. Gereken hâllerde temsilci, herkese açık hizmet üzerinden kişisel veri toplanmadan önce ayrıca belirtilmelidir. Mevcut iletişim adresi kvkk@braavolabs.com'dur."
+          "title": "Veri sorumlusu",
+          "body": "Braavolabs ürünün adıdır. Veri sorumlusu ve posta adresi aşağıda gösterilmiştir. KVKK ile ilgili konular için kvkk@braavolabs.com adresine yazın."
         },
         "islenen-kisisel-veriler": {
           "title": "Veriler ve toplama yöntemleri",
-          "body": "Hesap formları ve hizmet kullanımı; kimlik, iletişim, kuruluş, oturum, kullanım ve çalıştırma kayıtları sağlayabilir. İstemler, çıktılar, dosyalar ve isteğe bağlı bağlantılar ek kişisel veri içerebilir. Eksiksiz aydınlatma metni, etkin dağıtımda fiilen toplanan verileri ve toplama yöntemlerini belirtmelidir."
+          "body": "Hesap bilgilerini (ad, e-posta adresi, kuruluş adı, profil resmi); istemler, girdiler, çıktılar, dosyalar ve çalıştırma kayıtları gibi çalışma alanı içeriğini; oturum ve kullanım kayıtlarını; bildirimler için kullanılan cihaz bilgilerini; mağaza abonelik kayıtlarını ve hata raporlarını işleriz. Bu verileri elektronik ortamda toplarız: web sitelerimiz, uygulamalarımız ve komut satırı aracımız üzerinden, giriş yaptığınız veya bağladığınız hizmetlerden ve uygulama mağazalarından."
         },
         "isleme-amaclari": {
           "title": "İşleme amaçları",
-          "body": "Hesabın işletilmesi, istenen model veya ajan işleri, destek ve güvenlik farklı işleme faaliyetleri içerir. Faturalama ve isteğe bağlı pazarlama yalnızca etkinleştirildiklerinde açıklanmalıdır. Bir özelliğin adı, onunla ilgisiz kişisel verileri işleme izni oluşturmaz."
+          "body": "Bu verileri hesabınızı işletmek, istediğiniz model ve ajan işlerini yapmak, çalışma alanınızın geçmişini tutmak, kullanımı ölçmek ve abonelikleri yönetmek, bildirim ve hizmet e-postaları göndermek, destek ve hak başvurularını yanıtlamak, hizmeti güvende tutmak ve hataları bulmak için işleriz. Verileri satmayız ve reklam için kullanmayız."
         },
         "hukuki-sebepler": {
           "title": "Hukuki sebepler",
-          "body": "Uygun hukuki sebep, yürürlükteki mevzuata göre her fiilî işleme faaliyeti için değerlendirilmelidir. Bu önizleme; rıza, sözleşmenin ifası için gereklilik, hukuki yükümlülük veya meşru menfaatin hizmetin her kullanımını kapsadığını ortaya koymaz."
+          "body": "Hukuki sebep, faaliyete göre değişir. Çerezler ve analitik için sebepler Çerez Politikası'nda yazılıdır. Diğer faaliyetlerle ilgili sorularınız için kvkk@braavolabs.com adresine yazın."
         },
         "ucuncu-taraf-aktarimlari": {
           "title": "Alıcılar ve yurt dışı aktarımlar",
-          "body": "Yapılandırılmış model sağlayıcıları, barındırma ve isteğe bağlı entegrasyonlar başka alıcıları veya ülkeleri içerebilir. Son aydınlatma metni etkin alıcıları, amaçları ve güvenceleri belirtmelidir. Mevzuatta standart sözleşme mekanizmasının bulunması, bu hizmet için gereken sözleşmenin imzalandığı veya bildirildiği anlamına gelmez."
+          "body": "Başlıca hizmet sağlayıcılarımız ve her birinin ne yaptığı Gizlilik Politikası'nda listelenir. Bunların bir kısmı verileri Türkiye dışında işler. Kendi sağlayıcı anahtarınızı ekler veya başka bir hizmet bağlarsanız veriler seçtiğiniz sağlayıcıya gider. Bu sayfa, belirli bir sağlayıcı için standart sözleşme imzalandığını veya bildirildiğini ileri sürmez."
         },
         "saklama-suresi": {
           "title": "Saklama ve silme",
-          "body": "Saklama koşulları; günlükler ve yedekler dahil veri kategorisi, amaç ve uygulanacak yasal gerekliliklere göre tanımlanmalıdır. Bu önizleme, tüm veriler için tek bir on yıllık saklama süresi veya her kopyanın hemen silineceği vaadinde bulunmaz. Hesap silme ve harici bir aboneliği iptal etme ayrı işlemlerdir."
+          "body": "Tek bir sabit saklama süresi yayımlamıyoruz. Hesabınızı sildiğinizde kullanıcı kaydınız silinir. Son üyeyseniz çalışma alanı da birlikte silinir; başka üyeler kalırsa içeriği ve etkinlik günlüğü kalır. Web araştırması geçmişi henüz kendiliğinden silinmiyor: silinmesi için bize yazın. Silinen veriler mevcut yedek kopyalarda kalabilir. Karma (hash) değerine dönüştürülmüş tanımlayıcılardan oluşan ayrı bir kayıt tutarız; bu kayıt, bir yedek geri yüklenirse silmeyi yeniden uygulamamıza yardım eder. Mağaza aboneliğini iptal etmek ayrı bir işlemdir."
         },
         "haklariniz": {
           "title": "KVKK kapsamındaki haklar",
-          "body": "KVKK'nın uygulandığı durumlarda 11. madde; bilgi alma, düzeltme, silme veya yok etme, alıcılara bildirim, aleyhe otomatik analize itiraz ve hukuka aykırı işleme nedeniyle zararın giderilmesine ilişkin haklar sağlar. Bu hakların kullanımı uygulanacak koşullara bağlıdır; belirtilen başvuru kanalı üzerinden sorumlu işletmeciyle iletişime geçin."
+          "body": "KVKK'nın 11. maddesi uyarınca verinizin işlenip işlenmediğini öğrenebilir, işlenmişse bilgi isteyebilir, işlenme amacını ve amacına uygun kullanılıp kullanılmadığını öğrenebilir, yurt içinde ve yurt dışında aktarıldığı alıcıları bilebilir, düzeltilmesini, silinmesini veya yok edilmesini ve bunun alıcılara bildirilmesini isteyebilir, yalnızca otomatik analizden doğan aleyhinize bir sonuca itiraz edebilir ve hukuka aykırı işleme nedeniyle uğradığınız zararın giderilmesini talep edebilirsiniz."
         },
         "basvuru": {
           "title": "Başvurular",
-          "body": "Hak başvurularınız için hesap parolanızı veya sağlayıcı anahtarlarınızı eklemeden kvkk@braavolabs.com adresine yazın. KVKK'nın 13. maddesi uyarınca başvurular, uygun olan en kısa sürede ve 30 gün içinde sonuçlandırılmalıdır. Genel kural ücretsiz olmasıdır; ek maliyetler yalnızca Kurul tarifesine göre ücretlendirilebilir. Kimliğin ve başvuru kapsamının netleştirilmesi gerekebilir."
+          "body": "Hesap parolanızı veya sağlayıcı anahtarlarınızı eklemeden kvkk@braavolabs.com adresine yazın. Başvurular en kısa sürede ve en geç 30 gün içinde, Kurul tarifesinin ücrete izin verdiği durumlar dışında ücretsiz olarak sonuçlandırılır. Kimliğinizi doğrulamanızı isteyebiliriz. Yanıtı yeterli bulmazsanız Kişisel Verileri Koruma Kurulu'na şikâyette bulunabilirsiniz."
         }
       },
       "gdpr": {
         "data-controller": {
-          "title": "Sorumlu işletmeci",
-          "body": "Braavolabs ürünün adıdır. Sorumlu işletmeci (veri sorumlusu) ve posta adresi aşağıda belirtilmiştir. Gereken hâllerde temsilci, herkese açık hizmet üzerinden kişisel veri toplanmadan önce ayrıca belirtilmelidir. Mevcut iletişim adresi gdpr@braavolabs.com'dur."
+          "title": "Veri sorumlusu",
+          "body": "Braavolabs ürünün adıdır. Veri sorumlusu ve posta adresi aşağıda gösterilmiştir. GDPR ile ilgili konular için gdpr@braavolabs.com adresine yazın."
         },
         "personal-data": {
           "title": "Veriler ve amaçlar",
-          "body": "Hesap bilgileri, oturum ve kullanım kayıtları, istemler, çıktılar, dosyalar ve isteğe bağlı entegrasyonlar kişisel veri içerebilir. Eksiksiz bilgilendirme metni; etkin işleme amaçlarını, veri kaynaklarını, alıcıları ve her veri kategorisinin sağlanmasının zorunlu olup olmadığını açıklamalıdır."
+          "body": "Hesap bilgilerini; istemler, girdiler, çıktılar, dosyalar ve çalıştırma kayıtları gibi çalışma alanı içeriğini; oturum ve kullanım kayıtlarını; bildirimler için kullanılan cihaz bilgilerini; mağaza abonelik kayıtlarını ve hata raporlarını işleriz. Bu verileri hesabınızı işletmek, istediğiniz model ve ajan işlerini yapmak, kullanımı ölçmek ve abonelikleri yönetmek, bildirim ve hizmet e-postaları göndermek, destek ve hak başvurularını yanıtlamak, hizmeti güvende tutmak ve hataları bulmak için kullanırız. Hesap açmak için hesap bilgileri gereklidir; çalışma alanınıza ne koyacağınıza siz karar verirsiniz."
         },
         "lawful-bases": {
           "title": "Hukuki dayanaklar",
-          "body": "Her fiilî faaliyet için bir hukuki dayanak değerlendirilmelidir. Bu önizleme; sözleşmenin ifası için gereklilik, meşru menfaat, hukuki yükümlülük veya rızanın her kullanımı kendiliğinden kapsadığını ortaya koymaz. İsteğe bağlı pazarlama ile hassas veri veya otomatik karar verme içeren kullanımlar ayrıca değerlendirilmelidir."
+          "body": "Hukuki dayanak, faaliyete göre değişir. Çerezler ve analitik için dayanaklar Çerez Politikası'nda yazılıdır. Diğer faaliyetlerle ilgili sorularınız için gdpr@braavolabs.com adresine yazın."
         },
         "cross-border-transfers": {
           "title": "Alıcılar ve aktarımlar",
-          "body": "Yapılandırılmış sağlayıcılar ve altyapı, verileri başka ülkelerde işleyebilir. Fiilî alıcılar, hedef ülkeler ve uygulanacak aktarım güvenceleri etkin dağıtım için belgelenmelidir. Bu sayfa, doğrulanmamış bir sağlayıcı sözleşmesinin veya güvencenin zaten yürürlükte olduğunu ileri sürmez."
+          "body": "Başlıca hizmet sağlayıcılarımız ve her birinin ne yaptığı Gizlilik Politikası'nda listelenir. Bunların bir kısmı verileri Avrupa Ekonomik Alanı dışında işler. Kendi sağlayıcı anahtarınızı ekler veya başka bir hizmet bağlarsanız veriler seçtiğiniz sağlayıcıya gider. Bu sayfa, doğrulanmamış bir sağlayıcı sözleşmesinin veya güvencenin zaten yürürlükte olduğunu ileri sürmez."
         },
         "your-rights": {
           "title": "Haklar ve başvurular",
-          "body": "Uygulanabilecek haklar; yasal koşullara bağlı olarak erişim, düzeltme, silme, kısıtlama, taşınabilirlik, itiraz ve rızayı geri almayı içerebilir. Parola veya sağlayıcı anahtarı göndermeden gdpr@braavolabs.com adresine yazın. Başvuruların normalde bir ay içinde yanıtlanması gerekir; izin verilen, iki aya kadar ek uzatma ilk ay içinde gerekçesiyle açıklanmalıdır. Kimlik kontrolü ile hukuka uygun ücret veya ret istisnaları uygulanabilir. Yetkili denetim makamına şikâyette bulunabilirsiniz."
+          "body": "Yasadaki koşullarla erişim, düzeltme, silme, kısıtlama veya taşınabilirlik isteyebilir, işlemeye itiraz edebilir ve rızanızı geri alabilirsiniz. Parola veya sağlayıcı anahtarı göndermeden gdpr@braavolabs.com adresine yazın. Bir ay içinde yanıt veririz; karmaşık başvurularda yasa iki aya kadar ek süreye izin verir ve bunu size ilk ay içinde bildiririz. Kimliğinizi doğrulamanızı isteyebiliriz. Yetkili denetim makamına şikâyette bulunabilirsiniz."
         },
         "retention": {
           "title": "Saklama",
-          "body": "Eksiksiz bilgilendirme metni; etkin kayıtları, günlükleri, yedekleri ve harici veri işleyenleri kapsayacak şekilde veri kategorisine göre süreleri veya anlamlı ölçütleri belirtmelidir. Silme başvurusunun yasal istisnaları olabilir. Hesabı silmek, ayrı bir harici aboneliği kendiliğinden iptal etmez."
+          "body": "Tek bir sabit saklama süresi yayımlamıyoruz. Hesabınızı sildiğinizde kullanıcı kaydınız silinir. Son üyeyseniz çalışma alanı da birlikte silinir; başka üyeler kalırsa içeriği ve etkinlik günlüğü kalır. Web araştırması geçmişi henüz kendiliğinden silinmiyor: silinmesi için bize yazın. Silinen veriler mevcut yedek kopyalarda kalabilir. Karma (hash) değerine dönüştürülmüş tanımlayıcılardan oluşan ayrı bir kayıt tutarız; bu kayıt, bir yedek geri yüklenirse silmeyi yeniden uygulamamıza yardım eder. Mağaza aboneliğini iptal etmek ayrı bir işlemdir."
         },
         "security": {
           "title": "Güvenlik bilgileri",
@@ -3438,7 +3438,7 @@
         },
         "data-protection-contact": {
           "title": "Veri koruma iletişim adresi",
-          "body": "Gizlilik sorularınız için gdpr@braavolabs.com adresini kullanın. Veri koruma görevlisi veya temsilci gerekip gerekmediği, fiilî işletmeci ve işleme faaliyetlerine göre değerlendirilmelidir. Bu önizleme herhangi bir muafiyet iddiasında bulunmaz."
+          "body": "Gizlilik sorularınız için gdpr@braavolabs.com adresini kullanın. Bu sayfada bir veri koruma görevlisi veya AB'de bir temsilci belirtilmemiştir."
         }
       }
     },

@@ -1,4 +1,3 @@
-import { draftAnchorPrefix } from "../run/anchor-run";
 import { z } from "zod";
 import { companyScope, webhookId } from "../external/webhook";
 import { executionControlEnabled, retryStopEnabled } from "../external/adapters/types";
@@ -6,6 +5,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
 import { withMemoryTool } from "../memory/access";
+import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
   IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
@@ -353,13 +353,14 @@ registerTool({
     if (metric === "runs" || metric === "all") {
       const runs = await prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId },
           createdAt: { gte: since },
-          NOT: { id: { startsWith: draftAnchorPrefix } }, // a draft being read on the phone is no run
         },
       });
       const completed = await prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId },
           status: "COMPLETED",
           createdAt: { gte: since },
@@ -419,7 +420,7 @@ registerTool({
     since.setDate(since.getDate() - days);
 
     const [runCount, draftCount, stepCount] = await Promise.all([
-      prisma.run.count({ where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since }, NOT: { id: { startsWith: draftAnchorPrefix } } } }),
+      prisma.run.count({ where: { ...notAnchorRun, pipeline: { companyId, company: { tenantId } }, createdAt: { gte: since } } }),
       prisma.draft.count({ where: { companyId, company: { tenantId }, createdAt: { gte: since } } }),
       prisma.runStep.count({
         where: { run: { pipeline: { companyId, company: { tenantId } } }, createdAt: { gte: since } },
@@ -467,13 +468,13 @@ registerTool({
 
     const [currentRuns, previousRuns] = await Promise.all([
       prisma.run.count({
-        where: { pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart }, NOT: { id: { startsWith: draftAnchorPrefix } } },
+        where: { ...notAnchorRun, pipeline: { companyId, company: { tenantId } }, createdAt: { gte: currentStart } },
       }),
       prisma.run.count({
         where: {
+          ...notAnchorRun,
           pipeline: { companyId, company: { tenantId } },
           createdAt: { gte: previousStart, lt: currentStart },
-          NOT: { id: { startsWith: draftAnchorPrefix } },
         },
       }),
     ]);

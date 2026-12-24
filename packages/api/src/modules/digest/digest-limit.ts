@@ -17,6 +17,7 @@ import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { validateBudgetInput } from "../company/budget";
 import { isHierarchicalPipeline } from "../run/retry";
+import { proposalPrefix } from "../run/anchor-run";
 import { authorizedScopeLimits, budgetMicros, parseBudget } from "../spend-cap/scope-limits";
 
 type Tx = Prisma.TransactionClient;
@@ -168,7 +169,8 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   // Frequency: one digest per pipeline per gap, counted from durable run rows.
   const since = new Date(now.getTime() - DIGEST_MIN_GAP_MS);
   const last = await tx.run.findFirst({
-    where: { pipelineId, pipeline: { company: { tenantId } }, trigger: "scheduled", createdAt: { gte: since } },
+    where: { pipelineId, pipeline: { company: { tenantId } }, trigger: "scheduled", createdAt: { gte: since },
+      NOT: { id: { startsWith: proposalPrefix } } },
     orderBy: { createdAt: "desc" }, select: { id: true, createdAt: true },
   });
   if (last) {
@@ -185,7 +187,7 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
   const today = (await tx.run.groupBy({
     by: ["pipelineId"],
     where: { pipelineId: { in: digestIds.filter(id => id !== pipelineId) }, pipeline: { company: { tenantId } }, trigger: "scheduled",
-      createdAt: { gte: new Date(now.getTime() - DIGEST_DAY_MS) } },
+      createdAt: { gte: new Date(now.getTime() - DIGEST_DAY_MS) }, NOT: { id: { startsWith: proposalPrefix } } },
   })).length;
   if (today >= DIGEST_COMPANY_DAILY) {
     return { kind: "skip", reason: "digest_company_cap", details: { admittedToday: today, cap: DIGEST_COMPANY_DAILY } };

@@ -19,7 +19,7 @@ const store = vi.hoisted(() => ({
 /** scalar equality, nested objects, NOT, {startsWith} on text and {gte, lt} on dates */
 function matches(row: any, where: any): boolean {
   return Object.entries(where ?? {}).every(([k, v]) => {
-    if (k === "NOT") return !matches(row, v);
+    if (k === "NOT") return [v].flat().every((w) => !matches(row, w));
     const x = row[k];
     if (v instanceof Date) return x === v;
     if (v && typeof v === "object") {
@@ -59,6 +59,7 @@ beforeEach(() => {
   store.runs = [
     runRow("co-a"), runRow("co-a"), runRow("co-a", 10),
     runRow("co-a", 0, "pdr_1"), runRow("co-a", 10, "pdr_2"),
+    runRow("co-a", 0, "pex_1"), runRow("co-a", 10, "pex_2"), // MOB-04: a question to the phone is no run
     ...Array.from({ length: 5 }, () => runRow("co-b")),
     ...Array.from({ length: 3 }, () => runRow("co-b", 10)),
   ];

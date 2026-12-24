@@ -20,10 +20,13 @@ vi.mock("../../../middleware/auth", () => ({ authMiddleware: (_q: unknown, _s: u
 vi.mock("../../../lib/redis", () => {
   const lists = new Map<string, string[]>();
   const control = { failPublish: false };
+  const counters = new Map<string, number>();
   const down = async () => { throw new Error("registry unavailable (test)"); };
   const redis: any = {
     get: down, set: down, del: down, sadd: down, srem: down, smembers: down,
     lrange: async (key: string) => lists.get(key) ?? [],
+    incr: async (key: string) => { counters.set(key, (counters.get(key) ?? 0) + 1); return counters.get(key)!; },
+    expire: async () => 1,
     eval: async (_script: string, numKeys: number, ...rest: (string | number)[]) => {
       const keys = rest.slice(0, numKeys).map(String);
       const argv = rest.slice(numKeys).map(String);
@@ -34,7 +37,7 @@ vi.mock("../../../lib/redis", () => {
     },
     duplicate: () => redis,
   };
-  return { redis, __sealedTest: { lists, control } };
+  return { redis, __sealedTest: { lists, control, counters } };
 });
 
 // Enrolled identity keys (increment 2): sealed key id -> live P-256 public key hex.
@@ -55,7 +58,7 @@ vi.mock("../../../lib/device-credential-store", () => ({
 import * as redisModule from "../../../lib/redis";
 import * as callerModule from "../../media/caller-identity";
 import { AppError } from "../../../middleware/error";
-import { relayRouter, relayState } from "../router";
+import { relayRouter, relayState, SEALED_EVENTS_PER_MINUTE, SEALED_LOOKUPS_PER_MINUTE } from "../router";
 import { SealedFrameSchema, SealedKeyFrameSchema, frameContext, wrapContext, SEALED_APPROVAL_PLACEHOLDER, type SealedKeyFrame } from "../sealed";
 import { createRedisRegistryStore } from "../registry-store";
 import { HOST_LIVE_CACHE_MS } from "../sealed-session";
@@ -71,8 +74,8 @@ const enrol = (p: Peer) => {
 };
 const HOST_CID = "0b1c2d3e-4f50-4612-8a3b-4c5d6e7f8091";
 const peersRoute = () => handler(relayRouter, "get", "/sessions/:id/sealed-peers");
-const { lists: store, control } = (redisModule as unknown as {
-  __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean } };
+const { lists: store, control, counters } = (redisModule as unknown as {
+  __sealedTest: { lists: Map<string, string[]>; control: { failPublish: boolean }; counters: Map<string, number> };
 }).__sealedTest;
 
 function handler(router: Router, method: string, path: string) {
@@ -88,7 +91,7 @@ const poll = handler(relayRouter, "get", "/sessions/:id/events/poll");
 /** Status as the app's error middleware would send it; any other error fails the test. */
 async function call(h: any, req: { params?: any; body?: any; query?: any; user?: string }) {
   const res: any = { statusCode: 200, headers: {}, status(c: number) { this.statusCode = c; return this; },
-    json(b: unknown) { this.body = b; return this; }, set(k: string, v: string) { this.headers[k] = v; return this; } };
+    json(b: unknown) { this.body = b; return this; }, setHeader() { return this; }, set(k: string, v: string) { this.headers[k] = v; return this; } };
   let err: unknown;
   await h({ params: req.params ?? {}, query: req.query ?? {}, headers: {}, body: req.body ?? {},
     auth: { tenantId: "tenant-a", userId: req.user ?? "user-1", role: "member" }, on: () => {} }, res, (e?: unknown) => { err = e; });
@@ -113,6 +116,7 @@ describe("relay with sealed frames (ONY-15)", () => {
     relayState.sessions.clear();
     store.clear();
     control.failPublish = false;
+    counters.clear();
     live.clear();
     host = peer(`executor.${HOST_CID}.hk1`);
     phone = peer("device.dev-1.pk1");
@@ -245,7 +249,7 @@ describe("relay with sealed frames (ONY-15)", () => {
     // A phone cannot pose as the other one, and a sealed approve or kill is not honoured.
     const p1key = commandKey(phone.agreement.privateKey, host.agreement.pub, sessionId, 1, phone.keyId, host.keyId);
     expect(() => onHost(sealFrame(p1key, sessionId, "commands", 1, phone2.keyId, 5, { type: "steer", message: "x" }))).toThrow();
-    expect(() => onHost(sealFrame(p1key, sessionId, "commands", 1, phone.keyId, 6, { type: "approve", actionId: "a1" }))).toThrow(/steer/);
+    expect(() => onHost(sealFrame(p1key, sessionId, "commands", 1, phone.keyId, 6, { type: "approve", actionId: "a1" }))).toThrow(/dialog/);
     expect(() => onHost(sealFrame(p1key, sessionId, "commands", 1, phone.keyId, 7, { type: "kill" }))).toThrow(/steer/);
   });
 
@@ -332,6 +336,7 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     store.clear();
     live.clear();
     control.failPublish = false;
+    counters.clear();
     host = peer(`executor.${HOST_CID}.hk1`);
     phone = peer("device.dev-1.pk1");
     enrol(host);
@@ -442,6 +447,32 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await call(peersRoute(), { params: { id: plain.sessionId } })).status).toBe(404);
     vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
     expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(404);
+  });
+
+  it("rate limits: content events and store lookups each have their own bound per user; plaintext relay calls have none", async () => {
+    counters.clear();
+    const kf = keyFrame(host, sessionId, 1, contentKey, [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }]);
+    expect((await ev(kf)).status).toBe(202);
+    const [lookups] = [...counters.keys()];
+    expect(lookups).toBe("rl:relay:sealed-lookups:tenant-a:user-1");
+    counters.set(lookups!, SEALED_LOOKUPS_PER_MINUTE);
+    const buffered = stored(sessionId, "events").length;
+    expect((await ev(kf)).status).toBe(429);
+    expect((await cmd(sealFrame(steerKey(phone), sessionId, "commands", 1, phone.keyId, 1, { type: "steer", message: "x" }))).status).toBe(429);
+    expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(429);
+    expect(stored(sessionId, "events")).toHaveLength(buffered);
+    // Content still flows, another user is not affected, and Stop is never limited here.
+    const content = (n: number) => sealFrame(contentKey, sessionId, "events", 1, host.keyId, n, { type: "agent-turn", summary: "x" });
+    expect((await ev(content(1))).status).toBe(202);
+    expect((await call(peersRoute(), { params: { id: sessionId }, user: "user-2" })).status).toBe(404);
+    counters.set("rl:relay:sealed-events:tenant-a:user-1", SEALED_EVENTS_PER_MINUTE);
+    expect((await ev(content(2))).status).toBe(429);
+    expect((await cmd({ type: "kill" })).status).toBe(202);
+    counters.clear();
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
+    expect((await ev(content(3))).status).toBe(400);
+    expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(404);
+    expect(counters.size).toBe(0);
   });
 
   it("the registry keeps sealed mode: stored with the record, and a malformed sealed field is not trusted", async () => {
