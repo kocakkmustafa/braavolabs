@@ -70,15 +70,21 @@ everybody who signed out in between the first and the second time signs in once 
 
 - **Codes:** six digits, 30 seconds, one step of clock drift each way. A code works once: the last used step is stored
   and only a later one is accepted, in one conditional write.
-- **Tries:** counted before the code is looked at. 5 for a handle, 5 in 15 minutes and 20 a day for an account. When
-  Redis cannot count, nobody passes (503).
+- **Tries:** counted before the code is looked at. 5 for a handle, 5 in 15 minutes and 20 a day for an account. The
+  count of an account belongs to its password: a reset starts it again, so somebody who learned the password cannot
+  keep the owner out. When Redis cannot count, nobody passes (503).
 - **Recovery codes:** ten, 80 random bits each, shown once, stored as digests, each works once. They are not under the
   limit of the account, so somebody who knows the password cannot use up the tries and lock the owner out.
 - **The secret** is encrypted with the tenant key (`encryptForTenant`), bound to the account. No new key, no service.
 - **Switching on** needs a fresh proof: the password, or for an account without one a sign-in less than 10 minutes
   old. It counts only after a first correct code; until then nothing is asked at sign-in. A second set-up while it is
   on is refused.
-- **Switching off and new recovery codes** need a fresh code each.
+- **Switching off and new recovery codes** need a fresh code each. Who came in with a recovery code less than 10
+  minutes ago may switch off without another one: it may have been the last.
+- **An address that is not verified** cannot switch it on: whoever registers with a foreign address could otherwise shut
+  out its owner.
+- **Known limits:** switching on leaves other open sessions alone, and no mail tells the person that it was switched on
+  or off; the activity log does.
 
 ## Nobody is locked out
 

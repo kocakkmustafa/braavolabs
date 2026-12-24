@@ -14,6 +14,8 @@ import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { CLOSED_TOKEN_TYPE } from "../../lib/account-closure";
 import { endSessionsOf, sessionEnded, signOutEverywhereEnabled } from "../../lib/session-version";
+import { secondStepEnabled } from "../../lib/second-step";
+import { confirm, passSecondStep, renewRecoveryCodes, secondStepState, setUp, switchOff } from "./second-step";
 import { signOutEverywhere } from "./sign-out-everywhere";
 import { closedAccountPass } from "../../lib/account-closure-pass";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
@@ -401,9 +403,66 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
 // GUV-02 (docs/sign-in-security.md). While the switch is off the routes do not exist.
 const signOutEverywhereOnly: RequestHandler = (_req, _res, next) => (signOutEverywhereEnabled() ? next() : next("route"));
 
-// GET /api/v1/auth/security — which of these features this server offers
-authRouter.get("/security", signOutEverywhereOnly, authMiddleware, (_req, res) => {
-  res.json({ signOutEverywhere: true });
+const secondStepOnly: RequestHandler = (_req, _res, next) => (secondStepEnabled() ? next() : next("route"));
+const eitherOne: RequestHandler = (_req, _res, next) => (signOutEverywhereEnabled() || secondStepEnabled() ? next() : next("route"));
+
+// GET /api/v1/auth/security — which of these features this server offers, and how the second step of the caller stands
+authRouter.get("/security", eitherOne, authMiddleware, async (req, res, next) => {
+  try {
+    res.json({
+      signOutEverywhere: signOutEverywhereEnabled(),
+      ...(secondStepEnabled() ? { secondStep: await secondStepState(req.auth!) } : {}),
+    });
+  } catch (err) { next(err); }
+});
+
+// GUV-01. Per address, as for a password; the tries of a handle and of an account are counted in lib/second-step.ts.
+const secondStepLimit = rateLimit({ windowMs: 15 * 60 * 1000, maxRequests: 30, keyPrefix: "rl:auth:second-step" });
+// Per person: also the limit for guessing the password with a stolen session.
+const ownStepLimit = rateLimit({ windowMs: 15 * 60 * 1000, maxRequests: 15, keyPrefix: "rl:auth:second-step-own", identify: (req) => req.auth?.userId });
+const typedCode = z.string().min(1).max(64);
+const noStore: RequestHandler = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
+
+// POST /api/v1/auth/second-step — the handle of a half-finished sign-in and a code; answers like /login
+authRouter.post("/second-step", secondStepOnly, systemScope("route:auth"), secondStepLimit, async (req, res, next) => {
+  try {
+    const { handle, code } = z.object({ handle: z.string().min(1).max(128), code: typedCode }).parse(req.body);
+    const result = await passSecondStep(handle, code);
+    setAuthCookies(res, result);
+    res.json(authResponseBody(req, result));
+  } catch (err) { next(err); }
+});
+
+const ownCode = z.object({ code: typedCode.optional() });
+
+// POST /api/v1/auth/second-step/setup — a new key for the authenticator app
+authRouter.post("/second-step/setup", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
+  try {
+    const { password } = z.object({ password: z.string().min(1).max(128).optional() }).parse(req.body ?? {});
+    res.json(await setUp(req.auth!, password));
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/second-step/confirm — the first code switches it on
+authRouter.post("/second-step/confirm", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
+  try {
+    res.json({ recoveryCodes: await confirm(req.auth!, z.object({ code: typedCode }).parse(req.body).code) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/second-step/recovery-codes — new ones, the old ones stop
+authRouter.post("/second-step/recovery-codes", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
+  try {
+    res.json({ recoveryCodes: await renewRecoveryCodes(req.auth!, ownCode.parse(req.body ?? {}).code) });
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/auth/second-step/off
+authRouter.post("/second-step/off", secondStepOnly, authMiddleware, ownStepLimit, noStore, async (req, res, next) => {
+  try {
+    await switchOff(req.auth!, ownCode.parse(req.body ?? {}).code);
+    res.json({ message: "The second step is off." });
+  } catch (err) { next(err); }
 });
 
 // POST /api/v1/auth/sign-out-everywhere — end every session of the caller, this one too
