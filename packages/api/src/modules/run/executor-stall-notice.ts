@@ -6,6 +6,7 @@ import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
 import { grantClock } from "../approval/grant-clock";
 import { bounded } from "../device/bounded";
+import { endedBy } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { isProposal, markerOf } from "./proposal-run";
 import { readStalls, stallEventsEnabled, turnOverdueMs, type StallEvent } from "./executor-stall";
@@ -34,7 +35,7 @@ export async function endLapsedLeases(tenantId: string, now: Date): Promise<numb
     const rows = await tx.executionAssignment.findMany({ where: lapsed, select: { id: true }, orderBy: { expiresAt: "asc" }, take: 200 });
     let ended = 0;
     for (const { id } of rows) {
-      const done = await tx.executionAssignment.updateMany({ where: { ...lapsed, id }, data: { ended: true } });
+      const done = await tx.executionAssignment.updateMany({ where: { ...lapsed, id }, data: endedBy("lease") });
       if (!done.count) continue;
       ended += 1;
       await tx.activityLog.create({ data: { tenantId, actor: "system", action: "executor.lease_ended", resource: "execution_assignment", resourceId: id } });

@@ -135,12 +135,17 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
       const body = { ...c, effectId: effect!.effectId, outcome: "succeeded" as const, resultHash: randomBytes(32).toString("hex"), issuedAtMs: Date.now() };
       return x.settleEffect(actor, await signed(body, statement.settle(actor, { ...body, assignmentId, effectHash: effect!.effectHash })));
     };
+    /** The computer itself gives the step back. */
+    const giveBack = async () => {
+      const body = { ...c, assignmentId, sequence: 2, event: "end" as const, issuedAtMs: Date.now() };
+      return x.reportAssignment(actor, await signed(body, statement.report(actor, body)));
+    };
     /** The computer has been silent for this long. */
     const silentFor = (ms: number) => db.$transaction([
       db.$executeRaw`UPDATE execution_assignments SET expires_at = clock_timestamp() - ${ms} * interval '1 millisecond' WHERE id = ${assignmentId}::uuid`,
       db.$executeRaw`UPDATE execution_effects SET dispatched_at = clock_timestamp() - ${ms + 15_000} * interval '1 millisecond' WHERE assignment_id = ${assignmentId}::uuid`,
     ]);
-    return { runId, stepId, assignmentId, computerId: c.computerId, effect, settle, silentFor };
+    return { runId, stepId, assignmentId, computerId: c.computerId, effect, settle, giveBack, silentFor };
   }
 
   it("tells the owner once, ends the lapsed lease, lets the owner give the effect up, and is gone", async () => {
@@ -162,7 +167,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     expect(sent()).toHaveLength(1);
 
     const read = async () => (await call("GET", "/stalls")).body.stalls as Array<Record<string, any>>;
-    expect(await read()).toMatchObject([{ kind: "computer_silent", abandonable: false, effectId: s.effect!.effectId }]);
+    expect(await read()).toMatchObject([{ kind: "computer_silent", endedReason: null, abandonable: false, effectId: s.effect!.effectId }]);
     const up = (hash = s.effect!.effectHash, who = userId) => call("POST", `/effects/${s.effect!.effectId}/abandon`, { effectHash: hash }, who);
     expect((await up()).status, "the computer may still settle").toBe(409);
 
@@ -173,7 +178,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     expect(await db.executionEffect.findUnique({ where: { id: s.effect!.effectId } })).toMatchObject({ settledAt: null, outcome: null });
     expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, action: "executor.lease_ended", resourceId: s.assignmentId } })).toBe(1);
     expect(sent(), "the new kind of the same stall is no second notice").toHaveLength(1);
-    expect(await read()).toMatchObject([{ kind: "return_unsettled", abandonable: true }]);
+    expect(await read()).toMatchObject([{ kind: "return_unsettled", endedReason: "lease", abandonable: true }]);
     expect((await call("GET", "/stalls", undefined, other)).body.stalls).toEqual([]);
 
     expect((await up("0".repeat(64))).status).toBe(409);
@@ -191,6 +196,54 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     expect(await db.executionAssignment.findUnique({ where: { id: s.assignmentId } })).toMatchObject({ ended: true });
     expect(await s.settle()).toMatchObject({ status: "settled", outcome: "succeeded" });
     expect((await call("GET", "/stalls")).body.stalls).toEqual([]);
+    expect(await db.executionAssignment.findUnique({ where: { id: s.assignmentId } }), "the first reason stays").toMatchObject({ endedReason: "lease" });
+  }, 60_000);
+
+  it("says why each step ended, keeps the first reason, and names none for an older row", async () => {
+    type Taken = { assignmentId: string };
+    const reason = async (s: Taken) => {
+      const row = await db.executionAssignment.findUniqueOrThrow({ where: { id: s.assignmentId } });
+      expect(row.ended).toBe(row.endedReason !== null);
+      return row.endedReason;
+    };
+    const stall = async (s: Taken) => ((await call("GET", "/stalls")).body.stalls as Array<Record<string, any>>)
+      .find(x => x.assignmentId === s.assignmentId);
+    const takeAway = async (s: { computerId: string }) =>
+      expect(await (await import("../executor-dispatch")).revokeExecutor({ tenantId: seed.tenantId, userId }, s.computerId)).toBe("revoked");
+
+    const back = await taken(true);
+    expect(await reason(back)).toBeNull();
+    expect(await back.giveBack()).toBe(true);
+    expect(await reason(back)).toBe("computer");
+    expect(await stall(back)).toMatchObject({ kind: "return_unsettled", endedReason: "computer" });
+    // Taking the computer away afterwards changes the kind, not the reason.
+    await takeAway(back);
+    expect(await stall(back)).toMatchObject({ kind: "takeover_unsettled", endedReason: "computer" });
+
+    const done = await taken(true);
+    expect(await done.settle()).toMatchObject({ status: "settled" });
+    expect(await reason(done)).toBe("settled");
+    expect(await done.giveBack(), "an ended step takes no other reason").toBe(false);
+    expect(await reason(done)).toBe("settled");
+
+    const away = await taken(true);
+    await takeAway(away);
+    expect(await reason(away)).toBe("revoked");
+    expect(await stall(away)).toMatchObject({ kind: "takeover_unsettled", endedReason: "revoked" });
+
+    const run = await taken(true);
+    await db.run.update({ where: { id: run.runId }, data: { status: "CANCELLED" } });
+    expect(await reason(run)).toBe("run");
+    expect(await stall(run)).toMatchObject({ kind: "return_unsettled", endedReason: "run" });
+
+    const step = await taken(true);
+    await db.runStep.update({ where: { id: step.stepId }, data: { status: "FAILED" } });
+    expect(await reason(step)).toBe("step");
+
+    // An API that knew no reason wrote only the flag.
+    const old = await taken(true);
+    await db.executionAssignment.update({ where: { id: old.assignmentId }, data: { ended: true } });
+    expect(await stall(old)).toMatchObject({ kind: "return_unsettled", endedReason: null });
   }, 60_000);
 
   it("says that nothing was done while nothing was handed out, and never ends such a lease", async () => {
