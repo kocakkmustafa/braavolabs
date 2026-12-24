@@ -938,7 +938,19 @@
       "parallelHint": "Schritte derselben Stufe laufen parallel. Mit ∥ einen Schritt in die Stufe darüber zusammenführen.",
       "parallelToggleTitle": "Parallel zum Schritt darüber umschalten",
       "viewList": "Liste",
-      "viewGraph": "Graph"
+      "viewGraph": "Graph",
+      "gates": {
+        "group": "Prüfungen für „{name}“",
+        "milestone": "Meilenstein: Spätere Stufen warten auf eine unabhängige Prüfung dieses Schritts",
+        "milestoneLast": "Dies ist die letzte Stufe, daher wartet nichts auf diese Prüfung.",
+        "approvePlan": "Eine Person genehmigt den Plan, bevor diese Stufe beginnt",
+        "approveStage": "Eine Person gibt diese Stufe frei, bevor sie beginnt",
+        "approveDelivery": "Eine Person genehmigt die Übergabe, bevor diese letzte Stufe beginnt",
+        "pillMilestone": "Meilenstein",
+        "pillApproval": "Erst Freigabe",
+        "waiting": "Pausiert: Die unabhängige Prüfung von „{name}“ steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist.",
+        "waitingUnnamed": "Pausiert: Eine unabhängige Prüfung steht noch aus. Setze den Lauf fort, wenn die Prüfung abgeschlossen ist."
+      }
     },
     "connections": {
       "connectFailed": "Verbindung fehlgeschlagen",
@@ -1944,7 +1956,8 @@
       "send": "Erneut senden",
       "sending": "Wird gesendet…",
       "sent": "Wir haben einen neuen Link an {email} gesendet. Sieh auch im Spam-Ordner nach.",
-      "failed": "Die E-Mail konnte nicht gesendet werden. Versuch es später erneut oder schreib an {support}."
+      "failed": "Die E-Mail konnte nicht gesendet werden. Versuch es später erneut oder schreib an {support}.",
+      "verifiedTitle": "Deine E-Mail-Adresse ist bestätigt"
     },
     "orderedReviews": {
       "title": "Signierte Prüfungen",
@@ -2425,7 +2438,8 @@
       "loading": "Wird aktualisiert...",
       "successTitle": "Passwort aktualisiert!",
       "successDesc": "Weiterleitung zum Login...",
-      "back": "← Zurück zum Login"
+      "back": "← Zurück zum Login",
+      "linkDead": "Dieser Link ist abgelaufen oder wurde bereits verwendet. Fordere hier einen neuen an."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Mit Claude gebaut."

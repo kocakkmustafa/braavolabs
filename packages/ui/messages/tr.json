@@ -938,7 +938,19 @@
       "parallelHint": "Aynı aşamayı paylaşan adımlar paralel çalışır. Bir adımı üstteki aşamayla birleştirmek için ∥ kullanın.",
       "parallelToggleTitle": "Üstteki adımla paralelliği aç/kapat",
       "viewList": "Liste",
-      "viewGraph": "Grafik"
+      "viewGraph": "Grafik",
+      "gates": {
+        "group": "“{name}” için kontroller",
+        "milestone": "Kilometre taşı: sonraki aşamalar bu adımın bağımsız kontrolünü bekler",
+        "milestoneLast": "Bu son aşama; bu kontrolü bekleyen bir şey yok.",
+        "approvePlan": "Bu aşama başlamadan önce planı bir kişi onaylar",
+        "approveStage": "Bu aşama başlamadan önce bir kişi onaylar",
+        "approveDelivery": "Bu son aşama başlamadan önce teslimi bir kişi onaylar",
+        "pillMilestone": "Kilometre taşı",
+        "pillApproval": "Önce onay",
+        "waiting": "Duraklatıldı: “{name}” adımının bağımsız kontrolü bekleniyor. Kontrol bitince çalıştırmayı sürdürün.",
+        "waitingUnnamed": "Duraklatıldı: bağımsız bir kontrol bekleniyor. Kontrol bitince çalıştırmayı sürdürün."
+      }
     },
     "connections": {
       "connectFailed": "Bağlanılamadı",
@@ -1944,7 +1956,8 @@
       "send": "Yeniden gönder",
       "sending": "Gönderiliyor…",
       "sent": "{email} adresine yeni bir bağlantı gönderdik. Spam klasörüne de bak.",
-      "failed": "E-posta gönderilemedi. Daha sonra yeniden dene ya da {support} adresine yaz."
+      "failed": "E-posta gönderilemedi. Daha sonra yeniden dene ya da {support} adresine yaz.",
+      "verifiedTitle": "E-posta adresin doğrulandı"
     },
     "orderedReviews": {
       "title": "İmzalı incelemeler",
@@ -2425,7 +2438,8 @@
       "loading": "Güncelleniyor...",
       "successTitle": "Şifre güncellendi!",
       "successDesc": "Girişe yönlendiriliyor...",
-      "back": "← Girişe dön"
+      "back": "← Girişe dön",
+      "linkDead": "Bu bağlantının süresi dolmuş ya da bağlantı daha önce kullanılmış. Buradan yenisini iste."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Claude ile geliştirildi."

@@ -938,7 +938,19 @@
       "parallelHint": "Kroki w tym samym etapie działają równolegle. Użyj ∥, aby połączyć krok z etapem powyżej.",
       "parallelToggleTitle": "Przełącz równoległe działanie z krokiem powyżej",
       "viewList": "Lista",
-      "viewGraph": "Graf"
+      "viewGraph": "Graf",
+      "gates": {
+        "group": "Kontrole dla „{name}”",
+        "milestone": "Kamień milowy: kolejne etapy czekają na niezależną kontrolę tego kroku",
+        "milestoneLast": "To ostatni etap, więc nic nie czeka na tę kontrolę.",
+        "approvePlan": "Człowiek zatwierdza plan, zanim zacznie się ten etap",
+        "approveStage": "Człowiek wyraża zgodę, zanim zacznie się ten etap",
+        "approveDelivery": "Człowiek zatwierdza przekazanie wyników, zanim zacznie się ten ostatni etap",
+        "pillMilestone": "Kamień milowy",
+        "pillApproval": "Najpierw zgoda",
+        "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów wykonanie po jej zakończeniu.",
+        "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów wykonanie po jej zakończeniu."
+      }
     },
     "connections": {
       "connectFailed": "Nie udało się połączyć",
@@ -1944,7 +1956,8 @@
       "send": "Wyślij ponownie",
       "sending": "Wysyłanie…",
       "sent": "Wysłaliśmy nowy link na {email}. Sprawdź też folder ze spamem.",
-      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}."
+      "failed": "Nie udało się wysłać wiadomości. Spróbuj później lub napisz na {support}.",
+      "verifiedTitle": "Twój adres e-mail jest zweryfikowany"
     },
     "orderedReviews": {
       "title": "Podpisywane przeglądy",
@@ -2425,7 +2438,8 @@
       "loading": "Aktualizowanie…",
       "successTitle": "Hasło zaktualizowane!",
       "successDesc": "Przekierowanie do logowania…",
-      "back": "← Wróć do logowania"
+      "back": "← Wróć do logowania",
+      "linkDead": "Ten link wygasł lub został już użyty. Poproś tutaj o nowy."
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs. Stworzone z Claude."

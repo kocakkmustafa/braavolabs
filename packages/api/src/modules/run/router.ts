@@ -42,6 +42,8 @@ import { endQuestions } from "../approval/open-gate";
 import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval } from "../pipeline/step-approval";
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
+import { milestoneWaitedFor } from "../pipeline/milestone-park";
+import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
@@ -269,7 +271,8 @@ runRouter.get("/:id", async (req, res, next) => {
     const spendStop = runSpendStop(run, companyId);
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
-    res.json({ ...toPublicRun(publicRun(run)), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
+    res.json({ ...toPublicRun(publicRun(run)), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(withoutPermissionRecord), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -1451,6 +1454,11 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
     // EK1-08: only the runner checks a playbook's pins and its whole limit (steps, tokens, time), and a rerun passes it by.
     if (isPlaybookConfig(step.run.pipeline.config)) {
       throw new AppError(409, "A step of a playbook is not rerun by itself; retry the whole run", undefined, "playbook_step_rerun_refused");
+    }
+
+    // AJS-09 (MILESTONE_EVIDENCE_GATE, default OFF): only the runner asks a person before a stage; nothing is written here.
+    if (stageNeedsApproval(step.run.pipeline.steps, step.stepIndex)) {
+      throw new AppError(409, STAGE_NOT_APPROVED, undefined, "stage_approval_requires_retry");
     }
 
     // MAL-11 w: this row goes back to FAILED or ROLLED_BACK after a rerun, so a second click must not run finished work again.

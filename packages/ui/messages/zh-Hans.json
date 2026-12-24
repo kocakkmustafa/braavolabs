@@ -938,7 +938,19 @@
       "parallelHint": "同一阶段的步骤会并行运行。使用 ∥ 将步骤合并到上一阶段。",
       "parallelToggleTitle": "切换与上一步并行运行",
       "viewList": "列表",
-      "viewGraph": "图表"
+      "viewGraph": "图表",
+      "gates": {
+        "group": "“{name}”的检查",
+        "milestone": "里程碑：后续阶段会等待对此步骤的独立检查",
+        "milestoneLast": "这是最后一个阶段，没有其他阶段等待此检查。",
+        "approvePlan": "此阶段开始前，需有人批准计划",
+        "approveStage": "此阶段开始前，需有人批准",
+        "approveDelivery": "最后这个阶段开始前，需有人批准交付",
+        "pillMilestone": "里程碑",
+        "pillApproval": "先批准",
+        "waiting": "已暂停：正在等待对“{name}”的独立检查。检查完成后请继续运行。",
+        "waitingUnnamed": "已暂停：正在等待独立检查。检查完成后请继续运行。"
+      }
     },
     "connections": {
       "connectFailed": "连接失败",
@@ -1944,7 +1956,8 @@
       "send": "重新发送",
       "sending": "正在发送…",
       "sent": "我们已向 {email} 发送新链接。也请查看垃圾邮件文件夹。",
-      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。"
+      "failed": "邮件未能发送。请稍后重试，或写信至 {support}。",
+      "verifiedTitle": "您的邮箱地址已验证"
     },
     "orderedReviews": {
       "title": "签名审核",
@@ -2425,7 +2438,8 @@
       "loading": "正在更新…",
       "successTitle": "密码已更新！",
       "successDesc": "正在跳转至登录页面…",
-      "back": "← 返回登录"
+      "back": "← 返回登录",
+      "linkDead": "此链接已过期或已被使用。请在此处申请新链接。"
     },
     "brandPanel": {
       "footer": "© 2026 Braavolabs。使用 Claude 构建。"
