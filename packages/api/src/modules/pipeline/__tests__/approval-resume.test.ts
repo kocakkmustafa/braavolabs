@@ -114,7 +114,7 @@ describe("guidance states only what the approval rows say", () => {
 
 // BRA-227 PR-2b-1 (R): once the EXECUTOR ran (or tried to run) the approved call, the note says exactly what happened
 describe("guidance after the executor replayed an approved SPEND call", () => {
-  const g = (execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string }) =>
+  const g = (execution?: { state: "RAN" | "FAILED" | "DEFERRED" | "NOT_RUN"; error?: string; notSent?: boolean }) =>
     buildApprovalResumeGuidance([{ id: "a1", status: "APPROVED", type: "SPEND", toolName: "paid_x", ...(execution ? { execution } : {}) }]);
   it("RAN: already run once, result above, do NOT call again", () => {
     expect(g({ state: "RAN" })).toMatch(/ALREADY RUN by the platform.*exactly once.*Do NOT call it again/);
@@ -125,6 +125,11 @@ describe("guidance after the executor replayed an approved SPEND call", () => {
   });
   it("NOT_RUN: says the platform could not run it, outcome may be unknown, with the reason", () => {
     expect(g({ state: "NOT_RUN", error: "already used" })).toMatch(/could NOT run it \(already used\).*unknown.*Do NOT call it again without asking/);
+  });
+  it("NOT_RUN before anything was sent: the outcome is known, still not repeated without asking", () => {
+    const text = g({ state: "NOT_RUN", error: "refused. Nothing was sent", notSent: true });
+    expect(text).toContain("could NOT run it (refused. Nothing was sent). Do NOT call it again without asking the user.");
+    expect(text).not.toMatch(/outcome may be unknown/);
   });
   it("DEFERRED: postponed, not run; the model may call again with the same input (milestone M stays available)", () => {
     expect(g({ state: "DEFERRED", error: "Rate limit exceeded: 5/5" })).toMatch(/POSTPONED.*not run.*same input and it will run once/);

@@ -270,8 +270,17 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       const { r, approvalId, out } = await run3({ kind: "denied" })();
       expect(out.outcomes[0].state).toBe("NOT_RUN");
       expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("failed");
-      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "NOT_RUN" } });
+      expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).metadata).toMatchObject({ execution: { state: "NOT_RUN", notSent: true } });
       expect(await total(r.runId)).toEqual({ micros: 0, count: 1 });
+      expect(JSON.stringify(out.messages)).not.toMatch(/unknown/i);
+      // SW-5: a step cut and resumed again meets the used approval: the same answer, and no second request.
+      const sentBefore = fetchCalls.length;
+      const again = await replay(r, approvalId, "generate_image");
+      expect(again.outcomes[0]).toMatchObject({ state: "NOT_RUN", notSent: true });
+      expect(again.outcomes[0].mayHaveRun).toBeUndefined();
+      expect(JSON.stringify(again.messages)).toMatch(/Nothing was sent/);
+      expect(JSON.stringify(again.messages)).not.toMatch(/may have run|unknown/i);
+      expect(fetchCalls).toHaveLength(sentBefore);
       // Any other failure keeps it.
       const sent = await run3({ kind: "http", code: 400 })();
       expect((await total(sent.r.runId)).micros).toBeGreaterThan(0);
