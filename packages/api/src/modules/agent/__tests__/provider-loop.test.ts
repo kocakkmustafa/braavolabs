@@ -14,6 +14,7 @@
  *   • model hierarchy resolveModelForProvider (§2.4 / F-020),
  *   • trial path routed through the unified loop with the maxTurns clamp.
  */
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { ResumeClaimError } from "../resume-claim";
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -899,6 +900,76 @@ it("BRA-316: a resumed provider retry checks ownership again after backoff", asy
     await check;
     expect(chatCompletionMock).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
+});
+
+describe("BIL-02: the picture of a look in the real loop", () => {
+  const claude: AIClientConfig = { provider: "ANTHROPIC", model: "claude-sonnet-5-5", apiKey: randomUUID() };
+  const bytes = Buffer.from("made-up picture");
+  const data = bytes.toString("base64");
+  const calls = (id: string, name: string) => completion({ provider: "ANTHROPIC", model: claude.model, stopReason: "tool_calls", toolUseMode: "native",
+    toolCalls: [{ id, name, argumentsJson: '{"app":"a.b"}' }] });
+  // What each request carried at the moment it was sent.
+  const sent: string[][] = [];
+  const carry = (then: () => ChatCompletionResult) => async (...a: unknown[]) => {
+    sent.push((a[2] as { image?: { base64(): string | null } }[]).flatMap(m => m.image?.base64() ?? []));
+    return then();
+  };
+  const answer = (then: () => ChatCompletionResult) => chatCompletionMock.mockImplementationOnce(carry(then));
+  const end = () => completion({ provider: "ANTHROPIC", model: claude.model, content: "seen" });
+  const setUp = async (allowed = async () => true) => {
+    const { Picture, Sight } = await import("../sight");
+    const { ownTool } = await import("../own-tool");
+    const sight = new Sight(allowed);
+    let number = 0;
+    executeToolMock.mockImplementation(async (name: string) => {
+      if (name !== "computer_look") return { status: "SUCCESS", output: { ok: true }, durationMs: 1 };
+      sight.hold(new Picture({ number: ++number, width: 16, height: 12, pngSha256: "ab".repeat(32) }, Buffer.from(bytes)));
+      return { status: "SUCCESS", output: { status: "looked", picture: { number } }, durationMs: 1 };
+    });
+    const extraTools = new Map([["computer_look", ownTool({ name: "computer_look", description: "look", inputSchema: { type: "object" },
+      meta: { requiresApproval: false, riskLevel: "low" }, handler: async () => ({}) })]]);
+    return { sight, go: (config = claude) => runProviderAgentLoop({ systemPrompt: "s", userMessage: "write", toolNames: ["get_time"], extraTools,
+      govContext: { ...GOV, sight }, maxTurns: 5 }, config) };
+  };
+  beforeEach(() => { sent.length = 0; chatCompletionMock.mockReset(); });
+
+  it("is in the one request after its look, and in no other, no checkpoint and no result", async () => {
+    const { sight, go } = await setUp();
+    answer(() => calls("l1", "computer_look"));
+    answer(() => calls("l2", "computer_look"));
+    answer(() => calls("x", "get_time"));
+    answer(end);
+    checkpointWrite.mockClear();
+    const result = await go();
+    expect(sent).toEqual([[], [data], [data], []]);
+    expect(sight.unused).toBe(true);
+    expect(checkpointWrite).toHaveBeenCalled();
+    expect(JSON.stringify([result, checkpointWrite.mock.calls, activityLogCreate.mock.calls])).not.toContain(data);
+  });
+  it("does not go out once looking was taken back, asked right before the send", async () => {
+    const { sight, go } = await setUp(async () => false);
+    answer(() => calls("l1", "computer_look"));
+    answer(end);
+    await go();
+    expect(sent).toEqual([[], []]);
+    expect(sight.unused).toBe(false);
+  });
+  it("does not go to a company the owner was not told about", async () => {
+    const { go } = await setUp();
+    answer(() => calls("l1", "computer_look"));
+    answer(end);
+    await go(GROQ_CONFIG);
+    expect(sent).toEqual([[], []]);
+  });
+  it("is gone after a request that failed, and does not count as seen", async () => {
+    const { sight, go } = await setUp();
+    answer(() => calls("l1", "computer_look"));
+    chatCompletionMock.mockImplementation(carry(() => { throw new Error("400 synthetic"); }));
+    await expect(go()).rejects.toThrow();
+    expect(sent.slice(0, 2)).toEqual([[], [data]]);
+    expect(sent.slice(2).flat()).toEqual([]);
+    expect(sight.unused).toBe(false);
+  });
 });
 
 describe.each(["manager", "worker"] as const)("BRA-111 hierarchical %s model entry", (hierarchical) => {

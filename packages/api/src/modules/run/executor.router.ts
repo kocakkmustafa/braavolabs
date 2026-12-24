@@ -28,7 +28,7 @@ import { readStalls, stallEventsEnabled } from "./executor-stall";
 const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId: req.auth!.userId });
 const refused = (res: Response) => res.status(409).json({ error: "refused" });
 const noStore = (_req: Request, res: Response, next: NextFunction) => { res.set("Cache-Control", "private, no-store"); next(); };
-const offerQuery = z.strictObject({ looks: z.literal("1").optional(),runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
+const offerQuery = z.strictObject({ looks: z.literal("1").optional(), runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
 const stallQuery = z.strictObject({ computerId: uuidSchema.optional() });
 const claimBody =z.object({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), stepId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) })
   .passthrough();

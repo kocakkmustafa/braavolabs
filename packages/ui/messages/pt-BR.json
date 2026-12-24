@@ -871,6 +871,8 @@
       "computer": "Computador",
       "choose": "Escolha um computador",
       "gone": "Um computador que não está mais conectado",
+      "look": "O agente também pode ver estes apps",
+      "lookNote": "Somente um app aberto como teste no seu computador, e somente a janela dele. Primeiro, a pergunta aparece no computador. As imagens passam pelo nosso servidor até a empresa que executa o modelo da etapa (por enquanto, só a Anthropic). Campos de senha e formatos de chave conhecidos são cobertos de preto; nomes, mensagens e outros textos privados não são reconhecidos. Com isso ativado, o agente precisa olhar antes de cada ação.",
       "save": "Salvar",
       "remove": "Remover",
       "saved": "Salvo.",

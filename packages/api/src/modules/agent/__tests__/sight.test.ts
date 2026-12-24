@@ -1,0 +1,123 @@
+import { randomBytes } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { toAnthropicMessages, type ChatMessage } from "../../../services/ai-client";
+import { Turns } from "../../run/computer-turns";
+import { canCarryPicture, lookTool, Picture, Sight } from "../sight";
+
+// BIL-02, docs/computer-look.md: one picture, one request, one company. Bytes are made up.
+const claude = { provider: "ANTHROPIC" } as const;
+const other = { provider: "GROQ" } as const;
+const bytes = randomBytes(48);
+const facts = { number: 1, width: 16, height: 12, pngSha256: "ab".repeat(32) };
+const shown = () => new Picture(facts, Buffer.from(bytes));
+const talk = (number = 1): ChatMessage[] => [
+  { role: "user", content: "write" },
+  { role: "assistant", content: "", toolCalls: [{ id: "c1", name: lookTool, argumentsJson: "{}" }] },
+  { role: "tool", toolCallId: "c1", content: JSON.stringify({ status: "looked", picture: { number } }) },
+];
+const carried = (messages: ChatMessage[]) => messages.flatMap(m => m.image?.base64() ?? []);
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe("the picture of a look", () => {
+  it("goes out once, at the answer of its look, and never into the messages of the loop", () => {
+    const sight = new Sight(async () => true);
+    const messages = talk();
+    sight.hold(shown());
+    const sending = sight.project(messages, claude);
+    expect(sending.map(m => Boolean(m.image))).toEqual([false, false, true]);
+    expect(carried(sending)).toEqual([bytes.toString("base64")]);
+    expect(messages.some(m => m.image)).toBe(false);
+    // Whatever writes the request down has its hash and size only.
+    expect(JSON.stringify(sending)).toContain(facts.pngSha256);
+    expect(JSON.stringify(sending)).not.toContain(bytes.toString("base64"));
+    expect(sight.unused).toBe(false);
+    sight.answered();
+    expect(sight.unused).toBe(true);
+    expect(carried(sending)).toEqual([]);
+    expect(sight.project(messages, claude)).toBe(messages);
+  });
+
+  it("becomes the picture block of that tool answer, and plain text once it was taken back", () => {
+    const sight = new Sight(async () => true);
+    sight.hold(shown());
+    const sending = sight.project(talk(), claude);
+    const last = (): unknown => (toAnthropicMessages(sending).at(-1)!.content as { content: unknown }[])[0].content;
+    expect(last()).toEqual([{ type: "text", text: sending[2].content },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: bytes.toString("base64") } }]);
+    sight.drop();
+    expect(last()).toBe(sending[2].content);
+  });
+
+  it("is not for another company, another address, another look or an older answer", () => {
+    for (const [messages, config, address] of [[talk(), other, ""], [talk(), claude, "https://elsewhere.invalid"], [talk(2), claude, ""],
+      [[...talk(), { role: "assistant", content: "" }, { role: "user", content: "more" }] as ChatMessage[], claude, ""]] as const) {
+      vi.stubEnv("ANTHROPIC_BASE_URL", address);
+      const sight = new Sight(async () => true);
+      const picture = shown();
+      sight.hold(picture);
+      expect(carried(sight.project([...messages], config))).toEqual([]);
+      expect(picture.base64()).toBeNull();
+      sight.answered();
+      expect(sight.unused).toBe(false);
+    }
+    expect(canCarryPicture(null)).toBe(false);
+  });
+
+  it.each([["not allowed any more", async () => false], ["not known", async () => { throw new Error("database"); }]] as const)(
+    "is taken back right before the send: %s", async (_name, allowed) => {
+      const sight = new Sight(allowed);
+      sight.hold(shown());
+      const sending = sight.project(talk(), claude);
+      await sight.recheck();
+      expect(carried(sending)).toEqual([]);
+      sight.answered();
+      expect(sight.unused).toBe(false);
+    });
+});
+
+describe("the supervisor: one look, one action", () => {
+  const seen = (turns: Turns) => { turns.looked(); turns.sight!.hold(shown()); turns.sight!.project(talk(), claude); turns.sight!.answered(); };
+  it("asks for a look before every action, and lets an action use it up", () => {
+    const turns = new Turns(new Sight(async () => true));
+    turns.sight!.project(talk(), claude);
+    expect(turns.mayAct()).toBe("look_first");
+    turns.looked();
+    turns.sight!.hold(shown());
+    // In the same answer of the model: it has not seen the picture yet.
+    expect(turns.mayAct()).toBe("look_first");
+    turns.sight!.project(talk(), claude);
+    turns.sight!.answered();
+    expect(turns.mayAct()).toBeNull();
+    turns.acted("declined");
+    expect(turns.mayAct()).toBeNull();
+    for (const status of ["done", "failed", "unknown"] as const) {
+      turns.acted(status);
+      expect(turns.mayAct()).toBe("look_first");
+      seen(turns);
+      expect(turns.mayAct()).toBeNull();
+    }
+  });
+  it("two looks in a row at most, none after the owner's no, none for a model that cannot be shown one", () => {
+    const turns = new Turns(new Sight(async () => true));
+    expect(turns.mayLook()).toBe("cannot_see");
+    turns.sight!.project(talk(), other);
+    expect(turns.mayLook()).toBe("cannot_see");
+    turns.sight!.project(talk(), claude);
+    expect(turns.mayLook()).toBeNull();
+    seen(turns);
+    seen(turns);
+    expect(turns.mayLook()).toBe("look_enough");
+    turns.acted("done");
+    expect(turns.mayLook()).toBeNull();
+    turns.blind = true;
+    expect(turns.mayLook()).toBe("look_declined");
+  });
+  it("a loop that starts again has seen nothing; without the owner's tick an action is asked for as before", () => {
+    const turns = new Turns(new Sight(async () => true));
+    seen(turns);
+    turns.sight!.begin();
+    expect(turns.mayAct()).toBe("look_first");
+    expect(new Turns().mayAct()).toBeNull();
+    expect(new Turns().mayLook()).toBe("not_allowed");
+  });
+});

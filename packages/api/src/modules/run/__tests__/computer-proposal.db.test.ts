@@ -1155,4 +1155,295 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const told = op === "click" ? seen[0].input : (seen[0].input.review as unknown as { target: Record<string, unknown> }).target;
     expect([told.windowTitle, told.background]).toEqual(["Shopping list", background || undefined]);
   }, 150_000);
+
+  // docs/computer-look.md. The computer below answers a look with a made-up picture, or refuses.
+  describe("the agent's own look", () => {
+    const shot = (outcome: string, bytes: Buffer | null = outcome === "picture" ? png : null) => ({ outcome, width: bytes ? 16 : 0, height: bytes ? 12 : 0,
+      pointsWidth: bytes ? 64 : 0, pointsHeight: bytes ? 48 : 0, hidden: 0, pngSha256: bytes ? createHash("sha256").update(bytes).digest("hex") : "",
+      ...(bytes ? { pngBase64: bytes.toString("base64") } : {}) });
+    type Shot = ReturnType<typeof shot>;
+    type Sent = Shot & { computerId: string; keyId: string; connectionId: string; issuedAtMs: number; signature: string };
+    type About = { effect: { op: string; app: string } | null; look?: Record<string, unknown> };
+    type Offer = { runId: string; stepId: string; attempt: string; about: About };
+    const offers = async (more = "?looks=1") => ((await http("GET", "/executor/v1/offers" + more)).body?.offers ?? []) as Offer[];
+    /** A computer that knows looks. `answer` decides; `instead` may send something else first. */
+    async function seer(answer: (o: Offer) => Shot | null = o => shot(o.about.effect!.op === "open" ? "opened" : "picture"),
+      instead?: (send: (body: object, as?: string) => Promise<number>, good: Sent, assignmentId: string) => Promise<void>) {
+      if (!me) await enroll();
+      const { statement } = await import("../executor-contract");
+      const got: Offer[] = [];
+      const taken: number[] = [];
+      let on = true;
+      const loop = (async () => {
+        for (; on; await new Promise(r => setTimeout(r, 200))) for (const o of await offers()) {
+          if (!["picture", "open"].includes(o.about.effect?.op ?? "") || got.some(g => g.stepId === o.stepId)) continue;
+          got.push(o);
+          const host = { ...me!, connectionId: randomUUID() };
+          const { about: _about, attempt, ...rest } = o;
+          const claim = await http("POST", "/executor/v1/claims", { runId: o.runId, stepId: o.stepId,
+            ...await signed(host, b => statement.claim({ ...account, ...rest, attempt: new Date(attempt) } as never, b)) });
+          if (claim.status !== 201) continue;
+          const { assignmentId } = claim.body;
+          await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: 1, event: "running" }, b => statement.report(account, b)));
+          const s = answer(o);
+          if (!s) continue;
+          const { pngBase64, ...facts } = s;
+          const good = { ...await signed({ ...host, ...facts }, b => statement.seen(account, { ...b, assignmentId })), ...(pngBase64 ? { pngBase64 } : {}) } as Sent;
+          const send = async (body: object, as = token) => (await http("POST", `/executor/v1/assignments/${assignmentId}/seen`, body, undefined, as)).status;
+          await instead?.(send, good, assignmentId);
+          taken.push(await send(good));
+        }
+      })();
+      stops.push(async () => { on = false; await loop; });
+      return { got, taken };
+    }
+    type Ask = [name: string, input: unknown];
+    const look: Ask = ["computer_look", { app }];
+    const act = (input: unknown): Ask => ["computer_action", input];
+    /** The model: each inner list is one of its answers. Between them stands a request, as in the real loop. */
+    async function agent(turns: Ask[][], over: { provider?: string; before?: (turn: number, runId: string) => Promise<void> | void; inRun?: string } = {}) {
+      const { executeStep } = await import("../../pipeline/executor");
+      const { executeTool } = await import("../../agent/tool-executor");
+      const results: (Result & { picture?: Record<string, number> })[] = [];
+      const carried: string[][] = [];
+      let offered: string[] = [];
+      const runId = over.inRun ?? await startRun();
+      model.mockImplementation(async (p: Loop & { govContext: { sight?: import("../../agent/sight").Sight } }) => {
+        offered = [...(p.extraTools?.keys() ?? [])];
+        const { sight } = p.govContext;
+        const messages: import("../../../services/ai-client").ChatMessage[] = [{ role: "user", content: "go" }];
+        const request = async (turn: number) => {
+          await over.before?.(turn, runId);
+          const sending = sight?.project(messages, { provider: over.provider ?? "ANTHROPIC" } as never) ?? messages;
+          await sight?.recheck();
+          carried.push(sending.flatMap(m => m.image?.base64() ?? []));
+          sight?.answered();
+        };
+        sight?.begin();
+        const calls: unknown[] = [];
+        for (const [n, asks] of turns.entries()) {
+          await request(n);
+          messages.push({ role: "assistant", content: "", toolCalls: asks.map(([name], k) => ({ id: `t${n}-${k}`, name, argumentsJson: "{}" })) });
+          for (const [k, [name, input]] of asks.entries()) {
+            const r = await executeTool(name, input, { ...p.govContext, ...(p.extraTools ? { extraTools: p.extraTools } : {}) } as never);
+            results.push(r.output as Result ?? { status: "error", message: String(r.error) });
+            calls.push({ id: `t${n}-${k}`, name, input, output: r.output, durationMs: r.durationMs, ...(r.toolCallId ? { toolCallId: r.toolCallId } : {}) });
+            messages.push({ role: "tool", toolCallId: `t${n}-${k}`, content: JSON.stringify(r.output ?? {}) });
+          }
+        }
+        await request(turns.length);
+        return { finalContent: "went on: " + results.map(r => r.status).join(","), turns: [{ content: "asking", inputTokens: 1, outputTokens: 1,
+          costUsd: 0.01, stopReason: "tool_calls", toolCalls: calls }], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.01, totalToolCalls: calls.length };
+      });
+      const ended = run(seed.tenantId, () => executeStep(runId, step, 0, {}));
+      return { runId, ended, results, carried, offered: () => offered, statuses: () => results.map(r => r.status) };
+    }
+    const data = png.toString("base64");
+    const kept = async (runId: string) => (await import("../../../lib/redis")).redis.exists(`computer-picture:v1:${seed.tenantId}:${runId}`);
+
+    beforeAll(async () => {
+      vi.stubEnv("COMPUTER_LOOK", "true");
+      expect((await allow({ apps: [app], window, look: true })).status).toBe(200);
+    });
+    afterEach(() => { vi.stubEnv("COMPUTER_LOOK", "true"); });
+    afterAll(async () => {
+      vi.stubEnv("COMPUTER_LOOK", "false");
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+    });
+
+    it("look, act, look: each picture reaches one request, and nothing of it is written down", async () => {
+      const { got, taken } = await seer();
+      const did = await computer();
+      person(() => "APPROVED");
+      const a = await agent([[look], [act(actions.type)], [look]]);
+      expect((await a.ended).status).toBe("COMPLETED");
+      expect(a.offered().sort()).toEqual(["computer_action", "computer_look", "computer_open"]);
+      expect(a.statuses()).toEqual(["looked", "done", "looked"]);
+      expect(a.carried).toEqual([[], [data], [], [data]]);
+      expect(a.results[0].picture).toMatchObject({ number: 1, width: 16, height: 12, windowWidthPoints: 64, windowHeightPoints: 48 });
+      expect(did).toMatchObject([{ op: "type" }]);
+      expect(taken).toEqual([201, 201]);
+      expect(got.map(o => [o.about.effect, o.about.look])).toMatchObject([1, 2].map(number =>
+        [{ app, op: "picture" }, { runId: a.runId, window, number, provider: "ANTHROPIC" }]));
+      const rows = await proposals(a.runId);
+      expect(rows.map(x => x.status)).toEqual(["COMPLETED", "COMPLETED", "COMPLETED"]);
+      expect(rows.every(x => x.steps.every(s => s.reasoning))).toBe(true);
+      const ids = [a.runId, ...rows.map(x => x.id)];
+      const written = JSON.stringify([
+        await db.run.findMany({ where: { tenantId: seed.tenantId, id: { in: ids } }, include: { steps: { include: { toolCalls: true } } } }),
+        await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: { in: ids } } })]);
+      expect(written).toContain("computer_action.looked");
+      for (const part of [data, picture.pngSha256]) expect(written).not.toContain(part);
+      for (const x of rows) expect(await kept(x.id)).toBe(0);
+    }, 180_000);
+
+    it("no action without a look the model has seen: not before one, not beside one, not twice after one", async () => {
+      await seer();
+      const did = await computer();
+      const asked = person(() => "APPROVED");
+      const a = await agent([[act(actions.key)], [look, act(actions.key)], [act(actions.key), act(actions.scroll)]]);
+      await a.ended;
+      expect(a.statuses()).toEqual(["look_first", "looked", "look_first", "done", "look_first"]);
+      expect([did.length, asked.length]).toEqual([1, 1]);
+    }, 180_000);
+
+    it("a computer that does not know looks is not offered one; Stop closes the look for everybody", async () => {
+      if (!me) await enroll();
+      const a = await agent([[look]]);
+      const [p] = await until(async () => { const rows = await proposals(a.runId); return rows.length ? rows : null; });
+      expect((await offers("")).map(o => o.runId)).not.toContain(p.id);
+      expect((await offers()).map(o => o.runId)).toContain(p.id);
+      expect((await http("GET", "/executor/v1/offers?looks=2")).status).toBe(409);
+      await db.run.update({ where: { id: a.runId }, data: { status: "CANCELLED", completedAt: new Date() } });
+      await a.ended.catch(() => undefined);
+      expect(a.statuses()).toEqual(["stopped"]);
+      expect((await offers()).map(o => o.runId)).not.toContain(p.id);
+    }, 180_000);
+
+    it("only the signed picture of the computer that claimed it is taken, and only once", async () => {
+      const refused: Record<string, number> = {};
+      // Two real people: a colleague, and somebody of another tenant.
+      const other = await seedTenant(db, "bil02look");
+      const stranger = async (tenantId: string) => {
+        const id = randomUUID();
+        await db.user.create({ data: { tenantId, id, role: "ADMIN", email: id + "@example.invalid", emailVerifiedAt: new Date() } });
+        return jwt.sign({ tenantId, userId: id, role: "ADMIN" }, process.env.JWT_SECRET!);
+      };
+      const [colleague, outsider] = [await stranger(seed.tenantId), await stranger(other.tenantId)];
+      stops.push(() => dropTenants(db, [other.tenantId]));
+      let first = 0;
+      const { taken } = await seer(undefined, async (send, good, assignmentId) => {
+        const { statement } = await import("../executor-contract");
+        const resigned = async (over: object) => {
+          const { signature: _s, issuedAtMs: _i, pngBase64, ...b } = { ...good, ...over } as Sent;
+          return { ...await signed(b, x => statement.seen(account, { ...x, assignmentId })), pngBase64 };
+        };
+        refused.bytes = await send({ ...good, pngBase64: paint(0x40).toString("base64") });
+        refused.hash = await send(await resigned({ pngSha256: "a".repeat(64) }));
+        refused.size = await send(await resigned({ width: 17 }));
+        refused.points = await send(await resigned({ pointsWidth: 0 }));
+        refused.outcome = await send(await resigned({ outcome: "opened" }));
+        refused.unsigned = await send({ ...good, hidden: 3 });
+        refused.connection = await send(await resigned({ connectionId: randomUUID() }));
+        refused.old = await send({ ...good, issuedAtMs: good.issuedAtMs - 3_600_000 });
+        refused.person = await send(good, colleague);
+        refused.tenant = await send(good, outsider);
+        vi.stubEnv("COMPUTER_LOOK", "false");
+        refused.off = await send(good);
+        vi.stubEnv("COMPUTER_LOOK", "true");
+        first = await send(good);
+      });
+      const a = await agent([[look]]);
+      await a.ended;
+      await until(async () => taken.length === 1);
+      expect(refused).toEqual({ bytes: 409, hash: 409, size: 409, points: 409, outcome: 409, unsigned: 409, connection: 409, old: 409, person: 409, tenant: 409, off: 404 });
+      expect([first, ...taken]).toEqual([201, 409]);
+      expect(a.carried).toEqual([[], [data]]);
+    }, 180_000);
+
+    it("the owner's no on the computer ends looking and acting for this attempt", async () => {
+      const { got } = await seer(() => shot("declined"));
+      const asked = person(() => "APPROVED");
+      const a = await agent([[look], [look], [act(actions.key)]]);
+      await a.ended;
+      expect(a.statuses()).toEqual(["look_declined", "look_declined", "look_first"]);
+      expect([got.length, asked.length]).toEqual([1, 0]);
+    }, 180_000);
+
+    it("not open: the agent asks for it to be opened, then looks", async () => {
+      let open = false;
+      const { got } = await seer(o => {
+        if (o.about.effect!.op === "open") { open = true; return shot("opened"); }
+        return shot(open ? "picture" : "not_shown");
+      });
+      const a = await agent([[look], [["computer_open", { app }]], [look], [["computer_open", { app: "com.other.app" }]]]);
+      await a.ended;
+      expect(a.statuses()).toEqual(["not_shown", "opened", "looked", "not_allowed"]);
+      expect(got.map(o => o.about.effect!.op)).toEqual(["picture", "open", "picture"]);
+      expect(a.carried.map(c => c.length)).toEqual([0, 0, 0, 1, 0]);
+    }, 180_000);
+
+    it.each(["stopped", "taken back", "switched off"] as const)("%s between the look and the request: the model gets no picture", async how => {
+      await seer();
+      const a = await agent([[look], [look]], { before: async (turn, runId) => {
+        if (turn !== 1) return;
+        if (how === "stopped") await db.run.update({ where: { id: runId }, data: { status: "CANCELLED", completedAt: new Date() } });
+        if (how === "taken back") expect((await allow({ apps: [app], window })).status).toBe(200);
+        if (how === "switched off") vi.stubEnv("COMPUTER_LOOK", "false");
+      } });
+      try {
+        await a.ended.catch(() => undefined);
+        expect(a.statuses()[0]).toBe("looked");
+        expect(a.statuses()[1]).not.toBe("looked");
+        expect(a.carried.flat()).toEqual([]);
+      } finally {
+        vi.stubEnv("COMPUTER_LOOK", "true");
+        expect((await allow({ apps: [app], window, look: true })).status).toBe(200);
+      }
+    }, 180_000);
+
+    it("a model of another company is not shown anything, and nobody is asked", async () => {
+      const { got } = await seer();
+      const a = await agent([[look]], { provider: "GROQ" });
+      await a.ended;
+      expect(a.statuses()).toEqual(["cannot_see"]);
+      expect(got).toEqual([]);
+      expect(await proposals(a.runId)).toEqual([]);
+    }, 180_000);
+
+    it("the limits count all rows of the step, whichever attempt or row wrote them", async () => {
+      await seer();
+      const one = await agent([[look]]);
+      await one.ended;
+      const { turnsLeft, maxLooks, maxActions, maxOpens } = await import("../computer-turns");
+      const [real] = await proposals(one.runId);
+      const { computerAction } = real.input as { computerAction: Record<string, unknown> };
+      const { sight: _s, seen: _n, ...marker } = computerAction;
+      const { runId } = one;
+      // A second row of the same step, as after a restart, and one of another step.
+      const rows = await Promise.all(["write", "other"].map(name => db.runStep.create({ data: { runId, name, stepIndex: 0, status: "RUNNING", startedAt: new Date(), input: {}, reasoning: "a row of the test" } })));
+      const own = [String(marker.parentStepId), rows[0].id];
+      const asker = { ...account, companyId: seed.companyId, pipelineId: seed.pipelineId, runId, stepId: rows[0].id, stepName: "write", stepIndex: 0 } as unknown as Asker;
+      const add = async (parentStepId: string, sight?: "picture" | "open", startedAt = new Date()) => {
+        await db.run.create({ data: { id: "pca_" + randomUUID().replaceAll("-", ""), tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: account.userId,
+          pipelineId: seed.pipelineId, trigger: "manual", status: "COMPLETED", startedAt, completedAt: startedAt,
+          input: { computerAction: { ...marker, parentStepId, ...(sight ? { sight } : {}) } } as Prisma.InputJsonObject } });
+      };
+      const left = (kind?: "picture" | "open") => db.$transaction(tx => turnsLeft(tx, asker, kind));
+      for (let n = 1; n < maxLooks - 1; n++) await add(own[n % 2], "picture");
+      await add(rows[1].id, "picture");
+      expect(await left("picture")).toBe(maxLooks);
+      await add(own[0], "picture");
+      expect([await left("picture"), await left(), await left("open")]).toEqual([null, 1, 1]);
+      for (let n = 0; n < maxOpens; n++) await add(own[n % 2], "open");
+      for (let n = 0; n < maxActions; n++) await add(own[n % 2]);
+      expect([await left(), await left("open")]).toEqual([null, null]);
+      // Half an hour after the first look everything is over.
+      await db.run.deleteMany({ where: { tenantId: seed.tenantId, id: { startsWith: "pca_", not: real.id }, input: { path: ["computerAction", "parentRunId"], equals: runId } } });
+      expect([await left("picture"), await left()]).toEqual([2, 1]);
+      await db.run.update({ where: { id: real.id }, data: { startedAt: new Date(Date.now() - 31 * 60_000) } });
+      expect([await left("picture"), await left()]).toEqual([null, null]);
+    }, 180_000);
+
+    it("off, or without the owner's tick: no tool, no route, no tick to give, and actions as before", async () => {
+      expect((await http("GET", scopePath())).body.looks).toBe(true);
+      vi.stubEnv("COMPUTER_LOOK", "false");
+      const read = (await http("GET", scopePath())).body;
+      expect(read).not.toHaveProperty("looks");
+      expect(JSON.stringify(read.steps)).not.toContain('"look"');
+      expect((await allow({ apps: [app], window, look: true })).status).toBe(400);
+      expect((await http("POST", `/executor/v1/assignments/${randomUUID()}/seen`, {})).status).toBe(404);
+      await computer();
+      person(() => "APPROVED");
+      const off = await agent([[act(actions.key)]]);
+      await off.ended;
+      expect([off.offered(), off.statuses()]).toEqual([["computer_action"], ["done"]]);
+      vi.stubEnv("COMPUTER_LOOK", "true");
+      expect((await allow({ apps: [app], window })).status).toBe(200);
+      const without = await agent([[act(actions.key)]]);
+      await without.ended;
+      expect([without.offered(), without.statuses()]).toEqual([["computer_action"], ["done"]]);
+      expect((await allow({ apps: [app], window, look: true })).status).toBe(200);
+    }, 180_000);
+  });
 });
