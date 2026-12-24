@@ -7,7 +7,10 @@
  * Keys per session epoch:
  *  - events (host → phones): one random content key, wrapped per paired phone;
  *  - commands (phone → host): a pairwise key from X25519(phone, host), so the
- *    host knows which verified phone sent each command.
+ *    host knows which verified phone sent each command;
+ *  - event authentication: a pairwise MAC key per phone, so a phone knows an
+ *    event came from the host and not from a sibling phone that holds the same
+ *    content key. Clients MUST use it: see sealed-reference-events.ts.
  * Every peer's X25519 key is accepted only with a valid ES256 binding by a
  * device key the receiver already trusts from pairing.
  */
@@ -15,7 +18,8 @@ import {
   createCipheriv, createDecipheriv, createPrivateKey, createPublicKey, diffieHellman,
   generateKeyPairSync, hkdfSync, randomBytes, sign, verify, type KeyObject,
 } from "node:crypto";
-import { ControlCommandSchema, SessionEventInputSchema } from "../protocol";
+import { z } from "zod";
+import { ControlCommandSchema, MAX_ACTION_ID_LEN, SessionEventInputSchema } from "../protocol";
 import {
   agreementBindingStatement, commandKeyContext, frameContext, wrapContext, SEALED, SEALED_KEY, SEALED_SUITE,
   type SealedDirection, type SealedFrame, type SealedKeyFrame,
@@ -53,7 +57,7 @@ export function gcmOpen(key: Buffer, nonce: string, ct: string, aad: string): Bu
   return Buffer.concat([d.update(raw.subarray(0, raw.length - 16)), d.final()]);
 }
 
-function derive(mine: KeyObject, theirsPub: string, sessionId: string, info: string): Buffer {
+export function derive(mine: KeyObject, theirsPub: string, sessionId: string, info: string): Buffer {
   const shared = diffieHellman({ privateKey: mine, publicKey: x25519Pub(theirsPub) });
   return Buffer.from(hkdfSync("sha256", shared, Buffer.from(sessionId, "utf8"), Buffer.from(info, "utf8"), 32));
 }
@@ -144,15 +148,24 @@ export function sealFrame(key: Buffer, sessionId: string, direction: SealedDirec
   };
 }
 
+/** The phone's Yes to one exact text; it counts only together with the readable approve. */
+export const SealedApproveSchema = z.object({
+  type: z.literal("approve"),
+  actionId: z.string().min(1).max(MAX_ACTION_ID_LEN),
+  dialog: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+}).strict();
+
 /**
- * What may travel sealed. Commands: only `steer` (approve, reject and kill
- * stay cleartext so the server records and enforces them). Events: content
+ * What may travel sealed. Commands: `steer` and the sealed Yes (the readable
+ * approve, reject and kill still go to the server, which records and enforces them). Events: content
  * only; `approval-request` and `status` stay cleartext for the same reason.
  */
 export function checkInner(direction: SealedDirection, value: unknown): unknown {
   if (direction === "commands") {
+    // The sealed Yes names the text by its hash; the readable approve cannot.
+    if ((value as { type?: unknown } | null)?.type === "approve") return SealedApproveSchema.parse(value);
     const cmd = ControlCommandSchema.parse(value);
-    if (cmd.type !== "steer") throw new Error("only steer may be sealed");
+    if (cmd.type !== "steer") throw new Error("only steer and a sealed approve may be sealed");
     return cmd;
   }
   const ev = SessionEventInputSchema.parse(value);
@@ -167,8 +180,8 @@ export function checkInner(direction: SealedDirection, value: unknown): unknown 
  * frame. Frames from older epochs are refused from the moment of rotation, so
  * a phone left out of a new epoch cannot keep writing with its old key, even
  * before any other phone has written. Counters must rise per (epoch, sender);
- * a sender that loses its counter (app restart) re-announces and gets a new
- * epoch from the host instead of restarting at 1.
+ * a sender that loses its counter (app restart) announces a new agreement key,
+ * so its command key is new too and the host starts a new receiver for it.
  */
 export function receiver(sessionId: string, direction: SealedDirection,
   keyFor: (epoch: number, kid: string) => Buffer | undefined, currentEpoch: () => number) {

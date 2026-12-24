@@ -2,6 +2,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { changeWorkSession, joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { carryPlanConsent, startConsent } from "../../services/run-consent";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
+import { bindSchedule, definitionOf, ownScheduleRuns, scheduleSessionsEnabled } from "./schedule-session";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
@@ -25,7 +26,7 @@ import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
 import { digestRunBudget } from "../digest/digest-run-budget";
-import { publicRun } from "../run/anchor-run";
+import { notAnchorRun, publicRun } from "../run/anchor-run";
 import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
 import { logger } from "../../lib/logger";
@@ -257,6 +258,7 @@ Rules:
     if (pipeline.trigger === "SCHEDULED" && pipeline.enabled && pipeline.schedule) {
       await registerSchedule(pipeline);
     }
+    if (pipeline.trigger === "SCHEDULED") await bindSchedule(req.auth!, pipeline);
 
     await prisma.activityLog.create({
       data: {
@@ -397,6 +399,8 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
       if (key) nextByKey.set(key, s.next ?? undefined);
     }
 
+    // OTO-06: for the person whose computer a schedule uses, the run to look at. Nobody else gets this field filled.
+    const ownRuns = scheduleSessionsEnabled() ? await ownScheduleRuns(req.auth!, pipelines.map(p => p.id)) : null;
     const result = pipelines.map((p) => {
       const next = nextByKey.get(p.id);
       // A stale queue entry can outlive a cleared cron or workspace pause.
@@ -418,6 +422,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         } : null,
         nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
+        ...(ownRuns ? { computerRun: ownRuns.get(p.id) ?? null } : {}),
       };
     });
 
@@ -455,6 +460,7 @@ pipelineRouter.post("/", async (req, res, next) => {
     if (pipeline.trigger === "SCHEDULED" && pipeline.enabled && pipeline.schedule) {
       await registerSchedule(pipeline);
     }
+    if (pipeline.trigger === "SCHEDULED") await bindSchedule(req.auth!, pipeline);
 
     await prisma.activityLog.create({
       data: {
@@ -738,7 +744,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
   try {
     const pipeline = await prisma.pipeline.findUnique({
       where: { id: req.params.id, company: memberCompany(req.auth!) },
-      include: { company: true, runs: { orderBy: { createdAt: "desc" }, take: 10 } },
+      include: { company: true, runs: { where: notAnchorRun, orderBy: { createdAt: "desc" }, take: 10 } },
     });
     if (!pipeline || pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Pipeline not found");
@@ -864,6 +870,12 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await registerSchedule(updated);
     } else {
       await removeSchedule(updated.id);
+    }
+    // OTO-06: who sets a schedule up (or switches it on again) is the one whose computer it may use.
+    if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || patchData.enabled === true) {
+      // By content: the database returns the keys of a step in its own order, which `stepsChanged` reads as a change.
+      const changed = definitionOf(updated) !== definitionOf(pipeline) || updated.trigger !== pipeline.trigger || (updated.enabled && !pipeline.enabled);
+      await bindSchedule(req.auth!, updated, changed ? "save" : "keep");
     }
 
     if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
@@ -1017,6 +1029,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
       return updated;
     });
 
+    await bindSchedule(req.auth!, restored);
     res.json(publicPipeline(restored));
   } catch (err) { next(err); }
 });
@@ -1076,6 +1089,8 @@ async function setScheduleEnabled(
     }
     if (!enable) {
       await removeSchedule(pipeline.id);
+    } else {
+      await bindSchedule(req.auth!, pipeline, pipeline.enabled ? "keep" : "save");
     }
 
     await prisma.activityLog.create({

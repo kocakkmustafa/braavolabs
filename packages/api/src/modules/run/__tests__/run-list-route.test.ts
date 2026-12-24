@@ -116,7 +116,7 @@ describe("GET /runs", () => {
     expect(res.body).toEqual({ runs: [], nextCursor: null });
     const arg = findMany.mock.calls[0][0];
     expect(arg.take).toBe(26);
-    expect(arg.where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } } });
+    expect(arg.where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } }, NOT: { id: { startsWith: "pex_" } } });
     expect(arg.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
   });
 
@@ -198,11 +198,11 @@ describe("GET /runs?companyId= (BRA-P0-11a)", () => {
   it("kiracı kapsamı + şirket süzgeci aynı where'de; liste ve her kova sayımı aynı kapsamı taşır", async () => {
     await invoke({ companyId: "c1" }, "tenant-A");
     const where = findMany.mock.calls[0][0].where.AND;
-    expect(where[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } } });
+    expect(where[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } }, NOT: { id: { startsWith: "pex_" } } });
     expect(where[1]).toEqual({ pipeline: { companyId: "c1" } });
     expect(count).toHaveBeenCalledTimes(4);
     for (const call of count.mock.calls) {
-      expect(call[0].where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } } });
+      expect(call[0].where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } }, NOT: { id: { startsWith: "pex_" } } });
       expect(call[0].where.AND[1]).toEqual({ pipeline: { companyId: "c1" } });
     }
   });

@@ -191,12 +191,46 @@ export const SessionEventInputSchema = z.discriminatedUnion("type", [
   PanelSnapshotEventSchema,
 ]);
 
+// ─── Relay commands v2 (docs: ./relay-commands-v2.md) ──────────────────
+// Behind RELAY_COMMAND_RECEIPTS (default OFF). Off: the schemas above are the
+// whole contract. Ids are validated, never free text, so they are not redacted:
+// each must reach the other side exactly as sent.
+export const relayCommandReceiptsEnabled = (): boolean => process.env.RELAY_COMMAND_RECEIPTS === "true";
+
+const CommandId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+const TurnId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+export const TURN = "turn";
+export const COMMAND_RECEIPT = "command-receipt";
+export const COMMAND_OUTCOMES = [
+  "written", "signalled", "refused_stale_turn", "refused_not_running",
+  "refused_busy", "refused_invalid", "write_failed",
+  // Why a line was not used: text blanked by redact(), codex settings not confirmed,
+  // a turn that takes no message, an error answer of the program.
+  "refused_redacted", "refused_settings", "refused_not_steerable", "refused_program",
+  // Told by the relay itself: the instruction waited too long for the computer and was not handed over.
+  "refused_expired",
+] as const;
+
+export const TurnEventSchema = z.object({ type: z.literal(TURN), turnId: TurnId.nullable() });
+export const CommandReceiptEventSchema = z.object({
+  type: z.literal(COMMAND_RECEIPT),
+  commandId: CommandId,
+  outcome: z.enum(COMMAND_OUTCOMES),
+  turnId: TurnId.optional(),
+});
+
+export const SessionEventInputV2Schema = z.discriminatedUnion("type", [
+  ...SessionEventInputSchema.options,
+  TurnEventSchema,
+  CommandReceiptEventSchema,
+]);
+
 /** Event types every companion understands; anything else is delivered only on opt-in. */
 export const BASE_EVENT_TYPES: readonly string[] = ["approval-request", "agent-turn", "output", "audit", "status"];
 
 /** Parse a companion's `include` query (comma list) into the opt-in event types it accepts. */
 export function parseIncludedEventTypes(raw: unknown): Set<string> {
-  const known = new Set<string>([PANEL_SNAPSHOT]);
+  const known = new Set<string>(relayCommandReceiptsEnabled() ? [PANEL_SNAPSHOT, TURN, COMMAND_RECEIPT] : [PANEL_SNAPSHOT]);
   return new Set(String(typeof raw === "string" ? raw : "").split(",").map(s => s.trim()).filter(s => known.has(s)));
 }
 
@@ -205,7 +239,7 @@ export function deliverableTo(ev: { type: string }, included: Set<string>): bool
   return BASE_EVENT_TYPES.includes(ev.type) || included.has(ev.type);
 }
 /** What the LOCAL session posts — no envelope yet (server assigns it). */
-export type SessionEventInput = z.infer<typeof SessionEventInputSchema>;
+export type SessionEventInput = z.infer<typeof SessionEventInputV2Schema>;
 
 /** What the companion receives — input + server-assigned envelope. */
 export type SessionEvent = SessionEventInput & {
@@ -246,6 +280,8 @@ export function redactSessionEventInput(ev: SessionEventInput): SessionEventInpu
       return { ...ev, textB64: Buffer.from(redact(decoded), "utf8").toString("base64") };
     }
     case "status":
+    case "turn":
+    case "command-receipt":
       return ev; // no free text to redact
     case "panel-snapshot":
       // Names are free text (full pass); ids round-trip (structured pass); enums need none.
@@ -284,7 +320,14 @@ export const ControlCommandSchema = z.discriminatedUnion("type", [
   RejectCommandSchema,
   KillCommandSchema,
 ]);
-export type ControlCommand = z.infer<typeof ControlCommandSchema>;
+/** v2: the same commands, plus the ids a switched-on relay keeps (without them zod drops the keys). */
+export const ControlCommandV2Schema = z.discriminatedUnion("type", [
+  SteerCommandSchema.extend({ commandId: CommandId.optional(), turnId: TurnId.optional() }),
+  ApproveCommandSchema,
+  RejectCommandSchema,
+  KillCommandSchema.extend({ commandId: CommandId.optional() }),
+]);
+export type ControlCommand = z.infer<typeof ControlCommandV2Schema>;
 
 /** What the LOCAL session receives — command + server-assigned envelope. */
 export type ControlCommandMessage = ControlCommand & {

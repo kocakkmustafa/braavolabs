@@ -1,12 +1,9 @@
 "use client";
 
 import LegalOperator from "../../components/LegalOperator";
+import { legalSectionId } from "../../lib/legal-section-ids";
 import { useTranslations } from "next-intl";
 import { useState, useEffect, useRef } from "react";
-
-function slugify(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-}
 
 export default function PrivacyPage() {
   const t = useTranslations();
@@ -184,8 +181,8 @@ export default function PrivacyPage() {
             {t("static.common.legalNavigation.onThisPage")}
           </p>
           <div style={{ display: "flex", flexDirection: "column" }}>
-            {sections.map((section) => {
-              const id = slugify(section.title);
+            {sections.map((section, i) => {
+              const id = legalSectionId("privacy", i);
               const isActive = activeSection === id;
               return (
                 <a
@@ -217,7 +214,7 @@ export default function PrivacyPage() {
           style={{ maxWidth: "72ch", paddingBottom: 0 }}
         >
           {sections.map((section, i) => {
-            const id = slugify(section.title);
+            const id = legalSectionId("privacy", i);
             return (
               <div key={id} style={{ marginTop: i === 0 ? 0 : 36 }}>
                 <h2

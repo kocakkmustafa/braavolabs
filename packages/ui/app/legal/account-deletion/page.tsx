@@ -12,8 +12,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  * - Google Play Data Safety (Feb 2024): apps that allow account creation
  *   must provide a publicly accessible URL where users can request
  *   account + data deletion without needing to install the app.
- * This page documents the deletion-request channel that is currently
- * evidenced and publicly reachable. It does not claim an in-app workflow.
+ * This page names both ways: deletion in the mobile app, which takes effect at
+ * once, and the request by email for everyone who cannot use the app.
  *
  * Linked from the marketing footer and listed in sitemap.ts.
  */
@@ -21,6 +21,12 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useLocale, useTranslations } from "next-intl";
 
 
+
+// The mail opens with the subject the page names, in the visitor's language.
+function deletionRequestHref(quotedSubject: string): string {
+  const subject = quotedSubject.replace(/["“”„«»「」『』]/g, "").trim();
+  return `mailto:privacy@braavolabs.com?subject=${encodeURIComponent(subject)}`;
+}
 
 export default function AccountDeletionPage() {
   const runtimeCopy = useRuntimeTranslations("runtime");
@@ -44,7 +50,7 @@ export default function AccountDeletionPage() {
         <>
           <p className="text-[15.5px] leading-[1.8] text-on-surface-variant mb-[18px]">{uiText("m1b2db4796a78")}{" "}
             <a
-              href="mailto:privacy@braavolabs.com?subject=Account%20deletion%20request"
+              href={deletionRequestHref(uiText("m3142da1ab41a"))}
               className="text-primary underline hover:text-primary-fixed transition-colors"
             >
               privacy@braavolabs.com
@@ -158,7 +164,7 @@ export default function AccountDeletionPage() {
   // The deletion notice is localized; mark the document's language and direction to match.
   const documentDir = locale === "ar" ? "rtl" : "ltr";
   const updatedMonth = new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" })
-    .format(new Date("2026-05-01T00:00:00Z"));
+    .format(new Date("2026-12-01T00:00:00Z"));
 
   return (
     <div className="min-h-screen bg-background bv-mesh [--bv-legal-offset:140px] lg:[--bv-legal-offset:90px]">
@@ -204,7 +210,7 @@ export default function AccountDeletionPage() {
           </div>
 
           <h1 lang={locale} dir={documentDir} className="font-headline font-semibold uppercase tracking-tight text-on-surface text-[clamp(34px,5vw,60px)] leading-[1.05] mb-3">{uiText("m3b525be54f32")}</h1>
-          <p className="bv-mono text-outline mt-3">{t("static.common.lastUpdated")}{" "}<time dateTime="2026-05">{updatedMonth}</time></p>
+          <p className="bv-mono text-outline mt-3">{t("static.common.lastUpdated")}{" "}<time dateTime="2026-12">{updatedMonth}</time></p>
 
           {/* Doc switcher */}
           <div className="flex flex-wrap justify-center gap-2 mt-6">
@@ -285,7 +291,7 @@ export default function AccountDeletionPage() {
             </div>
             <div className="flex gap-3 flex-shrink-0">
               <a
-                href="mailto:privacy@braavolabs.com?subject=Account%20deletion%20request"
+                href={deletionRequestHref(uiText("m3142da1ab41a"))}
                 className="bv-btn bv-btn-ghost bv-btn-sm"
               >
                 <span className="material-symbols-outlined" style={{ fontSize: 16 }}>mail</span>{uiText("m7bc799542df6")}</a>
