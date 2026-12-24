@@ -1,4 +1,4 @@
-import { spendN8nPermit } from "./n8n-approval";
+import { spendPermit } from "./control-permit";
 /**
  * External-automation CONTROL plane.
  *
@@ -166,7 +166,7 @@ export async function runControlAction(args: {
   if (type === "RETRY" || (type === "STOP" && pinned)) await sameExecution(conn, type, targetId, () => adapter.readExecution!(cfg, targetId));
 
   const permit = await args.beforeSend?.();
-  if ((pinned || permit) && !spendN8nPermit(permit, conn, actor, type, targetId)) {
+  if ((pinned || permit) && !spendPermit(permit, conn, actor, type, targetId)) {
     throw new AppError(403, "Fresh approval required", undefined, FAILURE_CODES.NOT_REACHED);
   }
   let result: ControlResult;

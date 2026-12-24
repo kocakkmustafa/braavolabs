@@ -14,7 +14,7 @@ const text = { margin: 0, color: "var(--color-on-surface)", fontSize: 14, lineHe
 const muted = { ...text, color: "var(--color-on-surface-variant)", fontSize: 13 } as const;
 const button = { minHeight: 44, flex: "1 1 140px", whiteSpace: "normal" } as const;
 
-function Modal({ title, icon, onClose, children }: { title: string; icon: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, icon, onClose, children, testId = "run-cost-dialog" }: { title: string; icon: string; onClose: () => void; children: ReactNode; testId?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
@@ -30,7 +30,7 @@ function Modal({ title, icon, onClose, children }: { title: string; icon: string
       ref={dialog}
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-body`}
-      data-testid="run-cost-dialog"
+      data-testid={testId}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -40,7 +40,7 @@ function Modal({ title, icon, onClose, children }: { title: string; icon: string
       onKeyDown={(event) => {
         // Keep Tab inside the dialog even at the browser chrome boundary.
         if (event.key !== "Tab") return;
-        const controls = event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled");
+        const controls = event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled, textarea:enabled");
         const first = controls[0];
         const last = controls[controls.length - 1];
         if (event.target === (event.shiftKey ? first : last) || (event.shiftKey && event.target === heading.current)) {

@@ -118,10 +118,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const gate = await import("../execution-gate");
       const { runStepOnComputer } = await import("../executor-worker");
       const { configureCredentialExecutor } = await import("../../../lib/device-credential-store");
+      let held: (() => Promise<void>) | undefined; // once, after the work and before its commit
       const transaction: AuthorityTransaction = (work) =>
         pairing.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
-          return work(tx);
+          const done = await work(tx);
+          const then = held;
+          held = undefined;
+          await then?.();
+          return done;
         });
 
       // Live desktop host (sender side of each delivery).
@@ -447,6 +452,56 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const dk = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
       vi.stubEnv("EXECUTOR_DISPATCH_KEY", Buffer.from(await crypto.subtle.exportKey("pkcs8", dk.privateKey)).toString("base64url"));
       vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
+
+      // EK4-04: work that is taken back (its owner lost the seat) against a yes that is used in the same moment.
+      const takeBack = (who = account) => x.takeBackEffect(who, dispatched.effectId, assignmentId);
+      const state = async () => (await x.readSettlement(account, dispatched.effectId))?.status;
+      const waitsForLock = () => vi.waitFor(async () => {
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        if (!n) throw new Error("nobody waits");
+      }, { timeout: 4_000, interval: 20 });
+      const asBefore = () => db.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`;
+        await tx.$executeRaw`DELETE FROM execution_grant_consumptions WHERE effect_id = ${dispatched.effectId}::uuid`;
+        await tx.approval.updateMany({ where: { id: { in: [grantA.approvalId, grantB.approvalId] } }, data: { consumedAt: null } });
+        await tx.executionEffect.update({ where: { id: dispatched.effectId }, data: { settledAt: null, outcome: null, resultHash: null } });
+        await tx.executionAssignment.update({ where: { id: assignmentId }, data: { ended: false, endedReason: null, expiresAt: new Date(Date.now() + 120_000) } });
+      });
+      // Not provable, or not theirs: nothing is taken back.
+      vi.stubEnv("EXECUTION_GRANTS", "false");
+      expect(await takeBack()).toBe(false);
+      vi.stubEnv("EXECUTION_GRANTS", "true");
+      expect(await takeBack({ ...account, userId: randomUUID() })).toBe(false);
+      expect(await takeBack({ ...account, tenantId: randomUUID() })).toBe(false);
+      expect(await state()).toBe("unknown");
+      // Taken back first: the yes that comes while it looks waits, and then uses nothing.
+      let late: ReturnType<typeof consumeAs> | undefined;
+      held = async () => { late = consumeAs(grantA.approvalId); await waitsForLock(); };
+      expect(await takeBack()).toBe(true);
+      expect(await late).toBeNull();
+      expect(await release()).toBeNull();
+      expect(await settle()).toBeNull();
+      expect([await state(), await consumptions(), await consumedAt()]).toEqual(["abandoned", [], []]);
+      expect(await db.executionAssignment.findUniqueOrThrow({ where: { id: assignmentId } })).toMatchObject({ ended: true, endedReason: "settled" });
+      expect(await takeBack()).toBe(false); // once
+      await asBefore();
+      // The yes first, not yet committed: taking back waits for it, and then takes nothing.
+      let taking: Promise<boolean> | undefined;
+      held = async () => { taking = takeBack(); await waitsForLock(); };
+      expect(await consumeAs(grantA.approvalId)).toEqual(expect.any(Date));
+      expect(await taking).toBe(false);
+      expect([await state(), await consumptions()]).toEqual(["unknown", [grantA.approvalId]]);
+      expect((await db.executionAssignment.findUniqueOrThrow({ where: { id: assignmentId } })).ended).toBe(false);
+      await asBefore();
+      // Nobody waits for anybody: exactly one of the two, whichever it is.
+      for (let n = 0; n < 12; n++) {
+        const [taken, work] = await Promise.all([
+          new Promise((done) => setTimeout(done, n * 4)).then(() => takeBack()), release({ issuedAtMs: Date.now() - 100 - n })]);
+        expect([taken, work !== null], `round ${n}`).toEqual(taken ? [true, false] : [false, true]);
+        expect([await state(), (await consumptions()).length], `round ${n}`).toEqual(taken ? ["abandoned", 0] : ["unknown", 1]);
+        await asBefore();
+      }
 
       // Two phones at once: both work reads and both direct consumes race.
       const [w1, w2, ca, cb] = await Promise.all([release(), release({ issuedAtMs: Date.now() - 5 }), consumeAs(grantA.approvalId), consumeAs(grantB.approvalId)]);

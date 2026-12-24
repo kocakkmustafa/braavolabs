@@ -3,6 +3,7 @@ import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
+import { modelText } from "../lib/model-text";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
  *
@@ -1058,6 +1059,18 @@ export async function chatCompletion(
   messages: ChatMessage[],
   maxTokens = 4096,
   options: ChatCompletionOptions = {},
+): Promise<ChatCompletionResult> {
+  // EK1-06: personal data leaves as marks and comes back as values (switch MODEL_TEXT_MASKING, OFF: nothing changes).
+  const text = modelText(systemPrompt, messages);
+  return text.restore(await sendCompletion(config, text.system, text.messages, maxTokens, options));
+}
+
+async function sendCompletion(
+  config: AIClientConfig,
+  systemPrompt: string,
+  messages: ChatMessage[],
+  maxTokens: number,
+  options: ChatCompletionOptions,
 ): Promise<ChatCompletionResult> {
   // EKP-03 c: inside a loop on a member's own key no other credential is dialed (no-op elsewhere).
   assertMemberPayerConfig(config);

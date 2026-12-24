@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { NextIntlClientProvider } from "next-intl";
 import { describe, expect, it } from "vitest";
 import { GatePill, StageGateFields, WaitingForLine } from "../components/pipelines/StageGates";
-import { draftFrom, hasGate, setMilestone, setStageApproval, stageHasApproval, spreadApproval, stageOf, stepsToSave, type StepDraft } from "./stage-gates";
+import { draftFrom, hasGate, setMilestone, setStageApproval, stageHasApproval, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "./stage-gates";
 
 const MESSAGES = join(__dirname, "../messages");
 const read = (locale: string) => JSON.parse(readFileSync(join(MESSAGES, `${locale}.json`), "utf8"));
@@ -42,18 +42,75 @@ describe("AJS-09 the form", () => {
   it("an approval belongs to the whole stage; taking it back leaves nothing behind", () => {
     const on = setStageApproval(draft, 1, true);
     expect(save(on).map((s) => s.config)).toEqual([undefined, { approveBefore: true }, { approveBefore: true }, undefined]);
-    // Without "build", "docs" runs beside "plan": the approval moves with it and is not lost.
-    expect(stageHasApproval(on.filter((_, i) => i !== 1), 0)).toBe(true);
-    expect(save(on.filter((s) => s.name !== "docs"))[1].config).toEqual({ approveBefore: true });
+    // Without "build", "docs" is the stage: the approval stays with it and does not reach "plan".
+    expect(save(withoutStep(on, 1))).toEqual([step("plan", 0), step("docs", 1, { approveBefore: true }), step("send", 2)]);
+    expect(save(withoutStep(on, 2))[1].config).toEqual({ approveBefore: true });
     expect(save(setStageApproval(on, 2, false))).toEqual(save(draft));
   });
 
   it("an approval stored on one step holds for the rest of its stage when that step goes", () => {
     const loaded = spreadApproval(draftFrom([step("plan", 0), step("build", 1, { approveBefore: "yes" }), step("docs", 1)]));
-    expect(save(loaded.filter((s) => s.name !== "build").map((s) => ({ ...s, parallel: false })))[1]).toEqual(step("docs", 1, { approveBefore: true }));
+    expect(save(withoutStep(loaded, 1))).toEqual([step("plan", 0), step("docs", 1, { approveBefore: true })]);
     // Merged into an approved stage: also after the step that carried the approval is gone.
     const merged = spreadApproval(setStageApproval(draftFrom([step("a", 0), step("b", 1), step("c", 2)]), 1, true).map((s, i) => (i === 2 ? { ...s, parallel: true } : s)));
-    expect(save(merged.filter((s) => s.name !== "b").map((s) => ({ ...s, parallel: false })))[1].config).toEqual({ approveBefore: true });
+    expect(save(withoutStep(merged, 1))).toEqual([step("a", 0), step("c", 1, { approveBefore: true })]);
+  });
+
+  // Rows as the editor shows them: "|" between stages, "*" where a person is asked first.
+  const show = (d: StepDraft[]) => d.map((s, i) => `${i === 0 ? "" : s.parallel ? "," : " | "}${s.name}${stageHasApproval(d, i) ? "*" : ""}`).join("");
+  const move = (d: StepDraft[], i: number, dir: -1 | 1) => spreadApproval(withStepMoved(d, i, dir));
+
+  it("a deleted or moved step takes no other stage's approval along and leaves none behind", () => {
+    const d = setStageApproval(draftFrom([step("draft", 0), step("send", 1), step("notify", 1)]), 1, true);
+    expect(show(d)).toBe("draft | send*,notify*");
+    expect(show(spreadApproval(withoutStep(d, 1)))).toBe("draft | notify*");
+    expect(show(spreadApproval(withoutStep(d, 0)))).toBe("send*,notify*");
+    const down = move(d, 1, 1);
+    expect(show(down)).toBe("draft | notify*,send*");
+    expect(move(down, 2, -1)).toEqual(d);
+    expect(show(move(d, 1, -1))).toBe("send* | draft | notify*");
+    expect(show(move(d, 0, 1))).toBe("send*,notify* | draft");
+    expect(move(move(d, 0, 1), 2, -1)).toEqual(d);
+    const more = spreadApproval(draftFrom([step("draft", 0), step("send", 1, { approveBefore: true }), step("notify", 1), step("file", 2), step("log", 2)]));
+    expect(show(move(more, 2, 1))).toBe("draft | send* | file,log | notify*");
+    // At the ends nothing moves.
+    expect(move(d, 0, -1)).toEqual(d);
+    expect(move(d, 2, 1)).toEqual(d);
+  });
+
+  it("whatever is deleted or moved, every other setting of a step and whether a person is asked first stay the same", () => {
+    const asked = (d: StepDraft[]) => Object.fromEntries(d.map((s, i) => [s.name, stageHasApproval(d, i)]));
+    const stages = (d: StepDraft[]) => d.map((s, i) => [s.name, stageOf(d, i)]);
+    const names = ["a", "b", "c", "e", "f"];
+    for (let flags = 0; flags < 2 ** 9; flags++) {
+      const start = spreadApproval(names.map((name, i) => ({ name, agentRole: "dev", parallel: i > 0 && !!(flags >> (i - 1) & 1),
+        config: { own: name, ...(flags >> (i + 4) & 1 ? { approveBefore: true } : {}) } })));
+      const before = asked(start);
+      for (let i = 0; i < names.length; i++) {
+        const { [names[i]]: _gone, ...rest } = before;
+        expect(asked(spreadApproval(withoutStep(start, i)))).toEqual(rest);
+        for (const dir of [-1, 1] as const) {
+          const after = move(start, i, dir);
+          expect(asked(after)).toEqual(before);
+          expect(after.every((s) => s.config?.own === s.name)).toBe(true);
+          expect(after[0].parallel).toBe(false);
+          // The rows that were not moved run beside the same rows as before.
+          expect(stages(withoutStep(after, after.findIndex((s) => s.name === names[i])))).toEqual(stages(withoutStep(start, i)));
+        }
+      }
+    }
+  });
+
+  it("without gates: a deleted first step frees the rest of its stage, a move joins nothing", () => {
+    const d = draftFrom([step("a", 0), step("b", 1), step("c", 1), step("e", 2)]);
+    expect(show(withoutStep(d, 1))).toBe("a | c | e");
+    expect(show(withoutStep(d, 0))).toBe("b,c | e");
+    expect(show(withStepMoved(d, 2, 1))).toBe("a | b | e | c");
+    expect(show(withStepMoved(d, 3, -1))).toBe("a | e | b,c");
+    expect(show(withStepMoved(draftFrom([step("a", 0), step("b", 1), step("c", 2)]), 1, -1))).toBe("b | a | c");
+    // Past a whole stage, and back.
+    expect(show(withStepMoved(d, 0, 1))).toBe("b,c | a | e");
+    expect(withStepMoved(withStepMoved(d, 0, 1), 2, -1)).toEqual(d);
   });
 
   it("steps stored without an order keep their stages", () => {

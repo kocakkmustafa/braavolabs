@@ -940,6 +940,18 @@
         "pillApproval": "Prima l’approvazione",
         "waiting": "In pausa: si attende il controllo indipendente di “{name}”. Riprendi l’esecuzione quando il controllo è finito.",
         "waitingUnnamed": "In pausa: si attende un controllo indipendente. Riprendi l’esecuzione quando il controllo è finito."
+      },
+      "reviewers": {
+        "note": "Firmano sui loro telefoni, uno dopo l’altro; solo allora il passaggio inizia. Chi avvia l’esecuzione non può revisionarla. Se il flusso parte automaticamente, è l’ultima persona che lo ha modificato.",
+        "none": "Nessun revisore: il passaggio inizia senza firme.",
+        "add": "Aggiungi un revisore",
+        "nobody": "Non è ancora possibile scegliere nessuno. Un revisore appartiene a questa azienda, può approvare e ha un indirizzo e-mail confermato.",
+        "lost": "Non può più approvare. Sostituisci questa persona, altrimenti il passaggio non verrà eseguito.",
+        "unreadable": "I revisori salvati non sono leggibili. Il passaggio non verrà eseguito finché non li rimuovi o li scegli di nuovo.",
+        "loadFailed": "Impossibile caricare l’elenco delle persone. Chiudi l’editor e riaprilo.",
+        "pill": "Revisori: {count}",
+        "errorNotAllowed": "Un revisore scelto non può più approvare in questa azienda. Modifica i passaggi e sostituiscilo.",
+        "errorRequester": "Lei risponde delle esecuzioni di questo flusso, quindi non può revisionarle. Scelga un’altra persona. Se viene avviato a mano, può avviarlo un’altra persona."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Attiva webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Fine",
-      "controlFailed": "Azione non riuscita"
+      "controlFailed": "Azione non riuscita",
+      "retry": "Ripeti",
+      "stop": "Interrompi",
+      "askPause": "Mettere in pausa questa automazione?",
+      "askResume": "Riprendere questa automazione?",
+      "askRetry": "Ripetere questa esecuzione?",
+      "askStop": "Interrompere questa esecuzione?",
+      "effectPause": "Non avvia più nulla da sola finché non la riprendi.",
+      "effectResume": "Torna a funzionare da sola secondo la sua pianificazione o il suo attivatore.",
+      "effectRetry": "L’esecuzione non riuscita viene ripetuta. I passaggi già avvenuti possono avvenire una seconda volta. Da qui puoi ripeterla una sola volta.",
+      "effectStop": "L’esecuzione termina ora. Ciò che ha già fatto resta fatto.",
+      "reason": "Motivo",
+      "cancel": "Annulla",
+      "controlExpired": "Questa conferma non è più valida. Non è stato inviato nulla. Riprova.",
+      "controlChanged": "Nel frattempo qualcosa è cambiato. Non è stato inviato nulla. Ricarica la pagina e controlla.",
+      "controlAlready": "È già stato inviato una volta. Controlla la piattaforma prima di fare altro.",
+      "controlUnknown": "La piattaforma non ha risposto in modo chiaro. Potrebbe essere avvenuto. Controlla la piattaforma prima di riprovare.",
+      "controlNotReached": "Impossibile raggiungere la piattaforma. Non è cambiato nulla.",
+      "controlRefused": "La piattaforma non ha accettato. Non è cambiato nulla.",
+      "makePause": "Make interrompe questo scenario anche se è in esecuzione ora.",
+      "makeResume": "Make può eseguire subito questo scenario.",
+      "makeRetry": "Make la ripete con l’ultima versione dello scenario."
     },
     "runsList": {
       "activity": "Attività",
@@ -1263,7 +1296,11 @@
       "confirmRestore": "Ripristinare i passaggi a questa versione? Prima verranno salvati come nuova revisione i passaggi attuali.",
       "latest": "Più recente",
       "versionN": "Versione {n}",
-      "stepCount": "{n} passaggi"
+      "stepCount": "{n} passaggi",
+      "restoreFailed": "Impossibile ripristinare questa versione. Riprova.",
+      "restoreFrozen": "Questa pipeline è un playbook. I suoi passaggi sono bloccati, quindi non si può ripristinare una versione precedente.",
+      "restoreGone": "Questa versione non è più disponibile. Chiudi questa finestra e riapri la cronologia.",
+      "restoreInvalid": "Questa versione non può essere ripristinata: non ha passaggi salvati oppure il nome di un passaggio non è più consentito."
     },
     "compare": {
       "title": "Confronta modelli",
@@ -2375,7 +2412,15 @@
       "nameRequired": "Nome e cognome sono obbligatori.",
       "orgRequired": "Il nome dell’organizzazione è obbligatorio.",
       "passwordsMismatch": "Le password non coincidono.",
-      "invalidResetLink": "Link di reimpostazione non valido."
+      "invalidResetLink": "Link di reimpostazione non valido.",
+      "rules": {
+        "intro": "Modifica la password. Deve avere:",
+        "min": "almeno {n} caratteri",
+        "max": "non più di {n} caratteri",
+        "upper": "una lettera maiuscola (A–Z)",
+        "lower": "una lettera minuscola (a–z)",
+        "digit": "una cifra (0–9)"
+      }
     },
     "strength": {
       "label": "Sicurezza della password:",

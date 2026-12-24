@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
-const m = vi.hoisted(() => ({spawn: vi.fn(), handler: vi.fn(), reply: "", usage: undefined as unknown, requiresApproval: false}));
+const m = vi.hoisted(() => ({spawn: vi.fn(), handler: vi.fn(), reply: "", sent: [] as string[], usage: undefined as unknown, requiresApproval: false}));
 vi.mock("node:child_process", () => ({spawn: m.spawn}));
 vi.mock("../../../lib/logger", () => ({logger: {info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn()}}));
 vi.mock("../registry", () => ({getTool: (name: string) => name === "synthetic_tool" ? {
@@ -15,10 +15,10 @@ vi.mock("../registry", () => ({getTool: (name: string) => name === "synthetic_to
 vi.mock("../../company/team-defaults", () => ({effectiveAutonomy: async () => "BALANCED"}));
 import { runLocalAgentLoop } from "../claude-local";
 beforeEach(() => {
-  vi.clearAllMocks(); m.reply = "Plain reply"; m.usage = {input_tokens: 1, output_tokens: 1}; m.requiresApproval = false; m.handler.mockResolvedValue({ok: true});
+  vi.clearAllMocks(); m.sent = []; m.reply = "Plain reply"; m.usage = {input_tokens: 1, output_tokens: 1}; m.requiresApproval = false; m.handler.mockResolvedValue({ok: true});
   m.spawn.mockImplementation(() => {
     const child = Object.assign(new EventEmitter(), {stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
-      stdin: new Writable({write(_chunk, _encoding, callback) {callback();}, final(callback) {
+      stdin: new Writable({write(chunk, _encoding, callback) {m.sent.push(String(chunk)); callback();}, final(callback) {
         callback(); queueMicrotask(() => {child.stdout.write(JSON.stringify({result: m.reply, total_cost_usd: 0.001, usage: m.usage})); child.emit("close", 0);});
       }}),
     });
@@ -147,4 +147,14 @@ describe("ONY-09 d: the local program under EGRESS_RULES_ENFORCE", () => {
       expect(m.spawn).toHaveBeenCalledOnce();
     } finally { vi.unstubAllEnvs(); }
   });
+});
+it("EK1-06: with the switch the local program reads marks, and the tool gets the value", async () => {
+  vi.stubEnv("MODEL_TEXT_MASKING", "true");
+  try {
+    m.reply = block({ to: "[EMAIL_1]" });
+    await runLocalAgentLoop({ systemPrompt: "s", userMessage: "Write to ada@example.com", toolNames: ["synthetic_tool"], maxTurns: 1 });
+    expect(m.sent.join("")).toContain("Write to [EMAIL_1]");
+    expect(m.sent.join("")).not.toContain("ada@example.com");
+    expect(m.handler).toHaveBeenCalledWith({ to: "ada@example.com" });
+  } finally { vi.unstubAllEnvs(); }
 });

@@ -428,6 +428,87 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     expect([await key(), await chat(me, mine)]).toEqual([null, 403]);
   });
 
+  it("takes part in a sealed session only while its login, its key and its person are live (ONY-15)", async () => {
+    const { livePhoneKeys } = await import("../caller-identity");
+    const { runWithTenant } = await import("../../../lib/tenant-context");
+    const { cleanupPushSession } = await import("../../../lib/pushCleanup");
+    // The sign-in writes this row; its id is the stable id of the login.
+    const signedIn = (p: Person) => db.pushSession.create({ data: { id: p.login, userId: p.id, tenantId: p.tenantId, expiresAt: new Date(Date.now() + 600_000) } });
+    const live = async (p: { id: string; tenantId: string }, take = 8) =>
+      (await runWithTenant(p.tenantId, () => livePhoneKeys({ tenantId: p.tenantId, userId: p.id }, take))).map(k => k.installationId);
+    const one = async (role: Role = "OWNER", tenant = tenantId) => {
+      const p = await person(role, tenant), paired = await pair(p);
+      await signedIn(p);
+      return { p, paired, mine: await enrolled(p, paired) };
+    };
+
+    const { p: me, paired, mine } = await one();
+    expect(await runWithTenant(tenantId, () => livePhoneKeys({ tenantId, userId: me.id }, 8))).toEqual([
+      { installationId: mine.installationId, keyId: mine.keyId, publicKey: mine.key.publicKey, pushSession: me.login }]);
+    // The five minutes of the pairing do not matter; that is what the lasting key is for.
+    await db.pairingSession.updateMany({ where: { tenantId, id: { in: paired.sessions } }, data: { revokedAt: new Date() } });
+    expect(await live(me)).toEqual([mine.installationId]);
+
+    // Nobody else's: neither a colleague's nor another workspace's, in both directions.
+    const elsewhere = (await seedTenant(db, "ony15-elsewhere")).tenantId;
+    const peer = await one("ADMIN"), stranger = await one("OWNER", elsewhere);
+    expect(await live(peer.p)).toEqual([peer.mine.installationId]);
+    expect(await live(stranger.p)).toEqual([stranger.mine.installationId]);
+    expect(await live({ id: me.id, tenantId: elsewhere })).toEqual([]);
+    expect(await live({ id: stranger.p.id, tenantId })).toEqual([]);
+    await dropTenants(db, [elsewhere]);
+
+    // A second phone stands beside it, newest first and never more than asked for. The real sign-out of one ends that one.
+    const second = login(me);
+    await signedIn(second);
+    const newer = await enrolled(second, await pair(me));
+    expect(await live(me)).toEqual([newer.installationId, mine.installationId]);
+    expect(await live(me, 1)).toEqual([newer.installationId]);
+    await cleanupPushSession({ headers: { authorization: `Bearer ${second.bearer}` }, body: {} });
+    expect(await live(me)).toEqual([mine.installationId]);
+    // Signing in again gives the ended key nothing back.
+    await signedIn(login(me));
+    expect(await live(me)).toEqual([mine.installationId]);
+
+    const ends: Array<[string, (x: Awaited<ReturnType<typeof one>>) => Promise<unknown>]> = [
+      ["removed", x => remove(x.p, x.mine.installationId)],
+      ["paired phone revoked", x => db.deviceCredential.update({ where: { publicKey: x.paired.key.publicKey }, data: { revokedAt: new Date() } })],
+      ["login run out", x => db.pushSession.update({ where: { id: x.p.login }, data: { expiresAt: new Date(Date.now() - 1) } })],
+      ["login of another person", x => db.pushSession.update({ where: { id: x.p.login }, data: { userId: peer.p.id } })],
+      ["demoted", x => db.user.update({ where: { id: x.p.id }, data: { role: "MEMBER" } })],
+      ["address not verified", x => db.user.update({ where: { id: x.p.id }, data: { emailVerifiedAt: null } })],
+    ];
+    for (const [why, end] of ends) {
+      const x = await one();
+      expect([why, await live(x.p)]).toEqual([why, [x.mine.installationId]]);
+      await end(x);
+      expect([why, await live(x.p)]).toEqual([why, []]);
+    }
+  });
+
+  it("can be made, listed and removed with only sealed sessions on, and opens nothing else (ONY-15)", async () => {
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "");
+    vi.stubEnv("GENERATION_CALLER_IDENTITY", "");
+    const me = await person();
+    const list = async () => {
+      const { status, body } = await send(me, "GET", "/media/caller-grants/installations");
+      return status === 200 ? body.installations.map((i: { applicationId: string }) => i.applicationId) : status;
+    };
+    expect(await list()).toBe(404);
+    vi.stubEnv("RELAY_SEALED_ENVELOPE", "true");
+    try {
+      const mine = await enrolled(me, await pair(me));
+      const applicationId = "phone:" + mine.installationId;
+      expect(await list()).toContain(applicationId);
+      expect((await send(me, "GET", "/media/caller-grants")).status).toBe(404);
+      expect((await send(me, "POST", "/media/caller-grants/installations", {})).status).toBe(404);
+      expect((await send(me, "POST", "/media/caller-grants",
+        { applicationId, operation: "media.generate", provider: "FAL", model: "fal-ai/flux/schnell" })).status).toBe(404);
+      expect((await remove(me, mine.installationId)).status).toBe(200);
+      expect(await list()).not.toContain(applicationId);
+    } finally { vi.stubEnv("RELAY_SEALED_ENVELOPE", ""); }
+  });
+
   it("gets grants like the other apps, only while it is live", async () => {
     const [me, peer] = [await person(), await person("ADMIN")];
     const phone = await pair(me);

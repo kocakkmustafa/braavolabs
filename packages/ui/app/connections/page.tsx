@@ -19,7 +19,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  */
 
 import { useEffect, useState } from "react";
-import { api } from "../../lib/api";
+import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
+import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
 import { useTranslations } from "next-intl";
@@ -94,6 +95,8 @@ export default function ConnectionsPage() {
   const [workflows, setWorkflows] = useState<Record<string, any[]>>({});
   const [ctlBusy, setCtlBusy] = useState<string | null>(null);
   const [ctlMsg, setCtlMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
+  // OTO-03: a control the server reviewed and this person has not answered yet.
+  const [asked, setAsked] = useState<{ id: string; name: string; review: ExternalControlReview } | null>(null);
   const [webhookUrl, setWebhookUrl] = useState<Record<string, string>>({});
 
   const [showForm, setShowForm] = useState(false);
@@ -138,21 +141,41 @@ export default function ConnectionsPage() {
 
   // Run a control action, then refresh the card status + the discovered list so
   // the active/paused state reflects reality. One action per card at a time.
-  async function control(id: string, type: "TRIGGER" | "PAUSE" | "RESUME", targetId: string) {
+  async function control(id: string, type: "TRIGGER" | ReviewedControl, targetId: string, confirmed?: { reviewId: string; reason?: string }) {
     if (!token || !targetId) return;
     setCtlBusy(id);
     setCtlMsg((p) => ({ ...p, [id]: undefined as any }));
     try {
-      const res = await api.controlExternalConnection(token, id, { type, targetId });
-      setCtlMsg((p) => ({ ...p, [id]: { ok: true, text: res.detail ?? t("app.connections.controlOk") } }));
+      const res = await api.controlExternalConnection(token, id, { type, targetId, ...confirmed });
+      setCtlMsg((p) => ({ ...p, [id]: { ok: true, text: confirmed && res.detail ? `${t("app.connections.controlOk")} · ${res.detail}` : res.detail || t("app.connections.controlOk") } }));
       load();
       const conn = conns.find((c) => c.id === id);
       if (conn?.capabilities?.discover) discover(id);
+      if (confirmed) loadRuns(id);
     } catch (e) {
-      setCtlMsg((p) => ({
-        ...p,
-        [id]: { ok: false, text: describeFailure(e, t("app.connections.controlFailed")) },
-      }));
+      controlFailed(id, e);
+      if (confirmed) { load(); loadRuns(id); } // what can still be done may have changed
+    } finally {
+      setCtlBusy(null);
+    }
+  }
+
+  function controlFailed(id: string, e: unknown) {
+    const key = controlFailureKey(e);
+    const text = key ? t(`app.connections.${key}`) : describeFailure(e, t("app.connections.controlFailed"));
+    setCtlMsg((p) => ({ ...p, [id]: { ok: false, text } }));
+  }
+
+  // `how` comes from the server: one request, or the question of the server first and then the answer to it.
+  async function press(id: string, how: "direct" | "review", type: "TRIGGER" | ReviewedControl, targetId: string, name: string) {
+    if (how === "direct" || type === "TRIGGER") return control(id, type, targetId);
+    if (!token) return;
+    setCtlBusy(id);
+    setCtlMsg((p) => ({ ...p, [id]: undefined as any }));
+    try {
+      setAsked({ id, name, review: await api.reviewExternalControl(token, id, { type, targetId }) });
+    } catch (e) {
+      controlFailed(id, e);
     } finally {
       setCtlBusy(null);
     }
@@ -439,9 +462,9 @@ export default function ConnectionsPage() {
                                   <span className="bv-pill bv-pill-muted">
                                     {w.active ? t("app.connections.activeTag") : t("app.connections.pausedTag")}
                                   </span>
-                                  {c.capabilities?.trigger && (
+                                  {c.controls?.TRIGGER && (
                                     <button
-                                      onClick={() => control(c.id, "TRIGGER", w.id)}
+                                      onClick={() => press(c.id, c.controls.TRIGGER, "TRIGGER", w.id, w.name)}
                                       disabled={ctlBusy === c.id}
                                       className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
                                       title={t("app.connections.trigger")}
@@ -449,12 +472,14 @@ export default function ConnectionsPage() {
                                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>play_arrow</span>
                                     </button>
                                   )}
-                                  {c.capabilities?.pauseResume && (
+                                  {c.controls?.[w.active ? "PAUSE" : "RESUME"] && (
                                     <button
-                                      onClick={() => control(c.id, w.active ? "PAUSE" : "RESUME", w.id)}
+                                      type="button"
+                                      onClick={() => press(c.id, c.controls[w.active ? "PAUSE" : "RESUME"], w.active ? "PAUSE" : "RESUME", w.id, w.name)}
                                       disabled={ctlBusy === c.id}
                                       className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
                                       title={w.active ? t("app.connections.pause") : t("app.connections.resume")}
+                                      aria-label={w.active ? t("app.connections.pause") : t("app.connections.resume")}
                                     >
                                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>
                                         {w.active ? "pause" : "play_circle"}
@@ -465,7 +490,7 @@ export default function ConnectionsPage() {
                               ))}
                             </ul>
                           )
-                        ) : c.capabilities?.trigger ? (
+                        ) : c.controls?.TRIGGER ? (
                           <div className="flex items-center gap-2">
                             <input
                               value={webhookUrl[c.id] ?? ""}
@@ -513,6 +538,19 @@ export default function ConnectionsPage() {
                                 <span className="bv-body font-medium truncate text-on-surface flex-1">{r.workflowName ?? r.externalId}</span>
                                 <span className="bv-pill bv-pill-muted">{r.status}</span>
                                 <span className="bv-mono text-outline">{r.startedAt ? timeAgo(r.startedAt, relativeLocale) : ""}</span>
+                                {(r.actions ?? []).map((type: "RETRY" | "STOP") => (
+                                  <button
+                                    key={type}
+                                    type="button"
+                                    onClick={() => press(c.id, "review", type, r.externalId, r.workflowName ?? r.externalId)}
+                                    disabled={ctlBusy === c.id}
+                                    className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
+                                    title={t(`app.connections.${CONTROL_WORDS[type].verb}`)}
+                                    aria-label={t(`app.connections.${CONTROL_WORDS[type].verb}`)}
+                                  >
+                                    <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 14 }}>{CONTROL_WORDS[type].icon}</span>
+                                  </button>
+                                ))}
                               </li>
                             ))}
                           </ul>
@@ -595,6 +633,18 @@ export default function ConnectionsPage() {
           </section>
         )}
       </div>
+
+      {asked && (
+        <ControlConfirm
+          review={asked.review}
+          name={asked.name}
+          onAnswer={(answer) => {
+            const { id, review } = asked;
+            setAsked(null);
+            if (answer) control(id, review.type, review.targetId, { reviewId: review.reviewId, ...answer });
+          }}
+        />
+      )}
 
       {/* ── Connect modal ── */}
       {showForm && (

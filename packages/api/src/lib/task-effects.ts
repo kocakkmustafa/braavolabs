@@ -1,3 +1,4 @@
+import { lockExecution, personRetried } from "../modules/external/person-retry";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { canonicalize } from "../modules/approval/exact-action";
@@ -73,12 +74,9 @@ export async function claimControlIn(tx: Prisma.TransactionClient, tenantId: str
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true } });
   if (!run) throw new Error("Control unavailable");
   if (input.action === "RETRY") {
-    const locked = await tx.$queryRaw<{ id: string }[]>`
-      SELECT e.id FROM external_runs e JOIN external_connections c ON c.id = e.connection_id
-      WHERE c.id = ${input.connectionId} AND c.tenant_id = ${tenantId} AND e.external_id = ${input.targetId}
-      FOR UPDATE OF e`;
-    if (!locked.length) throw new Error("Control unavailable");
-    if (await tx.taskEffect.findFirst({ where: { tenantId, effectKey: key.effectKey }, select: { runId: true } })) throw new Error(REPEATED);
+    if (!await lockExecution(tx, tenantId, input.connectionId, input.targetId)) throw new Error("Control unavailable");
+    if (await tx.taskEffect.findFirst({ where: { tenantId, effectKey: key.effectKey }, select: { runId: true } }) ||
+        (await personRetried(tx, tenantId, input.connectionId, [input.targetId])).size) throw new Error(REPEATED);
   }
   const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
   if (!inserted.count) throw new Error(REPEATED);

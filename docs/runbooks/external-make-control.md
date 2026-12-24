@@ -23,7 +23,8 @@ approval. `RETRY` and `STOP` of one execution exist for n8n with `EXTERNAL_RETRY
   approval; the fresh approval is not spent. After a clear answer it may be asked again (with `RUN_TASK_EFFECTS` ON not
   after a success: then each action on a scenario runs once per run). Another run can ask again, and
   only a new decision of a person lets it through: look in Make before approving.
-- The direct route (`POST /external-connections/:id/control`) refuses `PAUSE` and `RESUME` with 403.
+- The direct route (`POST /external-connections/:id/control`) refuses `PAUSE` and `RESUME` with 403, unless a person
+  confirms their own review (section "A person's own control").
 - An approval requested before the switch was turned ON is refused; the agent has to ask again.
 
 ## What the run is told
@@ -47,7 +48,9 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 - Before anything is sent, the platform is asked for the execution itself. Another workflow, a state other than failed
   (stop: running), an earlier retry with success (n8n), or no answer: nothing is sent. The decision itself still answers
   200, and the run's own message says "was not run" with the reason. That approval is decided, so the agent must ask again.
-- A retry that succeeded or whose outcome is unknown is never sent again for that execution, in no run of the workspace.
+- A retry that succeeded or whose outcome is unknown is never sent again for that execution over the same connection, in no
+  run of the workspace. Two limits: the record of an agent's retry goes when its run or pipeline is deleted, and a platform
+  connected twice has a record per connection. Then only the live check stands between, and Make reports no earlier retry.
   Only a clear refusal, or a request that never reached the platform, frees it.
 - The two requests together may take up to 24 seconds; the desktop app waits 40.
 - n8n leaves running executions out of its plain list, so with the switch ON the poll also asks for `status=running`.
@@ -60,6 +63,31 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 - A stop needs a written reason; the desktop app and the web pages ask for it. The phone cannot approve it yet.
 - A successful stop of an execution that Make had not started yet (202) says so. A running module is allowed to finish
   (`force` is not sent).
+
+## A person's own control (OTO-03, `EXTERNAL_PERSON_CONTROL`, api only)
+OFF by default. ON, an owner or administrator can pause, resume, retry and stop without an agent, in two requests:
+1. `POST /external-connections/:id/control/review` `{type, targetId}` answers 201 with `reviewId`, the platform, the label, the
+   execution, `reasonRequired` and `expiresAt` (five minutes). Nothing is sent to the platform.
+2. `POST /external-connections/:id/control` `{type, targetId, reviewId, reason?}` checks everything again (person, role,
+   membership, active company, configuration version; for retry and stop also execution state and policy revision), spends the review once and sends one request.
+- The switches of the platform still decide what exists: without `N8N_RUN_AUTHORITY`, `MAKE_RUN_AUTHORITY` or
+  `EXTERNAL_RETRY_STOP` the action is not offered. With `MAKE_RUN_AUTHORITY` OFF a person's pause of Make stays one direct request.
+- A 409 of the live check has no code and means that nothing was sent. The others: `CONTROL_REFUSED` (changed, nothing sent), `CONTROL_EXPIRED` (nothing sent), `CONTROL_ALREADY_SENT`.
+- One execution is repeated once per connection (limits as above), by an agent's run or by a person, whoever comes first. A clear refusal, or
+  a request that never reached the platform, frees a person's retry again.
+- After an unclear outcome a person may review and send a pause, a resume or a stop again at once; the person sees that it is
+  unclear and decides. A Make scenario that starts when it is switched on can then run twice.
+- `controls` in the connection list and `actions` in the run list say what this person can do now; the page draws only these.
+- Records: `external.control.review`, `external.control.sent` and `external.control.not_done` in the activity log, beside the
+  usual row of the control itself.
+
+## What an agent can find (`EXTERNAL_TARGET_LIST`, api and worker)
+OFF by default. ON, an agent that holds `external_control` also has `list_external_automations`: the connections of its
+company (and tenant-wide ones), their flows, and the 25 newest failed and running executions, with ids for `external_control`.
+Pinned actions are named only while the person who started the run may control automations. The answer has no address and no
+credential; addresses inside names are removed. It is no permission: every action still needs its approval.
+Nobody gives it to an agent by name, and a step with named reviewers does not get it.
+At most 50 connections and 200 flows are listed; `truncated` says when there are more.
 
 ## Reading executions (with every switch OFF too)
 - Make's numeric status 2 (warning) and 3 (error) are now "failed"; they stood as "pending" before. Rows of type `modify`

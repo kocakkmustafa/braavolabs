@@ -940,6 +940,18 @@
         "pillApproval": "Accord préalable",
         "waiting": "En pause : le contrôle indépendant de « {name} » est attendu. Reprenez l’exécution une fois le contrôle terminé.",
         "waitingUnnamed": "En pause : un contrôle indépendant est attendu. Reprenez l’exécution une fois le contrôle terminé."
+      },
+      "reviewers": {
+        "note": "Ils signent sur leur téléphone, l’un après l’autre ; l’étape ne commence qu’ensuite. La personne qui lance l’exécution ne peut pas la réviser. Si le workflow s’exécute automatiquement, c’est la dernière personne à l’avoir modifié.",
+        "none": "Aucun réviseur : l’étape commence sans signature.",
+        "add": "Ajouter un réviseur",
+        "nobody": "Personne ne peut encore être choisi. Un réviseur appartient à cette entreprise, peut approuver et a une adresse e-mail confirmée.",
+        "lost": "Ne peut plus approuver. Remplacez cette personne, sinon l’étape ne s’exécutera pas.",
+        "unreadable": "Les réviseurs enregistrés sont illisibles. L’étape ne s’exécutera pas tant que vous ne les aurez pas retirés ou choisis à nouveau.",
+        "loadFailed": "La liste des personnes n’a pas pu être chargée. Fermez l’éditeur et rouvrez-le.",
+        "pill": "Réviseurs : {count}",
+        "errorNotAllowed": "Un réviseur choisi ne peut plus approuver dans cette entreprise. Modifiez les étapes et remplacez-le.",
+        "errorRequester": "Vous répondez des exécutions de ce workflow, vous ne pouvez donc pas les relire. Choisissez quelqu’un d’autre. S’il est lancé à la main, une autre personne peut le lancer."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Déclencher le webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Terminé",
-      "controlFailed": "Échec de l'action"
+      "controlFailed": "Échec de l'action",
+      "retry": "Relancer",
+      "stop": "Arrêter",
+      "askPause": "Mettre cette automatisation en pause ?",
+      "askResume": "Reprendre cette automatisation ?",
+      "askRetry": "Relancer cette exécution ?",
+      "askStop": "Arrêter cette exécution ?",
+      "effectPause": "Elle ne lance plus rien d’elle-même jusqu’à ce que vous la repreniez.",
+      "effectResume": "Elle fonctionne de nouveau d’elle-même, selon son planning ou son déclencheur.",
+      "effectRetry": "L’exécution en échec est relancée. Des étapes déjà faites peuvent se produire une seconde fois. Vous ne pouvez la relancer d’ici qu’une seule fois.",
+      "effectStop": "L’exécution se termine maintenant. Ce qu’elle a déjà fait reste fait.",
+      "reason": "Motif",
+      "cancel": "Annuler",
+      "controlExpired": "Cette confirmation n’est plus valable. Rien n’a été envoyé. Réessayez.",
+      "controlChanged": "Quelque chose a changé entre-temps. Rien n’a été envoyé. Rechargez la page et vérifiez.",
+      "controlAlready": "Cela a déjà été envoyé une fois. Vérifiez la plateforme avant toute autre action.",
+      "controlUnknown": "La plateforme n’a pas répondu clairement. L’action a peut-être eu lieu. Vérifiez la plateforme avant de réessayer.",
+      "controlNotReached": "La plateforme est injoignable. Rien n’a été modifié.",
+      "controlRefused": "La plateforme a refusé. Rien n’a été modifié.",
+      "makePause": "Make arrête aussi ce scénario s’il est en cours d’exécution.",
+      "makeResume": "Make peut exécuter ce scénario immédiatement.",
+      "makeRetry": "Make la relance avec la dernière version du scénario."
     },
     "runsList": {
       "activity": "Activité",
@@ -1263,7 +1296,11 @@
       "confirmRestore": "Restaurer les étapes à cette version ? Vos étapes actuelles sont d'abord enregistrées comme nouvelle révision.",
       "latest": "La plus récente",
       "versionN": "Version {n}",
-      "stepCount": "{n} étapes"
+      "stepCount": "{n} étapes",
+      "restoreFailed": "Cette version n’a pas pu être restaurée. Réessayez.",
+      "restoreFrozen": "Ce pipeline est un playbook. Ses étapes sont figées, aucune version antérieure ne peut donc être restaurée.",
+      "restoreGone": "Cette version n’est plus disponible. Fermez cette fenêtre et rouvrez l’historique.",
+      "restoreInvalid": "Cette version ne peut pas être restaurée : elle n’a aucune étape enregistrée, ou le nom d’une de ses étapes n’est plus autorisé."
     },
     "compare": {
       "title": "Comparer les modèles",
@@ -2375,7 +2412,15 @@
       "nameRequired": "Le nom complet est obligatoire.",
       "orgRequired": "Le nom de l'organisation est obligatoire.",
       "passwordsMismatch": "Les mots de passe ne correspondent pas.",
-      "invalidResetLink": "Lien de réinitialisation invalide."
+      "invalidResetLink": "Lien de réinitialisation invalide.",
+      "rules": {
+        "intro": "Modifiez votre mot de passe. Il doit contenir :",
+        "min": "au moins {n} caractères",
+        "max": "pas plus de {n} caractères",
+        "upper": "une lettre majuscule (A–Z)",
+        "lower": "une lettre minuscule (a–z)",
+        "digit": "un chiffre (0–9)"
+      }
     },
     "strength": {
       "label": "Force du mot de passe :",

@@ -940,6 +940,18 @@
         "pillApproval": "Najpierw zgoda",
         "waiting": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę „{name}”. Wznów wykonanie po jej zakończeniu.",
         "waitingUnnamed": "Wstrzymano: trwa oczekiwanie na niezależną kontrolę. Wznów wykonanie po jej zakończeniu."
+      },
+      "reviewers": {
+        "note": "Podpisują na swoich telefonach, jedna osoba po drugiej; dopiero potem krok się zaczyna. Osoba, która uruchamia, nie może być recenzentem. Jeśli przepływ działa automatycznie, jest to osoba, która zmieniła go jako ostatnia.",
+        "none": "Brak recenzentów: krok zaczyna się bez podpisów.",
+        "add": "Dodaj recenzenta",
+        "nobody": "Na razie nie można nikogo wybrać. Recenzent należy do tej firmy, może zatwierdzać i ma potwierdzony adres e-mail.",
+        "lost": "Nie może już zatwierdzać. Zastąp tę osobę, inaczej krok się nie uruchomi.",
+        "unreadable": "Nie można odczytać zapisanych recenzentów. Krok nie uruchomi się, dopóki ich nie usuniesz lub nie wybierzesz ponownie.",
+        "loadFailed": "Nie udało się wczytać listy osób. Zamknij edytor i otwórz go ponownie.",
+        "pill": "Recenzenci: {count}",
+        "errorNotAllowed": "Wybrany recenzent nie może już zatwierdzać w tej firmie. Edytuj kroki i zastąp go.",
+        "errorRequester": "Odpowiadasz za uruchomienia tego przepływu, więc nie możesz ich sprawdzać. Wybierz kogoś innego. Jeśli jest uruchamiany ręcznie, może go uruchomić inna osoba."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Wyzwól webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Gotowe",
-      "controlFailed": "Działanie nie powiodło się"
+      "controlFailed": "Działanie nie powiodło się",
+      "retry": "Powtórz",
+      "stop": "Zatrzymaj",
+      "askPause": "Wstrzymać tę automatyzację?",
+      "askResume": "Wznowić tę automatyzację?",
+      "askRetry": "Powtórzyć to wykonanie?",
+      "askStop": "Zatrzymać to wykonanie?",
+      "effectPause": "Nie uruchomi niczego samodzielnie, dopóki jej nie wznowisz.",
+      "effectResume": "Znowu działa samodzielnie według własnego harmonogramu lub wyzwalacza.",
+      "effectRetry": "Nieudane wykonanie zostanie uruchomione ponownie. Kroki, które już się odbyły, mogą odbyć się drugi raz. Stąd można je powtórzyć tylko raz.",
+      "effectStop": "Wykonanie kończy się teraz. To, co już zostało zrobione, pozostaje.",
+      "reason": "Powód",
+      "cancel": "Anuluj",
+      "controlExpired": "To potwierdzenie jest już nieważne. Nic nie wysłano. Spróbuj ponownie.",
+      "controlChanged": "W międzyczasie coś się zmieniło. Nic nie wysłano. Wczytaj stronę ponownie i sprawdź.",
+      "controlAlready": "To już raz wysłano. Sprawdź platformę, zanim zrobisz coś innego.",
+      "controlUnknown": "Platforma nie odpowiedziała jednoznacznie. To mogło się wykonać. Sprawdź platformę, zanim spróbujesz ponownie.",
+      "controlNotReached": "Nie udało się połączyć z platformą. Nic się nie zmieniło.",
+      "controlRefused": "Platforma tego nie przyjęła. Nic się nie zmieniło.",
+      "makePause": "Make zatrzyma ten scenariusz także wtedy, gdy właśnie działa.",
+      "makeResume": "Make może od razu uruchomić ten scenariusz.",
+      "makeRetry": "Make powtórzy je z najnowszą wersją scenariusza."
     },
     "runsList": {
       "activity": "Aktywność",
@@ -1263,7 +1296,11 @@
       "confirmRestore": "Przywrócić kroki do tej wersji? Bieżące kroki zostaną najpierw zapisane jako nowa wersja.",
       "latest": "Najnowsza",
       "versionN": "Wersja {n}",
-      "stepCount": "Kroki: {n}"
+      "stepCount": "Kroki: {n}",
+      "restoreFailed": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
+      "restoreFrozen": "Ten pipeline to playbook. Jego kroki są zamrożone, więc nie można przywrócić wcześniejszej wersji.",
+      "restoreGone": "Ta wersja nie jest już dostępna. Zamknij to okno i otwórz historię ponownie.",
+      "restoreInvalid": "Nie można przywrócić tej wersji: nie ma zapisanych kroków albo nazwa jednego z kroków nie jest już dozwolona."
     },
     "compare": {
       "title": "Porównaj modele",
@@ -2375,7 +2412,15 @@
       "nameRequired": "Imię i nazwisko są wymagane.",
       "orgRequired": "Nazwa organizacji jest wymagana.",
       "passwordsMismatch": "Hasła nie są zgodne.",
-      "invalidResetLink": "Nieprawidłowy link do resetowania hasła."
+      "invalidResetLink": "Nieprawidłowy link do resetowania hasła.",
+      "rules": {
+        "intro": "Popraw hasło. Musi mieć:",
+        "min": "co najmniej {n} znaków",
+        "max": "nie więcej niż {n} znaków",
+        "upper": "wielką literę (A–Z)",
+        "lower": "małą literę (a–z)",
+        "digit": "cyfrę (0–9)"
+      }
     },
     "strength": {
       "label": "Siła hasła:",

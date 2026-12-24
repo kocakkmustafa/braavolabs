@@ -2,6 +2,7 @@ import * as cron from "node-cron";
 import { z } from "zod";
 import { CONNECTOR_TOOL_NAME_PATTERN } from "../agent/tool-policy-config";
 import { AppError } from "../../middleware/error";
+import { isApproveBeforeStep, isMilestoneStep } from "../pipeline/milestone-evidence";
 import { JobBudgetSchema, type JobBudget } from "../run/job-budget";
 import { pilotScenarioSnapshot } from "../template-pilot/pilot-scenario";
 import { unsafeTemplateText } from "./micro-app-manifest";
@@ -40,12 +41,18 @@ const model = z.string().max(128).regex(/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?(?::[\w
 // Project only known definition fields. Opaque connector config, arbitrary
 // nested JSON, memory, bindings and execution state must never travel.
 // Reject ambiguous gate values instead of dropping an approval requirement.
+// AJS-09: the gates of a stage travel as the runner reads them (pipeline/milestone-evidence.md): an odd stored value is
+// written as true or false. Nothing is refused, so a company with one is exported as before, also with the switch off.
+const gate = (set: (config: unknown) => boolean, key: "approveBefore" | "milestone") =>
+  z.unknown().transform(value => value === undefined ? undefined : set({ [key]: value })).optional();
 const step = z.object({
   name: z.union([display, z.string().regex(/^(manager:dispatch|delegate:[a-z0-9_.-]+)$/i).max(120).refine(safeLabel)]),
   agentRole: role,
   order: z.number(),
   config: z.object({
     needsApproval: z.boolean().optional(),
+    approveBefore: gate(isApproveBeforeStep, "approveBefore"),
+    milestone: gate(isMilestoneStep, "milestone"),
     risk: z.string().trim().toLowerCase().pipe(z.enum(["low", "medium", "high"])).optional(),
   }).nullish(),
 });

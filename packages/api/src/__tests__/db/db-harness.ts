@@ -155,3 +155,23 @@ export async function dropTenants(db: PrismaClient, tenantIds: string[]): Promis
     await db.tenant.delete({ where: { id } }).catch(() => undefined);
   }
 }
+
+/** EK4-04: a paid Team plan with this many seats, in the two places the stores write it. Bind the environment first. */
+export async function buyTeam(db: PrismaClient, tenantId: string, seats: number): Promise<void> {
+  const at = new Date(Date.now() - 60_000);
+  const streamId = `sub_${randomUUID()}`;
+  await db.entitlementEvent.create({ data: { tenantId, source: "stripe", streamId, sourceEventId: `evt_${randomUUID()}`, sourceTimestamp: at,
+    type: "purchase", planTier: "TEAM", expiresAt: new Date(Date.now() + 20 * 86_400_000) } });
+  const { recordCapacity } = await import("../../modules/team-seats/store");
+  const { runWithTenant } = await import("../../lib/tenant-context");
+  await runWithTenant(tenantId, () => recordCapacity({ tenantId, source: "stripe", streamId, quantity: seats, at, eventId: randomUUID() }));
+}
+
+/** Takes seats away and gives them, as the manager of the workspace does. Fails unless the seats are then as asked. */
+export async function moveSeats(manager: { tenantId: string; userId: string }, ...changes: ["assign" | "revoke", string][]): Promise<void> {
+  const { changeSeats, readSeats } = await import("../../modules/team-seats/store");
+  const { runWithTenant } = await import("../../lib/tenant-context");
+  const { result } = await runWithTenant(manager.tenantId, async () => changeSeats(manager, (await readSeats(manager.tenantId)).revision,
+    changes.map(([action, userId]) => ({ action, userId }))));
+  if (result !== "applied" && result !== "unchanged") throw new Error(`Seats not changed: ${result}`);
+}

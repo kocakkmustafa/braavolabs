@@ -31,6 +31,16 @@ export async function mayAutomate(who: Person, { trigger, enabled }: Automation,
   return maySit(await (tx ? loadSeats(tx, who.tenantId) : readSeats(who.tenantId)), who.userId);
 }
 
+/**
+ * The same rule at the moment a run uses somebody's computer: a run that began by itself (parked and approved later, or
+ * retried, too) needs a seat for that person now, whatever held when it began. Started by hand needs none here.
+ */
+export async function mayRunUseComputer(who: Person, runId: string, tx: Tx): Promise<boolean> {
+  if (!teamSeatsEnabled()) return true;
+  const run = await tx.run.findFirst({ where: { id: runId, tenantId: who.tenantId }, select: { trigger: true } });
+  return mayAutomate(who, { trigger: run?.trigger === "manual" ? "MANUAL" : "SCHEDULED" }, tx);
+}
+
 export async function assertSeatToAutomate(who: Person, after: Automation): Promise<void> {
   if (!await mayAutomate(who, after)) throw refused("start work");
 }

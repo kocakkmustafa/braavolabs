@@ -1506,7 +1506,7 @@ export async function executeTool(
     // Internal delegation owns its own resume protocol. A dynamic override
     // never inherits a built-in read exemption merely by choosing its name.
     const repeatable = isOwnTool(dynamicTool) || !dynamicTool && [
-      "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets",
+      "delegate", "get_github_pr_status", "get_github_branch_status", "list_webhook_targets", "list_external_automations",
       "fetch_metrics", "compare_performance", "recall_memory", "crm_search_contacts",
       "social_get_analytics", "knowledge_base_search",
     ].includes(toolName);

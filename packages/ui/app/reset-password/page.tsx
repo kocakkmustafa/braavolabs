@@ -10,6 +10,7 @@ import { bidiIsolate } from "../../i18n/locales";
 import { SUPPORT_EMAIL } from "../../lib/contact";
 import { api } from "../../lib/api";
 import { isDeadResetLink } from "../../lib/auth-errors";
+import { PASSWORD_MAX, PASSWORD_MIN, unmetPasswordRules } from "../../lib/password-rules";
 
 // ── Password-strength helpers ─────────────────────────────────────
 function calcStrength(v: string): number {
@@ -37,6 +38,8 @@ function Field({
   onChange,
   placeholder,
   autoComplete,
+  inputRef,
+  describedBy,
 }: {
   label: string;
   type: string;
@@ -44,6 +47,9 @@ function Field({
   onChange: (v: string) => void;
   placeholder?: string;
   autoComplete?: string;
+  inputRef?: React.Ref<HTMLInputElement>;
+  /** The id of the note that says what is wrong with the value. */
+  describedBy?: string;
 }) {
   const fieldId = useId();
   return (
@@ -53,6 +59,9 @@ function Field({
       </label>
       <input
         id={fieldId}
+        ref={inputRef}
+        aria-invalid={describedBy ? true : undefined}
+        aria-describedby={describedBy}
         type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -125,6 +134,11 @@ function ResetPasswordInner() {
   const [status, setStatus] = useState<"idle" | "loading" | "done" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
   const strength = calcStrength(password);
+  // After a refusal the note stays, and shortens while the person types, until every rule is met.
+  const [refused, setRefused] = useState(false);
+  const unmet = refused ? unmetPasswordRules(password) : [];
+  const passwordField = useRef<HTMLInputElement>(null);
+  const rulesId = useId();
 
   // The link ended or was used: say so and offer the form for a new one. The keyboard goes with it.
   const [linkDead, setLinkDead] = useState(cutLink);
@@ -133,7 +147,8 @@ function ResetPasswordInner() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (password.length < 8) { setError(t("auth.validation.passwordMin")); return; }
+    if (unmetPasswordRules(password).length) { setError(null); setRefused(true); passwordField.current?.focus(); return; }
+    setRefused(false);
     if (password !== confirm) { setError(t("auth.validation.passwordsMismatch")); return; }
     if (!token) { setError(t("auth.validation.invalidResetLink")); return; }
     setError(null);
@@ -148,6 +163,7 @@ function ResetPasswordInner() {
       if (isDeadResetLink(err)) {
         setPassword("");
         setConfirm("");
+        setRefused(false);
         setStatus("idle");
         setReqStatus("idle");
         setLinkDead(true);
@@ -394,7 +410,19 @@ function ResetPasswordInner() {
                     onChange={setPassword}
                     placeholder={t("auth.reset.newPasswordPlaceholder")}
                     autoComplete="new-password"
+                    inputRef={passwordField}
+                    describedBy={unmet.length ? rulesId : undefined}
                   />
+                  {unmet.length > 0 && (
+                    <div id={rulesId} role="alert" className="mt-2 text-sm" style={{ color: "#FF8A8A" }}>
+                      <p>{t("auth.validation.rules.intro")}</p>
+                      <ul className="list-disc" style={{ paddingInlineStart: 20 }}>
+                        {unmet.map((rule) => (
+                          <li key={rule}>{t(`auth.validation.rules.${rule}`, { n: rule === "max" ? PASSWORD_MAX : PASSWORD_MIN })}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {/* Strength meter */}
                   {password && (
                     <div className="mt-2">

@@ -940,6 +940,18 @@
         "pillApproval": "Persetujuan dulu",
         "waiting": "Dijeda: menunggu pemeriksaan independen atas “{name}”. Lanjutkan eksekusi setelah pemeriksaan selesai.",
         "waitingUnnamed": "Dijeda: menunggu pemeriksaan independen. Lanjutkan eksekusi setelah pemeriksaan selesai."
+      },
+      "reviewers": {
+        "note": "Mereka menandatangani di ponsel masing-masing, satu per satu; baru setelah itu langkah dimulai. Orang yang memulai proses tidak dapat meninjaunya. Jika alur kerja berjalan otomatis, itu adalah orang yang terakhir mengubahnya.",
+        "none": "Tanpa peninjau: langkah dimulai tanpa tanda tangan.",
+        "add": "Tambahkan peninjau",
+        "nobody": "Belum ada yang dapat dipilih. Peninjau adalah anggota perusahaan ini, boleh menyetujui, dan alamat emailnya sudah dikonfirmasi.",
+        "lost": "Tidak boleh menyetujui lagi. Ganti orang ini, jika tidak langkah tidak akan berjalan.",
+        "unreadable": "Peninjau yang tersimpan tidak dapat dibaca. Langkah tidak akan berjalan sampai Anda menghapus atau memilihnya lagi.",
+        "loadFailed": "Daftar orang tidak dapat dimuat. Tutup editor lalu buka lagi.",
+        "pill": "Peninjau: {count}",
+        "errorNotAllowed": "Seorang peninjau yang dipilih tidak boleh lagi menyetujui di perusahaan ini. Edit langkah dan ganti orangnya.",
+        "errorRequester": "Anda bertanggung jawab atas proses alur kerja ini, jadi Anda tidak dapat meninjaunya. Pilih orang lain. Jika dimulai secara manual, orang lain dapat memulainya."
       }
     },
     "connections": {
@@ -980,7 +992,28 @@
       "triggerWebhook": "Picu webhook",
       "webhookUrlPlaceholder": "https://hooks.zapier.com/…",
       "controlOk": "Selesai",
-      "controlFailed": "Tindakan gagal"
+      "controlFailed": "Tindakan gagal",
+      "retry": "Ulangi",
+      "stop": "Hentikan",
+      "askPause": "Jeda otomatisasi ini?",
+      "askResume": "Lanjutkan otomatisasi ini?",
+      "askRetry": "Ulangi eksekusi ini?",
+      "askStop": "Hentikan eksekusi ini?",
+      "effectPause": "Otomatisasi ini tidak memulai apa pun sendiri sampai Anda melanjutkannya.",
+      "effectResume": "Otomatisasi ini berjalan sendiri lagi sesuai jadwal atau pemicunya.",
+      "effectRetry": "Eksekusi yang gagal dijalankan lagi. Langkah yang sudah terjadi bisa terjadi untuk kedua kalinya. Dari sini Anda hanya bisa mengulanginya sekali.",
+      "effectStop": "Eksekusi berakhir sekarang. Yang sudah dilakukan tetap berlaku.",
+      "reason": "Alasan",
+      "cancel": "Batal",
+      "controlExpired": "Konfirmasi ini tidak berlaku lagi. Tidak ada yang dikirim. Coba lagi.",
+      "controlChanged": "Ada yang berubah sementara itu. Tidak ada yang dikirim. Muat ulang halaman dan periksa.",
+      "controlAlready": "Ini sudah pernah dikirim sekali. Periksa platform sebelum melakukan hal lain.",
+      "controlUnknown": "Platform tidak memberi jawaban yang jelas. Mungkin sudah terjadi. Periksa platform sebelum mencoba lagi.",
+      "controlNotReached": "Platform tidak dapat dihubungi. Tidak ada yang berubah.",
+      "controlRefused": "Platform tidak menerima ini. Tidak ada yang berubah.",
+      "makePause": "Make juga menghentikan skenario ini jika sedang berjalan sekarang.",
+      "makeResume": "Make mungkin langsung menjalankan skenario ini.",
+      "makeRetry": "Make mengulanginya dengan versi terbaru skenario."
     },
     "runsList": {
       "activity": "Aktivitas",
@@ -1263,7 +1296,11 @@
       "confirmRestore": "Pulihkan langkah ke versi ini? Langkah saat ini akan disimpan sebagai revisi baru terlebih dahulu.",
       "latest": "Terbaru",
       "versionN": "Versi {n}",
-      "stepCount": "{n} langkah"
+      "stepCount": "{n} langkah",
+      "restoreFailed": "Versi ini tidak dapat dipulihkan. Coba lagi.",
+      "restoreFrozen": "Pipeline ini adalah playbook. Langkah-langkahnya dibekukan, jadi versi sebelumnya tidak dapat dipulihkan.",
+      "restoreGone": "Versi ini tidak tersedia lagi. Tutup jendela ini dan buka riwayat lagi.",
+      "restoreInvalid": "Versi ini tidak dapat dipulihkan: tidak ada langkah tersimpan, atau salah satu nama langkahnya tidak lagi diizinkan."
     },
     "compare": {
       "title": "Bandingkan model",
@@ -2375,7 +2412,15 @@
       "nameRequired": "Nama lengkap wajib diisi.",
       "orgRequired": "Nama organisasi wajib diisi.",
       "passwordsMismatch": "Kata sandi tidak cocok.",
-      "invalidResetLink": "Tautan pengaturan ulang tidak valid."
+      "invalidResetLink": "Tautan pengaturan ulang tidak valid.",
+      "rules": {
+        "intro": "Sesuaikan kata sandi Anda. Kata sandi harus memiliki:",
+        "min": "minimal {n} karakter",
+        "max": "maksimal {n} karakter",
+        "upper": "satu huruf besar (A–Z)",
+        "lower": "satu huruf kecil (a–z)",
+        "digit": "satu angka (0–9)"
+      }
     },
     "strength": {
       "label": "Kekuatan kata sandi:",
