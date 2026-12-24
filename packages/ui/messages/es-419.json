@@ -768,6 +768,7 @@
       "emptyBody": "Los borradores aparecerán aquí cuando los agentes creen contenido.",
       "channelLabel": "Canal:",
       "createdLabel": "Creado:",
+      "wishedLabel": "Hora deseada, sin aprobar:",
       "scheduledLabel": "Programado:",
       "approve": "Aprobar",
       "approveAndSend": "Aprobar y enviar",

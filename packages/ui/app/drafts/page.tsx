@@ -12,7 +12,7 @@ import { useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { sounds } from "../../lib/sounds";
-import { draftActions, previewDraftContent } from "../../lib/draftWorkflow";
+import { draftActions, previewDraftContent, draftTimeLabel } from "../../lib/draftWorkflow";
 
 const STATUS_STYLES: Record<string, { background: string; color: string; border: string }> = {
   PENDING:   { background: "rgba(255,122,26,0.1)",  color: "#FF7A1A", border: "1px solid rgba(255,122,26,0.2)" },
@@ -346,7 +346,7 @@ export default function DraftsPage() {
                     </div>
                     {activeDraft.scheduledAt && (
                       <div className="bv-mono" style={{ marginTop: 3, color: "var(--color-outline)" }}>
-                        {t("app.drafts.scheduledLabel")} {formatDisplayDateTime(activeDraft.scheduledAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
+                        {t(draftTimeLabel(activeDraft.status))} {formatDisplayDateTime(activeDraft.scheduledAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
                       </div>
                     )}
                   </div>

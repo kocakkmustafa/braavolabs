@@ -768,6 +768,7 @@
       "emptyBody": "Entwürfe erscheinen hier, sobald Agenten Inhalte erstellen.",
       "channelLabel": "Kanal:",
       "createdLabel": "Erstellt:",
+      "wishedLabel": "Gewünschte Zeit, nicht genehmigt:",
       "scheduledLabel": "Geplant:",
       "approve": "Genehmigen",
       "approveAndSend": "Genehmigen und senden",

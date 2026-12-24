@@ -4,6 +4,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
+import { memberCompany } from "../../lib/company-scope";
 import { env } from "../../config/env";
 import { MAX_CONTENT_BYTES, MAX_PATCHES, MAX_PATH_LENGTH, planWorktree } from "./worktree-planner";
 import { authorityOfAgent } from "../company/model-authority";
@@ -19,6 +20,15 @@ import {
 
 export const agentVersionRouter = Router();
 agentVersionRouter.use(authMiddleware);
+
+// Every route here is about one agent. As in the run router: only for a member of its company, else as for an unknown one.
+agentVersionRouter.param("id", async (req, _res, next, id: string) => {
+  try {
+    const found = await prisma.agent.findFirst({ where: { id, company: memberCompany(req.auth!) }, select: { id: true } });
+    if (!found) throw new AppError(404, "Agent not found");
+    next();
+  } catch (err) { next(err); }
+});
 
 /**
  * Helper: verify the agent belongs to a company owned by the tenant.
