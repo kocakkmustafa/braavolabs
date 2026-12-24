@@ -115,11 +115,12 @@ function goesOn(text: string, end: number): boolean {
 /** Text without spaces between two scripts: the name or the ending has taken words along (連絡はada@…, …@x.com으로). */
 const mixed = (value: string) => {
   const name = value.slice(0, value.indexOf("@"));
-  return (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(name) && /[A-Za-z\d]/.test(name) || (/[A-Za-z]/.test(name) && /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(name)) || /\.[A-Za-z][A-Za-z\d-]*[^\p{ASCII}][^.]*$/u.test(value);
 };
 /** Raw mail (quoted-printable): a line broken with = inside the address, or a sign written as =C3=BC. */
 const rawMail = (text: string, start: number, end: number) =>
-  /=\r?\n$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 4), start)) || (text[start - 1] === "=" && text.startsWith("3D", start)) || /^=\r?\n/.test(text.slice(end, end + 3));
+  /=(?:\r?\n|(?:\\{1,16}[rn]){1,2})$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 36), start)) || /^=(?:\r?\n|\\{1,16}[rn])/.test(text.slice(end, end + 18))
+  || (text[start - 1] === "=" && /^(?:3D|[2-7C-F][\dA-F](?=[a-z]))/.test(text.slice(start, start + 3)));
 
 function emails(text: string, found: Found[]) {
   if (!text.includes("@")) return;
@@ -274,8 +275,8 @@ function pairsMore(text: string, value: string): number {
   return at > value.length ? at : 0;
 }
 
-/** An extension behind a dash: …4567-12. A longer group, or one more group behind it, is the next number. */
-const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|\d+\)?[ .\-\u00a0]\d|\()/.test(text.slice(end, end + 8));
+/** An extension behind a dash: …4567-12. Something that begins like a number of its own is the next number. */
+const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|0\d|\(|\d{3}[ .\-\u00a0]\d{3})/.test(text.slice(end, end + 8));
 
 /** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
 function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
@@ -294,7 +295,8 @@ function numberAt(text: string, afterDigits: () => boolean): { length: number; k
     const all = pairsMore(text, m);
     if (all) return { length: all };
     // 0212 123 45 67-68 are two Turkish lines, 0231 1234567-0 is a German one.
-    if (!/\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
+    const line = /\d{3}[ .\-\u00a0]\d{2}[ .\-\u00a0]\d{2}$/.test(m) && /^-\d{2}(?!\d)/.test(text.slice(m.length));
+    if (!line && !/^\(?0?[ \-]?\(?5\d{2}/.test(m) && extended(text, m.length)) return { length: m.length };
     return { length: m.length, kind: "PHONE" };
   }
   return null;
