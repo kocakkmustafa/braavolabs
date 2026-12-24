@@ -55,6 +55,7 @@ test("a pinned tree passes, quoted values, registries with a port and comments i
   assert.deepEqual(refused({}), []);
   assert.deepEqual(refused(service(`image: "localhost:5000/team/redis:7@${A}" # note`)), []);
   assert.deepEqual(refused(service("# image: redis:7\n    build: .")), []);
+  assert.deepEqual(refused(service("build: .\n    image: mine:dev")), []);
 });
 
 for (const [name, value] of [
@@ -89,6 +90,10 @@ test("our own two images are exempt only in the production file and only in thei
   assert.deepEqual(prod("ghcr.io/kocakkmustafa/braavolabs/other:${IMAGE_TAG:-latest}"), ["ENV/compose.prod.yaml:3"]);
 });
 
+test("a Compose file with another name in front is read too", () => {
+  assert.deepEqual(refused({ "ENV/redis.compose.yaml": "services:\n  r:\n    image: redis:7\n" }), ["ENV/redis.compose.yaml:3"]);
+});
+
 test("one name and tag has one digest in all files", () => {
   assert.deepEqual(refused({ "compose.dev.yml": `services:\n  r:\n    image: redis:7@${B}\n` }), ["compose.dev.yml:3"]);
 });
@@ -104,6 +109,9 @@ test("workflow: services, job containers and composite actions are read", () => 
 
 test("workflow: the output of a step is not an image name, the image of a build driver is", () => {
   assert.deepEqual(refused(job("    outputs:\n      image: ${{ steps.b.outputs.image }}")), []);
+  assert.deepEqual(refused(job("    with:\n      container: web")), []);
+  assert.deepEqual(refused(job('    steps:\n      - run: echo "image=$X" >> "$GITHUB_OUTPUT"')), []);
+  assert.deepEqual(refused({ ".github/workflows/x.yml": "on:\n  workflow_dispatch:\n    inputs:\n      image:\n        type: string\n" }), []);
   assert.deepEqual(refused(job("    container: ${{ matrix.image }}")), [".github/workflows/ci.yml:3"]);
   assert.deepEqual(refused(job("    with:\n      driver-opts: image=moby/buildkit:latest")), [".github/workflows/ci.yml:4"]);
 });
@@ -121,6 +129,12 @@ test("workflow and shell scripts: docker run, pull and create need a digest", ()
   assert.deepEqual(step("docker run --oom-kill-disable redis:7"), at(5));
   assert.deepEqual(step("docker run -p8080:80 redis:7"), at(5));
   assert.deepEqual(step("docker run --rm"), at(5));
+  assert.deepEqual(step(`docker run -dp 8080:80 -itv /a:/b redis:7@${A}`), []);
+  assert.deepEqual(step("docker run -dp 8080:80 redis:7"), at(5));
+  assert.deepEqual(step('echo "$(docker run --rm alpine:3 id)"'), at(5));
+  assert.deepEqual(step("x=1 # then docker run the image"), []);
+  const built = "      - uses: ./x\n        with:\n          tags: |\n            app:ci\n      - run: docker run --rm app:ci";
+  assert.deepEqual(refused(job(`    steps:\n${built}`)), []);
   assert.deepEqual(step('echo "docker pull failed" >&2'), []);
   assert.deepEqual(refused({ "packages/db/scripts/x.sh": "set -e\ndocker run --rm alpine:3\n" }), ["packages/db/scripts/x.sh:2"]);
   assert.deepEqual(refused({ "scripts/x.sh": "docker create --name y alpine:3\n" }), ["scripts/x.sh:1"]);

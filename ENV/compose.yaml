@@ -1,6 +1,6 @@
 services:
-  # Every image: name:tag@digest. To take a newer one, look up the digest of the multi-platform index and change it
-  # in every file at once (scripts/check-image-pins.mjs names the places). For postgres that is a planned step.
+  # Images of others: name:tag@digest. To take a newer one, look up the digest of the multi-platform index and change it
+  # in every file at once; scripts/check-image-pins.mjs fails while two files differ. For postgres that is a planned step.
   postgres:
     image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
     container_name: aicos-postgres

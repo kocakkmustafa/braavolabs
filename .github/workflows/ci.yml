@@ -722,7 +722,7 @@ jobs:
       # BRA-548: every uses: in workflows/composite actions is a 40-hex SHA + version comment.
       - name: Action pin gate
         run: node --test scripts/check-action-pins.test.mjs && node scripts/check-action-pins.mjs
-      # GUV-04: every image in Dockerfiles, Compose files and workflows is name:tag@sha256:<digest>.
+      # GUV-04: every image of others in Dockerfiles, Compose files and workflows is name:tag@sha256:<digest>.
       - name: Image pin gate
         run: node --test scripts/check-image-pins.test.mjs && node scripts/check-image-pins.mjs
       # BRA-204: raw SQL and bare $transaction calls must be in the reasoned allowlist.

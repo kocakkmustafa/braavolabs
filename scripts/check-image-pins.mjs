@@ -20,7 +20,7 @@ const NEWLINE = /\r\n|\n|\r/;
 function kindOf(rel) {
   const name = basename(rel);
   if (/^(?:Dockerfile|Containerfile)(?:[.-].+)?$|\.(?:dockerfile|containerfile)$/i.test(name)) return "dockerfile";
-  if (/^(?:docker-)?compose(?:[.-].+)?\.ya?ml$/i.test(name)) return "compose";
+  if (/(?:^|[._-])compose(?:[._-].+)?\.ya?ml$/i.test(name)) return "compose";
   if (/^\.github\/workflows\/[^/]+\.ya?ml$/.test(rel)) return "workflow";
   if (/^\.github\/actions\/(?:.+\/)?action\.ya?ml$/.test(rel)) return "action";
   if (/^\.?devcontainer\.json$/.test(name)) return "devcontainer";
@@ -75,14 +75,14 @@ function logicalLines(lines, first = 1) {
 const BARE_FLAGS = new Set(
   "-- --rm --detach --init --interactive --tty --privileged --read-only --quiet --all-tags --no-healthcheck --publish-all --oom-kill-disable".split(" "),
 );
-const isBareFlag = (w) => w.includes("=") || BARE_FLAGS.has(w) || /^-(?:[dqitP]+|\w.+)$/.test(w);
+const isBareFlag = (w) => w.includes("=") || BARE_FLAGS.has(w) || (/^-\w/.test(w) && !/^-[dqitPa]*[a-zA-Z]$/.test(w)) || /^-[dqitP]+$/.test(w);
 
 /** Images of `docker run|pull|create`. An image the same file builds has no digest yet and needs none. */
 function shellImages(lines, first, built) {
   const found = [];
   for (const { line, text } of logicalLines(lines, first)) {
-    for (const m of flatten(text).matchAll(/\bdocker\s+(?:(?:container|image)\s+)?(?:run|pull|create)\s+((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&<>"'])*)/g)) {
-      if (/\b(?:echo|printf)\b[^;|&]*$/.test(flatten(text).slice(0, m.index))) continue; // words about docker, not a call
+    for (const m of flatten(text).replace(/\s#[^"']*$/, "").matchAll(/\bdocker\s+(?:(?:container|image)\s+)?(?:run|pull|create)\s+((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&<>"'])*)/g)) {
+      if (/\b(?:echo|printf)\b(?:(?!\$\()[^;|&`])*$/.test(flatten(text).slice(0, m.index))) continue; // words about docker, not a call
       const rest = words(m[1]);
       let i = 0;
       while (i < rest.length && rest[i].startsWith("-")) i += isBareFlag(rest[i]) ? 1 : 2;
@@ -97,6 +97,9 @@ function shellImages(lines, first, built) {
 /** Names given with `docker build -t` or the `tags:` input of the build action. */
 function builtImages(text) {
   const built = new Set();
+  for (const m of flatten(text).matchAll(/^( *)tags:\s*\|[+-]?[^\S\n]*\n((?:\1 +\S.*\n?)+)/gm)) {
+    for (const tag of m[2].trim().split(/\s+/)) built.add(tag);
+  }
   for (const { text: line } of logicalLines(flatten(text).split(NEWLINE))) {
     if (/\bdocker\s+(?:buildx\s+|image\s+)?build\b/.test(line)) {
       for (const m of line.matchAll(/\s(?:-t|--tag)(?:\s+|=)(\S+)/g)) built.add(unquote(m[1]));
@@ -105,6 +108,28 @@ function builtImages(text) {
     if (tags) built.add(unquote(tags[1]));
   }
   return built;
+}
+
+/** The lines beside line i: same column, same mapping. */
+function siblings(lines, i, col) {
+  const out = [];
+  for (const step of [-1, 1]) {
+    for (let j = i + step; j >= 0 && j < lines.length; j += step) {
+      if (/^\s*(?:#|$)/.test(lines[j])) continue;
+      const at = lines[j].length - lines[j].trimStart().length;
+      if (at < col) break;
+      if (at === col) out.push(lines[j].trim());
+    }
+  }
+  return out;
+}
+/** The key that opens the mapping line i stands in. */
+function parentKey(lines, i, col) {
+  for (let j = i - 1; j >= 0; j--) {
+    if (/^\s*(?:#|$)/.test(lines[j]) || lines[j].length - lines[j].trimStart().length >= col) continue;
+    return /^\s*(?:-\s+)*(\w+):/.exec(lines[j])?.[1] ?? "";
+  }
+  return "";
 }
 
 function yamlImages(text, withScripts) {
@@ -134,13 +159,17 @@ function yamlImages(text, withScripts) {
     const key = ownLine.exec(line);
     if (key) {
       const ref = scalar(key[3] ?? "");
-      // `container:` alone opens a mapping whose `image:` stands on its own line.
-      if (key[2] === "container" && ref === "") return;
+      if (withScripts) {
+        // Without a value it opens a mapping (a container with its own `image:`, an input, a job); under `with:` it is an input.
+        if (ref === "" || parentKey(lines, i, prefix.length) === "with") return;
+      } else if (siblings(lines, i, prefix.length).some((l) => /^build:/.test(l))) {
+        return; // Compose builds this one here and only names the result
+      }
       if (withScripts && /^\$\{\{\s*(?:steps|needs|jobs)\.[^}]*\}\}$/.test(ref)) return; // the output of a step
       found.push({ line: i + 1, ref: ref || "<no value on this line>" });
     } else if (otherForm.test(line.replace(/\s#.*$/, ""))) {
       found.push({ line: i + 1, ref: `<write the image on a line of its own> ${line.trim()}` });
-    } else if (withScripts && /(?:^|[\s"',])image=\S/.test(line)) {
+    } else if (withScripts && !/^\s*(?:-\s+)*run:/.test(line) && /(?:^|[\s"',])image=\S/.test(line)) {
       found.push({ line: i + 1, ref: /image=([^\s"',]+)/.exec(line)[1] });
     } else if (withScripts) {
       const run = /^\s*(?:-\s+)*run:\s+(.+)$/.exec(line);
