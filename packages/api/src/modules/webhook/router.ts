@@ -796,7 +796,6 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       where: { id: pipelineId, companyId: company.id },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
-    assertPlaybookEdit(pipeline.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
 
     // Generate a webhook secret for this installation
     const webhookSecret = crypto.randomBytes(32).toString("hex");
@@ -814,6 +813,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       if (!fresh) throw new AppError(404, "Company not found");
       const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id } });
       if (!target) throw new AppError(404, "Pipeline not found for this company");
+      assertPlaybookEdit(target.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, target);
       const switched = await tx.pipeline.updateMany({
         where: { id: pipeline.id, companyId: company.id, updatedAt: target.updatedAt },
