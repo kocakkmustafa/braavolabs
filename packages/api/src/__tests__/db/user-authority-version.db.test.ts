@@ -38,10 +38,10 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
     await dropTenants(db, tenants);
     await db.connector.deleteMany({ where: { id: { in: connectors } } });
     await db.$disconnect();
-  });
+  }, 120_000);
 
-  /** A person with a claimed standing permission, an answer that is not claimed yet, and a connector tool. */
-  async function person(role: "MEMBER" | "ADMIN" = "ADMIN") {
+  /** A person with a claimed standing permission (or none yet), an answer that is not claimed yet, and a connector tool. */
+  async function person(role: "MEMBER" | "ADMIN" = "ADMIN", claimed = true) {
     const seed = await seedTenant(db, "authority-version");
     const { tenantId, companyId } = seed;
     tenants.push(tenantId);
@@ -64,29 +64,34 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
     const target = { tenantId, userId, companyId, agentId: agent.id, runId, planVersion: 1 };
     const binding = () => db.$transaction((tx) => m.tools.observeMcpTarget(tx, {
       tenantId, accountId: userId, companyId, agentId: agent.id, installationId: install.id, toolName }), { isolationLevel: "RepeatableRead" });
-    const scope = { ...target, role,
+    /** The question as it is asked at this moment. */
+    const question = async () => ({ ...target, role,
       authorizationRevision: await inTenant((tx) => m.policy.observePermissionRole(tx, target)),
       policyRevision: await inTenant((tx) => m.policy.currentPolicyRevision(tx)),
       toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
-      restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
-    async function answer() {
-      const choice = { duration: "always", surface: "desktop", actionHash: `v1:${"1".repeat(64)}`, expiresAt: Date.now() + 600_000 };
-      const { id } = await db.approval.create({ data: { ...m.exact.buildApprovalStamp(m.policy.permissionAction(scope, choice)),
+      restriction: "inherit", costMicros: 0, thresholdMicros: 1 });
+    const scope = await question();
+    async function answer(asked = scope, duration: "always" | "once" = "always") {
+      const choice = { duration, surface: "desktop", actionHash: `v1:${"1".repeat(64)}`, expiresAt: Date.now() + 600_000 };
+      const { id } = await db.approval.create({ data: { ...m.exact.buildApprovalStamp(m.policy.permissionAction(asked, choice)),
         runId, type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: userId, decidedAt: new Date(),
         decidedChannel: "desktop", decidedClientId: "client-1" } });
-      return { id, claim: () => inTenant((tx) => m.policy.claimPermission(tx, scope, choice, id)) };
+      return { id, claim: (as = asked) => inTenant((tx) => m.policy.claimPermission(tx, as, choice, id)) };
     }
     const standing = await answer();
-    expect(await standing.claim()).toBe(true);
+    if (claimed) expect(await standing.claim()).toBe(true);
     const holds = () => inTenant((tx) => m.policy.checkPermission(tx, scope, standing.id));
-    expect(await holds()).toBe(true);
+    expect(await holds()).toBe(claimed);
     const waiting = await answer();
     const pinned = await binding();
     /** Does the connector binding made at the start still match? */
-    const bound = async () => await binding().catch(() => null) === pinned;
+    const bound = async () => await binding().catch((error: Error) => {
+      if (!/unavailable/i.test(error.message)) throw error;
+      return null;
+    }) === pinned;
     expect(await bound()).toBe(true);
     const row = () => db.user.findUniqueOrThrow({ where: { id: userId } });
-    return { tenantId, userId, holds, bound, claimWaiting: waiting.claim, row };
+    return { tenantId, userId, holds, bound, claimWaiting: () => waiting.claim(), row, question, answer };
   }
   type Person = Awaited<ReturnType<typeof person>>;
   const session = async (p: Person) =>
@@ -102,16 +107,35 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
     expect(await p.claimWaiting()).toBe(true);
   });
 
-  it("signing out on all devices ends standing permissions and answers not claimed yet, and keeps the binding", async () => {
+  it("signing out on all devices ends standing permissions and answers not claimed yet, and the binding", async () => {
     const p = await person();
     const { signOutEverywhere } = await import("../../modules/auth/sign-out-everywhere");
     await m.context.runWithTenant(p.tenantId, async () => signOutEverywhere(await session(p)));
     expect(await p.holds()).toBe(false);
     expect(await p.claimWaiting()).toBe(false);
-    expect(await p.bound()).toBe(true);
+    expect(await p.bound()).toBe(false);
+    expect(await db.scopedPermission.count({ where: { userId: p.userId, revokedAt: null } })).toBe(0);
   });
 
-  it("closing the account ends all of it", async () => {
+  it.each(["always", "once"] as const)(
+    "a question from before a sign-out on all devices opens nothing (%s), whenever it is answered; a new one does", async (duration) => {
+      // Without a claimed permission, so that no other check hides this one.
+      const p = await person("ADMIN", false);
+      const before = await p.question();
+      const answered = [await p.answer(before, duration), await p.answer(before, duration)];
+      const { signOutEverywhere } = await import("../../modules/auth/sign-out-everywhere");
+      await m.context.runWithTenant(p.tenantId, async () => signOutEverywhere(await session(p)));
+      answered.push(await p.answer(before, duration), await p.answer(before, duration));
+      const now = await p.question();
+      for (const old of answered) {
+        expect(await old.claim()).toBe(false);
+        expect(await old.claim(now)).toBe(false);
+      }
+      expect(await (await p.answer(now, duration)).claim()).toBe(true);
+    });
+
+  it.each(["true", "false"])("closing the account ends all of it (signing out everywhere: %s)", async (on) => {
+    vi.stubEnv("SIGN_OUT_EVERYWHERE", on);
     vi.stubEnv("ACCOUNT_CLOSURE", "true");
     // A plain member: no write of the role hides that the closure itself counts.
     const p = await person("MEMBER");
@@ -119,6 +143,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
     await m.context.runWithTenant(p.tenantId, () =>
       closeAccount({ userId: p.userId, tenantId: p.tenantId }, { reference: "SUP-1", adminId: randomUUID() }));
     vi.stubEnv("ACCOUNT_CLOSURE", "false");
+    expect(await p.row()).toMatchObject({ authorityVersion: 1, tokenVersion: on === "true" ? 1 : 0 });
     expect(await p.holds()).toBe(false);
     expect(await p.claimWaiting()).toBe(false);
     expect(await p.bound()).toBe(false);
@@ -195,13 +220,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
     }
   });
 
-  it("the version never goes down, and the number of the sessions is never empty", async () => {
+  it("the version goes up by one and never down, and the number of the sessions is never empty", async () => {
     const p = await person();
-    await db.user.update({ where: { id: p.userId }, data: { tokenVersion: 5, authorityVersion: 40 } });
-    await db.user.update({ where: { id: p.userId }, data: { authorityVersion: 1 } });
-    expect(await p.row()).toMatchObject({ authorityVersion: 41, tokenVersion: 5 });
+    await db.user.update({ where: { id: p.userId }, data: { tokenVersion: 5, authorityVersion: 2_147_483_647 } });
+    expect(await p.row()).toMatchObject({ authorityVersion: 1, tokenVersion: 5 });
+    await db.user.update({ where: { id: p.userId }, data: { authorityVersion: 0 } });
+    expect(await p.row()).toMatchObject({ authorityVersion: 2, tokenVersion: 5 });
     await db.user.update({ where: { id: p.userId }, data: { authorityVersion: null, tokenVersion: null } });
-    expect(await p.row()).toMatchObject({ authorityVersion: 42, tokenVersion: 5 });
+    expect(await p.row()).toMatchObject({ authorityVersion: 3, tokenVersion: 5 });
     const id = randomUUID();
     await db.user.create({ data: { id, tenantId: p.tenantId, email: `${id}@example.invalid`, tokenVersion: null, authorityVersion: null } });
     expect(await db.user.findUniqueOrThrow({ where: { id } })).toMatchObject({ authorityVersion: 0, tokenVersion: 0 });

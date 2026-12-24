@@ -5,8 +5,10 @@
 SET lock_timeout = '3s';
 SET statement_timeout = '60s';
 BEGIN;
--- A plain constant default: no table rewrite, every existing row reads 0.
-ALTER TABLE users ADD COLUMN authority_version INTEGER DEFAULT 0;
+-- A plain constant default: no table rewrite, every existing row reads 0. 32 bits are enough: one step for each change
+-- of the person's row, and the function below lets no write jump ahead. One every second would take 68 years.
+-- squawk-ignore prefer-bigint-over-int
+ALTER TABLE users ADD COLUMN IF NOT EXISTS authority_version INTEGER DEFAULT 0;
 
 CREATE FUNCTION raise_authority_version() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog AS $$
@@ -25,8 +27,10 @@ BEGIN
   before := COALESCE(OLD.authority_version, 0);
   only_signed_out := NEW.token_version IS DISTINCT FROM COALESCE(OLD.token_version, 0)
     AND to_jsonb(NEW) - own IS NOT DISTINCT FROM to_jsonb(OLD) - own;
-  -- A write may raise the version itself (a closed account). None can lower it.
-  NEW.authority_version := GREATEST(COALESCE(NEW.authority_version, 0), before + CASE WHEN only_signed_out THEN 0 ELSE 1 END);
+  -- A sign-out may ask for the step itself (all devices, a closed account). It is always one step: no write can lower
+  -- the version or push it to its limit.
+  NEW.authority_version := before
+    + CASE WHEN only_signed_out AND COALESCE(NEW.authority_version, 0) <= before THEN 0 ELSE 1 END;
   RETURN NEW;
 END;
 $$;

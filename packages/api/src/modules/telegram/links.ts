@@ -42,9 +42,10 @@ const holdChat = (tx: Prisma.TransactionClient, botId: string, chatId: string) =
 /**
  * A code for the live phone session of a person who alone owns exactly one company, else "company".
  * It is spent only while that session lives, so `seconds` ends with it. Null: the session is over.
+ * `signedIn` is the number the asking session was issued under (GUV-02).
  */
 export async function issueLinkCode(
-  botId: string, pairing: AuthorityTransaction, actor: Scope,
+  botId: string, pairing: AuthorityTransaction, actor: Scope, signedIn?: number | null,
 ): Promise<{ code: string; seconds: number } | "company" | null> {
   if (currentTenantId() !== actor.tenantId) return null;
   const allowed = await tenantTx(async tx => {
@@ -54,6 +55,8 @@ export async function issueLinkCode(
     return { number: await sessionNumber(tx, actor) };
   });
   if (!allowed) return "company";
+  // Signed out on all devices since this request came in.
+  if (allowed.number !== undefined && !sameSessionVersion(signedIn ?? undefined, allowed.number)) return null;
   const seconds = Math.min(CODE_SECONDS, Math.floor(await phoneSessionLeft(pairing, actor) / 1000));
   if (seconds < 1) return null;
   const code = randomBytes(32).toString("base64url");

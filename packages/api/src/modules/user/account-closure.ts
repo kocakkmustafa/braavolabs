@@ -127,10 +127,8 @@ async function handOver(tx: Tx, subject: Subject, s: Awaited<ReturnType<typeof s
 async function endAccess(tx: Tx, { tenantId, userId }: Subject) {
   const live = { tenantId, userId, revokedAt: null };
   const now = { revokedAt: new Date() };
-  if (signOutEverywhereEnabled()) await tx.user.updateMany({ where: { id: userId, tenantId }, data: {
-    // The number of the sessions alone does not count as a change of the person's authority; the closure is one.
-    ...endSessionsData(), authorityVersion: { increment: 1 },
-  } });
+  // The number of the sessions alone does not count as a change of the person's authority; the closure is one.
+  await tx.user.updateMany({ where: { id: userId, tenantId }, data: { ...endSessionsData(), authorityVersion: { increment: 1 } } });
   await tx.pushSession.deleteMany({ where: { tenantId, userId } });
   await tx.device.deleteMany({ where: { userId, user: { tenantId } } });
   // A watch key works only together with the live key of its phone, so it ends with this line.

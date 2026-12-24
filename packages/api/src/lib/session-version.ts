@@ -12,9 +12,6 @@ import { runWithTenant } from "./tenant-context";
 
 export const signOutEverywhereEnabled = (): boolean => process.env.SIGN_OUT_EVERYWHERE === "true";
 
-/** The line in the activity log. An answer given before it opens no permission any more (scoped-policy.ts). */
-export const SIGNED_OUT_EVERYWHERE = "auth.sign_out_everywhere";
-
 /** A session from before the switch has no number and counts as 0; so does an empty column. */
 export const sameSessionVersion = (claim: unknown, stored: number | null | undefined): boolean =>
   (claim === undefined ? 0 : claim) === (stored ?? 0);

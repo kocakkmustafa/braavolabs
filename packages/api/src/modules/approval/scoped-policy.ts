@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { PERMISSION_QUESTION } from "./open-gate";
-import { SIGNED_OUT_EVERYWHERE } from "../../lib/session-version";
 import { canonicalize, computeActionHash, consumeGrant } from "./exact-action";
 
 
@@ -172,11 +171,6 @@ export async function claimPermission(tx: Tx, input: unknown, selection: unknown
   if (c.duration !== "once" && (!approval.decidedAt || await currentRevokeRevision(tx, a) === null ||
       await tx.scopedPermission.findFirst({ where: { tenantId, userId, revokedAt: { gte: approval.decidedAt } },
         select: { decisionId: true } }))) return false;
-  // GUV-02: an answer may come from the device that was lost. current() holds the user row, so a sign-out on all
-  // devices is either finished and read here, or it waits for this claim and ends the permission.
-  if (!approval.decidedAt || await tx.activityLog.findFirst({
-    where: { tenantId, actor: userId, action: SIGNED_OUT_EVERYWHERE, createdAt: { gte: approval.decidedAt } }, select: { id: true },
-  })) return false;
   const { grantClockIn } = await import("./grant-clock");
   const now = await grantClockIn(tx);
   if (c.expiresAt <= now.getTime()) return false;

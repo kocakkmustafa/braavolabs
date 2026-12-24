@@ -557,6 +557,11 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
         await db.user.update({ where: { id: s.userId }, data: { tokenVersion: { increment: 1 } } });
         expect(await say(s.chatId, `/start ${code}`)).toBeNull();
         expect(await links(s)).toEqual([]);
+        // A request that came in before the sign-out gets no code after it.
+        const { issueLinkCode } = await import("../../modules/telegram/links");
+        const issue = (signedIn: number) => ctx.runWithTenant(s.tenantId, () => issueLinkCode(BOT, pairing, actorOf(s), signedIn));
+        expect(await issue(0)).toBeNull();
+        expect(await issue(1)).toMatchObject({ code: expect.any(String) });
       } finally { vi.stubEnv("SIGN_OUT_EVERYWHERE", "false"); }
     });
 

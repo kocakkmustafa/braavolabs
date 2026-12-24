@@ -64,26 +64,29 @@ everybody who signed out in between the first and the second time signs in once 
 Two things a person gave work on without a session: standing permissions ("always allow this site") and bindings of a
 connector tool. Both are pinned to `users.authority_version`. A database trigger raises it on **every** change of the
 person's row, also when a value is only restored or repeated, and also for a column that is added later. One change does
-not count: a new `token_version` and nothing else.
+not count: a new `token_version` and nothing else. The events below that must count raise the version in the same write.
 
 | Event | Standing permissions | Connector bindings |
 | --- | --- | --- |
 | Sign out | stay | stay |
-| Sign out on all devices | end, and an answer that was given but not used yet opens nothing | stay |
+| Sign out on all devices | end | end |
 | Role, workspace, e-mail address or its confirmation, password, linked provider or company account | end | end |
 | Consent, name, picture, or any other column | end, as before | end, as before |
 | Account closed by support | end | end |
+| Second step removed by support | end | end |
 
-- **Why a sign-out on all devices ends standing permissions:** it is the button for a lost device, and a permission may
-  have been given from exactly that one. Nobody can say afterwards which, so all of the person's end. It costs one
-  question for each site.
-- **Why it leaves connector bindings:** no device can give one, only the separate issuer. A binding opens nothing by
-  itself: every call still asks.
+- **Why a sign-out on all devices ends all of it:** it is the button for a lost device, and a permission may have been
+  given from exactly that one. Nobody can say afterwards which, so all of the person's end. It costs one question for
+  each site; a binding lives five minutes anyway. A question that was asked before it opens nothing either, whether
+  it was answered before or after, and a connector call that was approved but not sent yet is not sent.
 - **A chosen document** (private answers from a file) belongs to the session that chose it. It is pinned to the row
   version and so ends with every sign-out.
 - Bindings and standing permissions from before this version do not match any more. They are asked for, or issued, once
   again.
-- The version belongs to the database: no write can lower it.
+- The version belongs to the database: it moves one step at a time, and no write can lower it.
+- **Switching `SIGN_OUT_EVERYWHERE`:** on only when every running instance has this version, and off before going back
+  to an older one. While it is off, numbers are not compared: wait seven days, the life of a refresh key, or clear the
+  keys (`refresh:*`) when it is switched off for longer than a moment.
 
 ## The second step
 
