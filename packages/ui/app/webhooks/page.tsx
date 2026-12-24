@@ -532,7 +532,7 @@ export default function WebhooksPage() {
                       className={`bv-btn ${installedIds.has(template.id) ? "bv-btn-ghost" : "bv-btn-primary bv-sheen"}`}
                       style={
                         installedIds.has(template.id)
-                          ? { color: "var(--color-primary)", borderColor: "rgba(59,130,246,0.45)", cursor: "default" }
+                          ? { color: "var(--color-primary)", borderColor: "rgba(59,130,246,0.45)", cursor: "default", opacity: 1 }
                           : {}
                       }
                     >

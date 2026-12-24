@@ -9,8 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a href={href} {...p}>{children}</a> }));
 vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k, useLocale: () => "en" }));
 
+import ApprovalReading from "../components/approvals/ApprovalReading";
 import ApprovalSheet from "../components/approvals/ApprovalSheet";
 import { ApprovalGroups } from "../components/inbox/InboxParts";
+import { locales } from "../i18n/locales";
 import { screenHarness } from "./approval-handler-harness";
 import { contentCut, escapeTexts, hiddenFields, ownContent, wholeQuestion } from "./approvalReading";
 
@@ -18,6 +20,27 @@ const t = (key: string, v?: Record<string, string | number>) => (v ? `${key}${JS
 const row = (over: object = {}): any => ({ id: "a1", runId: "r1", type: "TOOL", status: "PENDING", description: "Send", amountUsd: null, createdAt: "2026-12-01T00:00:00Z", metadata: { toolName: "send" }, ...over });
 const own = (over: object = {}) => ({ kind: "email", title: "T", body: "Hello", source: "action", shows: ["subject", "body"], ...over });
 const fields = (names: string[], unlistedFields = 0) => ({ dataTransferStructured: { kind: "input_fields", fields: names }, unlistedFields });
+
+describe("OTO-03: Make repeats an old execution on the scenario of today", () => {
+  const control = (action: string, platform: string, pinned = true) => row({ type: "EXTERNAL_CONTROL", description: `${action} ${platform} · c · 7 · r1`,
+    ...(pinned ? { controlReview: { approvalId: "a1", runId: "r1", userId: "u", connectionId: "c", targetId: "7", action, revision: "v" } } : {}) });
+  const pages: [string, (a: any) => string][] = [
+    ["approval sheet", a => renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when={null} busy={false} error={null} onDecide={() => {}} onClose={() => {}} />)],
+    ["inbox", a => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />)],
+    ["part that the classic page shares", a => renderToStaticMarkup(<ApprovalReading approval={a} t={t} />)],
+  ];
+  it.each(pages)("the %s says so for a retry of Make and for nothing else", (_name, draw) => {
+    expect(draw(control("RETRY", "MAKE"))).toContain("app.approvals.reading.makeReplay");
+    for (const other of [control("RETRY", "N8N"), control("PAUSE", "MAKE"), control("STOP", "MAKE"), control("RETRY", "MAKE", false), row({ description: "RETRY MAKE · c · 7 · r1" })]) {
+      expect(draw(other)).not.toContain("makeReplay");
+    }
+  });
+  it("in every language, naming Make", () => {
+    const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../messages/${l}.json`), "utf8")).app.approvals.reading.makeReplay as string);
+    for (const text of said) expect(text).toContain("Make");
+    expect(new Set(said).size).toBeGreaterThanOrEqual(locales.length - 1); // the two kinds of Spanish may agree
+  });
+});
 
 describe("the rule", () => {
   it("cut content is cut, whole content is not", () => {

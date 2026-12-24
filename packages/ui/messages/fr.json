@@ -127,6 +127,7 @@
       "refreshErrorBody": "La liste ci-dessous est peut-être obsolète. Réessayez.",
       "retryLoad": "Réessayer",
       "reading": {
+        "makeReplay": "Make répète ceci avec les anciennes données sur la version actuelle du scénario.",
         "target": "Cible complète",
         "agentText": "Texte de l’agent",
         "valuesHidden": "Les valeurs de ces champs ne sont pas affichées ici :",

@@ -11,5 +11,7 @@ export function useDisplayFormats() {
     usd: (value: unknown, maximumFractionDigits = 4) => formatCurrency(value, "USD", locale, { maximumFractionDigits }),
     duration: (milliseconds: unknown) => formatDurationMs(milliseconds, locale),
     time: (value: Date | string | number | null | undefined) => formatDateTime(value, locale, { timeZone: currentTimeZone(), timeStyle: "medium" }),
+    /** For an instant that can lie on another day. */
+    dateTime: (value: Date | string | number | null | undefined) => formatDateTime(value, locale, { timeZone: currentTimeZone(), dateStyle: "medium", timeStyle: "short" }),
   };
 }

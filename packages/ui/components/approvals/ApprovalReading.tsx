@@ -1,3 +1,4 @@
+import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
 import { contentCut, escapeTexts, hiddenFields, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
@@ -6,14 +7,16 @@ const note: React.CSSProperties = { margin: 0, fontSize: 13, fontWeight: 600, ov
 const label: React.CSSProperties = { margin: 0, fontSize: 12, fontWeight: 600, color: "var(--color-on-surface-variant)" };
 
 /** What of an approval is not on its card, said on the card: the same on every web approval (`lib/approvalReading.ts`). */
-export default function ApprovalReading({ approval, t }: { approval: ReadableApproval; t: T }) {
+export default function ApprovalReading({ approval, t }: { approval: ReadableApproval & { controlReview?: ControlReview | null }; t: T }) {
   const { target, agentText } = escapeTexts(approval);
   const hidden = hiddenFields(approval);
   const cut = contentCut(approval);
-  if (!target && !agentText && !hidden && !cut) return null;
+  const replay = isMakeReplay(approval);
+  if (!target && !agentText && !hidden && !cut && !replay) return null;
   const say = (key: string, values?: Record<string, string | number>) => t(`app.approvals.reading.${key}`, values);
   return (
     <div data-testid="approval-reading" style={{ display: "grid", gap: 8, margin: "10px 0" }}>
+      {replay && <p role="note" data-testid="approval-make-replay" style={note}>{say("makeReplay")}</p>}
       {target && <div><p style={label}>{say("target")}</p><p dir="ltr" style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}>{target}</p></div>}
       {agentText && <div><p style={label}>{say("agentText")}</p><p dir="auto" style={text}>{agentText}</p></div>}
       {hidden && (

@@ -82,7 +82,7 @@ export function ReviewRows({ items, more, t, time }: { items: ReviewRow[]; more:
 
 export function OrderedReviewList() {
   const t = useTranslations("app.orderedReviews"), tc = useTranslations("app.approvals");
-  const { time } = useDisplayFormats();
+  const { dateTime: time } = useDisplayFormats();
   const { load, retry } = useReviewData(readList);
   return (
     <div className="max-w-3xl mx-auto px-6 py-8" style={{ display: "grid", gap: 16 }}>
@@ -97,7 +97,7 @@ export function OrderedReviewList() {
 
 export function OrderedReviewPage({ runId }: { runId: string }) {
   const t = useTranslations("app.orderedReviews"), tc = useTranslations("app.approvals");
-  const { time, number } = useDisplayFormats();
+  const { dateTime: time, number } = useDisplayFormats();
   const read = useCallback<Fetch<ReviewView>>((token, signal) => api.orderedReview(token, runId, signal), [runId]);
   const { load, retry } = useReviewData(read);
   return (
