@@ -120,7 +120,13 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
     });
 
     for (const ex of executions) {
-      await upsertExternalRun(conn.id, ex);
+      try {
+        await upsertExternalRun(conn.id, ex);
+      } catch (err) {
+        // OTO-03: the platform names another workflow for a known execution. Only that row stays as it was.
+        if (!workflowChanged(err)) throw err;
+        logger.warn({ connectionId: conn.id, externalId: ex.externalId }, "External execution names another workflow; not stored");
+      }
     }
 
     await prisma.externalConnection.update({
@@ -143,6 +149,9 @@ async function pollConnectionImpl(conn: PollableConnection): Promise<void> {
     });
   }
 }
+
+/** The refusal of the database guard (migration 20261223000100_external_run_workflow_id). */
+const workflowChanged = (err: unknown) => err instanceof Error && err.message.includes("external workflow changed");
 
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED"]);
 
@@ -178,6 +187,7 @@ export async function upsertExternalRun(connectionId: string, ex: NormalizedExec
     create: {
       connectionId,
       externalId: ex.externalId,
+      workflowId: ex.workflowId ?? null,
       workflowName: ex.workflowName ?? null,
       status: ex.status,
       startedAt,
@@ -187,6 +197,8 @@ export async function upsertExternalRun(connectionId: string, ex: NormalizedExec
     },
     update: {
       status: ex.status,
+      // An answer without the id does not erase a known one.
+      ...(ex.workflowId ? { workflowId: ex.workflowId } : {}),
       workflowName: ex.workflowName ?? null,
       finishedAt,
       finishedObservedAt,
