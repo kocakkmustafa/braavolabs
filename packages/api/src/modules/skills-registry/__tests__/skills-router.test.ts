@@ -265,7 +265,7 @@ describe("catalog", () => {
     const signed = manifestFor({ name, version, sha256, publisher: "acme", trust: o.trust ?? "VERIFIED", approvedAt: "2026-12-01T10:00:00.000Z", files });
     return {
       name, publisher: { status: o.status ?? "ACTIVE" },
-      versions: [{ state: o.state ?? "APPROVED", reviewedBy: o.reviewedBy ?? "u-admin", version, sha256, bundle: bundleBytes(bundle) + (o.tamper ? " " : ""), signedManifest: signed.text, signature: o.unsigned ? null : signed.signature }],
+      versions: [{ state: o.state ?? "APPROVED", reviewedBy: o.reviewedBy ?? "u-admin", sourceRepo: "Acme/skills", version, sha256, bundle: bundleBytes(bundle) + (o.tamper ? " " : ""), signedManifest: signed.text, signature: o.unsigned ? null : signed.signature }],
     };
   };
   const admin = () => { process.env.MARKETPLACE_ADMIN_EMAILS = "admin@example.com"; db.user.findUnique.mockResolvedValue({ email: "admin@example.com", emailVerifiedAt: new Date() }); };
@@ -297,7 +297,7 @@ describe("catalog", () => {
     db.skillPackage.findMany.mockResolvedValue([
       stored("a-good"), stored("b-license", { license: "Proprietary" }), stored("c-nosource", { declared: null }), stored("d-tag", { declared: source({ sourceRef: "v1" }) }),
       stored("e-extra", { declared: source({ note: 1 }) }), stored("f-suspended", { status: "SUSPENDED" }), stored("g-community", { trust: "COMMUNITY" }),
-      stored("h-unsigned", { unsigned: true }), stored("i-changed", { tamper: true }), stored("j-beta", { version: "1.0.0-beta" }), stored("k-auto", { reviewedBy: "auto" }), stored("l-newest", { state: "REVOKED" }),
+      stored("h-unsigned", { unsigned: true }), stored("i-changed", { tamper: true }), stored("j-beta", { version: "1.0.0-beta" }), stored("k-auto", { reviewedBy: "auto" }), stored("l-newest", { state: "REVOKED" }), stored("n-other", { declared: source({ sourceRepo: "other/skills" }) }),
       stored("m-list", { declared: JSON.stringify({ access: "free", sourceRef: [COMMIT], sourceRepo: ["acme/skills"] }) }), revoked,
     ]);
     const { res } = await call("get", "/admin/catalog", {});
@@ -315,10 +315,41 @@ describe("catalog", () => {
       "k-auto": "approved automatically; a person has not looked at this version",
       "l-newest": "the newest version was revoked",
       "m-list": "catalog.json does not name the source repository and commit",
+      "n-other": "catalog.json names another repository than the one it was published from",
       revoked: "revoked",
     });
+    // A skill whose only release was revoked is still reported.
+    expect(db.skillPackage.findMany.mock.calls[0]![0].where.versions).toEqual({ some: { state: { in: ["APPROVED", "REVOKED"] } } });
     db.user.findUnique.mockResolvedValue({ email: "someone@example.com", emailVerifiedAt: new Date() });
     expect((await call("get", "/admin/catalog", {})).err?.statusCode).toBe(403);
+  });
+
+  it("lets a person confirm a version that was released automatically, without a new signature", async () => {
+    admin();
+    db.skillVersion.findFirst.mockResolvedValue({ id: "v1", version: "1.3.0", state: "APPROVED", reviewedBy: "auto", package: { name: "alpha", publisher: publisher({ verified: true }) } });
+    db.skillVersion.update.mockResolvedValue({});
+    const approve = () => call("post", "/:name/versions/:version/approve", { params: { name: "alpha", version: "1.3.0" } });
+    expect((await approve()).res.body).toEqual({ state: "APPROVED" });
+    expect(db.skillVersion.update).toHaveBeenCalledWith({ where: { id: "v1", state: "APPROVED", reviewedBy: "auto" }, data: { reviewedBy: "u1", reviewedAt: expect.any(Date) } });
+    db.skillVersion.update.mockRejectedValue(Object.assign(new Error("gone"), { code: "P2025" }));
+    expect((await approve()).err?.statusCode).toBe(409);
+    db.skillVersion.findFirst.mockResolvedValue({ id: "v1", version: "1.3.0", state: "APPROVED", reviewedBy: "u-admin", package: { name: "alpha", publisher: publisher() } });
+    expect((await approve()).err?.statusCode).toBe(409);
+    db.user.findUnique.mockResolvedValue({ email: "someone@example.com", emailVerifiedAt: new Date() });
+    expect((await approve()).err?.statusCode).toBe(403);
+  });
+
+  it("shows the person who approves the licence and the declared source, and which versions nobody looked at", async () => {
+    admin();
+    const row = (name: string, declared: string | null) => ({ id: name, version: "1.0.0", sourceRepo: "acme/skills", bundle: stored(name, { declared }).versions[0]!.bundle, package: { name } });
+    db.skillVersion.findMany.mockImplementation(async ({ where }: any) => where.state === "APPROVED" ? [row("auto", source())] : [row("other", source({ sourceRepo: "other/skills" })), row("none", null), { ...row("broken", null), bundle: "{" }]);
+    db.skillReport.findMany.mockResolvedValue([]);
+    const { res } = await call("get", "/admin/queue", {});
+    const facts = (rows: any[]) => rows.map(({ id, license, declaredSource, sourceMatches }) => [id, license, declaredSource?.sourceRepo ?? null, sourceMatches]);
+    expect(facts(res.body.pending)).toEqual([["other", "MIT", "other/skills", false], ["none", "MIT", null, false], ["broken", null, null, false]]);
+    expect(facts(res.body.unconfirmed)).toEqual([["auto", "MIT", "acme/skills", true]]);
+    expect(res.body.pending[0]).not.toHaveProperty("bundle");
+    expect(db.skillVersion.findMany.mock.calls.map(([q]: any) => q.where)).toContainEqual({ state: "APPROVED", reviewedBy: "auto" });
   });
 
   it("refuses instead of leaving skills out when there are too many, and tries again after a minute", async () => {
