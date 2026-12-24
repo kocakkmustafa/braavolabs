@@ -13,6 +13,7 @@
  * column verbatim.
  */
 
+import { agentEffort } from "../../services/reasoning-effort";
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
@@ -397,6 +398,7 @@ function ensureDelegateToolRegistered(): void {
           ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
           toolNames: requireToolNames(storedToolNames(worker.tools)),
           model: worker.model ?? undefined,
+          ...agentEffort(worker.reasoningEffort),
           tenantId: ctx.tenantId,
           govContext: {
             tenantId: ctx.tenantId,
@@ -770,6 +772,7 @@ export async function processHierarchicalRun(opts: {
         ...(resumeMessages ? { resumeMessages } : {}),
         toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
+        ...agentEffort(manager.reasoningEffort),
         tenantId,
         // BRA-111: the manager loop is governed too (approval gate, tenant scope, rate limit,
         // tool_calls rows on the `manager:dispatch` step, pause/cancel at turn boundaries).
