@@ -59,7 +59,9 @@ export async function resumeToRunning(
     }
   }
   if (isJobStateDualWriteEnabled()) {
-    assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId }), illegal);
+    // A failed run that another provider takes over is going again: the end of its last try goes, as in /retry.
+    const again = first.ok && first.from === "FAILED" ? { extra: { completedAt: null } } : {};
+    assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId, ...again }), illegal);
   }
   return { from: first.ok ? first.from : "PAUSED" };
 }

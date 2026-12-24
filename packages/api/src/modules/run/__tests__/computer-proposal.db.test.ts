@@ -287,7 +287,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     me = { computerId: computerIdFor(account, raw), keyId: "contract" };
     expect((await http("POST", "/executor/v1/enroll", await signed({ ...me, publicKey: raw }, b => statement.enroll(account, b)))).status).toBe(201);
   }
-  async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true; handed?: () => Promise<void> } = {}) {
+  async function computer(over: { preview?: object; title?: string; settle?: boolean; keepPicture?: boolean; background?: true; handed?: (again: (tx: AuthorityTransaction) => Promise<unknown>) => Promise<void> } = {}) {
     if (!me) await enroll();
     const { dispatchStatement, statement, verifyStatement } = await import("../executor-contract");
     const did: Record<string, unknown>[] = [];
@@ -332,7 +332,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         expect(await verifyStatement(publicKey, proof.signature, dispatchStatement(account, { ...work.body, ...proof,
           grantApprovalId: grant.approvalId, startWithinMs: grant.startWithinMs }))).toBe(true);
         did.push(s.input);
-        await over.handed?.();
+        await over.handed?.(async tx => {
+          const { issuedAtMs: at, ...rest } = await signed(host, b => statement.fetch(account, { ...b, assignmentId }));
+          return (await import("../execution-gate")).releaseAssignedWork(account, assignmentId, { ...rest, issuedAtMs: String(at) }, tx);
+        });
         if (over.settle === false) return;
         expect((await http("POST", "/executor/v1/settlements", await signed({ ...host, effectId: work.body.effectId as string,
           outcome: "succeeded" as const, resultHash: "a".repeat(64) }, b => statement.settle(account, { ...b, assignmentId, effectHash: work.body.effectHash })))).status).toBe(200);
@@ -1238,7 +1241,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     }, 120_000);
 
     it("between the use of the yes and the hand-out: nothing is handed out, and the step ends as unknown, never as done", async () => {
-      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "6000");
+      vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "15000");
       const did = await computer();
       person(() => "APPROVED");
       let spends = 0;
@@ -1268,6 +1271,43 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect(await effectsOf(runId)).toMatchObject([{ outcome: "succeeded" }]);
     }, 120_000);
 
+    it("a second fetch that looked before the seat went is not served under the yes the first one used", async () => {
+      const again: unknown[] = [];
+      const did = await computer({ handed: async fetchAgain => {
+        again.push(await fetchAgain(transaction)); // a lost reply: the same work once more
+        let first = true;
+        again.push(await fetchAgain(async work => { if (first) { first = false; await lose(); } return transaction(work); }));
+      } });
+      person(() => "APPROVED");
+      const runId = await scheduledRun(pressing);
+      expect(await pressIn(runId)).toMatchObject({ status: "COMPLETED" });
+      expect([seated, did.length, again]).toEqual([false, 1, [expect.objectContaining({ grant: expect.anything() }), null]]);
+    }, 120_000);
+
+    it("a click: a seat lost while its picture is on the phone ends it, and one lost before the question asks nobody", async () => {
+      const did = await computer();
+      const seen = person(async () => { await lose(); return null; });
+      const asked = await agentAsks([actions.click], undefined, step, await scheduledRun(seed.pipelineId));
+      await asked.ended;
+      expect([asked.results.map(r => r.status), seen.map(r => r.toolName), did]).toEqual([["no_seat"], ["computer.click.v1"], []]);
+      expect(await openAnchors()).toBe(0);
+
+      // The computer holds the look and asks for the click after the loss: refused like a question under a global Stop.
+      await regain();
+      const { requestClick } = await import("../click-request");
+      const later = await agentAsks([actions.click], undefined, step, await scheduledRun(seed.pipelineId));
+      const [p] = await until(async () => { const rows = await proposals(later.runId); return rows.length ? rows : null; });
+      const held = await until(() => db.executionAssignment.findFirst({ where: { tenantId: seed.tenantId, runId: p.id, sequence: { gt: 0 } } }));
+      const { assignmentRefused } = await import("../executor-dispatch");
+      expect(await assignmentRefused(account, held.id)).toBe(false);
+      await lose();
+      expect(await assignmentRefused(account, held.id)).toBe(true);
+      expect(await requestClick({ headers: owner.handle, auth: { ...account, role: "OWNER" }, body: { ...named, requestId: randomUUID(), preview: picture } } as never, held.id)).toBeNull();
+      await later.ended;
+      expect(later.results.map(r => r.status)).toEqual(["no_seat"]);
+      expect(await openAnchors()).toBe(0);
+    }, 120_000);
+
     it("an agent: a seat lost before it asks gives no_seat and writes nothing", async () => {
       // The first answer, about an app nobody allowed, shows that the step began with the tool.
       const asked = await agentAsks([{ ...actions.key, app: "com.apple.Terminal" }, actions.key],
@@ -1281,6 +1321,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
     it.each(["before a computer took it", "while the phone is asked", "between the use of the yes and the hand-out"])("an agent: a seat lost %s closes the action", async when => {
       const { computerOffers } = await import("../executor-worker");
+      if (when.startsWith("between")) vi.stubEnv("EXECUTOR_SETTLE_WAIT_MS", "15000"); // the computer stays there, so only the time ends it
       const did = when.startsWith("before") ? [] : await computer();
       if (when.startsWith("between")) { person(() => "APPROVED"); spent.then = lose; }
       else person(async () => { await lose(); return null; });

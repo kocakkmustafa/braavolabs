@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, buyTeam, dropTenants, hasTestDb, makeClient, moveSeats, seedTenant } from "../../../__tests__/db/db-harness";
 import { runWithoutTenant } from "../../../lib/tenant-context";
 
 const workers = vi.hoisted(() => new Map<string, (job: unknown) => Promise<void>>());
@@ -80,6 +80,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "10000");
     const { pipelineRouter } = await import("../router");
     const { runRouter } = await import("../../run/router");
+    const { approvalRouter } = await import("../../approval/router");
     const { errorHandler } = await import("../../../middleware/error");
     const { initPipelineRunner, initScheduledTickWorker } = await import("../runner");
     initPipelineRunner();
@@ -89,6 +90,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     app.use(express.json());
     app.use("/pipelines", pipelineRouter);
     app.use("/runs", runRouter);
+    app.use("/approvals", approvalRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -260,6 +262,68 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     const pipelineId = await schedule(ada);
     await Promise.all([tick(pipelineId), tick(pipelineId)]);
     expect(await db.run.count({ where: { pipelineId } })).toBe(1);
+  });
+
+  // EK4-04: the runs exist already when their owner loses the seat. Every way that starts one again, over the real routes.
+  it("a run that exists: queued, approved later, retried or resumed by a colleague, it needs its owner's seat now", async () => {
+    vi.stubEnv("TEAM_SEATS", "true");
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+    vi.stubEnv("STEP_APPROVAL_GATE", "true");
+    try {
+      const { computerOffers } = await import("../../run/executor-worker");
+      const actor = { tenantId: seed.tenantId, userId: ada.userId };
+      const boss = { tenantId: seed.tenantId, userId: bo.userId };
+      await buyTeam(db, seed.tenantId, 2);
+      // People of the tests above would be in line for a seat that gets free.
+      const others = await db.user.findMany({ where: { tenantId: seed.tenantId, id: { notIn: [ada.userId, bo.userId] } }, select: { id: true } });
+      await moveSeats(boss, ...others.map(o => ["revoke", o.id] as ["revoke", string]));
+      await moveSeats(boss, ["assign", ada.userId], ["assign", bo.userId]);
+      const why = /has no seat in this team any more/;
+      const refused = async (id: string) => {
+        await work(id);
+        const run = await db.run.findUniqueOrThrow({ where: { id }, include: { steps: { orderBy: { createdAt: "desc" } } } });
+        expect(run).toMatchObject({ status: "FAILED", ownerUserId: ada.userId, trigger: "scheduled" });
+        expect(run.steps[0]).toMatchObject({ status: "FAILED", completedAt: expect.any(Date), reasoning: expect.stringMatching(why) });
+        expect(await db.executionAssignment.count({ where: { tenantId: seed.tenantId, runId: id } })).toBe(0);
+        // A person reads the reason on the run.
+        expect(JSON.stringify((await http(bo, "GET", "/runs/" + id)).body)).toMatch(why);
+      };
+      const queued = (await tick(await schedule(ada)))!;
+      const parked = (await tick(await schedule(ada, [{ ...onComputer, config: { ...onComputer.config, needsApproval: true } }])))!;
+      const paused = (await tick(await schedule(ada)))!;
+      await work(parked.id);
+      const approval = await db.approval.findFirstOrThrow({ where: { runId: parked.id, status: "PENDING" } });
+      await db.run.update({ where: { id: paused.id }, data: { status: "PAUSED", state: "PAUSED" } });
+
+      await moveSeats(boss, ["revoke", ada.userId]);
+      await refused(queued.id);
+      expect((await http(bo, "POST", `/approvals/${approval.id}/decide`, { decision: "APPROVED" })).status).toBe(200);
+      await refused(parked.id);
+      expect((await http(bo, "POST", `/runs/${queued.id}/retry`)).status).toBe(200);
+      await refused(queued.id);
+      expect((await http(bo, "POST", `/runs/${paused.id}/resume`)).status).toBe(200);
+      await refused(paused.id);
+
+      // With the seat back a retry reaches her computer again.
+      await moveSeats(boss, ["assign", ada.userId]);
+      expect((await http(bo, "POST", `/runs/${queued.id}/retry`)).status).toBe(200);
+      const going = work(queued.id);
+      expect(await until(async () => (await computerOffers(actor, queued.id))[0])).toMatchObject({ runId: queued.id });
+      await over(queued.id);
+      await going;
+
+      // Another provider takes a failed run over (/continue): the end of its last try goes there too.
+      const { tenantTx } = await import("../../../lib/db");
+      const { runWithTenant } = await import("../../../lib/tenant-context");
+      const { resumeToRunning } = await import("../../run/resume");
+      expect((await db.run.findUniqueOrThrow({ where: { id: parked.id } })).completedAt).toBeInstanceOf(Date);
+      await runWithTenant(seed.tenantId, () => tenantTx(tx => resumeToRunning(tx, parked.id, seed.tenantId, { rejectIfAlreadyRunning: true })));
+      expect(await db.run.findUniqueOrThrow({ where: { id: parked.id } })).toMatchObject({ status: "RUNNING", completedAt: null });
+    } finally {
+      vi.stubEnv("TEAM_SEATS", "false");
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+      vi.stubEnv("STEP_APPROVAL_GATE", "false");
+    }
   });
 
   it("switched off: no session, and a run without an owner, as before", async () => {

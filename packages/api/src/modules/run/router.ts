@@ -701,7 +701,8 @@ runRouter.post("/:id/retry", async (req, res, next) => {
         // sayaç limitin altında kalmazsa artmaz → tx rollback, limit asla aşılmaz.
         const acct = await tx.run.updateMany({
           where: { id: run.id, status: "RUNNING", retryCount: { lt: limit }, ...tenantScope },
-          data: { retryCount: { increment: 1 }, heartbeatAt: new Date() },
+          // The end of the last try goes too: a run with one is offered to no computer (executor-worker.ts), so a retry never reached it.
+          data: { retryCount: { increment: 1 }, heartbeatAt: new Date(), completedAt: null },
         });
         if (acct.count !== 1) throw new RetryBudgetRace();
         await holdRunResumes(tx, run.id, tenantId);
@@ -736,7 +737,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       await tenantTx(async (tx) => {
         const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, cur);
         if (!reverted) return;
-        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(cur), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
+        await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(cur), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 }, completedAt: run.completedAt } });
       }).catch(() => undefined);
       throw err;
     }

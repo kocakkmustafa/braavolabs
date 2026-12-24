@@ -167,11 +167,11 @@ export async function buyTeam(db: PrismaClient, tenantId: string, seats: number)
   await runWithTenant(tenantId, () => recordCapacity({ tenantId, source: "stripe", streamId, quantity: seats, at, eventId: randomUUID() }));
 }
 
-/** Takes seats away and gives them, as the manager of the workspace does. Fails unless the change was applied. */
+/** Takes seats away and gives them, as the manager of the workspace does. Fails unless the seats are then as asked. */
 export async function moveSeats(manager: { tenantId: string; userId: string }, ...changes: ["assign" | "revoke", string][]): Promise<void> {
   const { changeSeats, readSeats } = await import("../../modules/team-seats/store");
   const { runWithTenant } = await import("../../lib/tenant-context");
   const { result } = await runWithTenant(manager.tenantId, async () => changeSeats(manager, (await readSeats(manager.tenantId)).revision,
     changes.map(([action, userId]) => ({ action, userId }))));
-  if (result !== "applied") throw new Error(`Seats not changed: ${result}`);
+  if (result !== "applied" && result !== "unchanged") throw new Error(`Seats not changed: ${result}`);
 }
