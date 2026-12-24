@@ -111,6 +111,8 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
           const still = await prisma.run.findFirst({ where: { id: runId, status: "RUNNING", pipeline: { company: { tenantId } } }, select: { id: true } });
           if (!still || !(await tenantTx((tx) => openMark(tx, approvalId, tenantId)))) return;
         } else {
+          // OTO-02: a signature on the phone is committed before its run goes on and its order is sent.
+          if ((details as { channel?: unknown } | null)?.channel === "phone" && now - approval.decidedAt!.getTime() < RESUME_GRACE_MS) return;
           if (await withinQueueTime(runQueue.getJob(resumeJobId(approvalId)))) return close("queued");
           const taken = await take(runId, approvalId, tenantId, now);
           if (taken === "gated") return close("not_waiting");
