@@ -1519,10 +1519,10 @@ jobs:
             exec 2>/dev/null
             look_rc=0
             # The switch names of this checkout, one per line and sorted. A line that is no plain upper-case name, a double or an unsorted
-            # one, an empty or missing file: no name at all is sent, and the row switches is stop.
+            # one, a zero byte (some awks end the line there), an empty or missing file: no name at all is sent, and the row switches is stop.
             look_names() {
-              LC_ALL=C awk '!/^[A-Z][A-Z0-9_]*$/ || ($0 "") <= (last "") { bad = 1; exit } { list = list sep $0; sep = " "; last = $0 }
-                END { if (bad || NR == 0) exit 1; print list }' "$1"
+              LC_ALL=C tr '\000' '!' < "$1" | LC_ALL=C awk '!/^[A-Z][A-Z0-9_]*$/ || ($0 "") <= (last "") { bad = 1; exit } { list = list sep $0; sep = " "; last = $0 }
+                END { if (bad || NR == 0) exit 1; print list }'
             }
             { look_switches="$(look_names scripts/deploy-look/switches.txt)" && look_no_zero="$(look_names scripts/deploy-look/no-zero.txt)"; } || { look_switches=""; look_no_zero=""; }
             # The deploy script of this checkout travels base64-encoded in front of the look, for the row api_override only.
@@ -1644,7 +1644,8 @@ jobs:
           # $names: the API and screen switches that compose passes on now and the last live release did not. $no_zero: those of them for
           # which 0 is not "off": the API refuses it at its start, or (SEPARATE_WORKER) the deploy script does. Both stand in front of this
           # script; the runner takes them from scripts/deploy-look/, one name per line. A test compares the lists with compose, the API and
-          # the deploy script in both directions. The list counts itself below.
+          # the deploy script in both directions. The list counts itself below. MARKETPLACE_ADMIN_EMAILS is among them because, filled, it
+          # opens the administration to everybody named in it; GOAL_REVIEW_DIR because, set, goal reviews are accepted.
           # all_off file|box COUNT NAMES: every line that mentions one of the COUNT names, wherever in the line, must be a plain
           # "off" assignment of that name; for the four names in the third split only empty is off. Any other shape (on, indirect, YAML form,
           # another spelling) is refused, never interpreted; so is an empty input. Whole-line comments of the .env file are skipped,

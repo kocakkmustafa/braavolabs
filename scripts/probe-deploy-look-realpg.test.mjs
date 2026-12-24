@@ -339,7 +339,7 @@ const BAD_LISTS = {
   "an empty line": lines("ALPHA", "", "BETA"), "an empty file": "", "only a line end": "\n", "a comment": lines("# ALPHA", "BETA"), "Windows line ends": "ALPHA\r\nBETA\r\n",
   "a small letter": lines("ALPHa"), "a digit first": lines("1ALPHA"), "a space behind": lines("ALPHA "), "a value": lines("ALPHA=true"), "a conflict mark": lines("<<<<<<< HEAD", "ALPHA"),
   "a quote": lines("ALPHA'; touch ran; '"), "a double quote": lines('ALPHA"'), "a command": lines("ALPHA$(touch ran)"), "backticks": lines("ALPHA`touch ran`"), "a semicolon": lines("ALPHA;touch"),
-  "a variable": lines("ALPHA$HOME"), "a star": lines("ALPHA*"), "a backslash": lines("ALPHA\\"), "a pipe": lines("ALPHA|BETA"), "no ASCII": lines("ALPHA\u00c4"), "bad in the last line": lines("ALPHA", "BETA", "GAMMA&"),
+  "a zero byte": "ALPHA\0;touch ran\n", "a variable": lines("ALPHA$HOME"), "a star": lines("ALPHA*"), "a backslash": lines("ALPHA\\"), "a pipe": lines("ALPHA|BETA"), "no ASCII": lines("ALPHA\u00c4"), "bad in the last line": lines("ALPHA", "BETA", "GAMMA&"),
 };
 
 test("text: both name files hold one plain name per line, sorted, none twice; the reader hands on exactly them", () => {
