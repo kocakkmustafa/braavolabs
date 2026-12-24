@@ -290,24 +290,33 @@ export function sessionFromRefreshToken(refreshToken: string): SignedInAs | null
   }
 }
 
-/** False when Redis could not end the sessions. Throws when the pairing sessions could not be ended. */
-export async function revokeAllRefreshTokens(userId: string): Promise<boolean> {
+/** Every refresh key of the person that Redis knows now. Throws when Redis does not answer. */
+export async function refreshKeysOf(userId: string): Promise<string[]> {
   // SCAN — never KEYS. `redis.keys()` walks the entire keyspace in one
   // blocking call; on a busy production Redis with hundreds of thousands
   // of session keys that's a multi-second pause that stalls BullMQ, the
   // rate limiter, and every other Redis-backed primitive (auth lockout,
   // idempotency cache, OAuth state). SCAN with COUNT 100 is cursored
   // and yields to other clients every batch.
-  try {
-    const pattern = `refresh:${userId}:*`;
-    let cursor = "0";
-    const collected: string[] = [];
-    do {
-      const [next, batch] = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100);
-      cursor = next;
-      collected.push(...batch);
-    } while (cursor !== "0");
+  const pattern = `refresh:${userId}:*`;
+  let cursor = "0";
+  const collected: string[] = [];
+  do {
+    const [next, batch] = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100);
+    cursor = next;
+    collected.push(...batch);
+  } while (cursor !== "0");
+  return collected;
+}
 
+/**
+ * False when Redis could not end the sessions. Throws when the pairing sessions could not be ended.
+ * With `keys` only those end: the ones read before the moment the caller means, null when they could not be read.
+ */
+export async function revokeAllRefreshTokens(userId: string, keys?: string[] | null): Promise<boolean> {
+  try {
+    if (keys === null) return false;
+    const collected = keys ?? await refreshKeysOf(userId);
     if (collected.length === 0) return true;
     // Pipeline the deletes so we don't issue one round-trip per key on
     // a user who has accumulated a long-lived set of refresh tokens.

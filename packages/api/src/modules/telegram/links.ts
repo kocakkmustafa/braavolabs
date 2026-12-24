@@ -5,6 +5,7 @@ import { tenantTx } from "../../lib/db";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { redis } from "../../lib/redis";
 import { currentTenantId, runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
+import { sameSessionVersion, signOutEverywhereEnabled } from "../../lib/session-version";
 import { grantClockIn } from "../approval/grant-clock";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { limitLockWaits } from "./job-store";
@@ -49,7 +50,8 @@ export async function issueLinkCode(
   const allowed = await tenantTx(async tx => {
     await limitLockWaits(tx);
     const companyId = await onlyOwnedCompany(tx, actor.tenantId, actor.userId);
-    return companyId !== null && await holdOwner(tx, actor.tenantId, companyId, actor.userId);
+    if (companyId === null || !await holdOwner(tx, actor.tenantId, companyId, actor.userId)) return null;
+    return { number: await sessionNumber(tx, actor) };
   });
   if (!allowed) return "company";
   const seconds = Math.min(CODE_SECONDS, Math.floor(await phoneSessionLeft(pairing, actor) / 1000));
@@ -59,7 +61,7 @@ export async function issueLinkCode(
   await tenantTx(async tx => {
     await limitLockWaits(tx);
     await holdAccount(tx, botId, actor.userId);
-    await soon(redis.set(codeKey(botId, code), JSON.stringify(actor), "EX", seconds));
+    await soon(redis.set(codeKey(botId, code), JSON.stringify({ ...actor, ...allowed }), "EX", seconds));
     await soon(redis.set(newestKey(botId, actor.userId), hash(code), "EX", CODE_SECONDS));
   });
   return { code, seconds };
@@ -69,19 +71,26 @@ export async function issueLinkCode(
  * Spends the code. The account it was given to, or null for an unknown, used, replaced or expired one.
  * `giveBack` is for a store that failed: Telegram delivers the message again, and the code must still be there.
  */
-async function takeCode(botId: string, code: string): Promise<{ actor: Scope; giveBack: () => Promise<unknown> } | null> {
+async function takeCode(botId: string, code: string): Promise<{ actor: Scope; number: unknown; giveBack: () => Promise<unknown> } | null> {
   const key = codeKey(botId, code);
   const until = Date.now() + await soon(redis.pttl(key));
   const stored = await soon(redis.get(key));
   if (!stored) return null;
-  const actor = scopeSchema.safeParse(JSON.parse(stored));
+  const { number, ...given } = JSON.parse(stored) as Record<string, unknown>;
+  const actor = scopeSchema.safeParse(given);
   if (!actor.success || await soon(redis.get(newestKey(botId, actor.data.userId))) !== hash(code)) return null;
   // Spent here, by one caller only. What can fail above leaves the code as it is.
   if (await soon(redis.getdel(key)) !== stored) return null;
-  return { actor: actor.data, giveBack: async () => {
+  return { actor: actor.data, number, giveBack: async () => {
     const left = until - Date.now();
     if (left > 0) await soon(redis.set(key, stored, "PX", left, "NX"));
   } };
+}
+
+/** The number the person's sessions have now (GUV-02); undefined while the switch is off. The caller holds the user row. */
+async function sessionNumber(tx: Prisma.TransactionClient, { tenantId, userId }: Scope): Promise<number | undefined> {
+  if (!signOutEverywhereEnabled()) return undefined;
+  return (await tx.user.findFirst({ where: { id: userId, tenantId }, select: { tokenVersion: true } }))?.tokenVersion ?? 0;
 }
 
 class ChatTaken extends Error {}
@@ -95,12 +104,15 @@ export async function redeemLinkCode(
 ): Promise<"linked" | "chatTaken" | null> {
   const taken = await takeCode(botId, code);
   if (!taken) return null;
-  const { actor, giveBack } = taken;
+  const { actor, number, giveBack } = taken;
   const { tenantId, userId, sessionId } = actor;
   return runWithTenant(tenantId, () => tenantTx(async tx => {
     await limitLockWaits(tx);
     const companyId = await onlyOwnedCompany(tx, tenantId, userId);
     if (!companyId || !await holdOwner(tx, tenantId, companyId, userId) || !await livePhoneSession(pairing, actor)) return null;
+    // A code from before a sign-out on all devices is over, also when its phone session could not be ended.
+    const current = await sessionNumber(tx, actor);
+    if (current !== undefined && !sameSessionVersion(number, current)) return null;
     // One at a time per account: two codes spent at once must not leave two links.
     await holdAccount(tx, botId, userId);
     // An unlink since the code was taken, or a newer code, wins.

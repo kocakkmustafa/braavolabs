@@ -547,6 +547,19 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       expect((await links(s)).length).toBe(1);
     });
 
+    it("a code from before a sign-out on all devices links nothing, also when its phone session is still there", async () => {
+      vi.stubEnv("SIGN_OUT_EVERYWHERE", "true");
+      try {
+        const same = await unlinked();
+        expect(await say(same.chatId, `/start ${await codeOf(same)}`)).toBe(reply("linked", "en"));
+        const s = await unlinked();
+        const code = await codeOf(s);
+        await db.user.update({ where: { id: s.userId }, data: { tokenVersion: { increment: 1 } } });
+        expect(await say(s.chatId, `/start ${code}`)).toBeNull();
+        expect(await links(s)).toEqual([]);
+      } finally { vi.stubEnv("SIGN_OUT_EVERYWHERE", "false"); }
+    });
+
     it("a code lives no longer than its phone session, and is still good after a failed store", async () => {
       const s = await unlinked();
       const { redis } = await import("../../lib/redis");
