@@ -90,7 +90,7 @@ describe("GET /runs — agentName / riskLevel", () => {
     await invoke({}, "tenant-A");
     await invoke({}, "tenant-B");
     const [a, b] = findMany.mock.calls.map((c) => c[0]);
-    expect(a.where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } } });
+    expect(a.where.AND[0]).toEqual({ pipeline: { company: { tenantId: "tenant-A", members: { some: { tenantId: "tenant-A", userId: "u" } } } }, NOT: { id: { startsWith: "pex_" } } });
     expect(a.select.steps.where.agent).toEqual({ company: { tenantId: "tenant-A" } });
     expect(b.select.steps.where.agent).toEqual({ company: { tenantId: "tenant-B" } });
   });

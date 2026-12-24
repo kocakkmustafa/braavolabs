@@ -449,7 +449,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       vi.stubEnv("EXECUTOR_DISPATCH_KID", "test-1");
 
       // Two phones at once: both work reads and both direct consumes race.
-      const [w1, w2, ca, cb] = await Promise.all([release(), release(), consumeAs(grantA.approvalId), consumeAs(grantB.approvalId)]);
+      const [w1, w2, ca, cb] = await Promise.all([release(), release({ issuedAtMs: Date.now() - 5 }), consumeAs(grantA.approvalId), consumeAs(grantB.approvalId)]);
       const winners = await consumedAt();
       expect(winners).toHaveLength(1);
       expect(await consumptions()).toEqual(winners);
