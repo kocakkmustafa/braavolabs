@@ -27,6 +27,8 @@ const BUFFER_KEY = (runId: string) => `run:events:buf:${runId}`;
 const SEQ_KEY = (runId: string) => `run:events:seq:${runId}`;
 const BUFFER_MAX = 250;
 const TTL_SECONDS = 3600;
+// Longer than a run waits for a person: a counter that started at 1 again would make a follower drop every later event.
+const SEQ_TTL_SECONDS = 14 * 24 * 3600;
 
 export const runEventChannel = CHANNEL;
 
@@ -34,7 +36,7 @@ export const runEventChannel = CHANNEL;
 export async function publishRunEvent(runId: string, ev: RunEventInput): Promise<void> {
   try {
     const seq = await redis.incr(SEQ_KEY(runId));
-    if (seq === 1) await redis.expire(SEQ_KEY(runId), TTL_SECONDS);
+    await redis.expire(SEQ_KEY(runId), SEQ_TTL_SECONDS);
     const full = { ...ev, runId, seq, ts: new Date().toISOString() } as RunEvent;
     const payload = JSON.stringify(full);
     const buf = BUFFER_KEY(runId);

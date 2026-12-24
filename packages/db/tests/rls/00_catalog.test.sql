@@ -4,33 +4,31 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(39);
+SELECT plan(48);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
 -- Tables deliberately WITHOUT a tenant policy: global catalogs, system-only
--- ledgers, referrals (looked up across tenants by
--- design) and email_suppressions (policy still to come).
+-- ledgers and referrals (looked up across tenants by design).
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname) FROM pg_class c
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
       AND c.relname <> '_prisma_migrations' AND NOT c.relrowsecurity),
-  ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors', 'email_suppressions',
+  ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors',
         'erasure_tombstones', 'iap_webhook_deliveries', 'push_token_fences', 'referrals',
         'skill_packages', 'skill_publishers', 'skill_reports', 'skill_revocations',
         'skill_versions', 'stripe_webhook_events'],
   'the set of tables without RLS is exactly the documented list');
 
--- Anything that carries a tenant or company reference is under RLS, except the
--- one documented table above.
+-- Anything that carries a tenant or company reference is under RLS.
 SELECT is(
   (SELECT array_agg(c.relname::text ORDER BY c.relname)
      FROM information_schema.columns k
      JOIN pg_class c ON c.relname = k.table_name AND c.relnamespace = 'public'::regnamespace
     WHERE k.table_schema = 'public' AND k.column_name IN ('tenant_id', 'company_id')
       AND c.relkind = 'r' AND NOT c.relrowsecurity),
-  ARRAY['email_suppressions'],
-  'only email_suppressions has a tenant_id column without RLS');
+  NULL::text[],
+  'no table with a tenant_id or company_id column is without RLS');
 
 -- Default is one tenant_rls policy. BRA-359 tenants and BRA-437 device pairing
 -- instead have exact per-command policy sets pinned below.
@@ -51,8 +49,8 @@ SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND
 -- keyed on the tenant as well (elsewhere WITH CHECK defaults to USING).
 SELECT is((SELECT array_agg(tablename::text ORDER BY tablename) FROM pg_policies
             WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links') AND with_check IS NOT NULL),
-          ARRAY['google_purchase_aliases', 'push_sessions'],
-          'only the two documented standard tables carry an explicit WITH CHECK');
+          ARRAY['google_purchase_aliases', 'phone_installations', 'push_sessions'],
+          'only the three documented standard tables carry an explicit WITH CHECK');
 SELECT is((SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename NOT IN ('tenants', 'device_credentials', 'pairing_challenges', 'mcp_bindings', 'mcp_issuer_operators', 'mcp_binding_grants', 'slack_installations', 'permission_policy_epochs', 'permission_revoke_epochs', 'telegram_links')
              AND with_check IS NOT NULL AND with_check NOT LIKE '%current_tenant_id()%'),
           0, 'an explicit WITH CHECK is keyed on current_tenant_id()');
@@ -370,7 +368,7 @@ SELECT is(
   E'caller_model_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
   || E'hosted_usage:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
   || E'run_cost_consents:tenant_rls:ALL:(tenant_id = current_tenant_id())\n'
-  || E'run_model_costs:tenant_rls:ALL:((current_tenant_id() IS NULL) OR (tenant_id = current_tenant_id()))\n'
+  || E'run_model_costs:tenant_rls:ALL:(rls_open() OR (tenant_id = current_tenant_id()))\n'
   || E'webhook_sender_grants:tenant_rls:ALL:(tenant_id = current_tenant_id())\n5',
   'schema batch 5: every new table under the tenant policy; only model costs also in the system scope');
 SELECT is(
@@ -436,5 +434,58 @@ SELECT is(
   E'CREATE UNIQUE INDEX work_sessions_live_schedule ON public.work_sessions USING btree (schedule_pipeline_id) WHERE ((schedule_pipeline_id IS NOT NULL) AND (NOT closed)) true\n'
   || 'CREATE INDEX work_sessions_schedule_pipeline_id_idx ON public.work_sessions USING btree (schedule_pipeline_id) WHERE (schedule_pipeline_id IS NOT NULL) true',
   'schema batch 5: one open session per schedule and an index for the cascade, both valid');
+-- Schema batch 6.
+SELECT is(
+  (SELECT convalidated::text || ':' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'execution_assignments_ended_reason_check'),
+  'true:CHECK (((ended_reason IS NULL) OR (ended AND (ended_reason = ANY (ARRAY[''computer''::text, ''settled''::text, ''revoked''::text, ''lease''::text, ''run''::text, ''step''::text])))))',
+  'schema batch 6: why an assignment ended, validated');
+SELECT is(
+  (SELECT x.indexdef || ' ' || (i.indisvalid AND i.indisready)::text FROM pg_indexes x JOIN pg_index i ON i.indexrelid = ('public.' || x.indexname)::regclass
+    WHERE x.indexname = 'execution_effects_tenant_unsettled'),
+  'CREATE INDEX execution_effects_tenant_unsettled ON public.execution_effects USING btree (tenant_id, dispatched_at) WHERE (settled_at IS NULL) true',
+  'schema batch 6: the index of the unsettled effects is present and valid');
+-- EK1-06: the lasting key of a phone.
+SELECT is(
+  (SELECT policyname || ':' || cmd || ':' || qual || ':' || with_check FROM pg_policies WHERE schemaname = 'public' AND tablename = 'phone_installations')
+   || ':' || (SELECT relrowsecurity::text FROM pg_class WHERE oid = 'public.phone_installations'::regclass),
+  $p$tenant_rls:ALL:(tenant_id = current_tenant_id()):((tenant_id = current_tenant_id()) AND ((revoked_at IS NOT NULL) OR (CURRENT_USER = 'aicos_pairing'::name))):true$p$,
+  'phone key: tenant policy, and only the pairing executor writes a live row');
+SELECT is(
+  (SELECT string_agg(p.proname || ':' || p.prosecdef::text || ':' || array_to_string(p.proconfig, ',') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('end_phone_installations', 'guard_phone_installation'))
+   || E'\n' || (SELECT string_agg(t.tgname || '>' || t.tgfoid::regproc::text, ',' ORDER BY t.tgname COLLATE "C") FROM pg_trigger t
+     WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND (t.tgrelid = 'public.phone_installations'::regclass OR t.tgname = 'end_phone_installations')),
+  E'end_phone_installations:true:search_path=pg_catalog:true\nguard_phone_installation:true:search_path=pg_catalog:true\n'
+  || 'end_phone_installations>end_phone_installations,guard_phone_installation>guard_phone_installation,retain_phone_installation>retain_ledger_row',
+  'phone key: guard, retention and the end with the paired phone; both pinned definers, none for PUBLIC');
+SELECT is(
+  (SELECT convalidated::text || ':' || pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'caller_model_grants_application_id_check')
+   || E'\n' || (SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'phone_installations_live'),
+  E'true:CHECK ((application_id ~ ''^(device|executor|phone):[A-Za-z0-9_:-]{1,200}$''::text))\n'
+  || 'CREATE UNIQUE INDEX phone_installations_live ON public.phone_installations USING btree (tenant_id, user_id, push_session) WHERE (revoked_at IS NULL)',
+  'phone key: a third kind of installation for grants, and one live key per login');
+-- MOB-12 with EK4-05: a Watch decision decides the paired approval.
+SELECT is(
+  (SELECT string_agg(p.oid::regprocedure::text || ':' || p.prosecdef::text || ':' || array_to_string(p.proconfig, ',') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text, E'\n' ORDER BY p.proname COLLATE "C")
+     FROM pg_proc p WHERE p.proname IN ('commit_watch_decision', 'signer_matches')),
+  E'commit_watch_decision(text,text,text,text,text):true:search_path=pg_catalog:true\n'
+  || 'paired_audit.signer_matches(paired_audit.decisions,text,text,text):false:search_path=pg_catalog:true',
+  'Watch decision: one pinned definer and its signer check, none for PUBLIC');
+SELECT is(
+  (SELECT string_agg(conname || ':' || convalidated::text || ':' || pg_get_constraintdef(oid), E'\n' ORDER BY conname COLLATE "C") FROM pg_constraint
+    WHERE conname = 'approvals_decided_channel_check' OR (conname = 'decisions_channel_check' AND conrelid = 'paired_audit.decisions'::regclass)),
+  E'approvals_decided_channel_check:true:CHECK (((decided_channel IS NULL) OR (decided_channel = ANY (ARRAY[''desktop''::text, ''cli''::text, ''phone''::text, ''watch''::text]))))\n'
+  || 'decisions_channel_check:true:CHECK ((channel = ANY (ARRAY[''phone''::text, ''watch''::text])))',
+  'Watch decision: the channel is a known word on both sides, validated');
+SELECT is(
+  (SELECT column_default || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'paired_audit' AND table_name = 'decisions' AND column_name = 'channel'),
+  '''phone''::text:NO', 'Watch decision: a decision without a named channel is the phone''s');
+-- EKP-01: a table that wants the system scope asks rls_open(), so that the switch closes it too.
+SELECT is(
+  (SELECT string_agg(tablename || '.' || policyname, ',' ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public'
+    AND (qual ~ 'current_tenant_id\(\) IS NULL' OR with_check ~ 'current_tenant_id\(\) IS NULL')),
+  NULL, 'no policy opens without a tenant except through rls_open()');
 SELECT * FROM finish();
 ROLLBACK;

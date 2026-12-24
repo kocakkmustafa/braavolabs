@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { prisma, tenantTx } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { rateLimit } from "../../middleware/rateLimit";
-import { publicKeyB64, registryKey, signingConfigured } from "../skills-registry/signing";
+import { publicKeyB64, registryKey, servedSignature, signingConfigured } from "../skills-registry/signing";
 import { currentRevocations } from "../skills-registry/skills.router";
 import { digestOf } from "./contract";
 import { prismaSkillInstallStore } from "./prisma-store";
@@ -59,7 +59,8 @@ export function prismaSkillInstallDeps(): SkillInstallDeps {
             sha256: v.sha256,
             bundle: v.bundle,
             signedManifest: v.signedManifest,
-            signature: v.signature,
+            // After a key change: what the registry gives out for this version now.
+            signature: servedSignature({ ...v, name: v.package.name }),
             reviewedAt: v.reviewedAt,
             publisher: v.package.publisher,
           }

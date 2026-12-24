@@ -14,7 +14,8 @@
     "start": "node dist/index.js",
     "start:worker": "node dist/worker.js",
     "clean": "rm -rf dist",
-    "skill-registry:keygen": "tsx src/scripts/skill-registry-keygen.ts"
+    "skill-registry:keygen": "tsx src/scripts/skill-registry-keygen.ts",
+    "skill-registry:recovery": "tsx src/scripts/skill-registry-recovery.ts"
   },
   "dependencies": {
     "@ai-company-os/connector-sdk": "workspace:*",
