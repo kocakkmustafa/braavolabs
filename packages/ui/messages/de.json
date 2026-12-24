@@ -1874,7 +1874,7 @@
       "reasonsHead": "Warum nicht geprüft",
       "reason": {
         "capOff": "Das Ausgabenlimit ist aus; das Budget wird nur zwischen den Schritten geprüft.",
-        "google": "Google-Modelle können Denk-Token berechnen, die nicht gezählt werden.",
+        "google": "Die aktuellen Preise von Google für diese Modelle konnten nicht bestätigt werden.",
         "deepseek": "DeepSeek-Ausgaben können das Token-Limit überschreiten, bevor sie gestoppt werden.",
         "custom": "Ein benutzerdefinierter Endpunkt wird nicht gemessen.",
         "localRemote": "Ein lokales Modell zeigt auf einen öffentlichen Host, der ein kostenpflichtiger Dienst sein kann.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Ohne geprüftes Limit genehmigen und starten",
       "cancel": "Abbrechen",
       "close": "Schließen",
-      "stale": "Das Limit hat sich geändert und es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
+      "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
+      "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb wurde nichts weiter ausgegeben. Starten Sie den Lauf erneut, um das aktuelle Limit zu sehen.",
       "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
       "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",

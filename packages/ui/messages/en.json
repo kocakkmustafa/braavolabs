@@ -1874,7 +1874,7 @@
       "reasonsHead": "Why it is not verified",
       "reason": {
         "capOff": "The spend cap is off, so the budget is only checked between steps.",
-        "google": "Google models can bill thinking tokens that are not counted.",
+        "google": "Google's current prices for these models could not be confirmed.",
         "deepseek": "DeepSeek output can exceed the token limit before it is stopped.",
         "custom": "A custom endpoint is not metered.",
         "localRemote": "A local model is pointed at a public host that may be a paid service.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Approve without a verified limit and start",
       "cancel": "Cancel",
       "close": "Close",
-      "stale": "The limit changed and nothing was started. Review the new offer.",
+      "stale": "The limit changed or the offer ran out, and nothing was started. Review the new offer.",
+      "limitLost": "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.",
       "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
       "noticeTitle": "Problem starting the run",
       "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",

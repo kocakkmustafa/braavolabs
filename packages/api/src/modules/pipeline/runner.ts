@@ -286,7 +286,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   // MAL-02: a person approved a verified cost limit; if nothing enforces it any more, no step may spend under that approval.
   const costRefusal = runCostConsentEnabled() ? await costConsentRefusal(tenantId, runId) : null;
   if (costRefusal) {
-    const error = "The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.";
+    const error = `${costRefusal}: The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.`;
     const failed = await prisma.run.updateMany({
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },

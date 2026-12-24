@@ -1874,7 +1874,7 @@
       "reasonsHead": "Perché non è verificato",
       "reason": {
         "capOff": "Il tetto di spesa è disattivato; il budget viene controllato solo tra un passaggio e l’altro.",
-        "google": "I modelli Google possono addebitare token di ragionamento che non vengono conteggiati.",
+        "google": "Non è stato possibile confermare i prezzi attuali di Google per questi modelli.",
         "deepseek": "L’output di DeepSeek può superare il limite di token prima di essere fermato.",
         "custom": "Un endpoint personalizzato non viene misurato.",
         "localRemote": "Un modello locale punta a un host pubblico che potrebbe essere un servizio a pagamento.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Approva senza limite verificato e avvia",
       "cancel": "Annulla",
       "close": "Chiudi",
-      "stale": "Il limite è cambiato e non è stato avviato nulla. Controlla la nuova offerta.",
+      "stale": "Il limite è cambiato o l'offerta è scaduta e non è stato avviato nulla. Controlla la nuova offerta.",
+      "limitLost": "Il limite di costo che hai approvato non può più essere garantito, quindi non è stato speso altro. Avvia di nuovo l'esecuzione per vedere il limite attuale.",
       "expired": "Questa offerta è scaduta e non è stato avviato nulla. Chiudi questa finestra e avvia di nuovo per riceverne un’altra.",
       "noticeTitle": "Problema nell’avvio dell’esecuzione",
       "malformed": "Non è stato possibile leggere il limite di costo di questa esecuzione. Non è stato avviato nulla. Ricarica la pagina e riprova.",

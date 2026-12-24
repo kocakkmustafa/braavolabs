@@ -143,7 +143,7 @@ describe.each(surfaces)("$name", ({ file, params, run, open, plan }) => {
     h.replies.push(refusal(a), refusal(b, "cost-consent-stale"), started);
     await h.press(run);
     await h.press(APPROVE);
-    expect(h.dialogText()).toContain("The limit changed and nothing was started.");
+    expect(h.dialogText()).toContain("The limit changed or the offer ran out, and nothing was started.");
     await h.settle();
     expect(h.starts()).toHaveLength(2); // never automatic
     await h.fire(h.all((n) => n.props.type === "checkbox", [h.dialog()])[0], "onChange", { target: { checked: true } });

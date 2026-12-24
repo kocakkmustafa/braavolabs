@@ -212,12 +212,13 @@ reason when the cap flag is off (budget checked only between steps).
 OLLAMA / LMSTUDIO on their default or a loopback / private-network base URL
 are the customer's own hardware, not provider spend; pointed at a public
 host they may be a paid service, so `provider-local-remote-base-url`.
-`GOOGLE` is not a risk any more: thinking tokens (`thoughtsTokenCount`) are
-billed at the output price and counted as output, tool-use prompt tokens as
-input, and a `totalTokenCount` above the parts we know makes the usage
-incomplete. The hold covers thinking if `maxOutputTokens` includes it. Google
-states that for its Interactions API; the `generateContent` reference is
-silent, so there the hold's factor of 2 on output is the margin.
+`GOOGLE` stays a risk (`provider-google-price-unconfirmed`): Google's price
+page no longer lists the 1.5 models of our price table, and higher tiers for
+long prompts are not in it. Thinking tokens (`thoughtsTokenCount`) are counted
+as output, tool-use prompt tokens as input, and a `totalTokenCount` above the
+parts we know makes the usage incomplete.
+A digest pipeline is quoted at its own ceiling when that is below the budget:
+the runner holds the run to it (`digest-run-budget.ts`).
 `PROVIDER_SPEND_CAP` is read by the API process for the quote and by the
 run worker for enforcement; both run in one process today (`index.ts`
 starts the runner), so a deployment must not set them apart.
@@ -237,6 +238,8 @@ The quote id is a SHA-256 over version, tenant, user, pipeline and its
 `updatedAt` (or the plan hash), the time window, status, amounts and reasons.
 It is stateless: a window is 5 minutes and the start accepts the current one
 and the one before, so a quote lives 5 to 10 minutes, until its `validUntil`.
+Clients count 5 minutes or less from the arrival on their own clock and never
+compare `validUntil` with it; a quote that ran out here is answered as stale.
 The facts are read again at the start, so any change makes it stale at once.
 It is not a secret and not one-time: consent is the person's own client
 echoing what it showed, and a client could always fetch and echo a fresh
@@ -250,15 +253,22 @@ returns it with the flag on as `costConsent: { status, upperBoundUsd,
 taskBudgetUsd, consentedAt } | null`; null = no recorded consent.
 
 The worker checks before any step (`costConsentRefusal`): a run approved with
-a `verified` limit ends FAILED (`cost-limit-not-enforced`) when the cap flag is
-off or the tenant has gained a provider risk since. A retry or resume uses the
-same run and consent and passes the same check; a step rerun, which bypasses
-the worker, is refused (409) by it before anything is written. Consent to an unverified or
-missing limit promises nothing and is not checked. A provider added while a
-step is working is seen at the next job of the run, not inside it.
+a `verified` limit ends FAILED when the cap flag is off, the tenant has gained
+a provider risk since, or a claimed handoff of the run (`handoff_ledger`) goes
+to an address the limit does not cover: `CUSTOM`, or `OLLAMA` / `LMSTUDIO` on a
+public host. `run.error` then starts with `cost-limit-not-enforced:`, so
+clients can show their own text. The same check (`assertCostLimitEnforced`,
+409 `cost-limit-not-enforced`, with the flag on) stands before anything is
+written in `/runs/:id/resume`, `/retry` (no attempt is used), `/continue` (with
+the target, before the claim: the handoff stays open for another one), the
+approval of a handoff, and a step rerun, which bypasses the worker. Consent to
+an unverified or missing limit promises nothing and is not checked. A provider
+added while a step is working is seen at the next job of the run, not inside it.
 
-Starts without a person at the screen (webhook, schedule, marketplace,
-Telegram) are not asked and store no consent; their budgets are the limits.
+Starts without a person at the screen (webhook, schedule, marketplace) are not
+asked and store no consent; their budgets are the limits. A job from Telegram
+uses the start of the plan card and has no way to show a quote: with the flag
+on it is refused (`cost-consent-required`) and nothing starts.
 `/cost-quote` is rate limited (60 per minute, each route). The advisory
 per-run estimate beside the bound stays the existing `GET /:id/cost-estimate`.
 

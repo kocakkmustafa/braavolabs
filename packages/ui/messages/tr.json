@@ -1874,7 +1874,7 @@
       "reasonsHead": "Neden doğrulanmadı",
       "reason": {
         "capOff": "Harcama sınırı kapalı; bütçe yalnızca adımlar arasında denetlenir.",
-        "google": "Google modelleri sayılmayan düşünme token'ları faturalayabilir.",
+        "google": "Google'ın bu modeller için güncel fiyatları doğrulanamadı.",
         "deepseek": "DeepSeek çıktısı durdurulmadan önce token sınırını aşabilir.",
         "custom": "Özel uç nokta ölçülmez.",
         "localRemote": "Yerel model, ücretli olabilecek herkese açık bir sunucuya yönlendirilmiş.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Doğrulanmış sınır olmadan onayla ve başlat",
       "cancel": "Vazgeç",
       "close": "Kapat",
-      "stale": "Sınır değişti ve hiçbir şey başlatılmadı. Yeni teklifi incele.",
+      "stale": "Sınır değişti ya da teklifin süresi doldu; hiçbir şey başlatılmadı. Yeni teklifi incele.",
+      "limitLost": "Onayladığın maliyet sınırı artık garanti edilemiyor; bu yüzden daha fazla harcama yapılmadı. Güncel sınırı görmek için çalıştırmayı yeniden başlat.",
       "expired": "Bu teklifin süresi doldu ve hiçbir şey başlatılmadı. Yeni teklif almak için bu pencereyi kapatıp yeniden başlat.",
       "noticeTitle": "Çalıştırma başlatılırken sorun oluştu",
       "malformed": "Bu çalıştırmanın maliyet sınırı okunamadı. Hiçbir şey başlatılmadı. Sayfayı yenileyip tekrar dene.",

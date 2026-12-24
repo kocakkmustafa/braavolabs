@@ -1874,7 +1874,7 @@
       "reasonsHead": "Por que não foi verificado",
       "reason": {
         "capOff": "O teto de gastos está desligado; o orçamento só é conferido entre as etapas.",
-        "google": "Modelos do Google podem cobrar tokens de raciocínio que não são contados.",
+        "google": "Não foi possível confirmar os preços atuais do Google para estes modelos.",
         "deepseek": "A saída do DeepSeek pode passar do limite de tokens antes de ser interrompida.",
         "custom": "Um endpoint personalizado não é medido.",
         "localRemote": "Um modelo local aponta para um host público que pode ser um serviço pago.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Aprovar sem limite verificado e iniciar",
       "cancel": "Cancelar",
       "close": "Fechar",
-      "stale": "O limite mudou e nada foi iniciado. Revise a nova oferta.",
+      "stale": "O limite mudou ou a oferta expirou, e nada foi iniciado. Revise a nova oferta.",
+      "limitLost": "O limite de custo que você aprovou não pode mais ser garantido, por isso nada mais foi gasto. Inicie a execução de novo para ver o limite atual.",
       "expired": "Esta oferta expirou e nada foi iniciado. Feche esta janela e inicie de novo para receber outra.",
       "noticeTitle": "Problema ao iniciar a execução",
       "malformed": "Não foi possível ler o limite de custo desta execução. Nada foi iniciado. Recarregue a página e tente de novo.",

@@ -16,7 +16,7 @@ import { enqueueRun, registerSchedule, removeSchedule } from "./runner";
 import { scheduleQueue } from "../../lib/queue";
 import * as cron from "node-cron";
 import { claimQuota } from "../billing/metering";
-import { parseJobBudget } from "../run/job-budget";
+import { parseJobBudget, type JobBudget } from "../run/job-budget";
 import { toPublicRun } from "../run/public-run";
 import { computerTargetEnabled, computerTaskField, holdTarget, launchTarget, sameWork } from "../run/computer-target";
 import { onlyOnComputer } from "../run/computer-task";
@@ -24,6 +24,7 @@ import { assertPlaybookEdit, playbookReplayBudget } from "../templates/playbook"
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { digestRouter } from "../digest/digest-router";
+import { digestRunBudget } from "../digest/digest-run-budget";
 import { publicRun } from "../run/anchor-run";
 import { computerScopeRouter } from "../run/computer-scope";
 import { assertDigestSchedule } from "../digest/digest-schedule";
@@ -469,6 +470,12 @@ pipelineRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** MAL-02: the budget the run will be held to (a digest's own ceiling narrows it before execution); quote and consent read this one. */
+const boundBudget = (pipeline: { config: unknown }, jobBudget: JobBudget | null | undefined): JobBudget | null | undefined => {
+  const bound = digestRunBudget(pipeline.config, jobBudget);
+  return bound.kind === "bound" ? bound.jobBudget as JobBudget : jobBudget;
+};
+
 // POST /api/v1/pipelines/:id/run — trigger a pipeline run
 // A review client must get a 404 on pre-review servers. Never send it to
 // a legacy run URL where unknown properties could be silently ignored.
@@ -527,7 +534,7 @@ const startPipeline = (reviewOnly: boolean, onComputer = false): import("express
     // quota claim and before any Run exists; a stale or missing consent gets
     // the fresh quote back so the client can show it again.
     const approved = runCostConsentEnabled()
-      ? await requireRunCostConsent(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, jobBudget, req.body?.costConsent)
+      ? await requireRunCostConsent(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, boundBudget(pipeline, jobBudget), req.body?.costConsent)
       : null;
 
     // ── Atomic quota claim (ISS-010) ────────────────────────────────────
@@ -655,7 +662,7 @@ pipelineRouter.post("/:id/cost-quote", costQuoteLimiter, async (req, res, next) 
     const parsedBudget = parseJobBudget(req.body?.budget);
     if (!parsedBudget.ok) throw new AppError(400, `Invalid budget: ${parsedBudget.error}`);
     const jobBudget = await playbookReplayBudget(pipeline, parsedBudget.budget, req.auth!.tenantId);
-    const quote = await readRunCostQuote(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, jobBudget);
+    const quote = await readRunCostQuote(req.auth!, { pipelineId: pipeline.id, pipelineUpdatedAt: pipeline.updatedAt }, boundBudget(pipeline, jobBudget));
     res.json({ quote, consentRequired: runCostConsentEnabled() });
   } catch (err) { next(err); }
 });

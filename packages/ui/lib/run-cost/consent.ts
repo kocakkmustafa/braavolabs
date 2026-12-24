@@ -19,13 +19,25 @@ export interface RunCostQuote {
   taskBudgetUsd: string | null;
   unverifiedReasons: string[];
   quoteId: string;
-  /** Epoch ms of the server's `validUntil`. */
+  /** Epoch ms on this computer's clock: OFFER_MS after the offer arrived. */
   validUntil: number;
 }
 export interface CostConsent {
   quoteId: string;
   upperBoundUsd: string | null;
 }
+
+/**
+ * How long an offer stays open here: the least the server gives one (it accepts a quote for 5 to 10 minutes). Counted from
+ * the arrival, never against the server's own `validUntil`, so that a wrong computer clock cannot block an approval. The
+ * server decides: an offer that ran out there comes back as a new one.
+ */
+export const OFFER_MS = 5 * 60_000;
+/** Starts `run.error`, and stands in a refused retry, when a run's approved limit is no longer enforced. */
+export const isLimitLost = (from: unknown): boolean => {
+  const text = from instanceof Error ? from.message : from;
+  return typeof text === "string" && text.includes("cost-limit-not-enforced");
+};
 
 const DECIMAL = /^\d{1,12}\.\d{6}$/;
 const QUOTE_ID = /^[0-9a-f]{64}$/;
@@ -41,14 +53,13 @@ const isoTime = (v: unknown): number | null => {
 };
 
 /** Strict parse: an answer that is off the contract or about something else is rejected (null), never repaired. */
-export function parseRunCostQuote(raw: unknown, subject: CostSubject): RunCostQuote | null {
+export function parseRunCostQuote(raw: unknown, subject: CostSubject, arrivedAt = Date.now()): RunCostQuote | null {
   if (!isObj(raw) || raw.version !== RUN_COST_QUOTE_VERSION) return null;
   if ("planHash" in subject) {
     if (!subject.planHash || raw.pipelineId !== null || raw.planHash !== subject.planHash) return null;
   } else if (!subject.pipelineId || raw.pipelineId !== subject.pipelineId || (raw.planHash ?? null) !== null) return null;
   const { status, quoteId, upperBoundUsd: upper, taskBudgetUsd: budget, enforcedBy, unverifiedReasons: reasons } = raw;
-  const validUntil = isoTime(raw.validUntil);
-  if (typeof quoteId !== "string" || !QUOTE_ID.test(quoteId) || validUntil === null) return null;
+  if (typeof quoteId !== "string" || !QUOTE_ID.test(quoteId) || isoTime(raw.validUntil) === null) return null;
   if (!Array.isArray(reasons) || reasons.length > 32 || !reasons.every((r): r is string => typeof r === "string" && REASON.test(r))) {
     return null;
   }
@@ -66,7 +77,7 @@ export function parseRunCostQuote(raw: unknown, subject: CostSubject): RunCostQu
     taskBudgetUsd: budget as string | null,
     unverifiedReasons: [...reasons],
     quoteId,
-    validUntil,
+    validUntil: arrivedAt + OFFER_MS,
   };
 }
 
@@ -92,7 +103,7 @@ export function formatUsdAmount(value: string, locale: string): string {
 
 const REASON_KEYS: Readonly<Record<string, string>> = {
   "spend-cap-off": "capOff",
-  "provider-google-thinking-tokens-uncounted": "google",
+  "provider-google-price-unconfirmed": "google",
   "provider-deepseek-output-may-exceed-max-tokens": "deepseek",
   "provider-custom-endpoint-unmetered": "custom",
   "provider-local-remote-base-url": "localRemote",
@@ -107,11 +118,11 @@ export const reasonKeys = (codes: readonly string[]): string[] => [
 export type CostRefusal = { reason: "required" | "stale"; quote: RunCostQuote } | { reason: "malformed" };
 
 /** The server's consent refusal, or null when the error is about something else. */
-export function readCostRefusal(error: unknown, subject: CostSubject): CostRefusal | null {
+export function readCostRefusal(error: unknown, subject: CostSubject, arrivedAt = Date.now()): CostRefusal | null {
   const e = error as { status?: unknown; code?: unknown; costQuote?: unknown } | null | undefined;
   if (e?.status === 400 && e.code === "cost-consent-invalid") return { reason: "malformed" };
   if (e?.status !== 409 || (e.code !== "cost-consent-required" && e.code !== "cost-consent-stale")) return null;
-  const quote = parseRunCostQuote(e.costQuote, subject);
+  const quote = parseRunCostQuote(e.costQuote, subject, arrivedAt);
   return quote ? { reason: e.code === "cost-consent-stale" ? "stale" : "required", quote } : { reason: "malformed" };
 }
 
@@ -139,7 +150,7 @@ export async function startWithCostConsent<T>({ subject, send, ask, now = Date.n
     try {
       return await (consent ? send(consent) : send());
     } catch (error) {
-      const refusal = readCostRefusal(error, subject);
+      const refusal = readCostRefusal(error, subject, now());
       if (!refusal) throw error;
       if (refusal.reason === "malformed") throw new CostConsentStopped("malformed");
       const { quote } = refusal;

@@ -29,6 +29,7 @@ import { timeAgo } from "../../lib/timeAgo";
 import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
+import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { useTranslations } from "next-intl";
 
@@ -244,7 +245,7 @@ export default function RunDetailPage() {
                   className="bv-mono"
                   style={{ margin: 0, whiteSpace: "pre-wrap", color: "var(--color-on-surface-variant)", fontSize: 12 }}
                 >
-                  {run.error}
+                  {isLimitLost(run.error) ? t("app.runCost.limitLost") : run.error}
                 </pre>
 
                 {/* Action row: AI explain (D2) + fix-in-editor */}
@@ -1037,7 +1038,11 @@ function HandoffPanel({
       const pending = /checkpoint_pending|freezing|turn boundary/i.test(msg);
       setNotice({
         kind: pending ? "info" : "error",
-        text: pending ? t("app.handoff.pendingRetry") : describeFailure(e, t("app.handoff.errorGeneric")),
+        text: pending
+          ? t("app.handoff.pendingRetry")
+          : isLimitLost(e)
+            ? t("app.runCost.limitLost")
+            : describeFailure(e, t("app.handoff.errorGeneric")),
       });
     } finally {
       setBusy(false);

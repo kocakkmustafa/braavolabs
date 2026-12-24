@@ -9,8 +9,8 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 import type { JobBudget } from "../run/job-budget";
 import {
-  checkRunCostConsent, providerBoundRisks, QUOTE_WINDOW_MS, quoteRunCost, RunCostQuoteError,
-  type RunCostQuote, type RunCostQuoteInput, type RunCostSubject,
+  checkRunCostConsent, HANDOFF_ADDRESS_PROVIDERS, providerBoundRisks, QUOTE_WINDOW_MS, quoteRunCost, RunCostQuoteError,
+  runCostConsentEnabled, type RunCostQuote, type RunCostQuoteInput, type RunCostSubject,
 } from "./run-cost-quote";
 
 type Actor = { tenantId: string; userId: string };
@@ -98,17 +98,46 @@ export async function readRunCostConsent(tenantId: string, runId: string): Promi
   };
 }
 
+/** Starts `run.error` of a run the worker refused; clients show their own text for it (the rest is for logs and old clients). */
+export const COST_LIMIT_NOT_ENFORCED = "cost-limit-not-enforced" as const;
+
+/** Where a run is or would be handed over to: the address rides on the claimed checkpoint (services/takeover-config.ts). */
+export interface RunCostHandoff { provider: string; baseUrl?: string | null }
+
+const handoffRow = ({ provider, baseUrl }: RunCostHandoff) => ({ provider, baseUrl: HANDOFF_ADDRESS_PROVIDERS.has(provider) ? baseUrl : null });
+
+async function claimedHandoffs(tenantId: string, runId: string): Promise<RunCostHandoff[]> {
+  const rows = await prisma.handoffLedger.findMany({
+    where: { runId, tenantId, status: "CLAIMED" }, select: { toProvider: true, checkpoint: true },
+  });
+  return rows.map(({ toProvider, checkpoint }) => {
+    const url = checkpoint && typeof checkpoint === "object" && !Array.isArray(checkpoint) ? checkpoint.claimBaseUrl : undefined;
+    return { provider: String(toProvider), baseUrl: typeof url === "string" ? url : null };
+  });
+}
+
 /**
  * Worker side, before any step. A person approved a verified limit; if what made it hold is gone (the cap switch, or a
  * provider that can pass its hold was added since), the run must not spend under that approval. A retry or a resume
- * passes here again. Consent to an unverified or missing limit promises nothing and is not checked.
+ * passes here again. A handed-over run may leave the tenant's own provider rows (an address given with the handoff), so
+ * its claimed handoff counts too, and `next`, the one about to be claimed. Consent to an unverified or missing limit
+ * promises nothing and is not checked.
  */
-export async function costConsentRefusal(tenantId: string, runId: string): Promise<"cost-limit-not-enforced" | null> {
+export async function costConsentRefusal(tenantId: string, runId: string, next?: RunCostHandoff): Promise<typeof COST_LIMIT_NOT_ENFORCED | null> {
   // The worker is system scoped, and this table shows no row without a tenant: unscoped, every run would pass.
   return runWithTenant(tenantId, async () => {
     const row = await prisma.runCostConsent.findFirst({ where: { runId, tenantId }, select: { status: true } });
     if (row?.status !== "verified") return null;
-    if (process.env.PROVIDER_SPEND_CAP !== "true") return "cost-limit-not-enforced";
-    return (await tenantProviderRisks(tenantId)).length ? "cost-limit-not-enforced" : null;
+    if (process.env.PROVIDER_SPEND_CAP !== "true") return COST_LIMIT_NOT_ENFORCED;
+    const handoffs = [...await claimedHandoffs(tenantId, runId), ...(next ? [next] : [])].map(handoffRow);
+    return providerBoundRisks(handoffs).length || (await tenantProviderRisks(tenantId)).length ? COST_LIMIT_NOT_ENFORCED : null;
   });
+}
+
+/** The same check for a request that would let the run go on; call it before anything is written. */
+export async function assertCostLimitEnforced(tenantId: string, runId: string, next?: RunCostHandoff): Promise<void> {
+  if (runCostConsentEnabled() && await costConsentRefusal(tenantId, runId, next)) {
+    throw new AppError(409, "The approved cost limit can no longer be guaranteed; start the run again to see the current limit (cost-limit-not-enforced)",
+      undefined, COST_LIMIT_NOT_ENFORCED);
+  }
 }

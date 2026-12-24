@@ -157,10 +157,12 @@ describe("provider risks (MAL-02, review fix)", () => {
         { provider: "LMSTUDIO" },
         { provider: "OPENAI", baseUrl: " " },
         { provider: "ANTHROPIC", baseUrl: null },
-        { provider: "GOOGLE", baseUrl: null }, // thinking tokens are counted (ai-client.ts)
       ]),
     ).toEqual([]);
-    expect(providerBoundRisks([{ provider: "GOOGLE", baseUrl: "https://proxy.example" }])).toEqual(["provider-proxy-base-url"]);
+    // The price rows for this provider are not confirmed, whatever the address.
+    for (const baseUrl of [null, "https://proxy.example"]) {
+      expect(providerBoundRisks([{ provider: "GOOGLE", baseUrl }])).toEqual(["provider-google-price-unconfirmed"]);
+    }
   });
 
   it("a local endpoint pointed at a public host is a risk; loopback and private networks are not", () => {

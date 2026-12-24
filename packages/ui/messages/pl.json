@@ -1874,7 +1874,7 @@
       "reasonsHead": "Dlaczego nie zweryfikowano",
       "reason": {
         "capOff": "Limit wydatków jest wyłączony, więc budżet jest sprawdzany tylko między krokami.",
-        "google": "Modele Google mogą rozliczać tokeny rozumowania, które nie są liczone.",
+        "google": "Nie udało się potwierdzić aktualnych cen Google dla tych modeli.",
         "deepseek": "Wyjście DeepSeek może przekroczyć limit tokenów, zanim zostanie zatrzymane.",
         "custom": "Niestandardowy punkt końcowy nie jest mierzony.",
         "localRemote": "Model lokalny wskazuje publiczny host, który może być usługą płatną.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Zatwierdź bez zweryfikowanego limitu i uruchom",
       "cancel": "Anuluj",
       "close": "Zamknij",
-      "stale": "Limit się zmienił i nic nie uruchomiono. Sprawdź nową ofertę.",
+      "stale": "Limit się zmienił lub oferta wygasła i nic nie uruchomiono. Sprawdź nową ofertę.",
+      "limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nic więcej nie wydano. Uruchom ponownie, aby zobaczyć aktualny limit.",
       "expired": "Ta oferta wygasła i nic nie uruchomiono. Zamknij to okno i uruchom ponownie, aby otrzymać nową.",
       "noticeTitle": "Problem z uruchomieniem",
       "malformed": "Nie udało się odczytać limitu kosztów tego wykonania. Nic nie uruchomiono. Odśwież stronę i spróbuj ponownie.",

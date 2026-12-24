@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CostConsentStopped,
   formatUsdAmount,
+  isLimitLost,
+  OFFER_MS,
   parseRecordedConsent,
   parseRunCostQuote,
   readCostRefusal,
@@ -15,16 +17,22 @@ const plan = { planHash: PLAN_HASH };
 const refused = (costQuote: unknown, code = "cost-consent-required", status = 409) =>
   Object.assign(new Error("no"), { status, code, costQuote });
 
+it("recognises a run whose limit is no longer enforced", () => {
+  expect(isLimitLost("cost-limit-not-enforced: The approved cost limit can no longer be guaranteed.")).toBe(true);
+  expect(isLimitLost(new Error("Start the run again (cost-limit-not-enforced)"))).toBe(true);
+  for (const other of ["Step failed", "", null, undefined, new Error("no")]) expect(isLimitLost(other)).toBe(false);
+});
+
 describe("parseRunCostQuote", () => {
   it.each(["verified", "unverified", "unbounded"] as const)("accepts a %s quote for a pipeline and for a plan", (status) => {
     const raw = quoteOf(status);
-    expect(parseRunCostQuote(raw, pipeline)).toEqual({
+    expect(parseRunCostQuote(raw, pipeline, 5_000)).toEqual({
       status,
       upperBoundUsd: raw.upperBoundUsd,
       taskBudgetUsd: raw.taskBudgetUsd,
       unverifiedReasons: raw.unverifiedReasons,
       quoteId: raw.quoteId,
-      validUntil: Date.parse(raw.validUntil),
+      validUntil: 5_000 + OFFER_MS, // from the arrival; the server's own time is checked by the server
     });
     expect(parseRunCostQuote({ ...raw, pipelineId: null, planHash: PLAN_HASH }, plan)?.quoteId).toBe(raw.quoteId);
   });
@@ -140,7 +148,12 @@ describe("startWithCostConsent", () => {
     ["a yes that came too late", true, 300_000],
   ])("sends nothing after %s", async (_name, answer, later) => {
     const send = vi.fn().mockRejectedValue(refused(quoteOf()));
-    const start = startWithCostConsent({ subject: pipeline, send, ask: async () => answer, now: () => now() + later });
+    let clock = now(); // the offer counts from its arrival, so the time passes while the person reads it
+    const ask = async () => {
+      clock += later;
+      return answer;
+    };
+    const start = startWithCostConsent({ subject: pipeline, send, ask, now: () => clock });
     await expect(start).rejects.toBeInstanceOf(CostConsentStopped);
     expect(send).toHaveBeenCalledTimes(1);
   });

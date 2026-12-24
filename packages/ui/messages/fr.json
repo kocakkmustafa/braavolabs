@@ -1874,7 +1874,7 @@
       "reasonsHead": "Pourquoi ce n’est pas vérifié",
       "reason": {
         "capOff": "Le plafond de dépenses est désactivé ; le budget n’est contrôlé qu’entre les étapes.",
-        "google": "Les modèles Google peuvent facturer des jetons de réflexion non comptés.",
+        "google": "Les prix actuels de Google pour ces modèles n’ont pas pu être confirmés.",
         "deepseek": "La sortie de DeepSeek peut dépasser la limite de jetons avant d’être arrêtée.",
         "custom": "Un point d’accès personnalisé n’est pas mesuré.",
         "localRemote": "Un modèle local pointe vers un hôte public qui peut être un service payant.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Approuver sans limite vérifiée et démarrer",
       "cancel": "Annuler",
       "close": "Fermer",
-      "stale": "La limite a changé et rien n’a démarré. Examinez la nouvelle offre.",
+      "stale": "La limite a changé ou l’offre a expiré, et rien n’a démarré. Examinez la nouvelle offre.",
+      "limitLost": "La limite de coût que vous avez approuvée ne peut plus être garantie, donc rien de plus n’a été dépensé. Relancez l’exécution pour voir la limite actuelle.",
       "expired": "Cette offre a expiré et rien n’a démarré. Fermez cette fenêtre et relancez pour en obtenir une nouvelle.",
       "noticeTitle": "Problème au démarrage de l’exécution",
       "malformed": "La limite de coût de cette exécution n’a pas pu être lue. Rien n’a démarré. Rechargez la page et réessayez.",

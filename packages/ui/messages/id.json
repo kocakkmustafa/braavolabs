@@ -1874,7 +1874,7 @@
       "reasonsHead": "Mengapa belum terverifikasi",
       "reason": {
         "capOff": "Batas pengeluaran nonaktif; anggaran hanya diperiksa di antara langkah.",
-        "google": "Model Google dapat menagih token penalaran yang tidak dihitung.",
+        "google": "Harga Google saat ini untuk model-model ini tidak dapat dipastikan.",
         "deepseek": "Keluaran DeepSeek dapat melebihi batas token sebelum dihentikan.",
         "custom": "Endpoint kustom tidak diukur.",
         "localRemote": "Model lokal mengarah ke host publik yang mungkin merupakan layanan berbayar.",
@@ -1887,7 +1887,8 @@
       "approveUnverified": "Setujui tanpa batas terverifikasi dan mulai",
       "cancel": "Batal",
       "close": "Tutup",
-      "stale": "Batas berubah dan tidak ada yang dimulai. Tinjau penawaran baru.",
+      "stale": "Batas berubah atau penawaran kedaluwarsa, dan tidak ada yang dimulai. Tinjau penawaran baru.",
+      "limitLost": "Batas biaya yang Anda setujui tidak dapat dijamin lagi, jadi tidak ada pengeluaran tambahan. Mulai lagi untuk melihat batas saat ini.",
       "expired": "Penawaran ini kedaluwarsa dan tidak ada yang dimulai. Tutup jendela ini lalu mulai lagi untuk mendapatkan yang baru.",
       "noticeTitle": "Masalah saat memulai eksekusi",
       "malformed": "Batas biaya eksekusi ini tidak dapat dibaca. Tidak ada yang dimulai. Muat ulang halaman dan coba lagi.",

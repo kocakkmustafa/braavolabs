@@ -8,6 +8,8 @@
  *   C3  an approved limit that is too small ends the run before anything is sent
  *   C4  the worker refuses a run whose approved "verified" limit nothing enforces any more, and only that one
  *   C5  a consent belongs to its person, tenant and run, and cannot be changed
+ *   C6  a handover to an address the limit does not cover is refused before the claim, at a retry or resume and by the worker
+ *   C7  a digest is quoted at its own ceiling
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -245,5 +247,65 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
       await expect(runWithTenant(who.tenantId, () => tenantTx(tx => storeRunCostConsent(tx, who, runId, quote)))).rejects.toThrow();
     }
     expect((await db.runCostConsent.findUniqueOrThrow({ where: { runId } })).status).toBe("verified");
+  }, LONG);
+
+  it("C6 a handover to an address outside the approved limit does not go on, and nothing is written", async () => {
+    const { costConsentRefusal } = await import("../../modules/spend-cap/run-cost-consent");
+    const handover = (runId: string, status: "OPEN" | "CLAIMED", toProvider: "CUSTOM" | "OLLAMA" | null = null, claimBaseUrl?: string) =>
+      db.handoffLedger.create({ data: { tenantId: a.tenantId, runId, stepIndex: 0, fromProvider: "CEREBRAS", fromModel: "gpt-oss-120b", reason: "MANUAL",
+        status, toProvider, checkpoint: { messages: [], turn: 0, ...(claimBaseUrl ? { claimBaseUrl } : {}) } } });
+    const outside = { provider: "OLLAMA", baseUrl: "https://ollama.example.com/v1" };
+    const paused = async (status: "PAUSED" | "FAILED" = "PAUSED") => {
+      const runId = await waiting("verified");
+      await db.run.update({ where: { id: runId }, data: { status } });
+      return runId;
+    };
+
+    // /continue: refused before the claim, so the handoff stays open for another target.
+    const open = await paused();
+    const ledger = await handover(open, "OPEN");
+    expect(await costConsentRefusal(a.tenantId, open)).toBeNull(); // an open handoff has no address yet
+    const refused = await call(a, "POST", `/runs/${open}/continue`, outside);
+    expect(refused).toMatchObject({ status: 409, body: { code: "cost-limit-not-enforced" } });
+    expect(await db.handoffLedger.findUniqueOrThrow({ where: { id: ledger.id } })).toMatchObject({ status: "OPEN", toProvider: null });
+    expect((await db.run.findUniqueOrThrow({ where: { id: open } })).status).toBe("PAUSED");
+
+    // A claim made before the switch went on: resume, retry and the worker all refuse.
+    const claimed = await paused("FAILED");
+    await handover(claimed, "CLAIMED", "OLLAMA", outside.baseUrl);
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); // /retry exists only with it
+    expect(await call(a, "POST", `/runs/${claimed}/retry`, {})).toMatchObject({ status: 409, body: { code: "cost-limit-not-enforced" } });
+    expect(await db.run.findUniqueOrThrow({ where: { id: claimed } })).toMatchObject({ status: "FAILED", retryCount: 0 });
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    await db.run.update({ where: { id: claimed }, data: { status: "PAUSED" } });
+    expect(await call(a, "POST", `/runs/${claimed}/resume`, {})).toMatchObject({ status: 409, body: { code: "cost-limit-not-enforced" } });
+    await db.run.update({ where: { id: claimed }, data: { status: "PENDING" } });
+    await enqueue(a, claimed);
+    const ran = await ended(claimed);
+    expect(ran).toMatchObject({ status: "FAILED", steps: [] });
+    expect(ran.error).toMatch(/^cost-limit-not-enforced: /);
+    expect(wire.calls).toBe(0);
+
+    // A person's own computer costs nothing; an own endpoint is never metered; another tenant's handoff does not count.
+    const home = await paused();
+    await handover(home, "CLAIMED", "OLLAMA", "http://192.168.1.5:11434/v1");
+    expect(await costConsentRefusal(a.tenantId, home)).toBeNull();
+    expect(await costConsentRefusal(a.tenantId, home, { provider: "CUSTOM", baseUrl: "http://192.168.1.5:8000" })).toBe("cost-limit-not-enforced");
+    expect(await costConsentRefusal(a.tenantId, home, { provider: "CEREBRAS" })).toBeNull();
+    // With the switch off the routes ask nothing.
+    vi.stubEnv("RUN_COST_CONSENT", "false");
+    const { assertCostLimitEnforced } = await import("../../modules/spend-cap/run-cost-consent");
+    await expect(assertCostLimitEnforced(a.tenantId, claimed)).resolves.toBeUndefined();
+  }, LONG);
+
+  it("C7 a digest is quoted at its own ceiling, the limit its run is held to", async () => {
+    const digest = await db.pipeline.create({ data: { companyId: a.companyId, name: "Digest", steps: [{ name: "write", agentRole: "writer", order: 0 }],
+      config: { digest: { maxCostUsd: 0.5 } } } });
+    const { quote } = (await call(a, "POST", `/pipelines/${digest.id}/cost-quote`, { budget: { maxUsd: 5 } })).body;
+    expect(quote).toMatchObject({ status: "verified", upperBoundUsd: "0.500000", taskBudgetUsd: "0.500000" });
+    const started = await call(a, "POST", `/pipelines/${digest.id}/run`, { budget: { maxUsd: 5 }, costConsent: echo(quote) });
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    const run = await ended(started.body.id);
+    expect((run.jobBudget as { maxUsd: number }).maxUsd).toBe(0.5);
   }, LONG);
 });

@@ -76,15 +76,20 @@ export type RunCostQuoteInput = RunCostSubject & {
 /**
  * Providers whose billed amount can pass the worst-case hold or the usage they
  * report (spend-policy.md, remaining gap 6), and tenant endpoints we do not
- * meter. Any of them makes a task budget unverifiable. GOOGLE is not one: its
- * thinking tokens are counted (ai-client.ts, callGoogle) and lie inside the
- * request's output limit, which the hold covers.
+ * meter. Any of them makes a task budget unverifiable. GOOGLE: thinking tokens
+ * are counted (ai-client.ts, callGoogle), but Google charges more above a prompt
+ * size for some models, our Gemini rows hold the lower price only, and its price
+ * page no longer lists those models. Remove it here only together with confirmed
+ * rows and tiers (route-policy.ts, TIER_OVERRIDES).
  */
 export const BOUND_UNSAFE_PROVIDERS: Readonly<Record<string, string>> = Object.freeze({
+  GOOGLE: "provider-google-price-unconfirmed",
   DEEPSEEK: "provider-deepseek-output-may-exceed-max-tokens",
   CUSTOM: "provider-custom-endpoint-unmetered",
 });
 const LOCAL_ENDPOINTS = new Set(["OLLAMA", "LMSTUDIO"]);
+/** Endpoints whose address a handoff can carry; a cloud target always uses the tenant's own link. */
+export const HANDOFF_ADDRESS_PROVIDERS: ReadonlySet<string> = new Set([...LOCAL_ENDPOINTS, "CUSTOM"]);
 
 /** Loopback, RFC 1918, link-local, ULA or `.local`; anything unparsable is not private. */
 function privateHost(raw: string): boolean {
@@ -123,7 +128,7 @@ export function providerBoundRisks(rows: readonly { provider: string; baseUrl?: 
   }
   return [...risks].sort();
 }
-const KNOWN_CLOUD = new Set(["ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ", "OPENROUTER", "KIMI", "QWEN", "CEREBRAS", "ZHIPU"]);
+const KNOWN_CLOUD = new Set(["ANTHROPIC", "OPENAI", "MISTRAL", "GROQ", "OPENROUTER", "KIMI", "QWEN", "CEREBRAS", "ZHIPU"]);
 
 export class RunCostQuoteError extends Error {
   constructor(message: string) {
