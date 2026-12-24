@@ -212,16 +212,15 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // A lost key frame is reported (503) so the host resends it. Flag OFF: the
 // body falls through to the plaintext schemas and fails exactly as before.
 //
-// Rate limits, per user (one member cannot lock the whole workspace): content
+// Rate limits, per login (one member cannot lock the whole workspace, and a
+// removed phone whose access token still runs cannot use up what the computer needs): content
 // events are frequent but cheap (cached host liveness); key frames, commands
 // and the peer directory each read the pairing store.
-const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
-// Look-ups per login: a removed phone whose access token still runs must not use up what the computer needs to look.
-const bySealedLogin = (req: any): string => `${bySealedUser(req)}:${req.auth!.pushSessionId ?? "-"}`;
+const bySealedLogin = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}:${req.auth!.pushSessionId ?? "-"}`;
 export const SEALED_EVENTS_PER_MINUTE = 1_200;
 export const SEALED_LOOKUPS_PER_MINUTE = 180;
 const sealedEventLimit = rateLimit({
-  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedUser,
+  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedLogin,
 });
 const sealedLookupLimit = rateLimit({
   keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedLogin,

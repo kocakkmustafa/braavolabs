@@ -484,7 +484,7 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await call(peersRoute(), { params: { id: sessionId } })).status).toBe(404);
   });
 
-  it("rate limits: content events and store lookups each have their own bound per user; plaintext relay calls have none", async () => {
+  it("rate limits: content events and store lookups each have their own bound per login of a user; plaintext relay calls have none", async () => {
     counters.clear();
     const kf = keyFrame(host, sessionId, 1, contentKey, [{ keyId: phone.keyId, agreementPub: phone.agreement.pub }]);
     expect((await ev(kf)).status).toBe(202);
@@ -500,8 +500,11 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     const content = (n: number) => sealFrame(contentKey, sessionId, "events", 1, host.keyId, n, { type: "agent-turn", summary: "x" });
     expect((await ev(content(1))).status).toBe(202);
     expect((await call(peersRoute(), { params: { id: sessionId }, user: "user-2" })).status).toBe(404);
-    counters.set("rl:relay:sealed-events:tenant-a:user-1", SEALED_EVENTS_PER_MINUTE);
-    expect((await ev(content(2))).status).toBe(429);
+    // A removed phone whose access token still runs uses up its own share, never the computer's.
+    counters.set(`rl:relay:sealed-events:tenant-a:user-1:login ${phone.keyId}`, SEALED_EVENTS_PER_MINUTE);
+    expect((await ev(content(2))).status).toBe(202);
+    counters.set(`rl:relay:sealed-events:tenant-a:user-1:login ${host.keyId}`, SEALED_EVENTS_PER_MINUTE);
+    expect((await ev(content(3))).status).toBe(429);
     expect((await cmd({ type: "kill" })).status).toBe(202);
     counters.clear();
     vi.stubEnv("RELAY_SEALED_ENVELOPE", "false");
