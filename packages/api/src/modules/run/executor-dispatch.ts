@@ -13,6 +13,8 @@ import { enrollmentCodeEnabled, spendEnrollmentCode } from "./enrollment-code";
 import { effectInputRefused } from "./effect-input";
 import { firstFetchUse } from "./fetch-once";
 import { liveProposal } from "./proposal-run";
+import { mayRunUseComputer } from "../team-seats/gate";
+import { teamSeatsEnabled } from "../team-seats/settings";
 import { current, enabled as assignmentsEnabled, endedBy, reportIn, reserveIn, scoped } from "./execution-assignment";
 
 // BRA-428 G21 executor contract. Internal and unmounted: no route, no
@@ -59,6 +61,15 @@ export async function runStopped(tenantId: string, runId: string): Promise<boole
   const { scopeStopRefusal } = await import("../governance/engine");
   return await runWithTenant(tenantId, () => scopeStopRefusal(runId, tenantId)) !== null;
 }
+
+// EK4-04: this run began by itself and the person whose computer it would use has no seat (any more). Asked anew at
+// every step on the way to the computer, not remembered. Always false while TEAM_SEATS is off.
+export const withoutSeat = async (actor: Actor, runId: string): Promise<boolean> =>
+  teamSeatsEnabled() && !await scoped(actor.tenantId, tx => mayRunUseComputer(actor, runId, tx));
+
+/** A computer gets nothing new of this run. */
+export const runRefused = async (actor: Actor, runId: string): Promise<boolean> =>
+  await runStopped(actor.tenantId, runId) || await withoutSeat(actor, runId);
 
 // Same owner eligibility as device pairing: verified email, ADMIN or OWNER,
 // share-locked for the rest of the transaction.
@@ -136,7 +147,7 @@ export async function claimAssignment(actor: Actor, attempt: AttemptBinding, bod
   const parsed = claimSchema.safeParse(body);
   if (!parsed.success || !fresh(parsed.data.issuedAtMs, now)) return null;
   const b = parsed.data;
-  if (await runStopped(actor.tenantId, attempt.runId)) return null;
+  if (await runRefused(actor, attempt.runId)) return null;
   return guarded(actor.tenantId, async tx => {
     const key = await lockedKey(tx, actor, b.computerId, b.keyId);
     if (!key || !await verifyStatement(key, b.signature, statement.claim(attempt, b))) return null;
@@ -193,11 +204,11 @@ export async function stepPrior(actor: Actor, runId: string, stepId: string) {
   });
 }
 
-export async function assignmentStopped(actor: Actor, assignmentId: string): Promise<boolean> {
-  if (!stopGateEnabled()) return false;
+export async function assignmentRefused(actor: Actor, assignmentId: string): Promise<boolean> {
+  if (!stopGateEnabled() && !teamSeatsEnabled()) return false;
   const a = await scoped(actor.tenantId, tx => tx.executionAssignment.findFirst({ where: { id: assignmentId,
     tenantId: actor.tenantId, userId: actor.userId }, select: { runId: true } }));
-  return a !== null && runStopped(actor.tenantId, a.runId);
+  return a !== null && runRefused(actor, a.runId);
 }
 
 // Exact effect dispatcher. Server side only, after the executor has
@@ -208,7 +219,7 @@ export async function assignmentStopped(actor: Actor, assignmentId: string): Pro
 export async function dispatchEffect(actor: Actor, assignmentId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success) return null;
   const { tenantId, userId } = actor;
-  if (await assignmentStopped(actor, assignmentId)) return null;
+  if (await assignmentRefused(actor, assignmentId)) return null;
   return guarded(tenantId, async tx => {
     // Lock order matches revoke, report and the run/step triggers: key, then
     // run/step/session (current), then the assignment row last.
@@ -245,6 +256,31 @@ export async function dispatchEffect(actor: Actor, assignmentId: string) {
       runId: a.run_id, stepId: a.step_id, attempt: a.attempt.toISOString(), sessionId: a.session_id,
       revision: binding.revision, step: { stepIndex: step.stepIndex, name: step.name, input: step.input } };
   });
+}
+
+/**
+ * EK4-04: closes a dispatched effect that never left the server, because the seat is gone. Only when that is proven:
+ * grants are required and none was used. The assignment is locked first, the row a grant is used under, so a yes
+ * cannot be used any more once this has looked. False: it was handed out, or nobody can tell; then only the
+ * computer's settlement decides. Closed like an effect its owner gave up: never success, and it blocks no retry.
+ */
+export async function takeBackEffect(actor: Actor, effectId: string, assignmentId: string): Promise<boolean> {
+  const gate = await import("./execution-gate");
+  if (!executorContractEnabled() || !gate.executionGrantsRequired()) return false;
+  const { tenantId, userId } = actor;
+  return runWithTenant(tenantId, () => tenantTx(async tx => {
+    await tx.$queryRaw`SELECT id FROM execution_assignments
+      WHERE id = ${assignmentId}::uuid AND tenant_id = ${tenantId} AND user_id = ${userId} FOR UPDATE`;
+    const consent = await gate.assignmentConsent(actor, assignmentId);
+    if (consent === null || consent === "used") return false;
+    const done = await tx.executionEffect.updateMany({ where: { id: effectId, tenantId, settledAt: null,
+      assignment: { id: assignmentId, tenantId, userId } },
+    data: { settledAt: new Date(), outcome: "failed", resultHash: abandonedResultHash } });
+    if (done.count !== 1) return false;
+    await tx.executionAssignment.updateMany({ where: { id: assignmentId, tenantId, ended: false }, data: endedBy("settled") });
+    await audit(tx, actor, "without_seat", effectId);
+    return true;
+  }, { isolationLevel: "ReadCommitted" }));
 }
 
 // Once-only settlement by the same computer, key and connection that hold
@@ -366,7 +402,7 @@ export async function signDispatch(actor: Actor, released: AssignedWork, grant: 
 export async function readAssignedWork(actor: Actor, assignmentId: string, computerId: string) {
   if (!executorContractEnabled() || !uuidSchema.safeParse(assignmentId).success ||
       !uuidSchema.safeParse(computerId).success) return null;
-  if (await assignmentStopped(actor, assignmentId)) return null;
+  if (await assignmentRefused(actor, assignmentId)) return null;
   return guarded(actor.tenantId, async tx => {
     const live = await tx.executionAssignment.findFirst({ where: { id: assignmentId, tenantId: actor.tenantId,
       userId: actor.userId, computerId, ended: false }, select: { id: true } });

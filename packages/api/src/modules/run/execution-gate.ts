@@ -3,7 +3,7 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
 import { consumeExecutionGrant, executionAction, grantReviews, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
-import { readAssignedWork, readSettlement, signDispatch, verifyFetch } from "./executor-dispatch";
+import { readAssignedWork, readSettlement, signDispatch, verifyFetch, withoutSeat } from "./executor-dispatch";
 import { effectInputRefused, effectReviewed, grantShows } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
@@ -189,6 +189,8 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
       // The consumption locks the run of the action, not the run of the agent that asked: a Stop
       // there, or a scope taken back, since the first look. The grant is spent, nothing is handed out.
       if (isProposal(work.runId) && !await scoped(actor.tenantId, tx => liveProposal(tx, actor, work.runId))) return null;
+      // The same for a seat that went meanwhile (EK4-04).
+      if (await withoutSeat(actor, work.runId)) return null;
       return serve(g.approvalId, horizon);
     }
   }
