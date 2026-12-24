@@ -14,18 +14,21 @@ import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, makeClient, seedTenant, type Seed } from "./db-harness";
+import type { Seed } from "./db-harness";
 
 const required = process.env.REQUIRE_RLS_FAIL_CLOSED === "1";
+// Loaded only where this file is asked for: the unit job reads it too, and there the harness stops a CI run that has no database.
+const harness = required ? await import("./db-harness") : null;
 if (required) {
   it("is configured", () => {
-    expect(hasRuntimeRoleDb).toBe(true);
+    expect(harness?.hasRuntimeRoleDb).toBe(true);
     expect(process.env.RLS_BIND_SYSTEM_SCOPE).toBe("true");
   });
-  bindEnvToTestDb();
+  harness!.bindEnvToTestDb();
 }
 
-describe.skipIf(!required || !hasRuntimeRoleDb)("row security, fail-closed", () => {
+describe.skipIf(!harness?.hasRuntimeRoleDb)("row security, fail-closed", () => {
+  const { dropTenants, makeClient, seedTenant } = harness ?? ({} as typeof import("./db-harness"));
   let owner: PrismaClient;
   let a: Seed;
   let b: Seed;
