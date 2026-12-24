@@ -9,7 +9,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -572,6 +572,90 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await enroll(owner)).status).toBe(404); // past the seat check: no such sequence
     vi.stubEnv("TEAM_SEATS", "");
     expect((await enroll(a)).status).toBe(404); // switched off: nobody is asked for a seat
+  });
+
+  describe("a scheduled step on somebody's computer", () => {
+    const switches = ["COMPUTER_ACTIONS", "RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "WORK_SESSIONS", "EXECUTOR_CONTRACT"];
+    beforeEach(() => { for (const name of switches) vi.stubEnv(name, "true"); });
+    afterEach(() => { for (const name of switches) vi.stubEnv(name, ""); });
+
+    /** One seat, held by the owner; `a` is an admin, `b` a member. The schedule is as somebody with a seat saved it. */
+    async function scheduled() {
+      const { seed, owner, a, b } = await team();
+      await link(seed);
+      await stripeSays(seed, 1, 100);
+      await db.user.update({ where: { id: a.id }, data: { role: "ADMIN" } });
+      a.token = jwt.sign({ userId: a.id, tenantId: a.tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" });
+      await db.agent.create({ data: { companyId: seed.companyId, name: "Writer", role: "writer", systemPrompt: "s", tools: [] } });
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "SCHEDULED", schedule: "0 9 * * *",
+        steps: [{ name: "write", agentRole: "writer", order: 0 }] } });
+      const path = `/pipelines/${seed.pipelineId}/computer-scope`;
+      const allow = async (p: Person, scope: object | null = { apps: ["com.example.notes"] }) => {
+        const read = await call(p, "GET", path);
+        expect(read.status).toBe(200);
+        return call(p, "PUT", path, { step: "write", scope, definition: read.body.steps[0].definition });
+      };
+      const { admitToSession, bindSchedule } = await import("../../modules/pipeline/schedule-session");
+      const { tenantTx } = await import("../../lib/db");
+      const pipeline = () => db.pipeline.findUniqueOrThrow({ where: { id: seed.pipelineId } });
+      const scope = { tenantId: seed.tenantId, companyId: seed.companyId, pipelineId: seed.pipelineId };
+      /** What the tick does under its lock: the person the next scheduled run belongs to, whose computer it may ask. */
+      const nextRun = async () => {
+        const now = await pipeline();
+        return runWithTenant(seed.tenantId, () => tenantTx(async tx => (await admitToSession(tx, scope, now))?.ownerUserId ?? null));
+      };
+      const session = () => db.workSession.findFirst({ where: { tenantId: seed.tenantId, schedulePipelineId: seed.pipelineId, closed: false } });
+      return { seed, owner, a, b, allow, nextRun, session, pipeline, bindSchedule };
+    }
+    const noSeat = { status: 403, body: { code: "SEAT_REQUIRED", error: expect.stringContaining("use your computer") } };
+
+    it("owner and admin allow it only with a seat, a member never, and taking it back needs none", async () => {
+      const { seed, owner, a, b, allow, nextRun, session, pipeline } = await scheduled();
+      expect(await allow(a)).toMatchObject(noSeat);
+      expect((await pipeline()).config).toEqual({}); // nothing was kept
+      expect(await session()).toBeNull();
+      const member = await allow(b);
+      expect(member.status).toBe(403);
+      expect(member.body.code).not.toBe("SEAT_REQUIRED");
+      expect((await allow(owner)).status).toBe(200);
+      expect(await nextRun()).toBe(owner.id);
+      expect((await allow(owner, null)).status).toBe(200);
+
+      // The seat moves: now the admin may and the owner of the workspace may not. A paused schedule is no way around it.
+      expect((await change(owner, 0, ["revoke", owner], ["assign", a])).body).toMatchObject({ result: "applied" });
+      expect(await allow(owner)).toMatchObject(noSeat);
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { enabled: false } });
+      expect(await allow(owner)).toMatchObject(noSeat);
+      await db.pipeline.update({ where: { id: seed.pipelineId }, data: { enabled: true } });
+      expect((await allow(a)).status).toBe(200);
+      expect(await nextRun()).toBe(a.id);
+
+      expect((await change(owner, 1, ["revoke", a], ["assign", b])).body).toMatchObject({ result: "applied" });
+      expect((await allow(b)).status).toBe(403); // a seat makes nobody an admin
+      expect((await allow(a, null)).status).toBe(200);
+      expect((await pipeline()).config).toEqual({});
+    });
+
+    it("a permission from before of somebody without a seat does not count at the next run, and does not come back by itself", async () => {
+      const { seed, owner, a, allow, nextRun, session, pipeline, bindSchedule } = await scheduled();
+      vi.stubEnv("TEAM_SEATS", "");
+      expect((await allow(a)).status).toBe(200);
+      const before = (await session())!;
+      expect(before.ownerId).toBe(a.id);
+      expect(await nextRun()).toBe(a.id);
+      vi.stubEnv("TEAM_SEATS", "true");
+      expect(await nextRun()).toBeNull();
+      expect(await session()).toBeNull();
+      expect((await db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, action: "schedule_session.close", resourceId: before.id } })).details)
+        .toMatchObject({ reason: "owner_without_seat" });
+      // Nothing that binds a schedule takes them back in either.
+      for (const act of ["save", "keep", "allow"] as const) await bindSchedule({ tenantId: seed.tenantId, userId: a.id }, await pipeline(), act);
+      expect(await session()).toBeNull();
+      expect((await change(owner, 0, ["revoke", owner], ["assign", a])).body).toMatchObject({ result: "applied" });
+      expect(await nextRun()).toBeNull();
+      expect((await allow(a)).status).toBe(200);
+      expect(await nextRun()).toBe(a.id);
+    });
   });
 
   it("while a payment fails nobody buys more seats", async () => {

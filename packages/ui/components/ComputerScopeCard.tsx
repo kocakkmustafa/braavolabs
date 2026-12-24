@@ -7,6 +7,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../i18n/locales";
 import { api, ApiRequestError } from "../lib/api";
 import { draftOf, scopeOf, type ComputerScope, type ComputerScopes, type StepReads } from "../lib/computer-scope";
+import { classifyFailure } from "../lib/localized-error";
 
 const field = { width: "100%", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--bv-glass-border)",
   background: "var(--color-surface-container-low)", color: "var(--color-on-surface)", fontSize: 12 } as const;
@@ -44,6 +45,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
   definition: string; changed: boolean; reads: StepReads | null; computers: ComputerScopes["computers"];
   save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
+  const refused = useTranslations("surface.error");
   const locale = useLocale();
   const day = (at: string) => formatDateTime(at, locale, { timeZone: currentTimeZone(), dateStyle: "medium" });
   const [stored, setStored] = useState(scope);
@@ -52,7 +54,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
   const [shown] = useState({ definition, reads });
   const [ended, setEnded] = useState(changed);
   const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "failed" | null>(null);
+  const [said, setSaid] = useState<"saved" | "removed" | "invalid" | "pick" | "changed" | "seat" | "failed" | null>(null);
   async function send(next: ComputerScope | null) {
     setBusy(true);
     setSaid(null);
@@ -62,7 +64,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
       setStored(now);
       setDraft(draftOf(now));
       setSaid(now ? "saved" : "removed");
-    } catch (err) { setSaid(err instanceof ApiRequestError && err.status === 409 ? "changed" : "failed"); } finally { setBusy(false); }
+    } catch (err) { setSaid(classifyFailure(err) === "seat" ? "seat" : err instanceof ApiRequestError && err.status === 409 ? "changed" : "failed"); } finally { setBusy(false); }
   }
   const change = (part: Partial<typeof draft>) => { setDraft({ ...draft, ...part }); setSaid(null); };
   const wrong = said !== null && said !== "saved" && said !== "removed";
@@ -105,7 +107,7 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
         <button type="submit" className="bv-btn bv-btn-primary bv-btn-sm" disabled={busy}>{t("save")}</button>
         {stored && <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" disabled={busy} onClick={() => void send(null)}>{t("remove")}</button>}
       </div>
-      <p id={`${id}-said`} role="status" className="bv-caption" style={{ margin: 0, ...(wrong ? { color: "var(--color-error)" } : {}) }}>{said && t(said)}</p>
+      <p id={`${id}-said`} role="status" className="bv-caption" style={{ margin: 0, ...(wrong ? { color: "var(--color-error)" } : {}) }}>{said && (said === "seat" ? refused("seat") : t(said))}</p>
     </form>
   );
 }

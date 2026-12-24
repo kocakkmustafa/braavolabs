@@ -45,13 +45,14 @@ per run. Active only with `WORK_SESSIONS` and the executor contract on (both OFF
 and its computer steps fail closed, as before.
 
 - **Who:** the person who last created the schedule, changed its steps, trigger or time, restored a revision or switched
-  it on again. They must be a member of the company with an open account. Pausing ends nothing; whoever resumes lends their
+  it on again. They must be a member of the company with an open account and, with `TEAM_SEATS` on, a seat in a Team plan
+  (`team-seats/gate.ts`, `mayAutomate`). Pausing ends nothing; whoever resumes lends their
   own computer. A change of the name alone, or a save that changes nothing, takes a schedule from nobody. Allowing a step to
   ask for actions (`computer-scope`) binds only a schedule without a step that runs on a computer; taking it back never binds.
 - **When:** only for a pipeline with a step that runs on a computer (`config.executionHost`), or one whose owner allowed a
   step to ask for actions there (`computer-scope`).
 - **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
-  under the schedule's lock, the digest and the membership are checked again. On a mismatch the session closes
+  under the schedule's lock, the digest, the membership and the seat are checked again. On a mismatch the session closes
   (`schedule_session.close`, with the reason) and the run goes on without a computer until a person saves the schedule again.
 - **The run** gets that person as its owner and joins the schedule's work session in the same transaction. A session is
   replaced after 50 runs, or when the owner of one of its runs was changed.

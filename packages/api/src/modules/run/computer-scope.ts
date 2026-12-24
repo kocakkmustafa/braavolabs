@@ -17,6 +17,7 @@ import { scopesKey } from "../pipeline/public-pipeline";
 import { bindSchedule } from "../pipeline/schedule-session";
 import { stepAgent } from "../pipeline/step-agent";
 import { canonicalJson } from "../skills-registry/signing";
+import { assertSeatToLendComputer } from "../team-seats/gate";
 
 export const bundleId = z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/);
 export const computerScopeSchema = z.strictObject({
@@ -131,13 +132,14 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
       if (!visible) throw new AppError(404, "Pipeline not found");
       await tx.$queryRaw`SELECT p.id FROM pipelines p JOIN companies c ON c.id = p.company_id
         WHERE p.id = ${visible.id} AND c.tenant_id = ${auth.tenantId} FOR UPDATE OF p`;
-      const found = await tx.pipeline.findFirst({ where, select: { steps: true, config: true, companyId: true } });
+      const found = await tx.pipeline.findFirst({ where, select: { steps: true, config: true, companyId: true, trigger: true } });
       if (!found) throw new AppError(404, "Pipeline not found");
       if (scope) {
         // Only who could approve an action can allow one to be asked for.
         const owner = await tx.user.findFirst({ where: { id: auth.userId, tenantId: auth.tenantId, emailVerifiedAt: { not: null },
           role: { in: ["ADMIN", "OWNER"] } }, select: { id: true } });
         if (!owner) throw new AppError(403, "Insufficient permissions");
+        await assertSeatToLendComputer(auth, found.trigger, tx); // EK4-04: the same right as setting the schedule up
         const steps = ordered(found.steps);
         if (!canAsk(steps, step)) throw new AppError(409, "This pipeline has no single step of that name that an agent runs");
         if (!definition || definition !== definitionOf(steps.find(s => s.name === step)!, await teamOf(tx, auth.tenantId, found.companyId)))
