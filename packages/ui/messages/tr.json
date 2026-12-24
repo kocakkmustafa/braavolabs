@@ -2119,6 +2119,16 @@
       "server": "Bulut sunucusu",
       "computer": "Bilgisayarınız",
       "unknown": "Çalışma yeri bilinmiyor"
+    },
+    "signOutEverywhere": {
+      "title": "Tüm cihazlarda oturumu kapat",
+      "note": "Hesabının tüm oturumlarını bitirir, bu oturumu da: tarayıcılar, telefonlar, bilgisayarlar ve komut satırı. Oralarda yeniden giriş yapana kadar bildirim gelmez. Buluttaki işler sürer.",
+      "button": "Her yerde oturumu kapat",
+      "question": "Tüm oturumlar şimdi bitsin mi? Burada da yeniden giriş yapman gerekecek.",
+      "confirm": "Evet, her yerde kapat",
+      "cancel": "Vazgeç",
+      "busy": "Oturumlar kapatılıyor…",
+      "failed": "Sunucu bunu onaylamadı. Lütfen yeniden dene."
     }
   },
   "static": {

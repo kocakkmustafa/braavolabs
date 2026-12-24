@@ -198,7 +198,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("signing out everywhere over HTTP", () 
       const { runWithTenant } = await import("../../lib/tenant-context");
       await runWithTenant(p.tenantId, () =>
         closeAccount({ userId: p.id, tenantId: p.tenantId }, { reference: "SUP-1", adminId: randomUUID() }));
-      expect(await me(s)).toBe(401);
+      expect(await me(s)).toBe(403);
+      expect((await refresh(s)).status).toBe(401);
+      expect((await call("GET", "/users/me/export", s.token)).status).toBe(401);
       const refused = await signIn(p);
       expect(refused.status).toBe(403);
       const pass = refused.body.details.closedAccountToken as string;

@@ -132,15 +132,21 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
       res.status(503).json({ error: "Authentication service temporarily unavailable" });
       return;
     }
-    // Signed out everywhere since this token was issued: the same answer as for an expired one.
-    const versioned = signOutEverywhereEnabled();
-    if (!user || (versioned && !sameSessionVersion(payload.tv, user.tokenVersion))) {
+    if (!user) {
       res.status(401).json({ error: "Invalid or expired token" });
       return;
     }
 
+    // Before the number: closing ends the sessions too, and the person is told why.
     if (closed) {
       refuseClosed();
+      return;
+    }
+
+    // Signed out since this token was issued: the same answer as for an expired one.
+    const versioned = signOutEverywhereEnabled();
+    if (versioned && !sameSessionVersion(payload.tv, user.tokenVersion)) {
+      res.status(401).json({ error: "Invalid or expired token" });
       return;
     }
 

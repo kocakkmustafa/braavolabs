@@ -46,6 +46,8 @@ every request and every refresh. A session without a number counts as 0, so swit
 - The number is read together with the credential it belongs to. A sign-in that races a reset or a sign-out therefore
   carries the old number and is dead on arrival.
 - A session that is already signed out can sign nobody else out: the number is raised only if it still matches.
+- An open session of an account that support closed is told so (403), but it no longer opens the download; the pass of
+  the next sign-in does.
 - Open streams (run, relay, rooms) look again at every heartbeat and end.
 - **When the store cannot be reached the check is closed.** The number is in the user row that every request reads
   already, so there is no new query for a request and no new store. Without that row the request was refused before
