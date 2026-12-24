@@ -190,7 +190,7 @@ describe.skipIf(!hasTestDb)("session holds", () => {
   it("the hourly settlement sweeps every tenant's session holds", async () => {
     const both = [await world({ tenant: 5 }), await world({ tenant: 5 })];
     for (const w of both) await reserve(w.seed, w.user, ask(w.seed));
-    const { runHoldSettlement } = await import("../../lib/hold-settlement");
+    const { anyOpenHold, runHoldSettlement } = await import("../../lib/hold-settlement");
     const { prisma } = await import("../../lib/db");
     // Other database files run beside this one on the same database. With its clock a day ahead the sweep
     // would close their open holds too, so it gets only this test's tenants.
@@ -198,9 +198,12 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     const listed = vi.spyOn(prisma.tenant, "findMany")
       .mockImplementation((() => db.tenant.findMany({ where: { id: { in: ids } }, select: { id: true } })) as never);
     try {
+      expect(await anyOpenHold()).toBe(true); // decides whether the sweep runs while the cap is off
+      listed.mockClear();
       expect(await runHoldSettlement({ now: Date.now() + 86_400_000 + 60_000 })).toEqual({ tenants: 2, settled: 2, skipped: 0, errors: 0 });
       expect(listed).toHaveBeenCalledOnce();
       expect(listed.mock.calls[0][0]).not.toHaveProperty("where"); // it asks for every tenant
+      expect(await anyOpenHold()).toBe(false);
     } finally { listed.mockRestore(); }
     for (const w of both) expect((await rows(w.seed))[0].state).toBe("settled");
   });

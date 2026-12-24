@@ -30,16 +30,22 @@ import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
+import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
 import { isAccountClosed } from "../../lib/account-closure";
 import { runWithTenant } from "../../lib/tenant-context";
 import { redis } from "../../lib/redis";
 import {
+  COMMAND_RECEIPT,
   SessionRegistrationSchema,
   SessionEventInputSchema,
   deliverableTo,
   parseIncludedEventTypes,
   ControlCommandSchema,
+  ControlCommandV2Schema,
+  SessionEventInputV2Schema,
+  relayCommandReceiptsEnabled,
+  type ControlCommand,
   type SessionEvent,
   type ControlCommandMessage,
 } from "./protocol";
@@ -66,11 +72,18 @@ import {
   getBufferedSessionEvents,
   relayEventChannel,
   publishControlCommand,
-  getBufferedControlCommands,
+  readControlCommands,
+  instructionExpired,
+  noteCommandAnswered,
+  reportExpiredCommand,
   publishSealedFrame,
   relayCommandChannel,
   relayHostEnd,
   hasHostEnded,
+  claimCommand,
+  findCommandClaim,
+  settleCommandClaim,
+  type CommandClaim,
 } from "./bus";
 import {
   createRedisRegistryStore,
@@ -198,7 +211,29 @@ relayRouter.get("/sessions", async (req, res, next) => {
 // the host wraps content keys. Commands are bounded like a plaintext steer.
 // A lost key frame is reported (503) so the host resends it. Flag OFF: the
 // body falls through to the plaintext schemas and fails exactly as before.
+//
+// Rate limits, per user (one member cannot lock the whole workspace): content
+// events are frequent but cheap (cached host liveness); key frames, commands
+// and the peer directory each read the pairing store.
+const bySealedUser = (req: any): string => `${req.auth!.tenantId}:${req.auth!.userId}`;
+export const SEALED_EVENTS_PER_MINUTE = 1_200;
+export const SEALED_LOOKUPS_PER_MINUTE = 180;
+const sealedEventLimit = rateLimit({
+  keyPrefix: "rl:relay:sealed-events", windowMs: 60_000, maxRequests: SEALED_EVENTS_PER_MINUTE, identify: bySealedUser,
+});
+const sealedLookupLimit = rateLimit({
+  keyPrefix: "rl:relay:sealed-lookups", windowMs: 60_000, maxRequests: SEALED_LOOKUPS_PER_MINUTE, identify: bySealedUser,
+});
+/** Run a limiter inside a handler: false when it has already answered. */
+async function within(limit: ReturnType<typeof rateLimit>, req: any, res: any): Promise<boolean> {
+  let passed = false;
+  await limit(req, res, () => { passed = true; });
+  return passed;
+}
+
 async function postSealed(req: any, res: any, direction: "events" | "commands"): Promise<void> {
+  const content = direction === "events" && req.body.type !== SEALED_KEY;
+  if (!await within(content ? sealedEventLimit : sealedLookupLimit, req, res)) return;
   const frame = SealedInputSchema.parse(req.body);
   if (direction === "commands" && (frame.type === SEALED_KEY ? frame.wraps.length > 0 : frame.ct.length > MAX_SEALED_COMMAND_CT_LEN)) {
     throw new AppError(400, "Unsupported relay frame");
@@ -241,6 +276,7 @@ function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?
 relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
   try {
     if (!relaySealedEnvelopeEnabled()) throw new AppError(404, "Not found");
+    if (!await within(sealedLookupLimit, req, res)) return;
     const sessionId = req.params.id as string;
     const { tenantId, userId } = req.auth!;
     await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
@@ -271,7 +307,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
     if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "events");
-    const parsed = SessionEventInputSchema.parse(req.body);
+    const parsed = (relayCommandReceiptsEnabled() ? SessionEventInputV2Schema : SessionEventInputSchema).parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
     if (!canAccessSession(relayState, req.auth!.tenantId, req.auth!.userId, sessionId)) {
@@ -280,6 +316,7 @@ relayRouter.post("/sessions/:id/events", async (req, res, next) => {
 
     const record = getSession(relayState, sessionId)!;
     if (record.sealed && !plaintextAllowedOnSealed(parsed)) throw new AppError(409, "Sealed session: send this content sealed");
+    if (parsed.type === COMMAND_RECEIPT) await noteCommandAnswered(record, parsed.commandId);
     await publishSessionEvent(record, parsed);
 
     // Keep the mirror response independent of grant existence and delivery.
@@ -421,6 +458,15 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   res.json({ events, lastSeq, ended: record?.status === "ended" });
 });
 
+/** v2 answer for a commandId that is already claimed: only the confirmed, identical command succeeds. */
+function answerClaimed(res: any, claim: Exclude<CommandClaim, "new">, commandId: string): void {
+  if (claim === "conflict") throw new AppError(409, "This commandId was already used for another command");
+  if (claim === "unconfirmed") {
+    throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
+  }
+  res.status(202).json({ success: true, commandId, duplicate: true });
+}
+
 // POST /relay/sessions/:id/commands — the companion sends a ControlCommand.
 // zod parse (malformed → 400) → authorizeCommand (owner/lifecycle/kind →
 // 404, no existence leak) → publish, CHECKING delivery (adversarial review
@@ -431,17 +477,38 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
   try {
     const sessionId = req.params.id as string;
     if (isSealedBody(req.body) && relaySealedEnvelopeEnabled()) return await postSealed(req, res, "commands");
-    const parsed = ControlCommandSchema.parse(req.body);
+    let parsed: ControlCommand = ControlCommandSchema.parse(req.body);
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
+    const known = getSession(relayState, sessionId);
+    // v2 fields exist only for the owner's plaintext session with the switch on.
+    if (relayCommandReceiptsEnabled() && !known?.sealed &&
+        canAccessSession(relayState, req.auth!.tenantId, req.auth!.userId, sessionId)) {
+      parsed = ControlCommandV2Schema.parse(req.body);
+    }
+    const commandId = "commandId" in parsed ? parsed.commandId : undefined;
     const authz = authorizeCommand(relayState, req.auth!.tenantId, req.auth!.userId, sessionId, parsed);
     if (!authz.ok) {
+      // A retried Stop finds its session already ended: repeat the answer it was owed.
+      // commandId is only ever set for the owner's own session (above).
+      const claim = commandId ? await findCommandClaim(known!, commandId, parsed) : undefined;
+      if (claim === "duplicate" || claim === "conflict") return answerClaimed(res, claim, commandId!);
       throw new AppError(404, "Session not found or not steerable");
     }
 
     const record = getSession(relayState, sessionId)!;
     if (record.sealed && !SEALED_PLAINTEXT_COMMANDS.includes(parsed.type)) throw new AppError(409, "Sealed session: send this content sealed");
+    if (commandId) {
+      const claim = await claimCommand(record, commandId, parsed);
+      // An unsettled claim never holds a Stop back: repeating one is harmless, losing one is not.
+      if (claim !== "new" && !(claim === "unconfirmed" && parsed.type === "kill")) return answerClaimed(res, claim, commandId);
+    }
     const delivered = await publishControlCommand(record, parsed);
+    // The same Stop, sent twice at once: the other request delivered it and ended the session.
+    if (!delivered && commandId && parsed.type === "kill" && await findCommandClaim(record, commandId, parsed) === "duplicate") {
+      return answerClaimed(res, "duplicate", commandId);
+    }
+    if (commandId) await settleCommandClaim(record, commandId, parsed, delivered);
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
     }
@@ -451,7 +518,7 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
     }
     await persistSession(relayState, registry, record, warnRegistry);
 
-    res.status(202).json({ success: true });
+    res.status(202).json(commandId ? { success: true, commandId, duplicate: false } : { success: true });
   } catch (err) { next(err); }
 });
 
@@ -492,7 +559,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     closed = true;
     releaseSseSlot(tenantId);
     clearInterval(heartbeat);
-    sub.removeAllListeners("message");
+    for (const event of ["message", "close", "ready"]) sub.removeAllListeners(event);
     sub.unsubscribe(commands).catch(() => {});
     sub.unsubscribe(endSignal).catch(() => {});
     sub.quit().catch(() => {});
@@ -508,19 +575,50 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   const write = (cmd: ControlCommandMessage) => {
     if (closed) return;
     // ONY-15: a host that did not opt in never receives sealed commands.
-    if (isSealedBody(cmd) && !sealed) return;
+    if (isSealedBody(cmd) && !sealed) {
+      maxSeqWritten = Math.max(maxSeqWritten, cmd.seq);
+      return;
+    }
     if (cmd.type === "kill" && !daemonChat) record.status = "ended";
     if (cmd.seq <= maxSeqWritten) return;
     // A terminal Stop must still reach a reconnecting host. All other
     // instructions are obsolete after end, including a daemon's per-turn Stop.
     if (record.status === "ended" && (daemonChat || cmd.type !== "kill")) return;
     maxSeqWritten = cmd.seq;
+    // It waited too long: the person may have acted otherwise by now. Told, never carried out late.
+    if (relayCommandReceiptsEnabled() && !isSealedBody(cmd) && instructionExpired(cmd)) {
+      void reportExpiredCommand(record, (cmd as { commandId: string }).commandId);
+      return;
+    }
     res.write(`id: ${cmd.seq}\ndata: ${JSON.stringify(cmd)}\n\n`);
     if (cmd.type === "kill" && !daemonChat) finish();
   };
 
   const pending: ControlCommandMessage[] = [];
   let backlogFlushed = false;
+
+  // Pub/sub forgets what is published while this subscriber is not connected; the queue does not. Read it again
+  // from the last sequence handed over, in order, before anything newer is written. If it cannot be read, end the
+  // connection without `done`: the host comes back with its own cursor. Nothing is guessed.
+  // `stale`: the subscriber lost or regained its connection since the read began, so messages may be missing between
+  // the queue as read and `pending`. Everything in `pending` is in the queue too: drop it and read once more.
+  let stale = false;
+  let rereading: Promise<void> | null = null;
+  const reread = (): Promise<void> => rereading ??= (async () => {
+    backlogFlushed = false;
+    try {
+      do {
+        stale = false;
+        pending.length = 0;
+        for (const cmd of await readControlCommands(sessionId, tenantId, maxSeqWritten)) write(cmd);
+      } while (stale && !closed);
+      backlogFlushed = true;
+      for (const cmd of pending.splice(0)) write(cmd);
+    } catch (err) {
+      logger.warn({ sessionId, tenantId, err }, "relay command queue could not be read again");
+      cleanup();
+    } finally { rereading = null; }
+  })();
   sub.on("message", (channel: string, msg: string) => {
     if (closed) return;
     try {
@@ -531,16 +629,38 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       }
       if (channel !== commands) return;
       const cmd = JSON.parse(msg) as ControlCommandMessage;
-      if (backlogFlushed) write(cmd);
-      else pending.push(cmd);
+      if (backlogFlushed && cmd.seq <= maxSeqWritten + 1) return write(cmd);
+      pending.push(cmd);
+      if (backlogFlushed) void reread(); // a sequence is missing in between
     } catch {
       /* ignore malformed */
     }
   });
+  let dropped = false;
+  sub.on("close", () => { dropped = stale = true; });
+  sub.on("ready", () => {
+    if (!dropped || closed) return;
+    dropped = false;
+    stale = true;
+    // Subscribed again first, then read: nothing can fall in between. An end may have been missed too.
+    void Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)])
+      .then(async () => {
+        if (closed) return;
+        stale = true;
+        if (!backlogFlushed) return; // the read under way sees `stale` and reads once more
+        if (await hasHostEnded(tenantId, sessionId)) {
+          record.status = "ended";
+          return finish();
+        }
+        await reread();
+        await check();
+      })
+      .catch(cleanup);
+  });
 
   // If pub/sub missed the terminal event, a persisted end still retires the stream.
   let checking = false;
-  const heartbeat = setInterval(async () => {
+  const check = async () => {
     if (closed || checking || !backlogFlushed) return;
     checking = true;
     try {
@@ -550,15 +670,18 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       if (getSession(relayState, sessionId) !== record) return finish();
       if (record.status === "ended") {
         if (!daemonChat) {
-          const missed = await getBufferedControlCommands(sessionId, tenantId, maxSeqWritten);
+          const missed = await readControlCommands(sessionId, tenantId, maxSeqWritten);
           const stop = missed.find(cmd => cmd.type === "kill");
           if (stop) write(stop);
         }
         return finish();
       }
+      if (record.sequence.commands > maxSeqWritten) await reread();
+      if (closed) return;
       res.write(`: keepalive ${Date.now()}\n\n`);
     } catch { cleanup(); } finally { checking = false; }
-  }, 25_000);
+  };
+  const heartbeat = setInterval(check, 25_000);
 
   req.on("close", cleanup);
 
@@ -566,7 +689,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
     await Promise.all([sub.subscribe(endSignal), sub.subscribe(commands)]);
     if (closed) return;
     const [backlog, hostEnded] = await Promise.all([
-      getBufferedControlCommands(sessionId, tenantId),
+      readControlCommands(sessionId, tenantId),
       hasHostEnded(tenantId, sessionId),
     ]);
     // Catch an end persisted between the initial ownership check and subscription.
@@ -588,9 +711,13 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
       }
     }
     for (const cmd of backlog) write(cmd);
-    backlogFlushed = true;
-    for (const cmd of pending.splice(0)) write(cmd);
-    if (record.status === "ended") finish();
+    if (stale) await reread();
+    else {
+      backlogFlushed = true;
+      for (const cmd of pending.splice(0)) write(cmd);
+    }
+    // It ended while the queue was being read: the Stop may be missing in what was read. check() looks for it.
+    if (record.status === "ended") await check();
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "relay command stream subscribe failed");
     cleanup();

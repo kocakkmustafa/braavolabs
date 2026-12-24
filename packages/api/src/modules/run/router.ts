@@ -55,7 +55,7 @@ import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { publicRun } from "./anchor-run";
+import { notAnchorRun, publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
@@ -164,7 +164,7 @@ runRouter.get("/", async (req, res, next) => {
 
     const now = new Date();
     const staleAfterMs = jobStaleAfterMs();
-    const tenantScope = { pipeline: { company: memberCompany(req.auth!) } };
+    const tenantScope = { pipeline: { company: memberCompany(req.auth!) }, ...notAnchorRun };
     const companyScope = companyId ? [{ pipeline: { companyId } }] : [];
     const rows = await prisma.run.findMany({
       where: {
@@ -1354,7 +1354,10 @@ runRouter.get("/:id/stream", async (req, res) => {
     await sub.subscribe(runEventChannel(runId));
     const backlog = await getBufferedRunEvents(runId, lastEventId);
     if (!await stillMember()) return;
-    for (const ev of backlog) write(ev);
+    // A run that was started again keeps the end of its earlier try in the buffer. That end is not the end of this one:
+    // replaying it would close the stream of a run that is still at work.
+    const restarted = backlog.reduce((seq, ev) => ev.type === "RUN_STARTED" ? Math.max(seq, ev.seq) : seq, 0);
+    for (const ev of backlog) if (ev.seq > restarted || (ev.type !== "RUN_COMPLETED" && ev.type !== "RUN_FAILED")) write(ev);
     backlogFlushed = true;
     for (const ev of pending.splice(0)) write(ev);
     pendingBytes = 0;

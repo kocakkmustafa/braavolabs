@@ -14,7 +14,7 @@
  *
  * After a restore, `reapplyErasures` (scripts/reapply-erasures.ts) merges the
  * ledger into the table, deletes every tenant/user whose id hash has a
- * tombstone (cascades remove their dependent rows), and purges tombstones
+ * tombstone (cascades and detached-data.ts remove their dependent rows), and purges tombstones
  * past their expiry. Tombstones expire after the backup rotation plus margin;
  * by then no backup can still contain the erased rows.
  */
@@ -23,6 +23,7 @@ import { appendFile } from "node:fs/promises";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithoutTenant } from "../../lib/tenant-context";
+import { eraseDetachedTenantData, eraseDetachedUserData } from "./detached-data";
 
 export const TOMBSTONE_RETENTION_DAYS = 37; // 30-day backup rotation + 7-day margin
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -135,11 +136,16 @@ export async function reapplyErasures(
         ON CONFLICT (subject_kind, subject_hash)
         DO UPDATE SET expires_at = GREATEST(erasure_tombstones.expires_at, EXCLUDED.expires_at)`;
     }
-    const tenantsDue = await tx.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM tenants t
+    // Before the tenants go: the last member of an erased tenant disappears with it.
+    const people = await tx.$queryRaw<Array<{ id: string }>>`SELECT u.id FROM users u
+      JOIN erasure_tombstones e ON e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
+    for (const { id } of people) await eraseDetachedUserData(tx, id);
+    const tenantsDue = await tx.$queryRaw<Array<{ id: string }>>`SELECT t.id FROM tenants t
       JOIN erasure_tombstones e ON e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
+    for (const { id } of tenantsDue) await eraseDetachedTenantData(tx, id);
     const tenantsDeleted = await tx.$executeRaw`DELETE FROM tenants t USING erasure_tombstones e
       WHERE e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
-    assertNothingSkipped("tenants", tenantsDue[0]?.n ?? 0, tenantsDeleted);
+    assertNothingSkipped("tenants", tenantsDue.length, tenantsDeleted);
     // Counted after the tenant delete: users removed by the cascade are already gone.
     const usersDue = await tx.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM users u
       JOIN erasure_tombstones e ON e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
