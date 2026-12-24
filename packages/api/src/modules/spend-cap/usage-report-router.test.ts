@@ -7,6 +7,7 @@ const record = vi.hoisted(() => vi.fn());
 const settle = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => vi.fn());
 const read = vi.hoisted(() => vi.fn());
+const { known, refused, settleMany, correct } = vi.hoisted(() => ({ known: vi.fn(), refused: vi.fn(), settleMany: vi.fn(), correct: vi.fn() }));
 const role = vi.hoisted(() => ({ value: "ADMIN" }));
 vi.mock("../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
@@ -21,7 +22,8 @@ vi.mock("../../middleware/rateLimit", () => ({
 }));
 vi.mock("../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn({}) }));
 vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record, settleUsageReport: settle,
-  listUnknownReports: list, readUsageReports: read }));
+  listUnknownReports: list, readUsageReports: read, listKnownReports: known, listRefusedReports: refused,
+  settleUsageReports: settleMany, correctUsageReport: correct }));
 
 async function post(body: unknown, path = "/usage-reports", method = "POST") {
   const { usageReportRouter } = await import("./usage-report-router");
@@ -36,7 +38,9 @@ async function post(body: unknown, path = "/usage-reports", method = "POST") {
   } finally { server.close(); }
 }
 
-afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); read.mockReset(); role.value = "ADMIN"; });
+afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); read.mockReset();
+  for (const f of [known, refused, settleMany, correct]) f.mockReset();
+  role.value = "ADMIN"; });
 
 describe("GET /spend/usage-reports", () => {
   const ask = () => post(null, "/usage-reports?companyId=c1&source=s", "GET");
@@ -102,7 +106,7 @@ describe("POST /spend/usage-reports", () => {
 
   it.each([
     [{ status: "recorded", costMicros: "42" }, 201],
-    [{ status: "quota" }, 429],
+    [{ status: "quota", reason: "member-daily", traced: true }, 429],
     [{ status: "duplicate", costMicros: null }, 200],
     [{ status: "conflict" }, 409],
     [{ status: "unknown-scope" }, 404],
@@ -154,5 +158,59 @@ describe("unknown-cost reports: list and settlement", () => {
     expect((await post(null, "/usage-reports/unknown-cost?after=a%20b", "GET")).status).toBe(400);
     expect((await post({}, "/usage-reports/a%20b/settlement")).status).toBe(400);
     expect(settle).not.toHaveBeenCalled();
+  });
+});
+
+describe("MAL-01: settle many, correct, and what a cap refused", () => {
+  const MANY = "/usage-reports/settlements", FIX = "/usage-reports/cli%3Acall-1/correction";
+
+  it("answers a report above a member's size as invalid, with the cap and the trace", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    record.mockResolvedValue({ status: "too-large", reason: "token-cap", traced: true });
+    expect(await post({})).toEqual({ status: 400, body: { status: "invalid", reason: "token-cap", traced: true } });
+  });
+
+  it("is 404 while the flag is off and 403 for a MEMBER, on every new route", async () => {
+    const all = () => Promise.all([post({}, MANY), post({}, FIX), post(null, "/usage-reports/refused", "GET"), post(null, "/usage-reports/known-cost", "GET")]);
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    expect((await all()).map(r => r.status)).toEqual([404, 404, 404, 404]);
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    role.value = "MEMBER";
+    expect((await all()).map(r => r.status)).toEqual([403, 403, 403, 403]);
+    for (const f of [known, refused, settleMany, correct]) expect(f).not.toHaveBeenCalled();
+  });
+
+  it("settles many with tenant and person from auth", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    settleMany.mockResolvedValueOnce({ status: "ok", results: [{ callId: "a", status: "settled", costMicros: "1" }], remaining: 2 })
+      .mockResolvedValueOnce({ status: "invalid" });
+    expect(await post({ x: 1 }, MANY)).toEqual({ status: 200, body: { version: "usage-report-settlement-results.v1",
+      results: [{ callId: "a", status: "settled", costMicros: "1" }], remaining: 2 } });
+    expect(settleMany).toHaveBeenCalledWith({}, "t1", "u1", { x: 1 });
+    expect((await post({}, MANY)).status).toBe(400);
+  });
+
+  it.each([
+    [{ status: "corrected", costMicros: "5" }, 201],
+    [{ status: "duplicate", costMicros: "5" }, 200],
+    [{ status: "conflict", costMicros: "7" }, 409],
+    [{ status: "cost-unknown" }, 409],
+    [{ status: "unknown-report" }, 404],
+    [{ status: "invalid" }, 400],
+  ])("maps correction %o to %i", async (result, code) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    correct.mockResolvedValue(result);
+    expect(await post({ y: 1 }, FIX)).toEqual({ status: code, body: result });
+    expect(correct).toHaveBeenCalledWith({}, "t1", "u1", "cli:call-1", { y: 1 });
+  });
+
+  it("lists known and refused reports with a checked cursor", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    known.mockResolvedValue({ reports: [], next: null }); refused.mockResolvedValue({ reports: [], next: null });
+    expect((await post(null, "/usage-reports/known-cost?after=a.1", "GET")).status).toBe(200);
+    expect(known).toHaveBeenCalledWith({}, "t1", "a.1");
+    expect((await post(null, "/usage-reports/refused", "GET")).status).toBe(200);
+    expect(refused).toHaveBeenCalledWith({}, "t1", undefined);
+    expect((await post(null, "/usage-reports/refused?after=a%20b", "GET")).status).toBe(400);
   });
 });
