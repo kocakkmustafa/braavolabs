@@ -32,7 +32,9 @@ const before = (text: string, at: number) => (at > 0 && !afterEscape(text, at) ?
 const EMAIL = /[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+-]{0,63}@(?:[\p{L}\p{N}][\p{L}\p{M}\p{N}-]{0,62}\.){1,8}(?:xn--[A-Za-z0-9-]{2,59}|\p{L}[\p{L}\p{M}]{1,23})(?![\p{L}\p{M}\p{N}]|-+[\p{L}\p{N}]|\.[\p{L}\p{N}])/gu;
 const FILE = /\.(?:png|jpe?g|gif|webp|svg|js|css|html?|json|pdf)$/i;
 /** The version of a package, not a domain: next@15.0.0-canary.beta */
-const PACKAGE = /@\d+\.\d+\.\d+[+-]/;
+const PACKAGE = /@v?\d+\.\d+\.\d+[+.-]/;
+/** A label of Kotlin code: this@MainActivity.finish() */
+const LABEL = /^(?:this|super|return)@[A-Z]/;
 
 /** Characters nobody sees: an address with one inside looks whole and is not. */
 const HIDDEN = String.raw`\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff`;
@@ -122,7 +124,7 @@ const mixed = (value: string) => {
 /** Inside the address a <wbr>, or, in raw mail (quoted-printable), a line broken with = or a sign written as =C3=BC. */
 const broken = (text: string, start: number, end: number) =>
   /<wbr ?\/?>$/i.test(text.slice(Math.max(0, start - 7), start)) || /^<wbr/i.test(text.slice(end, end + 4)) ||
-  /=(?:\r?\n|(?:\\{1,16}[rn]){1,2})$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 36), start)) || /^=(?:\r?\n|\\{1,16}[rn])/.test(text.slice(end, end + 18))
+  /(?<!=)=(?:\r?\n|(?:\\{1,16}[rn]){1,2})$|=[\dA-F]{2}=$/.test(text.slice(Math.max(0, start - 36), start)) || /^=(?:\r?\n|\\{1,16}[rn])/.test(text.slice(end, end + 18))
   || (text[start - 1] === "=" && /^(?:3D|[2-7C-F][\dA-F](?=[a-z]))/.test(text.slice(start, start + 3)));
 
 function emails(text: string, found: Found[]) {
@@ -140,7 +142,7 @@ function emails(text: string, found: Found[]) {
     if (!/^[\p{L}\p{N}_+]/u.test(value) || value.includes("..") || /\.\p{L}{2,}\.\p{Lu}\p{Ll}+$/u.test(value)) continue;
     // _ada@x.com writes_: the first sign belongs to the phrase, not to the name.
     if (value.startsWith("_") && /^[^_\n]{0,200}[^\s_]_+(?![\p{L}\p{N}_])/u.test(text.slice(end, end + 204))) continue;
-    if (/^git@/i.test(value) || PACKAGE.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
+    if (/^git@/i.test(value) || PACKAGE.test(value) || LABEL.test(value) || FILE.test(value) || (!dots && beganEarlier(text, start)) || goesOn(text, end) || mixed(value) || broken(text, start, end)) continue;
     found.push({ start, end, kind: "EMAIL" });
   }
 }
@@ -281,8 +283,9 @@ function pairsMore(text: string, value: string): number {
   return at > value.length ? at : 0;
 }
 
-/** An extension behind a dash: …4567-12. Something that begins like a number of its own is the next number. */
-const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) && !/^.(?:\d{5}|0\d|\(|\d{3}[ .\-\u00a0]\d{3})/.test(text.slice(end, end + 8));
+/** An extension behind a dash: …4567-12, …4567-01. Something that is a number of its own is the next number: with a 0 only one of ten digits or more. */
+const extended = (text: string, end: number) => moreDigits(text, end, DASHES, 1) &&
+  !/^.(?:[1-9]\d{4}|0\d(?:[ .\-\u00a0]?\d){8}|\(|[1-9]\d{2}[ .\-\u00a0]\d{3})/.test(text.slice(end, end + 20));
 
 /** The value at the start of `text`; without a kind it is unclear, and all of it is passed over. */
 function numberAt(text: string, afterDigits: () => boolean): { length: number; kind?: PersonalKind } | null {
@@ -324,14 +327,20 @@ function digitsBefore(text: string, at: number, lastEnd: number): boolean {
 /** What is left of an unclear foreign number, up to the next plus or to a number with its own 0 behind a stroke. */
 const ABROAD = new RegExp(String.raw`\+?(?:(?! [/${DASH}] \(?[0+])[\d.${GAP}${HIDDEN}${DASH}]){0,400}`, "y");
 
-const UUID = /^\(?\+?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\p{L}\p{N}_])/iu;
+const UUID = /(?<![\p{L}\p{N}_])[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?![\p{L}\p{N}_])/giu;
 /** Behind digits that are only the begin of a hash: 03290821040d15b8…, not 05321234567den. */
-const HASH_REST = /^(?:[a-f]+\d|[\da-f]{8})/;
-/** Before a short hash of digits only, in the head line of a diff: index 0123456789..0321234567 */
-const DIFF_INDEX = /(?:^|\n)[+\- ]?index (?:[\da-f]{7,64}\.\.)?$/;
-/** Digits in one piece that belong to a hash. */
-const hashed = (text: string, start: number, end: number) => /^\+?\d+$/.test(text.slice(start, end)) &&
-  (HASH_REST.test(text.slice(end, end + 12)) || DIFF_INDEX.test(text.slice(Math.max(0, start - 76), start)));
+const HASH_REST = /^(?:[a-f]+\d|[\da-f]{8}|[A-F]+\d|[\dA-F]{8})/;
+/** The head line of a diff, with short hashes that may be digits only: index 0123456789..0321234567, of a merge index a,b..c */
+const DIFF_INDEX = /(?:^|\n)[+\-> ]{0,8}index (?:[\da-f]{7,64}(?:\.\.|,))*$/;
+/** What was read at `start` belongs to a hash or a UUID. */
+function hashed(text: string, start: number, end: number): boolean {
+  if (/^\+?\d+$/.test(text.slice(start, end)) && HASH_REST.test(text.slice(end, end + 12))) return true;
+  const line = DIFF_INDEX.exec(text.slice(Math.max(0, start - 220), start))?.[0];
+  if (line && (/[.,]$/.test(line) || /^[\da-f]{7,64}(?:\.\.|,)[\da-f]{7}/.test(text.slice(start, start + 80)))) return true;
+  const from = Math.max(0, start - 37);
+  for (const m of text.slice(from, start + 40).matchAll(UUID)) if (from + m.index < end && from + m.index + m[0].length > start) return true;
+  return false;
+}
 
 function numbers(text: string, found: Found[]) {
   const start = /\(?\+?\d/g;
@@ -344,8 +353,6 @@ function numbers(text: string, found: Found[]) {
     const last = before(text, at);
     const joined = WORD.test(last) || (last === "+" && text[at] !== "0") || (/[-.]/.test(last) && text[at] !== "+" && /\d/.test(text[at - 2] ?? "") && lastEnd !== at - 1);
     const view = text.slice(at, at + 80);
-    const uuid = UUID.exec(view)?.[0].length;
-    if (uuid) { start.lastIndex = at + uuid; continue; }
     // 10:00 0532 … and 5,00 0532 …: that 00 is no prefix.
     if (/^00(?!\d)/.test(view) && /\d[:,]\d?$/.test(text.slice(Math.max(0, at - 3), at))) { start.lastIndex = at + 2; continue; }
     const abroad = /^\(?(?:\+|00)/.test(view);

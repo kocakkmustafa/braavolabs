@@ -84,5 +84,9 @@ Nobody may promise more than the list above.
 - A decimal behind a comma or a part of a list in one piece can look like a number of ten, eleven or 13 to 19 digits.
 - Digits in one piece that go on like a hash (`05321234567e13d…`: letters a to f and then a digit, or eight such signs), the short hashes in the `index` line of a
   diff, UUIDs, and 14 digits that are a date and a time (`20261224000400`) get no mark, so that code and diffs stay as they are; a number written like that stays too.
+- An address right behind `=` that begins like a sign of raw mail (`to=42ada@x.com`, `email=DEniz@x.com`: a hexadecimal pair) and one with a name of Chinese,
+  Japanese or Thai signs and Latin letters or digits together (`李四1@163.com`) get no mark.
+- The plus sign of an added line in a diff and a number of the right length behind it (`+4294967295`) read as an international number. The reviewer of
+  the command line gets a space between them; another model that reads such a diff sees a mark there.
 - A mark that the model changes or invents stays visible as a mark, also in the arguments of a tool: a mail to it fails.
 - A mark that the model writes into a web address without its coding becomes the plain value: a `+` in it then reads as a space.

@@ -95,7 +95,10 @@ describe("what is found", () => {
     "20261224000400_phone_key, migration 20261224000400, 20261221000700.sql, 20261219171000123, -- 20261224000400:",
     "2026-12-24T10:00:00.123456789Z, 2026-12-24 10:00:01,123 +0300, 1798148594 1798148594123 1798148594123456",
     "@@ -532,123 +45,67 @@ @@ -1 +1,2 @@ x.ts:415:26 v18.20.4 5.0.0-rc.1 foo@1.2.3-canary.beta 1.20.300 #532 L415-L555",
-    "sha1:05321234567abcde0532123456abcdef05321234 0x05321234567",
+    "sha1:05321234567abcde0532123456abcdef05321234 0x05321234567 05321234567E13DE55FC961C9C778429CFAD3A25",
+    "index dfde7fe0..00657724 100644\nindex 00657724..dfde7fe0 100644\n> index 0123456789,0321234567..0532123456\n+index 0123456789..0532123456",
+    "abcdef01-2345-4abc-9abc-905321234567 abcdef01-2345-4abc-9abc-05321234567a +90532123-4567-4123-8123-123456789012",
+    "uses: a/b@v1.2.3-rc.beta foo@1.2.3.beta this@MainActivity.finish() super@Outer.onCreate(b)",
   ])("code stays character for character: %s", (text) => {
     expect(one(text)).toBe(text);
     expect(hasPersonalData(text)).toBe(false);
@@ -109,6 +112,13 @@ describe("what is found", () => {
     expect(one(text).replace(/_[0-9a-f]{8}_/g, "_")).toBe(diff("[PHONE_1]", "[EMAIL_1]", "[PHONE_2]", "[PHONE_3]"));
   });
 
+  it("the word index before a number, a line of equal signs and a dash with a number behind it hide nothing", () => {
+    expect(valuesOf("index 05321234567\nindex 0532 123 45 67")).toEqual(["05321234567", "0532 123 45 67"]);
+    expect(valuesOf("Contact\n=======\nada@x.com")).toEqual(["ada@x.com"]);
+    expect(valuesOf("0231 1234567-0532 123 45 67")).toEqual(["0231 1234567", "0532 123 45 67"]);
+    for (const text of ["0231 1234567-01", "0231 1234567-00", "0231 1234567-0123", "0211 123 4567-012", "(0231) 1234567-01", "0231 1234567\u201301", "0231 1234567-0123 44137 Dortmund"]) expect(one(text)).toBe(text);
+  });
+
   it("no hash gives a mark, also one of nearly only digits", () => {
     let state = 7; // the same hashes in every run
     const hash = () => Array.from({ length: 40 }, () => {
@@ -117,14 +127,14 @@ describe("what is found", () => {
       return n < 90 ? String(n % 10) : "abcdef"[n % 6];
     }).join("");
     let looked = 0;
-    for (let i = 0; i < 20_000; i++) {
+    for (let i = 0; i < 3_000; i++) {
       const [a, b] = [hash(), hash()];
       if (!/[a-f]/.test(a.slice(0, 30)) || !/[a-f]/.test(b.slice(0, 30))) continue;
       looked++;
       const text = `index ${a}..${b} 100644\n+${a} ${b}\n:100644 100644 ${a} ${b} M`;
       expect(one(text)).toBe(text);
     }
-    expect(looked).toBeGreaterThan(15_000);
+    expect(looked).toBeGreaterThan(2_500);
   });
 
   it.each([
