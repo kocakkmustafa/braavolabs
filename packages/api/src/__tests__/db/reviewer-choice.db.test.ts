@@ -166,6 +166,12 @@ describe.skipIf(!hasTestDb)("EKP-08 choosing the reviewers of a step (real Postg
     expect(await stored()).toEqual(steps(second.userId));
     const now = (await call("GET", `/pipelines/${seed.pipelineId}`)).body.stepsRevision;
     expect((await save({ steps: steps(first.userId), stepsRevision: now })).status).toBe(200);
+    // Two at one moment: one is stored, and its answer has the state for the next save.
+    const both = await Promise.all([first, second].map(who => save({ steps: steps(who.userId) }, author)));
+    const stale = both.filter(one => one.status === 409);
+    expect(stale.every(one => one.body.code === "pipeline_steps_changed")).toBe(true);
+    const last = await call("GET", `/pipelines/${seed.pipelineId}`);
+    if (stale.length) expect(both.find(one => one.status === 200)!.body.stepsRevision).toBe(last.body.stepsRevision);
     // Clients that do not send it save as before.
     expect((await save({ steps: steps(second.userId) })).status).toBe(200);
   });

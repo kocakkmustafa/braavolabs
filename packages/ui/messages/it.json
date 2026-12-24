@@ -981,9 +981,9 @@
         "loadFailed": "Impossibile caricare l’elenco delle persone. Chiudi l’editor e riaprilo.",
         "pill": "Revisori: {count}",
         "errorNotAllowed": "Un revisore scelto non può più approvare in questa azienda. Modifica i passaggi e sostituiscilo.",
-        "errorRequester": "Lei risponde delle esecuzioni di questo flusso, quindi non può revisionarle. Scelga un’altra persona. Se viene avviato a mano, può avviarlo un’altra persona.",
-        "errorUnconfirmed": "Confermi prima il Suo indirizzo e-mail. Senza conferma non può avviare un flusso con revisori.",
-        "errorChanged": "Non salvato. Nel frattempo i passaggi sono stati modificati. Ricarichi la pagina e ripeta la modifica."
+        "errorRequester": "Sei responsabile delle esecuzioni di questo flusso, quindi non puoi revisionarle. Scegli un’altra persona. Se viene avviato a mano, può avviarlo un’altra persona.",
+        "errorUnconfirmed": "Conferma prima il tuo indirizzo e-mail. Senza conferma non puoi avviare un flusso con revisori.",
+        "errorChanged": "Non salvato. Nel frattempo i passaggi sono stati modificati. Ricarica la pagina e ripeti la modifica."
       }
     },
     "connections": {

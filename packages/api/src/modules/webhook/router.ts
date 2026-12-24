@@ -797,7 +797,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
 
     // Verify pipeline belongs to company
     const pipeline = await prisma.pipeline.findFirst({
-      where: { id: pipelineId, companyId: company.id },
+      where: { id: pipelineId, companyId: company.id, company: { tenantId: company.tenantId } },
     });
     if (!pipeline) throw new AppError(404, "Pipeline not found for this company");
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): arms the pipeline
@@ -816,7 +816,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
         where: { id: company.id, tenantId: company.tenantId }, select: { config: true, updatedAt: true },
       });
       if (!fresh) throw new AppError(404, "Company not found");
-      const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id } });
+      const target = await tx.pipeline.findFirst({ where: { id: pipeline.id, companyId: company.id, company: { tenantId: company.tenantId } } });
       if (!target) throw new AppError(404, "Pipeline not found for this company");
       assertPlaybookEdit(target.config, { trigger: "WEBHOOK" }); // EK1-08: a playbook runs only when started by hand
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, target);
@@ -824,7 +824,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
       assertNotOwnReviewer(req.auth!.userId, { trigger: "WEBHOOK", enabled: true, steps: target.steps });
       await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: target.steps, pipelineType: target.pipelineType, requester: null });
       const switched = await tx.pipeline.updateMany({
-        where: { id: pipeline.id, companyId: company.id, updatedAt: target.updatedAt },
+        where: { id: pipeline.id, companyId: company.id, company: { tenantId: company.tenantId }, updatedAt: target.updatedAt },
         data: {
           trigger: "WEBHOOK" as const,
           enabled: true,

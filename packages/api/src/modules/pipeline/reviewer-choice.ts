@@ -89,10 +89,9 @@ export function assertNoReviewers(steps: unknown) {
 
 /** The saved steps as the editor read them: whoever saves an older copy would remove reviewers that somebody chose since. */
 export const stepsRevision = (steps: unknown) => createHash("sha256").update(JSON.stringify(steps ?? null)).digest("hex");
-export function assertStepsUnchanged(read: string | undefined, steps: unknown) {
-  if (read !== undefined && isOrderedReviewGateEnabled() && read !== stepsRevision(steps)) {
-    throw new AppError(409, "The steps were changed in the meantime", undefined, "pipeline_steps_changed");
-  }
+export const stepsChangedError = () => new AppError(409, "The workflow was changed in the meantime", undefined, "pipeline_steps_changed");
+export function assertStepsUnchanged(read: unknown, steps: unknown) {
+  if (read !== undefined && isOrderedReviewGateEnabled() && read !== stepsRevision(steps)) throw stepsChangedError();
 }
 
 /**

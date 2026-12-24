@@ -1168,6 +1168,37 @@ d("ordered review in a real sequential run", () => {
     }
   }, 90_000);
 
+  it("whoever took part in a run does not review it: a later edit, a resumed company, a credential for its webhooks", async () => {
+    await setPlan([first]);
+    const { tenantId, companyId, pipelineId } = seed;
+    const log = (actor: string, action: string, more: object = {}) => db.activityLog.create({ data: { tenantId, actor, action, resource: "pipeline", resourceId: pipelineId, ...more } });
+    const company = { resource: "company", resourceId: companyId };
+    const later = { createdAt: new Date(Date.now() + 60_000) };
+    const install = (actor: string) => log(actor, "webhook.template.install", { resourceId: "another-pipeline", details: { companyId } });
+    const intake = (actor: string, action: string, source: string) => log(actor, `webhook.${action}`, { ...company, details: { source, companyId } });
+    const cases: Array<[string, boolean, () => Promise<unknown>]> = [
+      ["scheduled", false, () => log(first, "pipeline.revision", later)],
+      ["scheduled", true, () => log(second, "pipeline.revision", later)],
+      ["scheduled", false, () => log(first, "company.resume", company)],
+      ["scheduled", true, () => install(first)],
+      ["webhook:order", false, () => install(first)],
+      ["webhook:order", true, async () => { await install(first); await install(owner); }],
+      ["webhook:order", false, () => intake(first, "intake_source.grant", "slack")],
+      ["webhook:order", false, async () => { await intake(first, "intake_source.grant", "slack"); await intake(owner, "provider_signature.revoke", "slack"); }],
+      ["webhook:order", true, async () => { await intake(first, "intake_source.grant", "slack"); await intake(owner, "intake_source.revoke", "slack"); }],
+    ];
+    for (const [i, [trigger, passes, before]] of cases.entries()) {
+      await db.activityLog.deleteMany({ where: { tenantId, resource: { in: ["pipeline", "company"] } } });
+      await log(owner, "pipeline.update");
+      await before();
+      const { id: runId } = await db.run.create({ data: { tenantId, workspaceId: companyId, pipelineId, status: "PENDING", state: "READY", trigger } });
+      await work(runId);
+      expect((await run(runId)).status, `case ${i}`).toBe(passes ? "WAITING_APPROVAL" : "FAILED");
+      expect(!!await review(runId), `case ${i}`).toBe(passes);
+    }
+    await db.activityLog.deleteMany({ where: { tenantId, resource: { in: ["pipeline", "company"] } } });
+  }, 90_000);
+
   it("a scheduled run on a person's computer answers to the author, and that person reviews nothing in it", async () => {
     await setPlan([first]);
     for (const [ownerUserId, passes] of [[second, true], [first, false]] as const) {

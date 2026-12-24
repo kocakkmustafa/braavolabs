@@ -44,7 +44,7 @@ import { assertNoReservedStepNames } from "./reserved-step-names";
 import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
 import { codeJobsRouter } from "./code-jobs.router";
-import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, startsAlone, stepsRevision } from "./reviewer-choice";
+import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, startsAlone, stepsChangedError, stepsRevision } from "./reviewer-choice";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
@@ -306,7 +306,7 @@ const updatePipelineSchema = z.object({
     config: z.record(z.string(), z.unknown()).optional(),
   })).optional(),
   /** EKP-08: `stepsRevision` of the GET these steps were edited from; 409 when somebody saved others since. */
-  stepsRevision: z.string().max(64).optional(),
+  stepsRevision: z.unknown().optional(),
 }).superRefine((val, ctx) => {
   // When a PATCH explicitly sets trigger=SCHEDULED it must carry a valid cron
   // schedule in the same request (SCHED-06). When it only supplies a schedule
@@ -887,7 +887,10 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       patchData.steps !== undefined &&
       JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []);
 
-    const update = { where: { id: pipeline.id }, data: { ...patchData, steps: patchData.steps as any } };
+    // EKP-08: the steps, who changed them and the check above count together: nothing may have changed since the read.
+    const reviewing = isOrderedReviewGateEnabled();
+    const update = { where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) }, data: { ...patchData, steps: patchData.steps as any } };
+    const record = { data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "pipeline.update", resource: "pipeline", resourceId: pipeline.id } };
     const revision = { data: {
       tenantId: req.auth!.tenantId,
       actor: req.auth!.userId,
@@ -903,12 +906,15 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       } as any,
     } };
     // EKP-03 c: a member's key trusts this record to know who changed the plan, so both commit together.
-    const revisionInTx = stepsChanged && memberKeysOn();
-    const updated = policyEnabled() || revisionInTx ? await tenantTx(async tx => {
+    const revisionInTx = stepsChanged && (memberKeysOn() || reviewing);
+    const updated = policyEnabled() || revisionInTx || reviewing ? await tenantTx(async tx => {
       if (policyEnabled()) await checkScheduleEdit(tx, req.auth!, pipeline);
-      const row = await tx.pipeline.update(update);
-      if (revisionInTx) {
-        await tx.activityLog.create(revision);
+      const row = await tx.pipeline.update(update).catch((err: unknown) => {
+        throw reviewing && (err as { code?: unknown } | null)?.code === "P2025" ? stepsChangedError() : err;
+      });
+      if (reviewing) await tx.activityLog.create(record);
+      if (revisionInTx) await tx.activityLog.create(revision);
+      if (stepsChanged && memberKeysOn()) {
         await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: row.steps }, req.auth!.userId);
       }
       return row;
@@ -933,17 +939,9 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
 
     if (stepsChanged && !revisionInTx) await prisma.activityLog.create(revision);
 
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "pipeline.update",
-        resource: "pipeline",
-        resourceId: pipeline.id,
-      },
-    });
+    if (!reviewing) await prisma.activityLog.create(record);
 
-    res.json(publicPipeline(updated));
+    res.json({ ...publicPipeline(updated), ...(reviewing ? { stepsRevision: stepsRevision(updated.steps) } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -1068,10 +1066,11 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
           } as any,
         },
       });
+      const reviewing = isOrderedReviewGateEnabled(); // EKP-08: as in the save above
       const updated = await tx.pipeline.update({
-        where: { id: pipeline.id },
+        where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) },
         data: { steps: snapshot as any },
-      });
+      }).catch((err: unknown) => { throw reviewing && (err as { code?: unknown } | null)?.code === "P2025" ? stepsChangedError() : err; });
       await carryPlanConsent(tx, { tenantId: req.auth!.tenantId, pipelineId: pipeline.id, before: pipeline.steps, after: snapshot }, req.auth!.userId);
       await tx.activityLog.create({
         data: {
