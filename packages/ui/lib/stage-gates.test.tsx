@@ -69,9 +69,10 @@ describe("AJS-09 the form", () => {
     expect(show(down)).toBe("draft | notify*,send*");
     expect(move(down, 2, -1)).toEqual(d);
     expect(show(move(d, 1, -1))).toBe("send* | draft | notify*");
-    expect(show(move(d, 0, 1))).toBe("send* | draft | notify*");
+    expect(show(move(d, 0, 1))).toBe("send*,notify* | draft");
+    expect(move(move(d, 0, 1), 2, -1)).toEqual(d);
     const more = spreadApproval(draftFrom([step("draft", 0), step("send", 1, { approveBefore: true }), step("notify", 1), step("file", 2), step("log", 2)]));
-    expect(show(move(more, 2, 1))).toBe("draft | send* | file | notify* | log");
+    expect(show(move(more, 2, 1))).toBe("draft | send* | file,log | notify*");
     // At the ends nothing moves.
     expect(move(d, 0, -1)).toEqual(d);
     expect(move(d, 2, 1)).toEqual(d);
@@ -79,6 +80,7 @@ describe("AJS-09 the form", () => {
 
   it("whatever is deleted or moved, every other setting of a step and whether a person is asked first stay the same", () => {
     const asked = (d: StepDraft[]) => Object.fromEntries(d.map((s, i) => [s.name, stageHasApproval(d, i)]));
+    const stages = (d: StepDraft[]) => d.map((s, i) => [s.name, stageOf(d, i)]);
     const names = ["a", "b", "c", "e", "f"];
     for (let flags = 0; flags < 2 ** 9; flags++) {
       const start = spreadApproval(names.map((name, i) => ({ name, agentRole: "dev", parallel: i > 0 && !!(flags >> (i - 1) & 1),
@@ -92,6 +94,8 @@ describe("AJS-09 the form", () => {
           expect(asked(after)).toEqual(before);
           expect(after.every((s) => s.config?.own === s.name)).toBe(true);
           expect(after[0].parallel).toBe(false);
+          // The rows that were not moved run beside the same rows as before.
+          expect(stages(withoutStep(after, after.findIndex((s) => s.name === names[i])))).toEqual(stages(withoutStep(start, i)));
         }
       }
     }
@@ -102,8 +106,11 @@ describe("AJS-09 the form", () => {
     expect(show(withoutStep(d, 1))).toBe("a | c | e");
     expect(show(withoutStep(d, 0))).toBe("b,c | e");
     expect(show(withStepMoved(d, 2, 1))).toBe("a | b | e | c");
-    expect(show(withStepMoved(d, 3, -1))).toBe("a | b | e | c");
+    expect(show(withStepMoved(d, 3, -1))).toBe("a | e | b,c");
     expect(show(withStepMoved(draftFrom([step("a", 0), step("b", 1), step("c", 2)]), 1, -1))).toBe("b | a | c");
+    // Past a whole stage, and back.
+    expect(show(withStepMoved(d, 0, 1))).toBe("b,c | a | e");
+    expect(withStepMoved(withStepMoved(d, 0, 1), 2, -1)).toEqual(d);
   });
 
   it("steps stored without an order keep their stages", () => {
