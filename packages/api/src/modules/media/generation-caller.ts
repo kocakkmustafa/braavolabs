@@ -14,7 +14,7 @@ import { callerHeader, verifyCaller } from "./caller-identity";
 // after an approval, but saying no must never depend on a proof), a job confirmed
 // from a chat (/telegram/v1/confirm asks for the live session of the paired phone)
 // and commands to a session on a computer (/relay: they also carry the stop).
-export const generationRoutes: ReadonlyArray<readonly ["post" | "patch", string]> = [
+export const generationRoutes: ReadonlyArray<readonly ["post" | "patch" | "put", string]> = [
   // asks a model
   ["post", "/research"],
   ["post", "/research/compare"],
@@ -59,6 +59,8 @@ export const generationRoutes: ReadonlyArray<readonly ["post" | "patch", string]
   ["patch", "/ab-tests/:id/start"],
   ["post", "/automation-imports"],
   ["post", "/webhooks/templates/:id/install"],
+  ["put", "/webhooks/pipelines/:pipelineId/trigger"],
+  ["post", "/webhooks/pipelines/:pipelineId/senders"],
   ["post", "/external-connections/:id/control"],
   // calls somebody
   ["post", "/voice/agents/:id/dial"],

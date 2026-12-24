@@ -81,7 +81,7 @@ export async function sendConnectionCodeEmail(params: { to: string; code: string
   const content = heading(text("connect.heading")) + paragraph(text("connect.body", { computer: params.computer }))
     + `<p dir="ltr" style="margin:0 0 16px;font-family:monospace;font-size:28px;letter-spacing:4px;">${escapeHtml(params.code)}</p>`
     + paragraph(text("connect.expiry"));
-  await sendEmail({ to: params.to, subject: notificationText(locale, "connect.subject"), body: shell(content, notificationText(locale, "connect.preheader"), locale), tracking: false });
+  await sendAccountEmail("connect", { to: params.to, subject: notificationText(locale, "connect.subject"), body: shell(content, notificationText(locale, "connect.preheader"), locale) });
 }
 
 function escapeHtml(value: string): string {
