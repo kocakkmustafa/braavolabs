@@ -59,7 +59,7 @@ Why: a paired phone key counts for at most five minutes, because its pairing ses
 
 | The phone was | What ends | When |
 |---|---|---|
-| removed in the app or on the web, or its paired key revoked, or the account closed, or the owner lost the role | the installation (or the owner's eligibility) | with that write |
+| removed in the phone app (on any phone of the account), or its paired key revoked, or the account closed, or the owner lost the role | the installation (or the owner's eligibility) | with that write |
 | signed out | the login row (`/auth/logout`), also when the app could not remove its key | with that write |
 | signed out by a new password | every login row of the person (while `RELAY_SEALED_ENVELOPE` is on) | with that write |
 | replaced by a new key in the same login | the old installation | with that insert |
