@@ -1644,7 +1644,7 @@ jobs:
           names="$names ORDERED_REVIEW_GATE ORDERED_RULES_READ PAIRED_APPROVAL_OUTBOX PAIRED_PHONE_DECISIONS PAIRED_PHONE_STOP PAIRED_PIPELINE_TASKS"
           names="$names PAIRED_PRIVATE_PUSH PAIRING_PASSWORD_SESSIONS PLAYBOOK_CAPTURE PROVIDER_SPEND_CAP RELAY_SEALED_ENVELOPE RLS_BIND_SYSTEM_SCOPE"
           names="$names RUN_BUDGET_SOURCE RUN_COST_ATTRIBUTION RUN_COST_CONSENT RUN_EXECUTION_HOST RUN_LOOP_BUDGET RUN_RECEIPT_USAGE RUN_TASK_EFFECTS"
-          names="$names RUN_TOOL_LOOP SCHEDULE_FAILURE_POLICY SKILL_INSTALL_AUTHORITY SLACK_CUSTOMER_OAUTH SOURCE_INTAKE_AUTH STEP_APPROVAL_GATE"
+          names="$names RUN_TOOL_LOOP SCHEDULE_FAILURE_POLICY SKILL_INSTALL_AUTHORITY SKILL_STORE SLACK_CUSTOMER_OAUTH SOURCE_INTAKE_AUTH STEP_APPROVAL_GATE"
           names="$names TEAM_APPROVAL_DEFAULTS TELEGRAM_CHANNEL TELEMETRY_OPT_IN TENANT_REPOS_ENABLED TRIGGER_ORIGIN_GATE WATCH_DECISIONS COMPUTER_TARGET WORK_SESSIONS"
           names="$names NEXT_PUBLIC_UX_INTENT NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_WORKSPACE NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_MODELS"
           names="$names NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_INBOX"
@@ -1706,7 +1706,7 @@ jobs:
               sudo -n timeout -k 5 20 docker inspect -f '{{range .Config.Env}}{{json .}}{{"\n"}}{{end}}' "$box" </dev/null | all_off box "$want" "$list" || return 1
             done
           }
-          look_env 86 "$names" api ui && switches=go-on
+          look_env 87 "$names" api ui && switches=go-on
           # The API does not start with a pairing connection whose role does not exist; with the role, the first half is stop.
           test "$role_absent" = yes && look_env 1 PAIRING_DATABASE_URL api && pairing_role=go-on
           # The deploy's own check of the running compose files, with every further file of the API: the function of the deploy script
