@@ -125,7 +125,14 @@
       "loadErrorBody": "The server did not answer correctly, so approvals may be waiting. This is not an empty list. Try again.",
       "refreshErrorTitle": "Could not refresh approvals",
       "refreshErrorBody": "The list below may be out of date. Try again.",
-      "retryLoad": "Try again"
+      "retryLoad": "Try again",
+      "reading": {
+        "target": "Full target",
+        "agentText": "Text from the agent",
+        "valuesHidden": "Not shown here are the values of these fields:",
+        "valuesUnnamed": "Further input values that are not shown here: {n}",
+        "cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text."
+      }
     },
     "companies": {
       "title": "Workspaces",
@@ -787,7 +794,10 @@
       "typeEmail": "Email",
       "typeBlog": "Blog Post",
       "typeAd": "Ad Copy",
-      "typeVideo": "Video Script"
+      "typeVideo": "Video Script",
+      "showAll": "Show the whole text",
+      "tags": "Tags",
+      "changed": "The draft changed after it was shown to you. This approval was not recorded and nothing was sent. Read the draft again."
     },
     "runDetail": {
       "title": "Run Detail",
@@ -2021,6 +2031,12 @@
       "failed": "The start request failed. Check your runs before trying again, in case it did start.",
       "recordedVerified": "Cost approved up to {amount} on {date}",
       "recordedUnverified": "Cost approved without a verified limit on {date}"
+    },
+    "runPlace": {
+      "label": "Runs on",
+      "server": "Cloud server",
+      "computer": "Your computer",
+      "unknown": "Run location unknown"
     }
   },
   "static": {

@@ -125,7 +125,14 @@
       "loadErrorBody": "Sunucu doğru yanıt vermedi; bekleyen onaylar olabilir. Bu boş bir liste değildir. Yeniden dene.",
       "refreshErrorTitle": "Onaylar yenilenemedi",
       "refreshErrorBody": "Aşağıdaki liste güncel olmayabilir. Yeniden dene.",
-      "retryLoad": "Yeniden dene"
+      "retryLoad": "Yeniden dene",
+      "reading": {
+        "target": "Hedefin tamamı",
+        "agentText": "Ajanın yazdığı metin",
+        "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
+        "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",
+        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin."
+      }
     },
     "companies": {
       "title": "Çalışma Alanları",
@@ -787,7 +794,10 @@
       "typeEmail": "E-posta",
       "typeBlog": "Blog Yazısı",
       "typeAd": "Reklam Metni",
-      "typeVideo": "Video Senaryosu"
+      "typeVideo": "Video Senaryosu",
+      "showAll": "Metnin tamamını göster",
+      "tags": "Etiketler",
+      "changed": "Taslak sana gösterildikten sonra değişti. Bu onay kaydedilmedi ve hiçbir şey gönderilmedi. Taslağı yeniden oku."
     },
     "runDetail": {
       "title": "Çalıştırma Detayı",
@@ -2021,6 +2031,12 @@
       "failed": "Başlatma isteği başarısız oldu. Başlamış olabilir; yeniden denemeden önce çalıştırmalarına bak.",
       "recordedVerified": "Maliyet onayı: en fazla {amount}, {date}",
       "recordedUnverified": "Maliyet onayı: doğrulanmış sınır olmadan, {date}"
+    },
+    "runPlace": {
+      "label": "Çalıştığı yer",
+      "server": "Bulut sunucusu",
+      "computer": "Bilgisayarınız",
+      "unknown": "Çalışma yeri bilinmiyor"
     }
   },
   "static": {

@@ -125,7 +125,14 @@
       "loadErrorBody": "Le serveur n'a pas répondu correctement, des approbations sont peut-être en attente. Ce n'est pas une liste vide. Réessayez.",
       "refreshErrorTitle": "Impossible d'actualiser les approbations",
       "refreshErrorBody": "La liste ci-dessous est peut-être obsolète. Réessayez.",
-      "retryLoad": "Réessayer"
+      "retryLoad": "Réessayer",
+      "reading": {
+        "target": "Cible complète",
+        "agentText": "Texte de l’agent",
+        "valuesHidden": "Les valeurs de ces champs ne sont pas affichées ici :",
+        "valuesUnnamed": "Autres valeurs d’entrée non affichées ici : {n}",
+        "cut": "Ce texte est plus long que ce qui est affiché ici ; il ne peut donc pas être approuvé ici. Vous pouvez toujours le refuser et demander un texte plus court."
+      }
     },
     "companies": {
       "title": "Espaces de travail",
@@ -787,7 +794,10 @@
       "typeEmail": "E-mail",
       "typeBlog": "Article de Blog",
       "typeAd": "Texte Publicitaire",
-      "typeVideo": "Script Vidéo"
+      "typeVideo": "Script Vidéo",
+      "showAll": "Afficher tout le texte",
+      "tags": "Mots-clés",
+      "changed": "Le brouillon a changé après vous avoir été présenté. Cette approbation n’a pas été enregistrée et rien n’a été envoyé. Relisez le brouillon."
     },
     "runDetail": {
       "title": "Détail de l'exécution",
@@ -2021,6 +2031,12 @@
       "failed": "La demande de démarrage a échoué. Vérifiez vos exécutions avant de réessayer, au cas où elle aurait démarré.",
       "recordedVerified": "Coût approuvé jusqu’à {amount} le {date}",
       "recordedUnverified": "Coût approuvé sans limite vérifiée le {date}"
+    },
+    "runPlace": {
+      "label": "S’exécute sur",
+      "server": "Serveur cloud",
+      "computer": "Votre ordinateur",
+      "unknown": "Lieu d’exécution inconnu"
     }
   },
   "static": {

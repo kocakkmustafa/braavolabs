@@ -31,6 +31,8 @@ import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
+import { wholeQuestion } from "../../lib/approvalReading";
+import RunPlace from "../RunPlace";
 import { useTranslations } from "next-intl";
 
 interface RunDetail {
@@ -57,7 +59,7 @@ interface RunDetail {
     durationMs?: number;
     toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null }>;
   }>;
-  approvals?: Array<{ id: string; status: string; type?: string; description?: string }>;
+  approvals?: Array<{ id: string; status: string; type?: string; description?: string; metadata?: unknown }>;
 }
 
 export default function RunDetailPage() {
@@ -220,6 +222,7 @@ export default function RunDetailPage() {
                   <span className="bv-divider-dot" aria-hidden />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{run.id}</span>
                 </div>
+                <RunPlace run={run} detail />
                 <RunCostConsentLine value={run.costConsent} />
               </div>
 
@@ -438,7 +441,7 @@ export default function RunDetailPage() {
                           </span>
                           <div style={{ minWidth: 0 }}>
                             <div className="bv-approval-title">
-                              {a.description ?? a.type ?? t("app.runAudit.approvalFallback")}
+                              {wholeQuestion(a) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
                             <div className="bv-approval-meta bv-mono">{a.status}</div>
                           </div>

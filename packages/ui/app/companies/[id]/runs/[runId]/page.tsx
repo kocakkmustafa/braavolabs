@@ -17,6 +17,8 @@ import BrandMotion from "../../../../../components/BrandMotion";
 import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
+import { wholeQuestion } from "../../../../../lib/approvalReading";
+import RunPlace from "../../../../../components/RunPlace";
 import { useTranslations } from "next-intl";
 
 interface RunStep {
@@ -55,7 +57,7 @@ interface RunDetail {
   completedAt: string | null;
   steps: RunStep[];
   pipeline: { name: string; company: { name: string } };
-  approvals?: Array<{ id: string; type?: string; status: string; description?: string }>;
+  approvals?: Array<{ id: string; type?: string; status: string; description?: string; metadata?: unknown }>;
 }
 
 // FORGE status → bv-pill / dot colour mapping
@@ -264,6 +266,7 @@ export default function RunDetailPage() {
             <span className={statusPillCls}>{stateLabel(run.status)}</span>
             <span className="bv-caption" style={{ color: "var(--bv-text-faint)" }}>· {run.id}</span>
           </div>
+          <RunPlace run={run} detail />
           <RunCostConsentLine value={run.costConsent} />
         </div>
 
@@ -373,7 +376,7 @@ export default function RunDetailPage() {
                 <span className="bv-pill bv-pill-cyan ml-auto">{uiText("mee5a1855dffe")}</span>
               </div>
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                {pendingInput[0].description}
+                {wholeQuestion(pendingInput[0])}
               </p>
               <div className="flex gap-3">
                 <input

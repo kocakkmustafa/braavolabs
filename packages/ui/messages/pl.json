@@ -125,7 +125,14 @@
       "loadErrorBody": "Serwer nie odpowiedział poprawnie, więc mogą czekać zatwierdzenia. To nie jest pusta lista. Spróbuj ponownie.",
       "refreshErrorTitle": "Nie udało się odświeżyć zatwierdzeń",
       "refreshErrorBody": "Poniższa lista może być nieaktualna. Spróbuj ponownie.",
-      "retryLoad": "Spróbuj ponownie"
+      "retryLoad": "Spróbuj ponownie",
+      "reading": {
+        "target": "Pełny cel",
+        "agentText": "Tekst od agenta",
+        "valuesHidden": "Wartości tych pól nie są tu pokazane:",
+        "valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",
+        "cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst."
+      }
     },
     "companies": {
       "title": "Obszary robocze",
@@ -787,7 +794,10 @@
       "typeEmail": "E-mail",
       "typeBlog": "Wpis na blogu",
       "typeAd": "Tekst reklamy",
-      "typeVideo": "Scenariusz filmu"
+      "typeVideo": "Scenariusz filmu",
+      "showAll": "Pokaż cały tekst",
+      "tags": "Tagi",
+      "changed": "Wersja robocza zmieniła się po tym, jak została Ci pokazana. To zatwierdzenie nie zostało zapisane i nic nie wysłano. Przeczytaj ją ponownie."
     },
     "runDetail": {
       "title": "Szczegóły wykonania",
@@ -2021,6 +2031,12 @@
       "failed": "Żądanie uruchomienia nie powiodło się. Sprawdź swoje wykonania przed ponowną próbą – mogło się rozpocząć.",
       "recordedVerified": "Koszt zatwierdzony do {amount}, {date}",
       "recordedUnverified": "Koszt zatwierdzony bez zweryfikowanego limitu, {date}"
+    },
+    "runPlace": {
+      "label": "Działa na",
+      "server": "Serwer w chmurze",
+      "computer": "Twój komputer",
+      "unknown": "Miejsce wykonywania nieznane"
     }
   },
   "static": {

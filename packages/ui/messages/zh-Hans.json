@@ -125,7 +125,14 @@
       "loadErrorBody": "服务器未正确响应，可能有待处理的审批。这不是空列表。请重试。",
       "refreshErrorTitle": "无法刷新审批",
       "refreshErrorBody": "下方列表可能已过期。请重试。",
-      "retryLoad": "重试"
+      "retryLoad": "重试",
+      "reading": {
+        "target": "完整目标",
+        "agentText": "来自智能体的文本",
+        "valuesHidden": "此处未显示以下字段的值：",
+        "valuesUnnamed": "此处未显示的其他输入值：{n}",
+        "cut": "此文本比这里显示的更长，因此无法在此处批准。你仍然可以拒绝，并要求提供更短的文本。"
+      }
     },
     "companies": {
       "title": "工作区",
@@ -787,7 +794,10 @@
       "typeEmail": "电子邮件",
       "typeBlog": "博客文章",
       "typeAd": "广告文案",
-      "typeVideo": "视频脚本"
+      "typeVideo": "视频脚本",
+      "showAll": "显示全文",
+      "tags": "标签",
+      "changed": "草稿在向您显示后发生了更改。此次批准未被记录，也没有发送任何内容。请重新阅读草稿。"
     },
     "runDetail": {
       "title": "运行详情",
@@ -2021,6 +2031,12 @@
       "failed": "启动请求失败。重试之前请先查看你的运行记录，它可能已经开始。",
       "recordedVerified": "已于 {date} 批准费用，最多 {amount}",
       "recordedUnverified": "已于 {date} 在没有已验证上限的情况下批准费用"
+    },
+    "runPlace": {
+      "label": "运行位置",
+      "server": "云服务器",
+      "computer": "你的电脑",
+      "unknown": "运行位置未知"
     }
   },
   "static": {

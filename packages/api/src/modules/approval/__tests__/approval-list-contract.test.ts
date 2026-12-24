@@ -120,6 +120,25 @@ describe("GET /approvals yanıt-anahtar sözleşmesi", () => {
     expect(JSON.stringify(res.body[0].metadata)).not.toContain("Gövde");
   });
 
+  it("a question is sent whole; beyond the limit it says that it is cut; nothing else of the metadata goes with it", async () => {
+    const stored = "q".repeat(2_000);
+    const ask = async (question: unknown, over: object = {}) => {
+      approvalFindMany.mockResolvedValue([{ ...row(1), type: "INPUT", description: stored, metadata: { toolName: "ask_user", question, note: "SECRET-NOTE" }, ...over }]);
+      return (await invoke()).res.body[0];
+    };
+    const whole = await ask(stored + " and the end");
+    expect(whole.description).toBe(stored + " and the end");
+    expect(Object.keys(whole).sort()).toEqual(APPROVAL_KEYS);
+    expect(JSON.stringify(whole)).not.toContain("SECRET-NOTE");
+    const long = await ask("q".repeat(20_001));
+    expect(long).toMatchObject({ description: "q".repeat(20_000) + "…", descriptionCut: true });
+    // Another text, no text, or another kind of approval: the description stays as it is stored.
+    for (const other of [await ask("other " + stored), await ask(null), await ask({ a: 1 }), await ask(stored + " end", { type: "SPEND" })]) {
+      expect(other.description).toBe(stored);
+      expect(other).not.toHaveProperty("descriptionCut");
+    }
+  });
+
   it("groupBy=run: grup + onay anahtarları aynı dar küme (run onaydan ayrılır)", async () => {
     approvalFindMany.mockResolvedValue([row(1, "run-A"), row(2, "run-A")]);
     const { res } = await invoke({ groupBy: "run" });

@@ -7,6 +7,9 @@ import {
   type InboxApproval, type InboxApprovalGroup, type InboxRun, type RunAction,
 } from "../../lib/inbox";
 import { needsStopReason } from "../../lib/inboxActions";
+import { contentCut, ownContent } from "../../lib/approvalReading";
+import ApprovalReading from "../approvals/ApprovalReading";
+import RunPlace from "../RunPlace";
 import { canApprove, decisionNote, isDangerous, type CenterApproval } from "../../lib/ux-approvals/approval";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
@@ -120,6 +123,8 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   const isInput = a.type === "INPUT";
   const stopReason = needsStopReason(a);
   const expires = when(a.expiresAt, locale);
+  const cut = contentCut(a);
+  const content = ownContent(a.artifact);
   return (
     <li style={{ borderTop: "1px solid var(--color-surface-container-high)", paddingTop: 10 }}>
       <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>
@@ -129,21 +134,22 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).join(" · ")}
       </p>
       {risk && <p data-testid="job-risk" style={{ ...muted, fontWeight: 600 }}>{risk}</p>}
-      {a.artifact && !a.artifact.guessed && <ArtifactView artifact={a.artifact} t={t} />}
-      {isInput && (
+      {content && <ArtifactView artifact={content} t={t} />}
+      <ApprovalReading approval={a} t={t} />
+      {isInput && !cut && (
         <div style={{ marginTop: 8 }}>
           <label htmlFor={`answer-${a.id}`} style={{ ...muted, display: "block", marginBottom: 4 }}>{t("app.inbox.answerLabel")}</label>
           <textarea id={`answer-${a.id}`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={4000} rows={2}
             style={{ width: "100%", padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }} />
         </div>
       )}
-      {stopReason && (
+      {stopReason && !cut && (
         <div style={{ marginTop: 8 }}>
           <label htmlFor={`stop-reason-${a.id}`} style={{ ...muted, display: "block", marginBottom: 4 }}>{t("app.inbox.stopReason")}</label>
           <textarea id={`stop-reason-${a.id}`} data-testid="approval-stop-reason" value={reason} rows={2} maxLength={500} style={dangerField} onChange={(e) => setReason(e.target.value)} />
         </div>
       )}
-      {gated && (
+      {gated && !cut && (
         <div data-testid="approval-danger" style={{ display: "grid", gap: 8, marginTop: 8, padding: 12, borderRadius: 12, border: "1px solid rgba(255,77,77,0.35)", background: "rgba(255,77,77,0.06)" }}>
           <p style={{ margin: 0, fontWeight: 700, fontSize: 14, color: "var(--color-on-surface)" }}>{t("app.approvalCenter.danger.title")}</p>
           <p id={`danger-body-${a.id}`} style={{ ...muted, margin: 0 }}>{t("app.approvalCenter.danger.body")}</p>
@@ -159,9 +165,9 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         </div>
       )}
       <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-        <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || (stopReason && !reason.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated || stopReason ? decisionNote(reason) : undefined); }}>
+        {!cut && <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || (stopReason && !reason.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated || stopReason ? decisionNote(reason) : undefined); }}>
           {busy ? t("app.inbox.deciding") : t("app.inbox.approve")}
-        </button>
+        </button>}
         <button type="button" style={btn} disabled={busy} onClick={() => onDecide(a, "REJECTED")}>{t("app.inbox.reject")}</button>
       </div>
       {error && <p role="alert" style={{ ...muted, color: "var(--color-error)", marginTop: 6 }}>{error}</p>}
@@ -254,6 +260,7 @@ export function RunRow({ run, t, locale, busy, message, receipt, steerOpen, onAc
         <div style={{ minWidth: 0, flex: "1 1 200px" }}>
           <Link href={`/runs/${encodeURIComponent(run.id)}`} style={{ fontWeight: 700, color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{title}</Link>
           <p style={muted}>{[run.pipeline?.company?.name, cost ? t("app.inbox.cost", { value: cost }) : null, updated ? t("app.inbox.updated", { value: updated }) : null].filter(Boolean).join(" · ")}</p>
+          <RunPlace run={run} />
         </div>
         {run.bucket && <span className="bv-pill" style={{ alignSelf: "flex-start", fontSize: 11 }}>{t(`app.inbox.bucket.${run.bucket}`)}</span>}
       </div>

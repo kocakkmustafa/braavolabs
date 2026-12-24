@@ -1,0 +1,134 @@
+/** KOD-02: nobody approves on the web what is not there as a whole; what the server keeps back is named; Reject always stays. */
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a href={href} {...p}>{children}</a> }));
+vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k, useLocale: () => "en" }));
+
+import ApprovalSheet from "../components/approvals/ApprovalSheet";
+import { ApprovalGroups } from "../components/inbox/InboxParts";
+import { screenHarness } from "./approval-handler-harness";
+import { contentCut, escapeTexts, hiddenFields, ownContent, wholeQuestion } from "./approvalReading";
+
+const t = (key: string, v?: Record<string, string | number>) => (v ? `${key}${JSON.stringify(v)}` : key);
+const row = (over: object = {}): any => ({ id: "a1", runId: "r1", type: "TOOL", status: "PENDING", description: "Send", amountUsd: null, createdAt: "2026-12-01T00:00:00Z", metadata: { toolName: "send" }, ...over });
+const own = (over: object = {}) => ({ kind: "email", title: "T", body: "Hello", source: "action", shows: ["subject", "body"], ...over });
+const fields = (names: string[], unlistedFields = 0) => ({ dataTransferStructured: { kind: "input_fields", fields: names }, unlistedFields });
+
+describe("the rule", () => {
+  it("cut content is cut, whole content is not", () => {
+    expect(contentCut(row({ artifact: own() }))).toBe(false);
+    expect(contentCut(row({ artifact: own({ cut: true }) }))).toBe(true);
+    expect(contentCut(row({ descriptionCut: true }))).toBe(true);
+    expect(contentCut(row({ additionalText: "x".repeat(2_000) + "…" }))).toBe(true);
+    expect(contentCut(row({ additionalText: "short …" }))).toBe(false);
+    expect(contentCut(row())).toBe(false);
+  });
+  it("an older server only leaves the sign at a fixed length", () => {
+    expect(contentCut(row({ artifact: own({ shows: undefined, body: "x".repeat(8_000) + "…" }) }))).toBe(true);
+    expect(contentCut(row({ artifact: own({ shows: undefined, body: "and so on…" }) }))).toBe(false);
+    expect(contentCut(row({ additionalText: "x".repeat(200) }))).toBe(true);
+  });
+  it("a guessed draft is not the content: it neither blocks nor counts as shown", () => {
+    for (const guess of [{ guessed: true }, { source: "draft" }]) {
+      const a = row({ artifact: own({ cut: true, ...guess }), details: fields(["body"]) });
+      expect(ownContent(a.artifact)).toBeNull();
+      expect(contentCut(a)).toBe(false);
+      expect(hiddenFields(a)).toEqual({ names: ["body"], more: 0 });
+    }
+  });
+  it("names what is hidden and counts what has no name", () => {
+    expect(hiddenFields(row({ artifact: own(), details: fields(["subject", "body"]) }))).toBeNull();
+    expect(hiddenFields(row({ artifact: own(), details: fields(["subject", "body", "to"], 2) }))).toEqual({ names: ["to"], more: 2 });
+    expect(hiddenFields(row({ artifact: own({ shows: ["body"] }), details: fields(["to"], 1) }))).toEqual({ names: ["to"], more: 0 });
+    for (const details of [null, "x", [], { dataTransferStructured: { kind: "other", fields: ["to"] } }, { dataTransferStructured: { kind: "input_fields", fields: [1, ""] } }])
+      expect(hiddenFields(row({ details }))).toBeNull();
+  });
+  it("escape target in full; the whole question", () => {
+    expect(escapeTexts(row({ additionalText: "because", details: { dataTransferStructured: { kind: "sandbox_escape", target: "/a/b" } } }))).toEqual({ target: "/a/b", agentText: "because" });
+    expect(escapeTexts(row())).toEqual({ target: null, agentText: null });
+    const start = "q".repeat(2_000);
+    expect(wholeQuestion({ description: start, metadata: { question: start + " end" } })).toBe(start + " end");
+    expect(wholeQuestion({ description: "A", metadata: { question: "Different and longer" } })).toBe("A");
+    expect(wholeQuestion({ description: null })).toBeUndefined();
+  });
+});
+
+const sheet = (a: any) => renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when="" busy={false} error={null} onDecide={() => {}} onClose={() => {}} />);
+const card = (a: any) => renderToStaticMarkup(<ApprovalGroups groups={[{ runId: "r1", runTitle: "J", approvals: [a] }]} busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" />);
+
+describe.each([["sheet", sheet, "app.approvals.approve", "app.approvals.reject"], ["inbox card", card, "app.inbox.approve", "app.inbox.reject"]] as const)("%s", (_n, render, approve, reject) => {
+  const button = (html: string, label: string) => html.includes(`>${label}</button>`);
+  it("whole content: both answers", () => {
+    const html = render(row({ artifact: own() }));
+    expect(button(html, approve)).toBe(true);
+    expect(button(html, reject)).toBe(true);
+    expect(html).not.toContain("approval-reading");
+  });
+  it.each([
+    ["content", { artifact: own({ cut: true }) }],
+    ["question", { type: "INPUT", descriptionCut: true }],
+    ["agent's words", { additionalText: "x".repeat(2_000) + "…" }],
+    ["dangerous", { amountUsd: 5, artifact: own({ cut: true }) }],
+  ])("cut %s: no yes, a reason, Reject stays", (_w, over) => {
+    const html = render(row(over));
+    expect(button(html, approve)).toBe(false);
+    expect(button(html, reject)).toBe(true);
+    expect(html).toContain("app.approvals.reading.cut");
+    expect(html).not.toContain("<textarea");
+    expect(html).not.toContain("approval-danger");
+  });
+  it("a hidden value is named, not shown, and does not take the yes away", () => {
+    const value = randomUUID();
+    const html = render(row({ artifact: own(), details: fields(["body", "to"], 3), metadata: { toolName: "send", input: { to: value } } }));
+    expect(html).toContain("app.approvals.reading.valuesHidden");
+    expect(html).toContain(">to</bdi>");
+    expect(html).toContain("valuesUnnamed{&quot;n&quot;:2}");
+    expect(html).not.toContain(value);
+    expect(button(html, approve)).toBe(true);
+  });
+});
+
+describe("the classic approvals page (its own code)", () => {
+  const page = async (over: object) => {
+    const h = screenHarness(resolve(process.cwd(), "components/approvals/ApprovalsLegacy.tsx"), "web", "queue");
+    Object.assign(h.row, over);
+    await h.mount();
+    return h;
+  };
+  it("cut: no Approve, Reject works", async () => {
+    const h = await page({ artifact: own({ cut: true }) });
+    expect(() => h.decide("APPROVED")).toThrow("not found");
+    await h.decide("REJECTED");
+    expect(h.postCount()).toBe(1);
+  });
+  it("whole: Approve works", async () => {
+    const h = await page({ artifact: own() });
+    await h.decide("APPROVED");
+    expect(h.postCount()).toBe(1);
+  });
+});
+
+describe("the handlers of both inboxes refuse too", () => {
+  it.each(["InboxLegacy", "JobsInbox"])("%s", (name) => {
+    expect(readFileSync(resolve(process.cwd(), `components/inbox/${name}.tsx`), "utf8")).toContain('note?: string) => {\n    if (decision === "APPROVED" && contentCut(a)) return;');
+  });
+});
+
+describe("words", () => {
+  const LOCALES = ["ar", "de", "en", "es", "es-419", "fr", "hi", "id", "it", "ja", "ko", "pl", "pt-BR", "tr", "zh-Hans"];
+  it.each(LOCALES)("%s has all of them", (locale) => {
+    const { app } = JSON.parse(readFileSync(resolve(process.cwd(), `messages/${locale}.json`), "utf8"));
+    const all = [
+      ...["target", "agentText", "valuesHidden", "valuesUnnamed", "cut"].map((k) => app.approvals.reading[k]),
+      ...["showAll", "tags", "changed"].map((k) => app.drafts[k]),
+      ...["label", "server", "computer", "unknown"].map((k) => app.runPlace[k]),
+    ];
+    for (const word of all) expect(word).toEqual(expect.stringMatching(/\S/));
+    expect(app.approvals.reading.valuesUnnamed).toContain("{n}");
+  });
+});
