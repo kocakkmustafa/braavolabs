@@ -9,10 +9,11 @@ import {
   settleSchema, statement, uuidSchema, verifyStatement, dispatchProofTtlMs, dispatchStatement, dispatchVersion, stepDigest,
   type Actor, type AttemptBinding, type DispatchClaims,
 } from "./executor-contract";
+import { enrollmentCodeEnabled, spendEnrollmentCode } from "./enrollment-code";
 import { effectInputRefused } from "./effect-input";
 import { firstFetchUse } from "./fetch-once";
 import { liveProposal } from "./proposal-run";
-import { current, enabled as assignmentsEnabled, reportIn, reserveIn, scoped } from "./execution-assignment";
+import { current, enabled as assignmentsEnabled, endedBy, reportIn, reserveIn, scoped } from "./execution-assignment";
 
 // BRA-428 G21 executor contract. Internal and unmounted: no route, no
 // client, no worker calls this yet. The caller passes `actor` from a
@@ -88,6 +89,10 @@ export async function enrollExecutor(actor: Actor, body: unknown, now = Date.now
   const b = parsed.data;
   if (b.computerId !== computerIdFor(actor, b.publicKey)) return null;
   if (!await verifyStatement(b.publicKey, b.signature, statement.enroll(actor, b))) return null;
+  if (enrollmentCodeEnabled()) {
+    if (!b.code) return { error: "code_required" as const };
+    if (!await spendEnrollmentCode(actor, b.computerId, b.code)) return { error: "code_invalid" as const };
+  }
   return guarded(actor.tenantId, async tx => {
     if (!await eligibleOwner(tx, actor)) return null;
     await tx.executorCredential.create({ data: {
@@ -113,7 +118,7 @@ export async function revokeExecutor(actor: Actor, computerId: string): Promise<
           where: { computerId, tenantId, userId, revokedAt: null }, data: { revokedAt: new Date() },
         });
         if (done.count !== 1) return "absent" as const;
-        await tx.executionAssignment.updateMany({ where: { tenantId, userId, computerId, ended: false }, data: { ended: true } });
+        await tx.executionAssignment.updateMany({ where: { tenantId, userId, computerId, ended: false }, data: endedBy("revoked") });
         await audit(tx, actor, "revoke", computerId);
         return "revoked" as const;
       }, { isolationLevel: "ReadCommitted" }));
@@ -267,7 +272,7 @@ export async function settleEffect(actor: Actor, body: unknown, now = Date.now()
       data: { settledAt: new Date(), outcome: b.outcome, resultHash: b.resultHash } });
     if (done.count !== 1) return null;
     await tx.executionAssignment.updateMany({ where: { id: effect.assignmentId, tenantId: actor.tenantId, ended: false },
-      data: { ended: true } });
+      data: endedBy("settled") });
     await audit(tx, actor, "settle", effect.id);
     return readIn(tx, actor, { id: effect.id });
   });

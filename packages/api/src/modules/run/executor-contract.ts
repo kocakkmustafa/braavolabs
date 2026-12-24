@@ -26,7 +26,8 @@ const proof = { issuedAtMs: ms, signature: signatureSchema };
 
 // EK1-06: which app enrolled. Optional, because older clients do not say it; signed when present.
 export const enrollSchema = z.strictObject({ computerId: uuid, keyId: id, publicKey: publicKeySchema,
-  app: z.enum(["desktop", "cli"]).optional(), ...proof });
+  app: z.enum(["desktop", "cli"]).optional(), code: z.string().regex(/^[0-9]{8}$/).optional(), ...proof });
+export const enrollCodeSchema = z.strictObject({ computerId: uuid, publicKey: publicKeySchema });
 export const claimSchema = identitySchema.extend(proof);
 export const reportSchema = identitySchema.extend({
   assignmentId: uuid, sequence: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -58,9 +59,10 @@ export const fetchSchema = identitySchema.extend({
 // enrolling the same key, which needs possession of its private half, so a
 // failed enrollment no longer reveals that a random id or someone else's
 // key is enrolled elsewhere. UUID version 8, lowercase.
-export function computerIdFor(a: Actor, publicKey: string) {
-  const h = createHash("sha256").update(JSON.stringify([executorDomain, executorVersion, "computer-id",
-    a.tenantId, a.userId, publicKey]), "utf8").digest();
+export const computerIdFor = (a: Actor, publicKey: string) =>
+  derivedId([executorDomain, executorVersion, "computer-id", a.tenantId, a.userId, publicKey]);
+export function derivedId(parts: ReadonlyArray<string | number>) {
+  const h = createHash("sha256").update(JSON.stringify(parts), "utf8").digest();
   h[6] = (h[6] & 0x0f) | 0x80;
   h[8] = (h[8] & 0x3f) | 0x80;
   const x = h.subarray(0, 16).toString("hex");

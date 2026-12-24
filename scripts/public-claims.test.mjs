@@ -720,7 +720,9 @@ test("edge proxy configs isolate cookies, CSP, and CORS", () => {
   const health = nginx.match(/location = \/health \{([\s\S]*?)\n {4}\}/)?.[1] ?? "";
   assert.ok(health && !/limit_req/.test(health), "API /health has no edge rate limit");
   const api = nginx.slice(nginx.indexOf("server_name api.braavolabs.com;"));
-  assert.equal((api.slice(0, api.indexOf("\n}\n")).match(/^\s+limit_req zone=edge burst=50 nodelay;$/gm) ?? []).length, 3,
+  const locations = [...api.slice(0, api.indexOf("\n}\n")).matchAll(/^ {4}location ([^{]+) \{([\s\S]*?)\n {4}\}/gm)];
+  assert.equal(locations.length, 5);
+  assert.deepEqual(locations.filter((l) => !/^\s+limit_req zone=edge burst=50 nodelay;$/m.test(l[2])).map((l) => l[1]), ["= /health"],
     "every non-health API location keeps the edge limit");
   const middleware = read("packages/ui/middleware.ts");
   assert.match(middleware, /process\.env\.NODE_ENV\s*===\s*["']development["']/);

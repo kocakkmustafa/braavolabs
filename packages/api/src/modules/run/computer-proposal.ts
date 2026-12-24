@@ -13,7 +13,7 @@ import { joinSession } from "../pipeline/schedule-session";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
 import { bundleId, permittedScope, teamOf, type ComputerScope } from "./computer-scope";
-import { scoped } from "./execution-assignment";
+import { endedBy, scoped } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
 import { closeGrantAnchor } from "./execution-grant-request";
@@ -250,7 +250,7 @@ async function clickStep(t: Target, opts: ReturnType<typeof waits>): Promise<Tar
           run: { tenantId: t.tenantId } }, data: { status: "COMPLETED", completedAt: now,
           reasoning: "The owner approved this point on the picture. The click itself still needs its own approval." } });
         if (done.count !== 1) throw new Over("stopped");
-        await tx.executionAssignment.updateMany({ where: { id: a.id, tenantId: t.tenantId, ended: false }, data: { ended: true } });
+        await tx.executionAssignment.updateMany({ where: { id: a.id, tenantId: t.tenantId, ended: false }, data: endedBy("step") });
         // Only the computer that took the picture may click.
         await tx.run.updateMany({ where: { id: t.runId, tenantId: t.tenantId },
           data: { input: { computerAction: { ...live, computerId: a.computerId } } as Prisma.InputJsonObject } });

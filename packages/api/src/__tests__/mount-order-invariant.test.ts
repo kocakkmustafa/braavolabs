@@ -95,7 +95,8 @@ describe("index.ts mount order", () => {
     // 68 → 69: KOD-07 draft review (404 while ARTIFACT_REVIEW is off).
     // 69 → 70: EK4-06 measured use beside the quotas `/quotas` (404 while HOSTED_USAGE_METER is off).
     // 70 → 71: ONY-09 approved outbound destinations `/egress-rules` (404 while EGRESS_RULES_APPROVAL and EGRESS_RULES_ENFORCE are off).
-    expect(mounts().length).toBe(71);
+    // 71 → 72: ENT-03 body parser of `/skill-install/v1/consume` (reads nothing while SKILL_INSTALL_AUTHORITY is off).
+    expect(mounts().length).toBe(72);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

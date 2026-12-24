@@ -85,7 +85,7 @@ export async function reportIn(tx: Tx, channel: Channel, id: string, sequence: n
     const a = await tx.executionAssignment.findFirst({ where: { tenantId, userId, computerId, connectionId, id } });
     if (!a || a.ended) return false;
     if (event === "end") {
-      return (await tx.executionAssignment.updateMany({ where: { tenantId, id, ended: false }, data: { ended: true } })).count === 1;
+      return (await tx.executionAssignment.updateMany({ where: { tenantId, id, ended: false }, data: endedBy("computer") })).count === 1;
     }
     if (a.sequence + 1n !== BigInt(sequence)) return false;
     // Progress writes advance the session. Only a new authenticated report
@@ -98,6 +98,11 @@ export async function reportIn(tx: Tx, channel: Channel, id: string, sequence: n
         AND sequence = ${sequence - 1} AND expires_at > clock_timestamp()`) === 1;
   }
 }
+
+/** Why an assignment ended. The database triggers write "run" and "step" themselves; null in the
+ * table means that it was not recorded. An ended assignment never gets another reason. */
+export type EndedReason = "computer" | "settled" | "revoked" | "lease" | "run" | "step";
+export const endedBy = (endedReason: EndedReason) => ({ ended: true, endedReason });
 
 type Snapshot = { id: string; status: string; steps: { id: string; status: string; startedAt: Date | null }[] };
 export async function computerLocation(actor: Actor, run: Snapshot, session?: {

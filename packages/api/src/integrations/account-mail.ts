@@ -1,5 +1,5 @@
 /**
- * Account mail (welcome, address check, password reset): one place that sends it, counts it and
+ * Account mail (welcome, address check, password reset, computer code): one place that sends it, counts it and
  * says when it fails. docs/account-mail.md
  *
  * The counts live in this process and start at zero with it. The API process is the only sender.
@@ -9,7 +9,7 @@ import { accountMailFailedCounter } from "../lib/telemetry";
 import { sendEmail } from "./email";
 import { emailProvider, emailProviderName, EmailSendError } from "./email-providers";
 
-export type AccountMailKind = "welcome" | "verify" | "reset";
+export type AccountMailKind = "welcome" | "verify" | "reset" | "connect";
 
 /** A provider that says nothing is given up after this time, so that "send again" can answer. */
 const TIMEOUT_MS = 15_000;
@@ -17,6 +17,7 @@ const TIMEOUT_MS = 15_000;
 type Counts = Record<AccountMailKind, { sent: number; failed: number }>;
 const zero = (): Counts => ({
   welcome: { sent: 0, failed: 0 }, verify: { sent: 0, failed: 0 }, reset: { sent: 0, failed: 0 },
+  connect: { sent: 0, failed: 0 },
 });
 
 let counts = zero();

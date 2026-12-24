@@ -19,6 +19,7 @@ import pinoHttp from "pino-http";
 import { httpLogRedact } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
+import { generationCallerGate } from "./modules/media/generation-caller";
 import { logger } from "./lib/logger";
 import { prisma } from "./lib/db";
 import { assertRlsSwitchesAgree } from "./lib/rls-switches";
@@ -71,7 +72,7 @@ import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
-import { skillInstallRouter } from "./modules/skill-install/router";
+import { consumeBodyParser, skillInstallRouter } from "./modules/skill-install/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -105,6 +106,7 @@ import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
 import { initBudgetAlertDelivery, stopBudgetAlertDelivery } from "./modules/spend-cap/alert-delivery";
 import { agentBudgetRouter } from "./modules/spend-cap/agent-budget-router"; // AJS-03 b
 import { initPendingSweeper, stopPendingSweeper } from "./modules/run/pending-sweeper";
+import { initStallNotices, stopStallNotices } from "./modules/run/executor-stall-notice";
 import { initApprovalResumeSweeper, stopApprovalResumeSweeper } from "./modules/run/approval-resume-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
@@ -245,6 +247,8 @@ app.use(appleNotifyBodyParser());
 // JSON body limit tightened to 1mb — typical API payloads are <100KB.
 // Larger-than-necessary limit is a DoS vector (memory exhaustion via oversized POSTs).
 app.use("/api/v1/device-pairing", express.json({ limit: "8kb" }));
+// ENT-03: the one call that sends the signed revocation list back; its own parser, after the sign-in.
+app.use("/api/v1/skill-install/v1/consume", consumeBodyParser());
 app.use(express.json({ limit: "1mb" }));
 
 // Health check — exposed at BOTH /health (Docker healthcheck, k8s liveness)
@@ -275,6 +279,10 @@ api.get("/health", healthHandler);
 api.get("/ready", readyHandler);
 // Keep probe traffic out of the read SLO, including both /api/v1 aliases.
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) api.use(createReadLatencyMetrics());
+// EK1-06: asks the calling app for its proof on routes that start a model, a run
+// or a call. Before every router; passes everything on while
+// GENERATION_CALLER_IDENTITY is off.
+api.use(generationCallerGate());
 // Public one-click unsubscribe (signed token, no auth). Own prefix, mounted
 // before any general router.
 api.use("/public/unsubscribe", unsubscribeRouter);
@@ -450,6 +458,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initApprovalResumeSweeper(); // ENT-10: continues a run whose queueing failed after an approval
   initJobAlerts();
   initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
+  initStallNotices(redis); // BIL-01: no-op unless COMPUTER_STALL_EVENTS=true on top of the executor contract
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
   initHoldSettlement(); // MAL-01: closes stale open holds at their worst case; with PROVIDER_SPEND_CAP off it only looks while none is open
   initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
@@ -523,6 +532,7 @@ process.on("SIGTERM", async () => {
   stopApprovalResumeSweeper();
   await stopJobAlerts();
   await stopBudgetAlertDelivery();
+  await stopStallNotices();
   stopIapReverifySweeper();
   stopHoldSettlement();
   stopConversationSweep();
