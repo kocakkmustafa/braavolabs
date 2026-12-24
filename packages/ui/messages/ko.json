@@ -807,6 +807,7 @@
       "emptyBody": "에이전트가 콘텐츠를 만들면 이곳에 초안이 표시됩니다.",
       "channelLabel": "채널:",
       "createdLabel": "생성일:",
+      "wishedLabel": "희망 시간, 승인되지 않음:",
       "scheduledLabel": "예약일:",
       "approve": "승인",
       "approveAndSend": "승인 후 보내기",

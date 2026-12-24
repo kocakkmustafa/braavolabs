@@ -807,6 +807,7 @@
       "emptyBody": "एजेंट के सामग्री बनाने पर ड्राफ़्ट यहाँ दिखेंगे।",
       "channelLabel": "चैनल:",
       "createdLabel": "बनाया गया:",
+      "wishedLabel": "इच्छित समय, मंज़ूर नहीं:",
       "scheduledLabel": "शेड्यूल किया गया:",
       "approve": "मंज़ूरी दें",
       "approveAndSend": "मंज़ूरी देकर भेजें",

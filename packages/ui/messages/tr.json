@@ -807,6 +807,7 @@
       "emptyBody": "Ajanlar içerik ürettiğinde taslaklar burada görünecek.",
       "channelLabel": "Kanal:",
       "createdLabel": "Oluşturuldu:",
+      "wishedLabel": "İstenen zaman, onaylanmadı:",
       "scheduledLabel": "Zamanlandı:",
       "approve": "Onayla",
       "approveAndSend": "Onayla ve gönder",

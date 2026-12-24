@@ -12,6 +12,10 @@ export function draftActions(draft: DraftForActions, company: CompanyForActions)
   };
 }
 
+/** The time of a draft is a wish until a person has approved the draft. */
+export const draftTimeLabel = (status?: string) =>
+  status === "APPROVED" || status === "PUBLISHED" ? "app.drafts.scheduledLabel" : "app.drafts.wishedLabel";
+
 /** Display authored text, never the complete JSON (which can include recipients and private metadata). */
 export function previewDraftContent(value: unknown): string | null {
   const content = value && typeof value === "object" && !Array.isArray(value)

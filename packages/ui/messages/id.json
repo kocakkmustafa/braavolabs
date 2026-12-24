@@ -807,6 +807,7 @@
       "emptyBody": "Draf akan muncul di sini saat agen membuat konten.",
       "channelLabel": "Kanal:",
       "createdLabel": "Dibuat:",
+      "wishedLabel": "Waktu yang diinginkan, belum disetujui:",
       "scheduledLabel": "Dijadwalkan:",
       "approve": "Setujui",
       "approveAndSend": "Setujui dan kirim",
