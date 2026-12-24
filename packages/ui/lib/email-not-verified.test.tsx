@@ -56,8 +56,27 @@ it("says honestly that the mail did not leave, and a later try clears it", async
 
 it("does not promise a mail when the address was verified in another tab", async () => {
   h.send.mockResolvedValueOnce({ alreadyVerified: true });
+  expect(one(p => p["aria-label"] === "app.verifyEmail.title")).toBeDefined();
   await click();
   expect(status()).toBe("a@example.test: app.settings.verifiedBadge");
+  // The card no longer says that the address is not verified, offers no mail, and the keyboard goes on from the heading.
+  expect(one(p => p["aria-label"] === "app.verifyEmail.verifiedTitle")).toBeDefined();
+  const heading = one(p => p.tabIndex === -1);
+  expect(heading.props.children).toBe("app.verifyEmail.verifiedTitle");
+  expect(one(p => p.type === "button")).toBeUndefined();
+  const shown = nodes(render()).map(n => n.props?.children);
+  for (const old of ["title", "send"]) expect(shown).not.toContain(`app.verifyEmail.${old}`);
+  const focus = vi.fn();
+  const ref = heading.props.ref ?? heading.ref;
+  const body = {};
+  vi.stubGlobal("document", { body, activeElement: { tagName: "INPUT" } });
+  ref({ focus });
+  expect(focus).not.toHaveBeenCalled(); // typing in another field meanwhile: the focus stays there
+  vi.stubGlobal("document", { body, activeElement: body });
+  ref({ focus });
+  expect(focus).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
+  expect(one(p => p.tabIndex === -1).props.ref ?? one(p => p.tabIndex === -1).ref).toBe(ref); // stable: a redraw takes no focus
 });
 
 it("keeps the known answer for too many requests", async () => {
@@ -72,6 +91,7 @@ it("names the way out in every language, with the placeholders the code fills", 
     const v = m.app.verifyEmail;
     expect([file, m.auth.forgot.noMail]).toEqual([file, expect.stringContaining("{email}")]);
     expect([file, v.body, v.sent, v.failed]).toEqual([file, expect.stringContaining("{email}"), expect.stringContaining("{email}"), expect.stringContaining("{support}")]);
-    expect([v.title, v.send, v.sending].every(Boolean)).toBe(true);
+    expect([v.title, v.send, v.sending, v.verifiedTitle].every(Boolean)).toBe(true);
+    expect([file, v.verifiedTitle]).not.toEqual([file, v.title]);
   }
 });
