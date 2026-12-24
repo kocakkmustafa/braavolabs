@@ -32,7 +32,9 @@ forget them.
 ## Which session ends when
 
 `users.token_version` counts up; a session carries the number it was issued under (`tv`). The numbers must match on
-every request and every refresh. A session without a number counts as 0, so switching on signs nobody out.
+every request and every refresh. A session without a number counts as 0, so switching on
+for the first time signs nobody out. While the switch is off again, sessions get no number: at the next switching on
+everybody who signed out in between the first and the second time signs in once more.
 
 | Event | Ends |
 | --- | --- |
@@ -51,7 +53,8 @@ every request and every refresh. A session without a number counts as 0, so swit
 - Open streams (run, relay, rooms) look again at every heartbeat and end.
 - **When the store cannot be reached the check is closed.** The number is in the user row that every request reads
   already, so there is no new query for a request and no new store. Without that row the request was refused before
-  (503) and is now. Redis is not part of the check: if it is down, a signed-out session is still refused.
+  (503) and is now. Redis is not part of the check: if it is down, a signed-out session is still
+  refused. Signing out itself needs Redis for its limit of requests; without it the answer is 503 and nothing changed.
 - **A job on an own computer:** the step it is in may finish on that computer. The next report or request to the
   server is refused, the lease runs out, and the job is shown as interrupted. Work in the cloud goes on: it belongs to
   the workspace, and it has its own stop button.

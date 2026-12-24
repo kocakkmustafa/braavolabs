@@ -1,9 +1,8 @@
 "use client";
 /**
  * GUV-02: end every session of the account, this one too (docs/sign-in-security.md).
- * Renders nothing while the server has the feature off.
  */
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { api } from "../lib/api";
 
@@ -48,7 +47,8 @@ export function SignOutEverywherePanel({ step, t, onAsk, onCancel, onConfirm }: 
   );
 }
 
-export default function SignOutEverywhereCard({ token, onSignedOut }: { token: string; onSignedOut: () => void }) {
+/** `children`: what stands here while the server does not offer it. */
+export default function SignOutEverywhereCard({ token, onSignedOut, children }: { token: string; onSignedOut: () => void; children?: ReactNode }) {
   const t = useTranslations("app.signOutEverywhere");
   const [offered, setOffered] = useState(false);
   const [step, setStep] = useState<SignOutStep>("idle");
@@ -58,7 +58,7 @@ export default function SignOutEverywhereCard({ token, onSignedOut }: { token: s
     api.signInSecurity(token).then((s) => { if (current) setOffered(s.signOutEverywhere === true); }, () => undefined);
     return () => { current = false; };
   }, [token]);
-  if (!offered) return null;
+  if (!offered) return <>{children}</>;
   async function confirm() {
     setStep("busy");
     try {

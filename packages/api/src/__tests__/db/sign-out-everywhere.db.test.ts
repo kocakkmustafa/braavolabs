@@ -139,6 +139,32 @@ describe.skipIf(!hasTestDb || !redisUrl)("signing out everywhere over HTTP", () 
     expect((await refresh(fresh)).status).toBe(200);
   });
 
+  it("a request that lost the race against another sign-out ends nothing", async () => {
+    const p = await person();
+    const { signOutEverywhere } = await import("../../modules/auth/sign-out-everywhere");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    await everywhere(await session(p));
+    const fresh = await session(p);
+    await expect(runWithTenant(p.tenantId, () => signOutEverywhere({ userId: p.id, tenantId: p.tenantId, role: "OWNER", tokenVersion: 0 })))
+      .rejects.toMatchObject({ statusCode: 401 });
+    expect(await me(fresh)).toBe(200);
+    expect(await db.pushSession.count({ where: { userId: p.id } })).toBe(1);
+  });
+
+  it("a sign-out whose clean-up failed can be asked for again", async () => {
+    const p = await person();
+    const s = await session(p);
+    // The pairing store is switched on but not there, so ending its sessions fails.
+    vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+    try {
+      expect((await call("POST", "/auth/logout", s.token, {})).status).toBe(500);
+      expect((await refresh(s)).status).toBe(401);
+      expect(await version(p)).toBe(0);
+    } finally { vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "false"); }
+    expect((await call("POST", "/auth/logout", s.token, {})).status).toBe(200);
+    expect(await me(s)).toBe(401);
+  });
+
   it("a sign-out known only by its refresh token ends the access token", async () => {
     const p = await person();
     const s = await session(p);

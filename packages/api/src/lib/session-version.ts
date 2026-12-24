@@ -25,17 +25,19 @@ export const endSessionsData = (): { tokenVersion?: { increment: 1 } } =>
 
 type SessionOwner = { userId: string; tenantId: string; tokenVersion?: number | null };
 
+/** The row of the caller, but only while the session of the caller is still current. */
+export const currentSessionWhere = ({ userId, tenantId, tokenVersion }: SessionOwner) => ({
+  id: userId, tenantId, ...(tokenVersion ? { tokenVersion } : { OR: [{ tokenVersion: 0 }, { tokenVersion: null }] }),
+});
+
 /**
  * Raises the number, but only while the session of the caller is still current, so a session that was signed out
- * cannot sign out the ones after it. False: it was not current, and nothing changed.
+ * cannot sign out the ones after it. Otherwise nothing changes.
  */
-export async function endSessionsOf({ userId, tenantId, tokenVersion }: SessionOwner): Promise<boolean> {
-  const current = tokenVersion ?? 0;
-  const { count } = await runWithTenant(tenantId, async () => await prisma.user.updateMany({
-    where: { id: userId, tenantId, ...(current === 0 ? { OR: [{ tokenVersion: 0 }, { tokenVersion: null }] } : { tokenVersion: current }) },
-    data: { tokenVersion: current + 1 },
+export async function endSessionsOf(owner: SessionOwner): Promise<void> {
+  await runWithTenant(owner.tenantId, async () => await prisma.user.updateMany({
+    where: currentSessionWhere(owner), data: { tokenVersion: (owner.tokenVersion ?? 0) + 1 },
   }));
-  return count === 1;
 }
 
 /** For an open stream, which is authorised once at its start: has its session been signed out since? Switch off: false, no read. */

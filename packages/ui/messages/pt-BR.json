@@ -2121,7 +2121,7 @@
       "unknown": "Local de execução desconhecido"
     },
     "signOutEverywhere": {
-      "title": "Sair em todos os dispositivos",
+      "title": "Sair de todos os dispositivos",
       "note": "Encerra todas as sessões da sua conta, inclusive esta: navegadores, celulares, computadores e a linha de comando. As notificações param até você entrar de novo neles. O trabalho na nuvem continua.",
       "button": "Sair em todos os lugares",
       "question": "Encerrar todas as sessões agora? Você também terá que entrar de novo aqui.",

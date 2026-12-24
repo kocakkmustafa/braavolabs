@@ -651,7 +651,7 @@ function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
     : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
 }
 
-/** The number after the link that ended every earlier session. If a sign-out raced it, this sign-in is refused too. */
+/** The number after the link, which ended every earlier session. If a sign-out raced it, this sign-in is refused too and the next one works. */
 const versionAfterLink = (user: { emailVerifiedAt?: Date | null; tokenVersion?: number | null }) =>
   signOutEverywhereEnabled() && !user.emailVerifiedAt ? { tokenVersion: (user.tokenVersion ?? 0) + 1 } : {};
 
@@ -722,7 +722,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
           avatarUrl: payload.picture ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
-          ...versionAfterLink(user),
+          ...(user.emailVerifiedAt ? {} : endSessionsData()),
         },
       });
       if (linked.count !== 1) {
@@ -922,7 +922,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
   // ends those rows too. Before the write: when they cannot be removed, the link stays valid and is tried again.
   // Once more after it, for a sign-in with the old password in between.
   const endLogins = async () => {
-    if (relaySealedEnvelopeEnabled()) await prisma.pushSession.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
+    if (relaySealedEnvelopeEnabled() || signOutEverywhereEnabled()) await prisma.pushSession.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
   };
   await endLogins();
 
@@ -1058,7 +1058,7 @@ async function resolveVerifiedProviderIdentity(
           avatarUrl: avatarUrl ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
-          ...versionAfterLink(user),
+          ...(user.emailVerifiedAt ? {} : endSessionsData()),
         },
       });
       if (linked.count !== 1) {

@@ -165,7 +165,8 @@ beforeEach(() => {
   });
   db.user.updateMany.mockImplementation(async ({ where, data }) => {
     const selected = users.filter((u) => matches(u, where));
-    selected.forEach((u) => Object.assign(u, data));
+    selected.forEach((u) => Object.assign(u, data, data.tokenVersion?.increment
+      ? { tokenVersion: (u.tokenVersion ?? 0) + data.tokenVersion.increment } : {}));
     return { count: selected.length };
   });
   db.user.create.mockImplementation(async ({ data }) => {

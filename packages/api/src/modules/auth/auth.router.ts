@@ -13,7 +13,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
 import { CLOSED_TOKEN_TYPE } from "../../lib/account-closure";
-import { endSessionsOf, signOutEverywhereEnabled } from "../../lib/session-version";
+import { endSessionsOf, sessionEnded, signOutEverywhereEnabled } from "../../lib/session-version";
 import { signOutEverywhere } from "./sign-out-everywhere";
 import { closedAccountPass } from "../../lib/account-closure-pass";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
@@ -294,19 +294,10 @@ const logoutRateLimit = rateLimit({
 const isAccess = (p: Partial<SignedInAs> & { typ?: string }): p is SignedInAs =>
   (p.typ === undefined || p.typ === CLOSED_TOKEN_TYPE) && typeof p.userId === "string";
 
-/**
- * GUV-02: with the switch on a sign-out reaches the access tokens too. False: this session was signed out before,
- * so it may not end the ones after it. When the store does not answer, the refresh keys are still removed.
- */
-async function endSessionsAtLogout(who: SignedInAs): Promise<boolean> {
-  if (!signOutEverywhereEnabled()) return true;
-  if (typeof who.tenantId !== "string" || (who.tv !== undefined && !Number.isSafeInteger(who.tv))) return false;
-  try {
-    return await endSessionsOf({ userId: who.userId, tenantId: who.tenantId, tokenVersion: who.tv as number | undefined });
-  } catch {
-    await revokeAllRefreshTokens(who.userId);
-    throw new AppError(503, "Authentication service temporarily unavailable");
-  }
+/** GUV-02: a session that was signed out before may not end the ones after it. Unreadable: go on, and fail later. */
+async function stillSignedIn(who: SignedInAs): Promise<boolean> {
+  if (typeof who.tenantId !== "string") return false;
+  return !await sessionEnded({ userId: who.userId, tenantId: who.tenantId, tokenVersion: who.tv as number | undefined }).catch(() => false);
 }
 
 // POST /api/v1/auth/logout — revoke ALL refresh tokens for the user.
@@ -384,11 +375,24 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     //    the endpoint cannot be used as a token-validity oracle.
     // Cookie proof reaches the shared revoker only after this route's existing
     // CSRF gate. The public /devices/push-session endpoint remains cookie-free.
-    await cleanupPushSession({
+    const proof = {
       headers: pushAccessProof ? { authorization: pushAccessProof } : {},
       body: pushRefreshProof ? { refreshToken: pushRefreshProof } : {},
-    });
-    if (who && await endSessionsAtLogout(who)) await revokeAllRefreshTokens(who.userId);
+    };
+    if (!signOutEverywhereEnabled()) {
+      await cleanupPushSession(proof);
+      if (who) await revokeAllRefreshTokens(who.userId);
+    } else {
+      // Whatever fails below, this browser is signed out, and the refresh keys go before the answer is an error.
+      clearAuthCookies(res);
+      const cleanup = await cleanupPushSession(proof).then(() => null, (error: unknown) => ({ error }));
+      if (who && await stillSignedIn(who)) {
+        // The number last: until it is raised a failed sign-out can be asked for again.
+        await revokeAllRefreshTokens(who.userId);
+        await endSessionsOf({ userId: who.userId, tenantId: who.tenantId!, tokenVersion: who.tv as number | undefined });
+      }
+      if (cleanup) throw cleanup.error;
+    }
     clearAuthCookies(res);
     res.json({ message: "Logged out successfully." });
   } catch (err) { next(err); }

@@ -2121,11 +2121,11 @@
       "unknown": "Lokasi eksekusi tidak diketahui"
     },
     "signOutEverywhere": {
-      "title": "Keluar di semua perangkat",
+      "title": "Keluar dari semua perangkat",
       "note": "Mengakhiri semua sesi akun Anda, termasuk yang ini: browser, ponsel, komputer, dan baris perintah. Notifikasi berhenti sampai Anda masuk lagi di sana. Pekerjaan di cloud tetap berjalan.",
-      "button": "Keluar di mana saja",
+      "button": "Keluar dari semua perangkat",
       "question": "Akhiri semua sesi sekarang? Anda juga harus masuk lagi di sini.",
-      "confirm": "Ya, keluar di mana saja",
+      "confirm": "Ya, keluar dari semua perangkat",
       "cancel": "Batal",
       "busy": "Sedang keluar…",
       "failed": "Server tidak mengonfirmasinya. Silakan coba lagi."

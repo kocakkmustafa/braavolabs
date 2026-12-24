@@ -2122,7 +2122,7 @@
     },
     "signOutEverywhere": {
       "title": "Cerrar sesión en todos los dispositivos",
-      "note": "Termina todas las sesiones de tu cuenta, también esta: navegadores, teléfonos, computadoras y la línea de comandos. Las notificaciones se detienen hasta que vuelvas a iniciar sesión allí. El trabajo en la nube continúa.",
+      "note": "Termina todas las sesiones de tu cuenta, también esta: navegadores, teléfonos, ordenadores y la línea de comandos. Las notificaciones se detienen hasta que vuelvas a iniciar sesión allí. El trabajo en la nube continúa.",
       "button": "Cerrar sesión en todas partes",
       "question": "¿Terminar todas las sesiones ahora? También tendrás que volver a iniciar sesión aquí.",
       "confirm": "Sí, cerrar en todas partes",
