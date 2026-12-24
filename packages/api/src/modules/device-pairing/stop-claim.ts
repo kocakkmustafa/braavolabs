@@ -22,6 +22,8 @@ const envelopeHead = z.object({
 
 // The run and relay session come from a server-created paired delivery the
 // authenticated phone already received, never from the envelope or body.
+// An execution grant hangs on its own approval run; what a person stops is the
+// executing run its reviewed bytes name, so that run is the one signed for.
 // A delivery retired only because its host was seen to end still counts for
 // 120 s, as in commit_signed_paired_stop: an ordinary Stop is what ends the
 // host. Every other revocation is final. The database clock decides.
@@ -29,7 +31,9 @@ async function delivered(tx: Tx, phone: Scope, approvalId: string) {
   const [b] = await tx.$queryRaw<{
     ownerSessionId: string; runId: string; relaySessionId: string; publicKey: string; deviceId: string; keyId: string;
   }[]>`
-    SELECT b.owner_session_id AS "ownerSessionId", b.run_id AS "runId", b.relay_session_id AS "relaySessionId",
+    SELECT b.owner_session_id AS "ownerSessionId",
+      CASE WHEN b.review_json::jsonb->>'toolName' = 'run.executor.effect.v1'
+        THEN b.review_json::jsonb#>>'{input,effect,runId}' ELSE b.run_id END AS "runId", b.relay_session_id AS "relaySessionId",
       b.public_key AS "publicKey", q.device_id AS "deviceId", q.key_id AS "keyId"
     FROM paired_approvals b
     JOIN paired_outbox q ON q.approval_id = b.approval_id AND q.tenant_id = b.tenant_id
