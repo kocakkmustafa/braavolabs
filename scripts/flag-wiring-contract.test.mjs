@@ -142,6 +142,7 @@ const WORKER_FLAGS = [
   "RUN_COST_ATTRIBUTION",
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
+  "RUN_RECEIPT_USAGE", // the agent loop records calls to an own endpoint in the worker
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
