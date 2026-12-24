@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
@@ -89,6 +90,8 @@ async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledS
     throw new Error("Invalid scheduled failure policy");
   }
   const scheduled = { tenantId, workspaceId: companyId, pipelineId, trigger: "scheduled",
+    // An action asked for inside a scheduled run is a run of its own (`pca_`), not an attempt of the schedule.
+    NOT: { id: { startsWith: proposalPrefix } },
     ...(rule.revision ? { scheduleAttempt: { revision: rule.revision, tenantId } } : {}),
   };
   // Only an uninterrupted tail of failed scheduled runs is evidence.
@@ -1548,9 +1551,12 @@ export async function processScheduledTick(
     tenantId: scope.tenantId, workspaceId: scope.companyId,
   };
   const underPolicy = policy === currentSchedulePolicy;
+  // OTO-06: this schedule runs for a person, whose computer may take its computer steps.
+  const bound = await scheduleSession(scope);
   // Configured workers, and every digest, lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
   const admitLocked = () => tenantTx(async tx => {
+    if (bound) await holdScheduleOwner(tx, scope, bound);
     // SOH-09 b: digests of one company queue on one lock, taken before the pipeline's own.
     if (isDigest && !(await lockCompanyDigests(tx, scope))) {
       return { skip: { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "digest_set_changed" } } satisfies DigestSkip };
@@ -1559,7 +1565,7 @@ export async function processScheduledTick(
     const current = await tx.pipeline.findFirst({
       where: { id: pipelineId, companyId: scope.companyId, company: { tenantId: scope.tenantId, status: "ACTIVE" },
         enabled: true, trigger: "SCHEDULED", schedule: pipeline.schedule },
-      select: { id: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
+      select: { id: true, schedule: true, steps: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
     });
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
@@ -1575,14 +1581,17 @@ export async function processScheduledTick(
     // Model-spend allowance only: a job budget bounds model calls (MAL-01) and
     // never unlocks paid tools, which still need a run budget.
     const jobBudget = decided?.kind === "admit" && decided.jobBudget ? { jobBudget: decided.jobBudget } : {};
-    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...jobBudget } }) : null };
+    const session = bound && claim.claimed ? await admitToSession(tx, scope, current) : null;
+    if (session) await joinSession(tx, session.sessionId);
+    const owner = session ? { ownerUserId: session.ownerUserId } : {};
+    return { claim, run: claim.claimed ? await tx.run.create({ data: { ...data, ...jobBudget, ...owner } }) : null };
   // Read the latest policy after acquiring the lock. Distinct pipelines can
   // safely serialize on the meter UPSERT without losing a claimed tick.
   }, { isolationLevel: "ReadCommitted" });
-  const admitted = underPolicy && !isDigest ? await admitLocked() : await (async () => {
+  const admitted = underPolicy && !isDigest && !bound ? await admitLocked() : await (async () => {
     if (policy && !underPolicy && await stopForScheduledFailures(scope, policy)) return null;
     // Bound to the tenant: spend holds are invisible to the system scope.
-    if (isDigest) return runWithTenant(scope.tenantId, admitLocked);
+    if (isDigest || bound) return runWithTenant(scope.tenantId, admitLocked);
     const claim = await claimQuota(scope.tenantId, "runs");
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
