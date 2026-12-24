@@ -1,6 +1,7 @@
 import type { Request } from "express";
 import type { MediaProvider } from "@prisma/client";
 import { AppError } from "../../middleware/error";
+import { hasPersonalData, modelTextMaskingEnabled } from "../../lib/personal-data";
 import { unsafeTemplateText } from "../templates/micro-app-manifest";
 
 interface MediaTarget {
@@ -38,6 +39,8 @@ export async function requireMediaAccess(req: Request, target: MediaTarget, text
         scope.tenantId === req.auth.tenantId && scope.userId === req.auth.userId &&
         typeof scope.applicationId === "string" && scope.applicationId.trim() &&
         text.trim() && !unsafeTemplateText(text) &&
+        // EK1-06: with the masking switch on, also what a model would only get as a mark. A voice cannot speak a mark.
+        !(modelTextMaskingEnabled() && hasPersonalData(text)) &&
         (!target.voice || !unsafeTemplateText(target.voice)) && !unsafeTemplateText(target.model) &&
         await scope.allowsModel(scope.applicationId, Object.freeze(target)) === true &&
         await scope.allowsInput(target, text) === true && bindings.get(req) === binding) return;

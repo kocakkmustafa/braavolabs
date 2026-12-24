@@ -215,6 +215,8 @@ services:
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
+      # EK1-06 personal data in text for a model goes out as marks. Same value on api and worker.
+      MODEL_TEXT_MASKING: ${MODEL_TEXT_MASKING:-false}
       RLS_BIND_SYSTEM_SCOPE: ${RLS_BIND_SYSTEM_SCOPE:-false}
       # ONY-09 outbound destination rules; read packages/api/src/lib/egress-rules.md before
       # turning it on. Same value on api and worker.
@@ -544,6 +546,7 @@ services:
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
       ORDERED_REVIEW_GATE: ${ORDERED_REVIEW_GATE:-false}
+      MODEL_TEXT_MASKING: ${MODEL_TEXT_MASKING:-false}
       # ONY-09 outbound destination rules. Same value on api and worker.
       EGRESS_RULES_ENFORCE: ${EGRESS_RULES_ENFORCE:-false}
       # Product switches the run worker reads, all OFF. Same value on api and worker.
