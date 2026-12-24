@@ -91,7 +91,8 @@ describe("index.ts mount order", () => {
     // 64 → 65: AJS-10 c Telegram channel `/telegram/v1` (404 while TELEGRAM_CHANNEL is off).
     // 65 → 66: support closes an account, `/ops/account-closures` (404 while ACCOUNT_CLOSURE is off).
     // 66 → 67: KOD-10 client session reservations `/spend/session-holds` (404 while PROVIDER_SPEND_CAP is off).
-    expect(mounts().length).toBe(67);
+    // 67 → 68: KOD-13 deploy health and repair rounds `/companies` (deployHealthRouter, 404 while DEPLOY_HEALTH_CORRELATION is off).
+    expect(mounts().length).toBe(68);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

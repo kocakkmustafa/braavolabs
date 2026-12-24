@@ -31,6 +31,8 @@
  * label, not proof; it only decides that this item never treats an event as a live deployment.
  */
 import type { prisma } from "../../lib/db";
+import { logger } from "../../lib/logger";
+import { deployHealthProbeEnabled, probeDeployment, type ProbeDb } from "./deploy-probe";
 import { canonicalEvent } from "./trigger-origin";
 
 export const deployHealthCorrelationEnabled = (): boolean => process.env.DEPLOY_HEALTH_CORRELATION === "true";
@@ -53,8 +55,8 @@ export const DEPLOY_HEALTH_ACTION = "deploy_health.record";
 /** How far a signed time may lie ahead of our clock, so a row is never older than this before it. */
 const SIGNED_TIME_SKEW_MS = 5 * 60 * 1000;
 
-const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const REPO_RE = /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/;
+export const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+export const REPO_RE = /^[a-z0-9_.-]{1,100}\/[a-z0-9_.-]{1,100}$/;
 const MAX_TEXT = 200;
 
 export type MergeRecord = {
@@ -189,7 +191,7 @@ export function correlate(deploy: DeploymentObservation, merge: StoredMerge | nu
 }
 
 /** The slice of the Prisma client used here (the route passes `prisma`; tests pass a fake). */
-export type DeployHealthDb = { activityLog: Pick<typeof prisma.activityLog, "create" | "findFirst"> };
+export type DeployHealthDb = { activityLog: Pick<typeof prisma.activityLog, "create" | "findFirst"> } & Partial<Pick<ProbeDb, "company">>;
 
 export type DeployHealthContext = {
   tenantId: string;
@@ -215,7 +217,8 @@ export type DeliveryProof = "github_signature" | "company_signature" | "source_g
 export type DeployHealthResult =
   | { recorded: "none" | "health_duplicate" }
   | { recorded: "merge" | "merge_duplicate" | "merge_too_old"; repository: string; mergeCommitSha: string }
-  | { recorded: "health"; outcome: CorrelationOutcome; mergeRecordId: string | null };
+  /** `probe` settles when the look at the service is written; the caller does not wait for it. */
+  | { recorded: "health"; outcome: CorrelationOutcome; mergeRecordId: string | null; probe?: Promise<void> };
 
 function storedMergeOf(row: { id: string; details: unknown } | null): StoredMerge | null {
   if (!row) return null;
@@ -302,7 +305,7 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
   const merge = delivery.simulated ? storedMergeOf(await findMerge(db, ctx, delivery.repository, delivery.sha)) : null;
 
   const outcome = correlate(delivery, merge, ctx.signedAtMs);
-  await db.activityLog.create({
+  const row = await db.activityLog.create({
     data: {
       tenantId: ctx.tenantId,
       actor: "webhook",
@@ -328,5 +331,10 @@ export async function recordDeployHealth(db: DeployHealthDb, ctx: DeployHealthCo
       },
     },
   });
-  return { recorded: "health", outcome, mergeRecordId: merge?.id ?? null };
+  // Only a simulated deployment that matched its merge can be `healthy`, so only that one is looked at.
+  const probe = outcome === "healthy" && deployHealthProbeEnabled() && db.company && row?.id
+    ? probeDeployment(db as unknown as ProbeDb, { tenantId: ctx.tenantId, companyId: ctx.companyId, recordId: row.id, environment: delivery.environment })
+        .catch((err: unknown) => logger.warn({ err, companyId: ctx.companyId }, "Deploy health probe failed"))
+    : undefined;
+  return { recorded: "health", outcome, mergeRecordId: merge?.id ?? null, ...(probe ? { probe } : {}) };
 }

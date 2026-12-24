@@ -121,12 +121,12 @@ export type RunLedger = {
 };
 
 /** Only a run this agent certainly took no part in is left out. */
-function mayInvolve(run: RunLedger, agentId: string): boolean {
+export function mayInvolve(run: RunLedger, agentId: string): boolean {
   return run.agents.size === 0 || run.agents.has("") || run.agents.has(agentId);
 }
 
 /** The paid tools of a run whose record is malformed: unknown for its scopes, its agents and the agents it was admitted for. */
-function paidUnknown(run: RunLedger, agentId: string | null): boolean {
+export function paidUnknown(run: RunLedger, agentId: string | null): boolean {
   return run.malformed === true && (agentId === null || mayInvolve(run, agentId) || run.admitted?.includes(agentId) === true);
 }
 
@@ -147,7 +147,7 @@ export function runExposure(run: RunLedger, agentId: string | null): bigint {
 }
 
 /** Budget and paid tools are not split per agent: they count in full for each agent of the run. */
-const takesPart = (run: RunLedger, agentId: string | null) =>
+export const takesPart = (run: RunLedger, agentId: string | null) =>
   agentId === null || run.admitted === null || run.admitted.includes(agentId) || run.agents.has(agentId);
 
 /** The part of `runExposure` that is spent or held already, without the unused rest of a live budget. Pure. */
@@ -175,6 +175,28 @@ export function stepInMonth(step: StepDates, runEnd: Date | null, start: Date): 
   return end === null || end >= start;
 }
 
+/** A run without any money yet. */
+export const runEntry = (companyId: string, projectId: string, over: Partial<RunLedger> = {}): RunLedger =>
+  ({ companyId, projectId, live: false, budget: null, steps: new Map(), undated: 0n, paid: 0n, agents: new Set(), admitted: null, ...over });
+
+/** What a run's own records of the month say: calls of unknown price, its paid tools and the agents it was admitted for. */
+export function applyRecords(run: RunLedger, own: readonly { id: string; action: string; details: unknown }[], scope: { tenantId: string; runId: string }): void {
+  // A model call without a known price: the step holds a guess, and a guess is not a measure.
+  if (own.some(r => r.action === UNPRICED_ACTION)) run.unpriced = true;
+  const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
+  const recorded = sumRecordedSpend(spend, scope);
+  // Refused per limit (admitRunBudget): it must not stop an agent or a project that has no part in this run.
+  if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) run.malformed = true;
+  else run.paid = BigInt(recorded.micros);
+  const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
+  if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
+    run.admitted = admitted[0];
+  } else if (admitted.length > 0) {
+    run.admitted = null; // unreadable: its paid tools count for every agent
+    if (run.malformed) run.agents.add(""); // and when they cannot be read either, they refuse every agent
+  }
+}
+
 /** Runs with money, or a live budget, in the month that begins at `start`. `scope` is the widest limited scope. */
 async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string; projectId?: string }, start: Date): Promise<RunLedger[]> {
   const since = { gte: start };
@@ -190,8 +212,7 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
   });
   if (runs.length > RUN_READ_CAP) throw unreadable("too_many_runs");
   const ledger = new Map<string, RunLedger>();
-  const entry = (companyId: string, projectId: string, over: Partial<RunLedger> = {}): RunLedger =>
-    ({ companyId, projectId, live: false, budget: null, steps: new Map(), undated: 0n, paid: 0n, agents: new Set(), admitted: null, ...over });
+  const entry = runEntry;
   const ends = new Map<string, Date | null>();
   for (const r of runs) {
     const live = (LIVE as readonly string[]).includes(r.status);
@@ -316,23 +337,7 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
       const own = perRun.get(row.resourceId!);
       if (own) own.push(row); else perRun.set(row.resourceId!, [row]);
     }
-    for (const [runId, own] of perRun) {
-      const run = ledger.get(runId)!;
-      // A model call without a known price: the step holds a guess, and a guess is not a measure.
-      if (own.some(r => r.action === UNPRICED_ACTION)) run.unpriced = true;
-      const spend = own.filter(r => r.action === SPEND_ACTION.reserve || r.action === SPEND_ACTION.adjust);
-      const recorded = sumRecordedSpend(spend, { tenantId, runId });
-      // Refused per limit (admitRunBudget): it must not stop an agent or a project that has no part in this run.
-      if (spend.length >= SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) run.malformed = true;
-      else run.paid = BigInt(recorded.micros);
-      const admitted = own.filter(r => r.action === RUN_BUDGET_ACTION).map(r => (r.details as { agentIds?: unknown } | null)?.agentIds);
-      if (admitted.length === 1 && Array.isArray(admitted[0]) && admitted[0].every((v): v is string => typeof v === "string")) {
-        run.admitted = admitted[0];
-      } else if (admitted.length > 0) {
-        run.admitted = null; // unreadable: its paid tools count for every agent
-        if (run.malformed) run.agents.add(""); // and when they cannot be read either, they refuse every agent
-      }
-    }
+    for (const [runId, own] of perRun) applyRecords(ledger.get(runId)!, own, { tenantId, runId });
   }
   return [...ledger.values()];
 }

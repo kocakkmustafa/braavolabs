@@ -28,6 +28,7 @@ import { securityHeaders } from "./middleware/security";
 import { requestId } from "./middleware/requestId";
 import { clientErrorMetrics } from "./middleware/clientErrorMetrics";
 import { companyRouter } from "./modules/company/router";
+import { deployHealthRouter } from "./modules/webhook/deploy-health-router"; // KOD-13
 import { pipelineRouter } from "./modules/pipeline/router";
 import { runRouter } from "./modules/run/router";
 import { executorRouter } from "./modules/run/executor.router";
@@ -305,6 +306,7 @@ api.use("/ops/account-closures", accountClosureRouter);
 api.use("/ops", opsRouter);
 api.use("/users", userRouter);
 api.use("/devices", deviceRouter);
+api.use("/companies", deployHealthRouter); // KOD-13: /:id/deploy-health, /:id/repair-rounds
 api.use("/companies", companyRouter);
 api.use("/pipelines", pipelineRouter);
 api.use("/runs", runRouter);

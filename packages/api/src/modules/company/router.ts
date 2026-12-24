@@ -6,6 +6,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { revokeKnowledgeCompany } from "../memory/knowledge-selection-hooks";
 import { logger } from "../../lib/logger";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
+import { requireMemberCompany } from "../../lib/company-scope";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
@@ -34,6 +35,7 @@ import { companyCreateConfig } from "./create-config";
 import { buildModelsOverview } from "./models-overview";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
+import { budgetLedger } from "./budget-ledger";
 import { loadCompanyActivity } from "./activity";
 import { BUDGET_CONFIG_KEY, parseMonthlyBudget, validateBudgetInput } from "./budget";
 import {
@@ -508,14 +510,24 @@ companyRouter.get("/:id/summary", async (req, res, next) => {
 
 // GET /api/v1/companies/:id/budget/projects — proje (=pipeline) bazlı bu ay harcaması (BRA-P1-06-N3).
 // Yetki: router-wide authMiddleware (/summary ile aynı okuma erişimi); salt-okur, yeni rbac eylemi yok.
+// KOD-04: with `?ledger=1` a member of the company also gets `ledger` (budget-ledger.ts), null when it could
+// not be read. Without it the answer is unchanged.
 companyRouter.get("/:id/budget/projects", async (req, res, next) => {
   try {
+    const withLedger = req.query?.ledger === "1";
+    if (withLedger) await requireMemberCompany(req.params.id, req.auth!);
     const company = await prisma.company.findFirst({
       where: { id: req.params.id, tenantId: req.auth!.tenantId },
       select: { id: true, config: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildProjectBudget(req.auth!.tenantId, company.id, company.config));
+    const view = await buildProjectBudget(req.auth!.tenantId, company.id, company.config);
+    if (!withLedger) { res.json(view); return; }
+    const ledger = await budgetLedger({ tenantId: req.auth!.tenantId, companyId: company.id }).catch((err: unknown) => {
+      logger.warn({ err, companyId: company.id }, "Budget ledger could not be read");
+      return null;
+    });
+    res.json({ ...view, ledger });
   } catch (err) { next(err); }
 });
 
