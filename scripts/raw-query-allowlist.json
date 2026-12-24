@@ -56,8 +56,8 @@
   {
     "file": "packages/api/src/modules/telegram/ownership.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "AJS-10/ENT-05 holdTenant and holdCompany in the caller's tenant transaction. Lock the tenant and company rows FOR KEY SHARE through commit, so a new OWNER or an account deletion waits. Bound tenant and company only."
+    "count": 3,
+    "reason": "AJS-10/ENT-05 holdTenant and holdCompany in the caller's tenant transaction. Lock the tenant and company rows FOR KEY SHARE through commit, so a new OWNER or an account deletion waits. holdTenantAlone locks the tenant row FOR NO KEY UPDATE, one template install at a time. Bound tenant and company only."
   },
   {
     "file": "packages/api/src/modules/telegram/gate-store.ts",
