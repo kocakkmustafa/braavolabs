@@ -90,6 +90,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
       const pair = async (name: string) => {
         const me = identity(), deviceId = randomUUID(), now = Date.now();
         const [sessionId, phoneSession] = [randomUUID(), randomUUID()];
+        // One hour stands for the lasting phone key. Real pairing sessions end after five minutes (docs, "What stays open").
         const times = { authenticatedAt: new Date(now - 1_000), expiresAt: new Date(now + 3_600_000) };
         await db.pairingSession.createMany({ data: [
           { id: sessionId, ...account, side: "owner", ...times }, { id: phoneSession, ...account, side: "phone", ...times },
