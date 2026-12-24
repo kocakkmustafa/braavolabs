@@ -61,6 +61,7 @@ import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { ownRunStep } from "../run/own-run-step";
+import { outsideActionSaved } from "../run/run-owner";
 import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
@@ -726,7 +727,7 @@ async function persistTurnCheckpoint(
         id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
         ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
       },
-      data: { transcript: live as any },
+      data: { transcript: live as any, ...outsideActionSaved(govContext.runId) },
     });
     if (count === 0) {
       logger.warn(

@@ -101,6 +101,7 @@ const API_FLAGS = [
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_RECEIPT_USAGE",
+  "RUN_SINGLE_OWNER",
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
@@ -161,6 +162,7 @@ const WORKER_FLAGS = [
   "RUN_COST_CONSENT", // the worker checks the approved limit again before a run and in its loop
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
+  "RUN_SINGLE_OWNER", // the worker takes the run, the API sweeps and owns a step rerun
   "RUN_RECEIPT_USAGE", // the agent loop records calls to an own endpoint in the worker
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",

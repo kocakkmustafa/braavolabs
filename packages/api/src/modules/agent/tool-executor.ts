@@ -63,6 +63,7 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock } from "../approval/grant-clock";
+import { noteOutsideAction } from "../run/run-owner";
 
 export interface ToolExecResult {
   output: unknown;
@@ -1487,6 +1488,7 @@ export async function executeTool(
     return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
+  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool); // GUV-03, no-op without a run owner
   if (guard && event) {
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {

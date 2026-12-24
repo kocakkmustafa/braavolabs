@@ -17,6 +17,7 @@
  */
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { ownerWhere } from "./owner-context";
 import { isJobStateDualWriteEnabled } from "./transition";
 
 export const HEARTBEAT_MIN_INTERVAL_MS = 30_000;
@@ -62,7 +63,7 @@ export async function beatRun(runId: string, tenantId: string, opts: BeatOptions
     try {
       const client = opts.client ?? prisma;
       const res = await client.run.updateMany({
-        where: { id: runId, status: "RUNNING", pipeline: { company: { tenantId } } },
+        where: { id: runId, status: "RUNNING", ...ownerWhere(runId), pipeline: { company: { tenantId } } },
         data: { heartbeatAt: new Date(now) },
       });
       // Mevcut girdi güncellenir; yalnız YENİ girdi için sınır dolunca en eski atılır.

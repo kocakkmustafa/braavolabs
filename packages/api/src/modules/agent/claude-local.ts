@@ -20,6 +20,7 @@ import { effectiveAutonomy } from "../company/team-defaults";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError } from "../../lib/outbound-gates";
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope } from "./tool-executor";
 import { auditToolInput } from "../memory/capture-log";
+import { noteOutsideAction } from "../run/run-owner";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface LocalCallbacks {
@@ -375,6 +376,7 @@ async function executeLocalTurn(
       }
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
+      await noteOutsideAction(callbacks.audit?.runId, callbacks.audit?.runStepId, call.name);
       try {
         const output = await registeredTool.handler(
           registeredTool.meta?.injectTenantId && tenantId

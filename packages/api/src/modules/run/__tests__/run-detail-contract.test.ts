@@ -91,7 +91,9 @@ const RUN_SCALAR_KEYS = [
   "ownerUserId", "deliveryApprovedById", "deliveryApprovedAt",
 ].sort();
 /** Schema batch 5: stored on the run, in no answer until a feature decides to show one. */
-const HELD_BACK_KEYS = ["ownerConsentUserId", "ownerConsentPlanHash", "memberPayerUserId", "memberPayerProvider", "targetComputerId"];
+const HELD_BACK_KEYS = ["ownerConsentUserId", "ownerConsentPlanHash", "memberPayerUserId", "memberPayerProvider", "targetComputerId",
+  // GUV-03: which worker has the run is nobody's business outside
+  "ownerFence", "ownerUntil", "ownerSweeps"];
 const RELATION_KEYS = ["approvals", "pipeline", "steps"];
 /** MAL-04 p (additive): companyId for a run-level raise entry; spendStop (null unless a reached limit failed the run). */
 const DERIVED_KEYS = ["companyId", "spendStop"];

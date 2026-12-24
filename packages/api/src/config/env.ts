@@ -305,6 +305,8 @@ const envShape = z.object({
   // ENT-06 b: write runs.budget_usd at run admission from the audited project/agent monthly limits
   // (modules/spend-cap/run-budget.md). Default OFF; read from process.env per run, declared here so a mistyped value stops the boot.
   RUN_BUDGET_SOURCE: z.enum(["true", "false", ""]).optional(),
+  // GUV-03: one owner per run (modules/run/run-owner.md). Any other spelling stops the start instead of being off in silence.
+  RUN_SINGLE_OWNER: z.enum(["true", "false", ""]).optional(),
   // MAL-08: check who may put which model on an agent, and GET /companies/:id/models/options
   // (modules/company/model-authority.md). Default OFF; read from process.env per request.
   AGENT_MODEL_AUTHORITY: z.enum(["true", "false", ""]).optional(),

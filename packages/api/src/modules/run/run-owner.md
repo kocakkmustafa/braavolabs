@@ -1,0 +1,40 @@
+# One owner per run (`RUN_SINGLE_OWNER`, default `false`)
+
+With the switch on, exactly one worker works on a run at a time. Off, nothing below happens and no column is written.
+
+## How
+
+- `takeRun` locks the run and, if nobody holds it, raises `runs.owner_fence` by one and sets `owner_until` (90 s, database clock). The
+  owner renews every 20 s and before it starts new work; it gives the run back (`owner_until = NULL`) however its work ends.
+- A job that meets a held run waits in the queue (1 s, doubling to 30 s) and uses up no attempt.
+- Taking a run whose last owner disappeared first parks its `RUNNING` steps in the same transaction. Step writes require
+  `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late changes nothing.
+- A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
+  computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
+- The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery.
+
+## Outside actions
+
+Directly before a tool runs that may leave a trace, `run_steps.outside_action_at` is set; saving the turn with its results clears it in
+the same write. If the next owner finds it set, nobody knows whether the action happened: the run ends as `FAILED` with a plain text
+and the action is not repeated. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
+
+`RUN_TASK_EFFECTS` is not required: this note works without it. With both on, both apply.
+
+A model answer that was paid for but never arrived cannot be recognised; that turn is asked again, once per takeover.
+
+## Sweep
+
+Once a minute, a `RUNNING` run that had an owner, has had none for two minutes and has no live job gets one (`PENDING` runs belong to
+`pending-sweeper.ts`). After three such rounds without an end it becomes `FAILED` (`RUN_ORPHANED`). Never swept: a run that waits for a person or for its own
+computer, one that has no job by design, and one that never had an owner. A dead worker's job counts as live until the queue notices, so recovery can take
+about ten minutes.
+
+## What differs from two jobs at once
+
+An approval in a parallel group is continued when the other steps of that group have ended, not beside them.
+
+## Turning it on
+
+Workers of an older version know no ownership. Migration first; then the new version everywhere with the switch off; stop every old worker; then
+the switch on with the same value for api and worker. Off again: let the workers finish first.

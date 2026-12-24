@@ -94,7 +94,7 @@ export async function scanLiveRunIds(): Promise<{ ids: Set<string>; complete: bo
 }
 
 /** Süpürücünün önceki, BİTMİŞ aynı-id'li işini kaldırır (koşu hâlâ PENDING: iş onu yürütmedi). */
-async function clearFinishedSweepJob(runId: string): Promise<void> {
+export async function clearFinishedSweepJob(runId: string): Promise<void> {
   const prev = await runQueue.getJob(sweepJobId(runId));
   if (!prev) return;
   const state = await prev.getState();
