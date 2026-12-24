@@ -1133,7 +1133,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     vi.stubEnv("EXECUTION_GRANTS", "true");
   }, 60_000);
 
-  it.skipIf(!desktop).each((["type", "key", "scroll", "click"] as const).flatMap(op => [[op, false], [op, true]] as const))("the real desktop client: %s, in the background: %s", async (op, background) => {
+  // A shortcut is done in front only: the desktop does not take such a step in the background (its own tests prove the refusal).
+  it.skipIf(!desktop).each((["type", "key", "scroll", "click"] as const).flatMap(op => [[op, false], [op, true]] as const).filter(([op, background]) => !(op === "key" && background)))("the real desktop client: %s, in the background: %s", async (op, background) => {
     if (me) { expect((await http("DELETE", `/executor/v1/computers/${me.computerId}`)).status).toBe(200); me = undefined; }
     const folder = mkdtempSync(join(tmpdir(), "whole-path-"));
     stops.push(() => rmSync(folder, { recursive: true, force: true }));

@@ -127,6 +127,7 @@
       "refreshErrorBody": "Die Liste unten ist möglicherweise veraltet. Versuche es erneut.",
       "retryLoad": "Erneut versuchen",
       "reading": {
+        "makeReplay": "Make wiederholt dies mit den alten Daten in der heutigen Version des Szenarios.",
         "target": "Vollständiges Ziel",
         "agentText": "Text des Agenten",
         "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
@@ -806,6 +807,7 @@
       "emptyBody": "Entwürfe erscheinen hier, sobald Agenten Inhalte erstellen.",
       "channelLabel": "Kanal:",
       "createdLabel": "Erstellt:",
+      "wishedLabel": "Gewünschte Zeit, nicht genehmigt:",
       "scheduledLabel": "Geplant:",
       "approve": "Genehmigen",
       "approveAndSend": "Genehmigen und senden",

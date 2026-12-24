@@ -46,3 +46,27 @@ describe.each([
     expect(webCell).toContain(tok(block, role).toLowerCase());
   });
 });
+
+// Two classes the pages use: what they look like is written here and nowhere else.
+const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, selector, body]) => ({ selectors: selector.split(",").map((s) => s.trim()), body }));
+const rule = (selector: string) => rules.filter((r) => r.selectors.includes(selector)).map((r) => r.body).join(";");
+describe("fields and disabled buttons", () => {
+  it("a field has an edge and a ground of its own, and its edge can be seen on every ground it stands on", () => {
+    expect(rule(".bv-input")).toMatch(/border:\s*1px solid var\(--color-outline\)/);
+    expect(rule(".bv-input")).toMatch(/background:\s*var\(--color-surface-container-lowest\)/);
+    expect(rule(".bv-input")).toMatch(/(^|;)\s*color:\s*var\(--color-on-surface\)/);
+    for (const block of [dark, light]) {
+      for (const ground of ["surface", "surface-container", "surface-container-lowest"]) expect(ratio(tok(block, "outline"), tok(block, ground))).toBeGreaterThanOrEqual(3);
+      expect(ratio(tok(block, "on-surface"), tok(block, "surface-container-lowest"))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it.each([":disabled", '[aria-disabled="true"]'])("a button that does nothing looks like one: %s", (state) => {
+    expect(rule(`.bv-btn${state}`)).toMatch(/opacity:\s*0\.5/);
+    expect(rule(`.bv-btn${state}`)).toMatch(/cursor:\s*not-allowed/);
+  });
+  it("no rule for buttons that names more classes paints a dead one in full again", () => {
+    const full = rules.filter((r) => /opacity:\s*1\b/.test(r.body)).flatMap((r) => r.selectors).filter((s) => s.includes(".bv-btn") && !s.includes("::"));
+    expect(full).toEqual([".bv-auth-entry .bv-btn-primary"]);
+    expect(rule(".bv-auth-entry .bv-btn:disabled")).toMatch(/opacity:\s*0\.5/);
+  });
+});

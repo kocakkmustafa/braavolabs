@@ -711,7 +711,7 @@ export default function LoginPage() {
                   type="submit"
                   disabled={forgotStatus === "loading" || !forgotEmail.trim()}
                   className="bv-btn bv-btn-primary w-full"
-                  style={{ border: "none", cursor: "pointer", padding: "11px 20px", fontSize: 14 }}
+                  style={{ border: "none", padding: "11px 20px", fontSize: 14 }}
                 >
                   {forgotStatus === "loading" ? t("auth.forgot.loading") : t("auth.forgot.submit")}
                 </button>
