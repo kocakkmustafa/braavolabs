@@ -20,7 +20,7 @@ const loginMock = vi.hoisted(() => vi.fn());
 const registerMock = vi.hoisted(() => vi.fn());
 const refreshTokensMock = vi.hoisted(() => vi.fn());
 const revokeAllMock = vi.hoisted(() => vi.fn());
-const userIdFromRefreshMock = vi.hoisted(() => vi.fn());
+const sessionFromRefreshMock = vi.hoisted(() => vi.fn());
 const passwordResetMock = vi.hoisted(() => vi.fn());
 const resendVerifyMock = vi.hoisted(() => vi.fn());
 const redeemExchangeMock = vi.hoisted(() => vi.fn());
@@ -33,7 +33,7 @@ vi.mock("../auth.service", () => ({
   register: (...a: unknown[]) => registerMock(...a),
   refreshTokens: (...a: unknown[]) => refreshTokensMock(...a),
   revokeAllRefreshTokens: (...a: unknown[]) => revokeAllMock(...a),
-  userIdFromRefreshToken: (...a: unknown[]) => userIdFromRefreshMock(...a),
+  sessionFromRefreshToken: (...a: unknown[]) => sessionFromRefreshMock(...a),
   requestPasswordReset: (...a: unknown[]) => passwordResetMock(...a),
   resendVerifyEmail: (...a: unknown[]) => resendVerifyMock(...a),
   redeemOAuthExchange: (...a: unknown[]) => redeemExchangeMock(...a),
@@ -276,7 +276,7 @@ describe("POST /logout (auth-optional — audit #1)", () => {
     });
     expect(nextErr).toBeUndefined();
     expect(revokeAllMock).toHaveBeenCalledWith("u1");
-    expect(userIdFromRefreshMock).not.toHaveBeenCalled(); // access path won — no fallback
+    expect(sessionFromRefreshMock).not.toHaveBeenCalled(); // access path won — no fallback
     expect(clearAuthCookiesMock).toHaveBeenCalledWith(res);
     expect(res.body).toEqual({ message: "Logged out successfully." });
   });
@@ -284,20 +284,20 @@ describe("POST /logout (auth-optional — audit #1)", () => {
   it("THE #1 FIX: expired access token → falls back to the refresh token in the body", async () => {
     revokeAllMock.mockResolvedValue(undefined);
     jwtVerifyMock.mockImplementation(() => { throw new Error("jwt expired"); });
-    userIdFromRefreshMock.mockReturnValue("u1");
+    sessionFromRefreshMock.mockReturnValue({ userId: "u1" });
     const { res, nextErr } = await invoke(handler, {
       headers: { authorization: "Bearer expired-access" },
       body: { refreshToken: "still-valid-refresh" },
     });
     expect(nextErr).toBeUndefined();
-    expect(userIdFromRefreshMock).toHaveBeenCalledWith("still-valid-refresh");
+    expect(sessionFromRefreshMock).toHaveBeenCalledWith("still-valid-refresh");
     expect(revokeAllMock).toHaveBeenCalledWith("u1"); // revoked despite the dead access token
     expect(clearAuthCookiesMock).toHaveBeenCalledWith(res);
   });
 
   it("revokes from the refresh body even with NO access token at all", async () => {
     revokeAllMock.mockResolvedValue(undefined);
-    userIdFromRefreshMock.mockReturnValue("u2");
+    sessionFromRefreshMock.mockReturnValue({ userId: "u2" });
     const { res, nextErr } = await invoke(handler, {
       body: { refreshToken: "r2" },
     });
@@ -316,8 +316,8 @@ describe("POST /logout (auth-optional — audit #1)", () => {
     expect(res.body).toEqual({ message: "Logged out successfully." });
   });
 
-  it("does NOT revoke a forged/invalid refresh token (userIdFromRefreshToken → null)", async () => {
-    userIdFromRefreshMock.mockReturnValue(null); // signature check failed
+  it("does NOT revoke a forged/invalid refresh token (sessionFromRefreshToken → null)", async () => {
+    sessionFromRefreshMock.mockReturnValue(null); // signature check failed
     const { res, nextErr } = await invoke(handler, {
       body: { refreshToken: "forged" },
     });
@@ -329,14 +329,14 @@ describe("POST /logout (auth-optional — audit #1)", () => {
   it("does NOT resolve a REFRESH token in the bearer slot via the access path — falls through to the body (typ guard, audit #1)", async () => {
     revokeAllMock.mockResolvedValue(undefined);
     jwtVerifyMock.mockReturnValue({ userId: "attacker-from-access", typ: "refresh" }); // refresh in bearer
-    userIdFromRefreshMock.mockReturnValue("u9"); // the body token verifies to the real user
+    sessionFromRefreshMock.mockReturnValue({ userId: "u9" }); // the body token verifies to the real user
     const { nextErr } = await invoke(handler, {
       headers: { authorization: "Bearer a-refresh-token" },
       body: { refreshToken: "same-or-other-refresh" },
     });
     expect(nextErr).toBeUndefined();
     // access path rejected typ:refresh → body path owns the userId
-    expect(userIdFromRefreshMock).toHaveBeenCalledWith("same-or-other-refresh");
+    expect(sessionFromRefreshMock).toHaveBeenCalledWith("same-or-other-refresh");
     expect(revokeAllMock).toHaveBeenCalledWith("u9");
     expect(revokeAllMock).not.toHaveBeenCalledWith("attacker-from-access");
   });

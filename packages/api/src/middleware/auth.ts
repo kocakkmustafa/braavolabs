@@ -6,6 +6,7 @@ import { runWithTenant } from "../lib/tenant-context";
 import { isPushSessionId } from "../lib/pushCleanup";
 import { CLOSED_TOKEN_TYPE, isAccountClosed, routeOpenToClosedAccount } from "../lib/account-closure";
 import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
+import { sameSessionVersion, sessionVersionSelect, signOutEverywhereEnabled } from "../lib/session-version";
 import { getCookieAccessToken, csrfOkForCookieAuth } from "../lib/authCookies";
 
 export interface AuthPayload {
@@ -14,6 +15,8 @@ export interface AuthPayload {
   role: string;
   /** Server-issued stable push authority; optional for ordinary/legacy auth. */
   pushSessionId?: string;
+  /** The number the session was issued under (lib/session-version.ts); absent while SIGN_OUT_EVERYWHERE is off. */
+  tokenVersion?: number | null;
 }
 
 declare global {
@@ -62,9 +65,9 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     return;
   }
 
-  let payload: AuthPayload & { typ?: string };
+  let payload: AuthPayload & { typ?: string; tv?: unknown };
   try {
-    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload & { typ?: string };
+    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload & { typ?: string; tv?: unknown };
   } catch {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
@@ -72,14 +75,15 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
 
   // A REFRESH token carries the same {userId,tenantId,role} payload as an access
   // token, distinguished only by typ:"refresh" (see auth.service signRefreshToken).
-  // Access tokens have no typ. Reject refresh tokens in the bearer slot — otherwise
+  // Access tokens have no typ, the pass of a closed account has its own, and every other type is
+  // refused. Reject refresh tokens in the bearer slot — otherwise
   // a captured refresh token (now also sent in /auth/logout request bodies) is a
   // replayable 7-day bearer, defeating the short-access/long-refresh split.
   if (
     !payload || typeof payload !== "object" ||
     typeof payload.userId !== "string" || !payload.userId.trim() ||
     typeof payload.tenantId !== "string" || !payload.tenantId.trim() ||
-    payload.typ === "refresh"
+    (payload.typ !== undefined && payload.typ !== CLOSED_TOKEN_TYPE)
   ) {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
@@ -120,7 +124,7 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     try {
       user = await prisma.user.findFirst({
         where: { id: payload.userId, tenantId: payload.tenantId },
-        select: { id: true, tenantId: true, role: true },
+        select: { id: true, tenantId: true, role: true, ...sessionVersionSelect() },
       });
       // A session from before the closing ends here (no read while ACCOUNT_CLOSURE is off).
       if (user && !routeOpenToClosedAccount(res)) closed = await isAccountClosed(user.tenantId, user.id);
@@ -133,8 +137,16 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
       return;
     }
 
+    // Before the number: closing ends the sessions too, and the person is told why.
     if (closed) {
       refuseClosed();
+      return;
+    }
+
+    // Signed out since this token was issued: the same answer as for an expired one.
+    const versioned = signOutEverywhereEnabled();
+    if (versioned && !sameSessionVersion(payload.tv, user.tokenVersion)) {
+      res.status(401).json({ error: "Invalid or expired token" });
       return;
     }
 
@@ -142,6 +154,7 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     // middleware must also see current DB roles, rather than stale JWT roles.
     req.auth = { userId: user.id, tenantId: user.tenantId, role: user.role,
       ...(isPushSessionId(payload.pushSessionId) ? { pushSessionId: payload.pushSessionId } : {}),
+      ...(versioned ? { tokenVersion: user.tokenVersion ?? 0 } : {}),
     };
     next();
   });
