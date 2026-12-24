@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Actualiser la liste",
       "loading": "Chargement…"
+    },
+    "verifyEmail": {
+      "title": "Votre adresse e-mail n'est pas vérifiée",
+      "body": "Certaines fonctionnalités, comme les exécutions gratuites et les approbations depuis le téléphone, demandent une adresse vérifiée. Le lien est envoyé à {email}.",
+      "send": "Renvoyer",
+      "sending": "Envoi…",
+      "sent": "Nous avons envoyé un nouveau lien à {email}. Regardez aussi dans les spams.",
+      "failed": "L'e-mail n'a pas pu être envoyé. Réessayez plus tard ou écrivez à {support}."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Envoi en cours...",
       "successTitle": "Vérifiez votre email",
       "successDesc": "Si cette adresse est enregistrée, nous avons envoyé un lien. Vérifiez aussi le dossier spam.",
-      "backToLogin": "Retour à la connexion"
+      "backToLogin": "Retour à la connexion",
+      "noMail": "Pas d'e-mail après quelques minutes ? Écrivez à {email}, nous vous aiderons."
     },
     "reset": {
       "title": "Définir un nouveau mot de passe",

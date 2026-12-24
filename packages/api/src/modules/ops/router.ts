@@ -5,6 +5,7 @@ import { prisma } from "../../lib/db";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { isStepApprovalGateEnabled } from "../pipeline/step-approval";
+import { accountMailReport } from "../../integrations/account-mail";
 
 // BRA-OPS-02: salt-okur yönetici ucu. Sunucu tarafı bayrakların açık/kapalı
 // durumunu döner. Rollout bilgisi sızmasın diye herkese açık /health'e KONMAZ;
@@ -42,7 +43,7 @@ opsRouter.get("/flags", authMiddleware, async (req, res, next) => {
       throw new AppError(403, "Restricted to platform admins");
     }
     res.set("Cache-Control", "no-store");
-    res.json({ flags: serverFlagState(), generatedAt: new Date().toISOString() });
+    res.json({ flags: serverFlagState(), accountMail: accountMailReport(), generatedAt: new Date().toISOString() });
   } catch (err) {
     next(err);
   }

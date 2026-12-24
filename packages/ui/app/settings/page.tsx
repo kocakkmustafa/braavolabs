@@ -19,6 +19,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
+import EmailNotVerified from "../../components/EmailNotVerified";
 
 interface BillingUsage {
   plan: string;
@@ -208,7 +209,7 @@ function SettingsContent() {
 
   // Profile state — loaded from /users/me, saved via PATCH /users/me
   const [profile, setProfile] = useState<{
-    id: string; name: string; email: string; emailVerified: boolean;
+    id: string; name: string; email: string; emailVerifiedAt?: string | null;
     tenantName: string; memberSince: string;
   } | null>(null);
   const [profileName, setProfileName] = useState("");
@@ -275,7 +276,7 @@ function SettingsContent() {
         id: u.id,
         name: u.name ?? "",
         email: u.email,
-        emailVerified: !!u.emailVerifiedAt,
+        emailVerifiedAt: u.emailVerifiedAt,
         tenantName: u.tenant?.name ?? "Workspace",
         memberSince: memberSinceYear(u.createdAt),
       });
@@ -708,8 +709,11 @@ function SettingsContent() {
                   placeholder="you@example.com"
                   value={profile?.email ?? ""}
                   readOnly
-                  badge={profile?.emailVerified ? t("app.settings.verifiedBadge") : undefined}
+                  badge={profile?.emailVerifiedAt ? t("app.settings.verifiedBadge") : undefined}
                 />
+                {token && profile?.emailVerifiedAt === null && (
+                  <div className="mt-3.5"><EmailNotVerified token={token} email={profile.email} /></div>
+                )}
                 <p className="bv-caption mt-3">{t("auth.adultsOnly")}</p>
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />
                 <div className="mt-6 pt-4 border-t border-outline-variant/15">

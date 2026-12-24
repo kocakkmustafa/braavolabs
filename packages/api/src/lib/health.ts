@@ -31,6 +31,8 @@ export interface HealthDeps {
   /** Known server flags only; names + booleans, never raw env values. */
   flagState: () => Array<{ name: string; enabled: boolean }>;
   release: () => Record<string, unknown>;
+  /** Shown with the probe key only. It never changes the status: the site works without mail. */
+  accountMail?: () => string;
 }
 
 function isTrusted(req: Request): boolean {
@@ -67,6 +69,9 @@ function flagsOnOff(deps: HealthDeps): Record<string, "on" | "off"> {
 }
 
 export function createHealthHandlers(deps: HealthDeps) {
+  const trustedDetail = (checks: Record<string, string>) => ({
+    checks, flags: flagsOnOff(deps), ...(deps.accountMail ? { accountMail: deps.accountMail() } : {}),
+  });
   // Liveness (/health): unchanged contract. Per-dependency detail and flag
   // state are shown only to callers presenting the probe key.
   function fail(res: Response) {
@@ -80,7 +85,7 @@ export function createHealthHandlers(deps: HealthDeps) {
       const checks = await runChecks(deps);
       const healthy = Object.values(checks).every((v) => v === "ok");
       const trusted = isTrusted(req);
-      const detail = trusted ? { checks, flags: flagsOnOff(deps) } : {};
+      const detail = trusted ? trustedDetail(checks) : {};
       if (trusted) res.set("Cache-Control", "no-store");
       res.status(healthy ? 200 : 503).json({
         status: healthy ? "ok" : "degraded",
@@ -108,7 +113,7 @@ export function createHealthHandlers(deps: HealthDeps) {
       }
       const ready = Object.values(checks).every((v) => v === "ok");
       const trusted = isTrusted(req);
-      const detail = trusted ? { checks, flags: flagsOnOff(deps) } : {};
+      const detail = trusted ? trustedDetail(checks) : {};
       if (trusted) res.set("Cache-Control", "no-store");
       res.status(ready ? 200 : 503).json({
         status: ready ? "ok" : "degraded",

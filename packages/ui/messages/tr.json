@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Listeyi yenile",
       "loading": "Yükleniyor…"
+    },
+    "verifyEmail": {
+      "title": "E-posta adresin doğrulanmadı",
+      "body": "Ücretsiz çalıştırmalar ve telefondan onay gibi bazı özellikler doğrulanmış adres ister. Bağlantı {email} adresine gönderilir.",
+      "send": "Yeniden gönder",
+      "sending": "Gönderiliyor…",
+      "sent": "{email} adresine yeni bir bağlantı gönderdik. Spam klasörüne de bak.",
+      "failed": "E-posta gönderilemedi. Daha sonra yeniden dene ya da {support} adresine yaz."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Gönderiliyor...",
       "successTitle": "E-postanı kontrol et",
       "successDesc": "Bu adres kayıtlıysa sıfırlama bağlantısı gönderdik. Spam klasörüne de bak.",
-      "backToLogin": "Girişe dön"
+      "backToLogin": "Girişe dön",
+      "noMail": "Birkaç dakika içinde e-posta gelmedi mi? {email} adresine yaz, yardımcı olalım."
     },
     "reset": {
       "title": "Yeni şifre belirle",

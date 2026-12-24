@@ -1859,6 +1859,14 @@
       },
       "refreshList": "Aggiorna elenco",
       "loading": "Caricamento…"
+    },
+    "verifyEmail": {
+      "title": "Il tuo indirizzo e-mail non è verificato",
+      "body": "Alcune funzioni, come le esecuzioni gratuite e le approvazioni dal telefono, richiedono un indirizzo verificato. Il link viene inviato a {email}.",
+      "send": "Invia di nuovo",
+      "sending": "Invio in corso…",
+      "sent": "Abbiamo inviato un nuovo link a {email}. Controlla anche la cartella spam.",
+      "failed": "Impossibile inviare l'e-mail. Riprova più tardi o scrivi a {support}."
     }
   },
   "static": {
@@ -2235,7 +2243,8 @@
       "loading": "Invio…",
       "successTitle": "Controlla la tua email",
       "successDesc": "Se l’indirizzo è registrato, abbiamo inviato un link di reimpostazione. Controlla anche la cartella spam.",
-      "backToLogin": "Torna all’accesso"
+      "backToLogin": "Torna all’accesso",
+      "noMail": "Nessuna e-mail dopo qualche minuto? Scrivi a {email} e ti aiuteremo."
     },
     "reset": {
       "title": "Imposta una nuova password",
