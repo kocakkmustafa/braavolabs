@@ -94,7 +94,7 @@ BEGIN
 END;
 $$;
 
--- Body of 20261222100000; only the channel condition is wider.
+-- Body of 20261222100000; the channel condition is wider, and a person who decided can be deleted.
 CREATE OR REPLACE FUNCTION guard_paired_decision() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN
   IF left(OLD.id,4) = 'p16_' OR left(NEW.id,4) = 'p16_' THEN
@@ -116,6 +116,10 @@ BEGIN
        AND OLD.status = 'APPROVED' AND OLD.consumed_at IS NULL
        AND OLD.decided_at <= NEW.consumed_at AND NEW.consumed_at < OLD.expires_at
        AND (to_jsonb(OLD) - 'consumed_at') = (to_jsonb(NEW) - 'consumed_at') THEN RETURN NEW; END IF;
+    -- The foreign key forgets a deleted person (ON DELETE SET NULL). The decision itself stays.
+    IF OLD.decided_by IS NOT NULL AND NEW.decided_by IS NULL AND pg_trigger_depth() > 1
+       AND (to_jsonb(OLD) - 'decided_by') = (to_jsonb(NEW) - 'decided_by')
+       AND NOT EXISTS (SELECT FROM public.users u WHERE u.id = OLD.decided_by) THEN RETURN NEW; END IF;
     IF NEW.decided_by IS NOT NULL OR NEW.consumed_at IS NOT NULL OR NEW.status <> 'REJECTED'
        OR NEW.decided_at IS NULL OR (to_jsonb(OLD) - ARRAY['status','metadata','decided_at'])
        IS DISTINCT FROM (to_jsonb(NEW) - ARRAY['status','metadata','decided_at']) THEN

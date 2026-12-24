@@ -6,7 +6,7 @@
 BEGIN;
 \ir _helpers.sql
 \ir _fixtures.sql
-SELECT plan(27);
+SELECT plan(28);
 -- One data-changing statement as the runtime role; answers the number of rows.
 CREATE FUNCTION pg_temp.n(tenant text, sql text) RETURNS text LANGUAGE sql AS $f$
   SELECT pg_temp.q(tenant, 'legacy', 'with x as (' || sql || ' returning 1) select count(*)::text from x') $f$;
@@ -40,6 +40,8 @@ EXCEPTION WHEN SQLSTATE 'ZZ001' THEN RETURN SQLERRM; END $f$;
 SELECT is(pg_temp.after(pg_temp.phone('02', 'a', 'login-01'), $q$SELECT string_agg(right(installation_id::text, 2) || (revoked_at IS NULL)::text, ',' ORDER BY installation_id)
     || ':' || (SELECT string_agg(right(resource_id, 2) || (details ->> 'reason'), ',') FROM activity_log WHERE action = 'phone_installation.revoked') FROM phone_installations$q$),
   '01false,02true:01replaced', 'one live key per login: a new one ends the one before, on record');
+SELECT is(pg_temp.after(pg_temp.phone('02', 'a', 'login-01') || '; ' || pg_temp.phone('01') || ' on conflict do nothing', $q$SELECT string_agg(right(installation_id::text, 2) || (revoked_at IS NULL)::text, ',' ORDER BY installation_id)
+  FROM phone_installations$q$), '01false,02true', 'a late repeat of the replaced key leaves the new one alive');
 SELECT is(pg_temp.after(pg_temp.phone('02'), 'SELECT count(*)::text FROM phone_installations WHERE revoked_at IS NULL'), '2', 'another login keeps its own');
 SELECT is(pg_temp.o(pg_temp.phone('02', 'a', '')), 'ERR:23514', 'a login is named');
 SELECT is(pg_temp.o(pg_temp.phone('aa')), 'ERR:23514', 'the paired key is not its own lasting key');

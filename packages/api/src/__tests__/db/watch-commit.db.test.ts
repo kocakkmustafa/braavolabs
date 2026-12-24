@@ -102,6 +102,23 @@ it.skipIf(!hasTestDb || !pairingUrl)("a Watch decision decides the approval once
       expect(await decide(a, "REJECTED")).toBeNull();
       expect(await stands(a)).toBe("PENDING:-:0");
     }
+
+    // The person who decided can be deleted, and so can the workspace. The decision stays decided until then.
+    const forge = db.$executeRaw`UPDATE approvals SET decided_by = NULL WHERE id = ${plain.approvalId}`;
+    await expect(forge).rejects.toThrow("Paired decision unavailable");
+    const [runtime] = await db.$queryRaw<{ there: boolean }[]>`SELECT to_regrole('aicos_app') IS NOT NULL AS there`;
+    const gone = (sql: string) => db.$transaction(async tx => {
+      if (runtime!.there) await tx.$executeRawUnsafe("SET LOCAL ROLE aicos_app");
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      expect(await tx.$executeRawUnsafe(sql, sql.includes("users") ? userId : tenantId)).toBe(1);
+      if (sql.includes("users")) {
+        expect(await tx.$queryRaw`SELECT status::text, decided_by FROM approvals WHERE id = ${plain.approvalId}`)
+          .toEqual([{ status: "APPROVED", decided_by: null }]);
+        throw new Error("undo");
+      }
+    });
+    await expect(gone("DELETE FROM users WHERE id = $1")).rejects.toThrow("undo");
+    await gone("DELETE FROM tenants WHERE id = $1");
   } finally {
     await dropTenants(db, tenants);
     await db.$disconnect();
