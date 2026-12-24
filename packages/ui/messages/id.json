@@ -125,7 +125,14 @@
       "loadErrorBody": "Server tidak merespons dengan benar, jadi mungkin ada persetujuan yang menunggu. Ini bukan daftar kosong. Coba lagi.",
       "refreshErrorTitle": "Persetujuan tidak dapat diperbarui",
       "refreshErrorBody": "Daftar di bawah mungkin sudah usang. Coba lagi.",
-      "retryLoad": "Coba lagi"
+      "retryLoad": "Coba lagi",
+      "reading": {
+        "target": "Target lengkap",
+        "agentText": "Teks dari agen",
+        "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
+        "valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",
+        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek."
+      }
     },
     "companies": {
       "title": "Ruang kerja",
@@ -817,7 +824,10 @@
       "typeEmail": "Email",
       "typeBlog": "Postingan blog",
       "typeAd": "Naskah iklan",
-      "typeVideo": "Naskah video"
+      "typeVideo": "Naskah video",
+      "showAll": "Tampilkan seluruh teks",
+      "tags": "Tagar",
+      "changed": "Draf berubah setelah ditampilkan kepada Anda. Persetujuan ini tidak dicatat dan tidak ada yang dikirim. Baca drafnya lagi."
     },
     "runDetail": {
       "title": "Detail eksekusi",
@@ -2103,6 +2113,12 @@
       "failed": "Permintaan mulai gagal. Periksa eksekusi Anda sebelum mencoba lagi, siapa tahu sudah dimulai.",
       "recordedVerified": "Biaya disetujui hingga {amount} pada {date}",
       "recordedUnverified": "Biaya disetujui tanpa batas terverifikasi pada {date}"
+    },
+    "runPlace": {
+      "label": "Berjalan di",
+      "server": "Server cloud",
+      "computer": "Komputer Anda",
+      "unknown": "Lokasi eksekusi tidak diketahui"
     }
   },
   "static": {

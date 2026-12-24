@@ -18,6 +18,8 @@ import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDi
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
+import { wholeQuestion } from "../../../../../lib/approvalReading";
+import RunPlace from "../../../../../components/RunPlace";
 import { useTranslations } from "next-intl";
 
 interface RunStep {
@@ -58,7 +60,7 @@ interface RunDetail {
   completedAt: string | null;
   steps: RunStep[];
   pipeline: { name: string; company: { name: string } };
-  approvals?: Array<{ id: string; type?: string; status: string; description?: string }>;
+  approvals?: Array<{ id: string; type?: string; status: string; description?: string; metadata?: unknown }>;
 }
 
 // FORGE status → bv-pill / dot colour mapping
@@ -109,7 +111,8 @@ export default function RunDetailPage() {
   const [steerBusy, setSteerBusy] = useState(false);
   const [steerMsg, setSteerMsg] = useState<string | null>(null);
   const [steerOk, setSteerOk] = useState(false);
-  const [answer, setAnswer] = useState("");
+  // By question: another one can take its place while somebody types.
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [answerBusy, setAnswerBusy] = useState(false);
   const [answerMsg, setAnswerMsg] = useState<string | null>(null);
   const [answerOk, setAnswerOk] = useState(false);
@@ -196,15 +199,16 @@ export default function RunDetailPage() {
     }
   }
 
-  async function handleAnswer(approvalId: string) {
-    if (!token || !run || !answer.trim()) return;
+  async function handleAnswer(approvalId: string, decision: "APPROVED" | "REJECTED" = "APPROVED") {
+    const answer = (answers[approvalId] ?? "").trim();
+    if (!token || !run || (decision === "APPROVED" && !answer)) return;
     setAnswerBusy(true);
     setAnswerMsg(null);
     try {
-      await api.decideApproval(token, approvalId, "APPROVED", answer.trim());
-      setAnswer("");
+      await api.decideApproval(token, approvalId, decision, decision === "APPROVED" ? answer : undefined);
+      setAnswers((all) => ({ ...all, [approvalId]: "" }));
       setAnswerOk(true);
-      setAnswerMsg(t("app.runDetail.answerSent"));
+      setAnswerMsg(decision === "APPROVED" ? t("app.runDetail.answerSent") : null);
       const updated = await api.getRun(token, run.id);
       setRun(updated);
     } catch (e) {
@@ -267,6 +271,7 @@ export default function RunDetailPage() {
             <span className={statusPillCls}>{stateLabel(run.status)}</span>
             <span className="bv-caption" style={{ color: "var(--bv-text-faint)" }}>· {run.id}</span>
           </div>
+          <RunPlace run={run} detail />
           <RunCostConsentLine value={run.costConsent} />
           <WaitingForLine value={run.waitingFor} />
         </div>
@@ -377,12 +382,12 @@ export default function RunDetailPage() {
                 <span className="bv-pill bv-pill-cyan ml-auto">{uiText("mee5a1855dffe")}</span>
               </div>
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                {pendingInput[0].description}
+                {wholeQuestion(pendingInput[0])}
               </p>
               <div className="flex gap-3">
                 <input
-                  value={answer}
-                  onChange={(e) => setAnswer(e.target.value)}
+                  value={answers[pendingInput[0].id] ?? ""}
+                  onChange={(e) => { const id = pendingInput[0].id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
                   onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) handleAnswer(pendingInput[0].id); }}
                   placeholder={t("app.runDetail.answerPlaceholder")}
                   className="flex-1 rounded-xl px-4 py-3 text-sm outline-none"
@@ -395,10 +400,13 @@ export default function RunDetailPage() {
                 />
                 <button
                   onClick={() => handleAnswer(pendingInput[0].id)}
-                  disabled={answerBusy || !answer.trim()}
+                  disabled={answerBusy || !(answers[pendingInput[0].id] ?? "").trim()}
                   className="bv-btn bv-btn-primary disabled:opacity-50 whitespace-nowrap"
                 >
                   {answerBusy ? t("app.runDetail.sending") : t("app.runDetail.sendAnswer")}
+                </button>
+                <button type="button" onClick={() => handleAnswer(pendingInput[0].id, "REJECTED")} disabled={answerBusy} className="bv-btn bv-btn-ghost disabled:opacity-50 whitespace-nowrap">
+                  {t("app.approvals.reject")}
                 </button>
               </div>
               {answerMsg && (

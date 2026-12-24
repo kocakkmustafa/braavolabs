@@ -26,10 +26,16 @@ export interface ApprovalArtifact {
   body: string;
   /** Where the content came from — "draft" (drafts row) or "action" (tool input). */
   source: "draft" | "action";
+  /** Only the most recent draft of the company: it may not belong to this approval, so it is never shown as its content. */
+  guessed?: true;
+  /** The title or the body is longer than what is sent: nobody may approve it on this part alone. */
+  cut?: true;
+  /** For the content of the pending action itself: the input fields that are shown here. The values of all others stay on the server. */
+  shows?: string[];
 }
 
 /** Bound the body so a runaway generation can't bloat the approvals payload. */
-const MAX_BODY = 8_000;
+const MAX_BODY = 20_000;
 const MAX_TITLE = 300;
 
 function clampStr(v: unknown, max: number): string | undefined {
@@ -38,6 +44,10 @@ function clampStr(v: unknown, max: number): string | undefined {
   if (!trimmed) return undefined;
   return trimmed.length > max ? trimmed.slice(0, max) + "…" : trimmed;
 }
+
+/** Whether one of the values sent is only the beginning of its text. */
+const cutMark = (...sent: Array<[string | undefined, number]>): { cut?: true } =>
+  sent.some(([text, max]) => text !== undefined && text.length > max) ? { cut: true } : {};
 
 /** Map a free-form draft/channel hint to one of our coarse artifact kinds. */
 function inferKind(hint: string | undefined): ApprovalArtifact["kind"] {
@@ -58,19 +68,14 @@ export function extractArtifactFromInput(input: unknown): ApprovalArtifact | nul
   if (!input || typeof input !== "object") return null;
   const obj = input as Record<string, unknown>;
 
-  const title = clampStr(obj.subject, MAX_TITLE) ?? clampStr(obj.title, MAX_TITLE);
+  const titleField = ["subject", "title"].find((field) => clampStr(obj[field], MAX_TITLE));
+  const title = titleField && clampStr(obj[titleField], MAX_TITLE);
 
   // Body candidates, in priority order. The first non-empty wins.
-  const body =
-    clampStr(obj.body, MAX_BODY) ??
-    clampStr(obj.content, MAX_BODY) ??
-    clampStr(obj.message, MAX_BODY) ??
-    clampStr(obj.post, MAX_BODY) ??
-    clampStr(obj.text, MAX_BODY) ??
-    clampStr(obj.prompt, MAX_BODY) ??
-    clampStr(obj.draftBody, MAX_BODY);
+  const bodyField = ["body", "content", "message", "post", "text", "prompt", "draftBody"].find((field) => clampStr(obj[field], MAX_BODY));
+  const body = bodyField && clampStr(obj[bodyField], MAX_BODY);
 
-  if (!body) return null;
+  if (!bodyField || !body) return null;
 
   // Kind hint from explicit type/channel/platform fields, else the title/body.
   const hint =
@@ -79,7 +84,7 @@ export function extractArtifactFromInput(input: unknown): ApprovalArtifact | nul
     clampStr(obj.platform, 50) ??
     title;
 
-  return { kind: inferKind(hint), title, body, source: "action" };
+  return { kind: inferKind(hint), title, body, source: "action", shows: [...(titleField ? [titleField] : []), bodyField], ...cutMark([title, MAX_TITLE], [body, MAX_BODY]) };
 }
 
 /**
@@ -106,6 +111,9 @@ export function artifactFromDraft(draft: {
     // Fall back to a string-valued content field, or the whole JSON if it's a string.
     (typeof draft.content === "string" ? clampStr(draft.content, MAX_BODY) : undefined);
 
+  const title = clampStr(draft.title, MAX_TITLE);
+  const cut = cutMark([body, MAX_BODY], [title, MAX_TITLE]);
+
   // Append hashtags (social posts store them separately) so the review is whole.
   const tags = Array.isArray(content.hashtags)
     ? (content.hashtags as unknown[]).filter((x) => typeof x === "string")
@@ -118,8 +126,9 @@ export function artifactFromDraft(draft: {
 
   return {
     kind: inferKind(draft.type ?? draft.channel ?? draft.title ?? undefined),
-    title: clampStr(draft.title, MAX_TITLE),
+    title,
     body,
     source: "draft",
+    ...cut,
   };
 }

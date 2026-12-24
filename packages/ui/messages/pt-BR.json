@@ -125,7 +125,14 @@
       "loadErrorBody": "O servidor não respondeu corretamente, então pode haver aprovações pendentes. Isto não é uma lista vazia. Tente novamente.",
       "refreshErrorTitle": "Não foi possível atualizar as aprovações",
       "refreshErrorBody": "A lista abaixo pode estar desatualizada. Tente novamente.",
-      "retryLoad": "Tentar novamente"
+      "retryLoad": "Tentar novamente",
+      "reading": {
+        "target": "Destino completo",
+        "agentText": "Texto do agente",
+        "valuesHidden": "Os valores destes campos não são exibidos aqui:",
+        "valuesUnnamed": "Outros valores de entrada não exibidos aqui: {n}",
+        "cut": "Este texto é maior do que o exibido aqui e, por isso, não pode ser aprovado aqui. Você ainda pode rejeitá-lo e pedir um texto mais curto."
+      }
     },
     "companies": {
       "title": "Espaços de trabalho",
@@ -817,7 +824,10 @@
       "typeEmail": "E-mail",
       "typeBlog": "Artigo de blog",
       "typeAd": "Texto de anúncio",
-      "typeVideo": "Roteiro de vídeo"
+      "typeVideo": "Roteiro de vídeo",
+      "showAll": "Mostrar o texto inteiro",
+      "tags": "Etiquetas",
+      "changed": "O rascunho mudou depois de ser mostrado a você. Esta aprovação não foi registrada e nada foi enviado. Leia o rascunho novamente."
     },
     "runDetail": {
       "title": "Detalhes da execução",
@@ -2103,6 +2113,12 @@
       "failed": "A solicitação de início falhou. Confira suas execuções antes de tentar de novo, caso ela tenha iniciado.",
       "recordedVerified": "Custo aprovado até {amount} em {date}",
       "recordedUnverified": "Custo aprovado sem limite verificado em {date}"
+    },
+    "runPlace": {
+      "label": "Executa em",
+      "server": "Servidor na nuvem",
+      "computer": "Seu computador",
+      "unknown": "Local de execução desconhecido"
     }
   },
   "static": {

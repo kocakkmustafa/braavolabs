@@ -27,7 +27,7 @@ import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { toPublicCompany } from "../company/redact";
-import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay } from "./list-select";
+import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
@@ -124,6 +124,7 @@ const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: u
  *      asking to act on, already tenant-scoped via the approval lookup.
  *   2. The `drafts` table — if the run that owns this approval produced drafts,
  *      surface the most recent one (tenant-scoped through the run's company).
+ *      Nothing ties that draft to the approval, so it carries `guessed: true`.
  */
 async function attachArtifacts<T extends { id: string; runId: string; metadata: unknown }>(
   approvals: T[],
@@ -150,7 +151,7 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
-      where: { id: { in: runIds } },
+      where: { id: { in: runIds }, pipeline: { company: { tenantId } } },
       select: { id: true, pipeline: { select: { companyId: true } }, createdAt: true },
     });
     const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
@@ -168,14 +169,15 @@ async function attachArtifacts<T extends { id: string; runId: string; metadata: 
       let pending = draftByCompany.get(companyId);
       if (!pending) {
         pending = prisma.draft.findFirst({
-          where: { companyId, status: { in: ["PENDING", "APPROVED"] } },
+          where: { companyId, company: { tenantId }, status: { in: ["PENDING", "APPROVED"] } },
           orderBy: { createdAt: "desc" },
           select: { type: true, title: true, channel: true, content: true },
         });
         draftByCompany.set(companyId, pending);
       }
       const draft = await pending;
-      if (draft) o.artifact = artifactFromDraft(draft);
+      const artifact = draft && artifactFromDraft(draft);
+      if (artifact) o.artifact = { ...artifact, guessed: true };
     }
   }
 
@@ -237,7 +239,7 @@ approvalRouter.get("/", async (req, res, next) => {
       },
     }));
     // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(projectApprovalRow);
+    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(projectApprovalRow);
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();

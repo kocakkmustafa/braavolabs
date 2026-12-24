@@ -125,7 +125,14 @@
       "loadErrorBody": "Il server non ha risposto correttamente, quindi potrebbero esserci approvazioni in attesa. Non è un elenco vuoto. Riprova.",
       "refreshErrorTitle": "Impossibile aggiornare le approvazioni",
       "refreshErrorBody": "L'elenco qui sotto potrebbe non essere aggiornato. Riprova.",
-      "retryLoad": "Riprova"
+      "retryLoad": "Riprova",
+      "reading": {
+        "target": "Destinazione completa",
+        "agentText": "Testo dell’agente",
+        "valuesHidden": "I valori di questi campi non sono mostrati qui:",
+        "valuesUnnamed": "Altri valori di input non mostrati qui: {n}",
+        "cut": "Questo testo è più lungo di quanto mostrato qui, quindi non può essere approvato qui. Puoi comunque rifiutarlo e chiedere un testo più breve."
+      }
     },
     "companies": {
       "title": "Spazi di lavoro",
@@ -817,7 +824,10 @@
       "typeEmail": "Email",
       "typeBlog": "Articolo del blog",
       "typeAd": "Testo pubblicitario",
-      "typeVideo": "Sceneggiatura video"
+      "typeVideo": "Sceneggiatura video",
+      "showAll": "Mostra tutto il testo",
+      "tags": "Etichette",
+      "changed": "La bozza è cambiata dopo che ti è stata mostrata. Questa approvazione non è stata registrata e non è stato inviato nulla. Rileggi la bozza."
     },
     "runDetail": {
       "title": "Dettagli dell’esecuzione",
@@ -2103,6 +2113,12 @@
       "failed": "La richiesta di avvio non è riuscita. Controlla le tue esecuzioni prima di riprovare, nel caso sia partita.",
       "recordedVerified": "Costo approvato fino a {amount} il {date}",
       "recordedUnverified": "Costo approvato senza limite verificato il {date}"
+    },
+    "runPlace": {
+      "label": "Viene eseguito su",
+      "server": "Server cloud",
+      "computer": "Il tuo computer",
+      "unknown": "Luogo di esecuzione sconosciuto"
     }
   },
   "static": {

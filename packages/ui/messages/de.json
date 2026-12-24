@@ -125,7 +125,14 @@
       "loadErrorBody": "Der Server hat nicht richtig geantwortet, es könnten Freigaben warten. Das ist keine leere Liste. Versuche es erneut.",
       "refreshErrorTitle": "Freigaben konnten nicht aktualisiert werden",
       "refreshErrorBody": "Die Liste unten ist möglicherweise veraltet. Versuche es erneut.",
-      "retryLoad": "Erneut versuchen"
+      "retryLoad": "Erneut versuchen",
+      "reading": {
+        "target": "Vollständiges Ziel",
+        "agentText": "Text des Agenten",
+        "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
+        "valuesUnnamed": "Weitere Eingabewerte, die hier nicht angezeigt werden: {n}",
+        "cut": "Dieser Text ist länger als hier angezeigt und kann deshalb hier nicht genehmigt werden. Ablehnen ist weiterhin möglich; danach kannst du einen kürzeren Text anfordern."
+      }
     },
     "companies": {
       "title": "Arbeitsbereiche",
@@ -817,7 +824,10 @@
       "typeEmail": "E-Mail",
       "typeBlog": "Blog-Beitrag",
       "typeAd": "Werbetext",
-      "typeVideo": "Video-Skript"
+      "typeVideo": "Video-Skript",
+      "showAll": "Ganzen Text anzeigen",
+      "tags": "Schlagwörter",
+      "changed": "Der Entwurf wurde geändert, nachdem er dir angezeigt wurde. Diese Freigabe wurde nicht erfasst und nichts wurde gesendet. Lies den Entwurf noch einmal."
     },
     "runDetail": {
       "title": "Lauf-Details",
@@ -2103,6 +2113,12 @@
       "failed": "Die Startanfrage ist fehlgeschlagen. Prüfen Sie Ihre Läufe, bevor Sie es erneut versuchen – der Lauf könnte gestartet sein.",
       "recordedVerified": "Kosten bis {amount} genehmigt am {date}",
       "recordedUnverified": "Kosten ohne geprüftes Limit genehmigt am {date}"
+    },
+    "runPlace": {
+      "label": "Läuft auf",
+      "server": "Cloud-Server",
+      "computer": "Dein Computer",
+      "unknown": "Ausführungsort unbekannt"
     }
   },
   "static": {

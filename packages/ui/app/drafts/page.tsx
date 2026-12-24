@@ -13,6 +13,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { sounds } from "../../lib/sounds";
 import { draftActions, previewDraftContent } from "../../lib/draftWorkflow";
+import { readDraft } from "../../lib/draftReading";
 
 const STATUS_STYLES: Record<string, { background: string; color: string; border: string }> = {
   PENDING:   { background: "rgba(255,122,26,0.1)",  color: "#FF7A1A", border: "1px solid rgba(255,122,26,0.2)" },
@@ -52,15 +53,19 @@ export default function DraftsPage() {
   const [loading, setLoading] = useState(false);
   const [selectedDraft, setSelectedDraft] = useState<string | null>(null);
   const [actionPending, setActionPending] = useState(false);
+  // The version of the draft whose whole content was opened (`lib/draftReading.ts`).
+  const [openedVersion, setOpenedVersion] = useState<string | null>(null);
   const decisionInFlight = useRef(false);
 
   useEffect(() => {
-    if (!hydrated || !token) return;
-    let cancelled = false;
+    // Also when the person signs out: nothing of the account before stays for the next one.
     setCompanies([]);
     setSelectedCompany("");
     setDrafts([]);
     setSelectedDraft(null);
+    setOpenedVersion(null);
+    if (!hydrated || !token) return;
+    let cancelled = false;
     api.listCompanies(token).then((list) => {
       if (cancelled) return;
       setCompanies(list);
@@ -120,13 +125,15 @@ export default function DraftsPage() {
     }
   }
 
-  async function approveDraft(id: string, send: boolean) {
-    if (decisionInFlight.current) return;
+  async function approveDraft(draft: any, send: boolean) {
+    const id: string = draft.id;
+    const shown = readDraft(draft);
+    if (decisionInFlight.current || !(shown.simple || openedVersion === shown.version)) return;
     decisionInFlight.current = true;
     setActionPending(true);
     setError(null);
     try {
-      const updatedDraft = await api.approveDraft(token!, id, send);
+      const updatedDraft = await api.approveDraft(token!, id, send, draft.updatedAt);
       setDrafts((prev) => prev.map((d) => d.id === id ? { ...d, ...updatedDraft } : d));
       if (send && updatedDraft.status !== "PUBLISHED") {
         setError(t("app.drafts.sendNotCompleted"));
@@ -136,8 +143,16 @@ export default function DraftsPage() {
       }
     } catch (err) {
       console.error("Draft approval failed:", err);
-      setError(describeFailure(err));
       sounds.error();
+      if ((err as { code?: unknown } | null)?.code === "DRAFT_CHANGED") {
+        setError(t("app.drafts.changed"));
+        // The stored draft is another one than the person read: show that one, to be opened and read again.
+        const list = await api.listDrafts(token!, draft.companyId).catch(() => null);
+        const fresh = list?.find((d: any) => d.id === id);
+        if (list) setDrafts((prev) => prev.flatMap((d) => (d.id !== id ? [d] : fresh ? [fresh] : [])));
+      } else {
+        setError(describeFailure(err));
+      }
     } finally {
       decisionInFlight.current = false;
       setActionPending(false);
@@ -148,7 +163,9 @@ export default function DraftsPage() {
   const pendingDrafts = drafts.filter((d) => d.status === "PENDING");
   const selectedCompanyRecord = companies.find((company) => company.id === selectedCompany);
   const actions = draftActions(activeDraft, selectedCompanyRecord);
-  const preview = activeDraft ? previewDraftContent(activeDraft.content) : null;
+  const reading = activeDraft ? readDraft(activeDraft) : null;
+  const opened = !!reading && (reading.simple || openedVersion === reading.version);
+  const preview = !reading ? null : opened ? reading.text : previewDraftContent(activeDraft.content);
 
   return (
     <div className="animate-fade-in" style={{ padding: "28px 32px", maxWidth: 1200, margin: "0 auto" }}>
@@ -370,8 +387,17 @@ export default function DraftsPage() {
                     whiteSpace: "pre-wrap",
                   }}
                 >
-                  {preview ?? <span style={{ color: "var(--color-outline)", fontStyle: "italic" }}>{t("app.drafts.noPreview")}</span>}
+                  {preview ?? (opened && !reading!.simple ? null : <span style={{ color: "var(--color-outline)", fontStyle: "italic" }}>{t("app.drafts.noPreview")}</span>)}
+                  {opened && reading!.tags && <p data-testid="draft-tags" style={{ margin: "10px 0 0" }}>{t("app.drafts.tags")}: <bdi>{reading!.tags}</bdi></p>}
+                  {opened && [reading!.rest, reading!.extras].map((data, i) => data && (
+                    <pre key={i} dir="ltr" data-testid="draft-data" className="bv-mono" style={{ margin: "10px 0 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data}</pre>
+                  ))}
                 </div>
+                {reading && !opened && (
+                  <div style={{ padding: "0 22px 12px" }}>
+                    <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => setOpenedVersion(reading.version)}>{t("app.drafts.showAll")}</button>
+                  </div>
+                )}
 
                 {/* Created timestamp */}
                 <div
@@ -395,21 +421,21 @@ export default function DraftsPage() {
                     flexWrap: "wrap",
                   }}
                 >
-                  {actions.approve && (
+                  {actions.approve && opened && (
                     <button
                       className="bv-btn bv-btn-primary bv-btn-sm"
                       disabled={actionPending}
-                      onClick={() => approveDraft(activeDraft.id, false)}
+                      onClick={() => approveDraft(activeDraft, false)}
                     >
                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>check_circle</span>
                       {t("app.drafts.approve")}
                     </button>
                   )}
-                  {actions.send && (
+                  {actions.send && opened && (
                     <button
                       className="bv-btn bv-btn-primary bv-btn-sm"
                       disabled={actionPending}
-                      onClick={() => approveDraft(activeDraft.id, true)}
+                      onClick={() => approveDraft(activeDraft, true)}
                     >
                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>send</span>
                       {t("app.drafts.approveAndSend")}

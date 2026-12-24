@@ -41,10 +41,14 @@ export interface InboxApproval {
   expiresAt?: string | null;
   /** Onaylanacak içerik (e-posta/gönderi). Düz metin gösterilir; HTML/autolink YOK. */
   artifact?: InboxArtifact | null;
+  /** `lib/approvalReading.ts`: what of the approval is not here. */
+  details?: unknown;
+  additionalText?: string | null;
+  descriptionCut?: boolean;
   /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
   controlReview?: ControlReview | null;
 }
-export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string }
+export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source?: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[] }
 export interface InboxApprovalGroup { runId: string; runTitle: string | null; approvals: InboxApproval[] }
 export interface InboxApprovalGroupsPage { groups: InboxApprovalGroup[]; nextCursor: string | null }
 

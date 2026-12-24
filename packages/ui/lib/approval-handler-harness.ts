@@ -43,7 +43,9 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
       if (h.listError) return Promise.reject(h.listError);
       return Promise.resolve("listBody" in h ? h.listBody : [h.row]);
     }, health: async () => ({}), usage: async () => ({}), finance: async () => ({}),
-    listCompanies: async () => [], activityLog: async () => ({ logs: [] }), me: async () => ({ tenant: { plan: "TRIAL" } }), listRuns: async () => ({ runs: [] }),
+    listDrafts: async () => h.drafts ?? [],
+    approveDraft: async (...args: any[]) => { h.calls.push(["approveDraft", ...args]); if (h.reject) throw h.reject; return h.response; },
+    listCompanies: async () => h.companies ?? [], activityLog: async () => ({ logs: [] }), me: async () => ({ tenant: { plan: "TRIAL" } }), listRuns: async () => ({ runs: [] }),
   };
   const placeholder = new Proxy({ default: () => null }, { get: (obj: any, key: any) => key in obj ? obj[key] : () => null });
   const cache = new Map<string, any>();
@@ -72,7 +74,7 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
       if (name.endsWith("/theme")) return { radii: {} };
       // These are production decision modules, deliberately NOT mocked.
       if (/(^\.\/|\/components\/approvals\/)ApprovalsStatus$/.test(name)) return load(resolve(dirname(path), name + ".tsx"));
-      if (/\/(approvalDecision|useApprovalDecision|approvalsState|inboxActions)$/.test(name)) {
+      if (/\/(approvalDecision|useApprovalDecision|approvalsState|inboxActions|approvalReading|draftReading|draftWorkflow)$/.test(name)) {
         const absolute = resolve(dirname(path), name + ".ts");
         if (!existsSync(absolute)) throw new Error("Missing production helper: " + absolute);
         return load(absolute);
@@ -112,6 +114,12 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
     const dialog = h.alerts.at(-1);
     return dialog[2].find((b: any) => b.onPress && b.style !== "cancel").onPress();
   };
+  /** Presses the button that carries this text; false when no such button is there. */
+  h.press = (label: string) => {
+    const button = walk(h.tree, (n) => n.type === "button" && n.props?.onClick && JSON.stringify(n.props.children).includes(JSON.stringify(label)));
+    return button ? button.props.onClick() ?? true : false;
+  };
+  h.shows = (text: string) => JSON.stringify(h.tree).includes(text);
   h.postCount = () => h.calls.filter((c: any[]) => c[0] === "post").length;
   h.rows = () => h.states.flatMap((s: any) => Array.isArray(s) ? s : Array.isArray(s?.data) ? s.data : []).filter((r: any) => r?.id === h.row.id);
   h.text = () => JSON.stringify([h.states.filter((s: any) => typeof s === "string"), h.alerts]);

@@ -11,6 +11,7 @@ import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
 import { parseReviewList, parseReviewView } from "./ordered-reviews/parse";
 import { draftKey } from "./one-time-key";
+import { stampRuns } from "./runPlace";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
   captureAuthSession, isAuthSessionCurrent, refreshAuthSession,
@@ -494,10 +495,10 @@ export const api = {
 
   // Inbox (BRA-P0-04e) — runs by bucket, approvals grouped by run, run actions, receipt
   inboxRuns: (token: string, bucket: InboxBucket, cursor?: string | null, signal?: AbortSignal) =>
-    apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage),
+    apiFetch<unknown>(`/runs?bucket=${bucket}&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseRunsPage).then((page) => stampRuns(page)),
   /** BRA-P0-11a — şirketin işleri (sunucu süzgeci) + kova toplamları (`counts`). */
   companyRuns: (token: string, companyId: string, bucket: InboxBucket, signal?: AbortSignal) =>
-    apiFetch<unknown>(`/runs?companyId=${encodeURIComponent(companyId)}&bucket=${bucket}&limit=25`, { token, signal }).then(parseRunsPage),
+    apiFetch<unknown>(`/runs?companyId=${encodeURIComponent(companyId)}&bucket=${bucket}&limit=25`, { token, signal }).then(parseRunsPage).then((page) => stampRuns(page)),
   inboxApprovalGroups: (token: string, cursor?: string | null, signal?: AbortSignal) =>
     apiFetch<unknown>(`/approvals?status=PENDING&groupBy=run&limit=25${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token, signal }).then(parseApprovalGroupsPage),
   runAction: (token: string, runId: string, action: "resume" | "retry" | "pause" | "stop") =>
@@ -521,7 +522,11 @@ export const api = {
     apiFetch<any>(`/drafts/${id}`, { method: "PATCH", body: JSON.stringify(data), token }),
 
   // Runs
-  getRun: (token: string, id: string) => apiFetch<any>(`/runs/${id}`, { token }),
+  // The place of work on it is valid for seconds: counted from the question, not from the answer.
+  getRun: (token: string, id: string) => {
+    const asked = Date.now();
+    return apiFetch<any>(`/runs/${id}`, { token }).then((run) => stampRuns(run, asked));
+  },
   /** BRA-P2-05: koşu olay günlüğü (newest first). Ham yanıt döner; ayrıştırma `parseActivity`'de. */
   getRunActivity: (token: string, id: string, limit = 50) =>
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
@@ -641,7 +646,7 @@ export const api = {
 
   // Dashboard extended
   listRuns: (token: string, limit = 50, offset = 0) =>
-    apiFetch<{ runs: any[]; total: number }>(`/dashboard/runs?limit=${limit}&offset=${offset}`, { token }),
+    apiFetch<{ runs: any[]; total: number }>(`/dashboard/runs?limit=${limit}&offset=${offset}`, { token }).then((page) => stampRuns(page)),
   activityLog: (token: string, limit = 50, offset = 0) =>
     apiFetch<{ logs: any[]; total: number }>(`/dashboard/activity?limit=${limit}&offset=${offset}`, { token }),
   riskEvents: (token: string, limit = 50) =>
@@ -816,8 +821,9 @@ export const api = {
     }),
 
   // Draft approve/send
-  approveDraft: (token: string, id: string, send = false) =>
-    apiFetch<any>(`/drafts/${id}/approve`, { method: "POST", body: JSON.stringify({ send }), token }),
+  /** `expectedUpdatedAt`: the version the person read; another stored one answers 409 DRAFT_CHANGED and nothing happens. */
+  approveDraft: (token: string, id: string, send = false, expectedUpdatedAt?: string) =>
+    apiFetch<any>(`/drafts/${id}/approve`, { method: "POST", body: JSON.stringify({ send, expectedUpdatedAt }), token }),
 
   // Pipelines — list all for tenant
   listPipelines: (token: string, companyId?: string) =>
