@@ -122,6 +122,8 @@ describe("hata durumları açık metin", () => {
     expect(classifyAgentFailure(e(404))).toBe("notFound");
     expect(classifyAgentFailure(e(429))).toBe("rateLimit");
     expect(classifyAgentFailure(e(409))).toBe("badDraft");
+    const stopped = Object.assign(new Error("x"), { status: 409, code: "SCOPE_STOPPED" });
+    expect([classifyAgentFailure(stopped), mayBeSaved("stopped"), canSendAgain("stopped")]).toEqual(["stopped", false, true]);
     expect(classifyAgentFailure(e(504))).toBe("timeout");
     expect(classifyAgentFailure(e(400, "Configure an AI provider in Settings"))).toBe("noProvider");
     expect(classifyAgentFailure(e(400, "role must be snake_case"))).toBe("badDraft");

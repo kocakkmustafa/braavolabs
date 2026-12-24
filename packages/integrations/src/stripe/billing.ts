@@ -6,7 +6,7 @@
  */
 
 import Stripe from "stripe";
-import { checkSdkEgress } from "../lib/egress";
+import { checkSdkEgress, isStripeEgressRefusal } from "../lib/egress";
 
 export interface StripeConfig {
   secretKey: string;
@@ -67,7 +67,9 @@ export async function getCustomer(
     const customer = await stripe.customers.retrieve(customerId);
     if (customer.deleted) return null;
     return customer as Stripe.Customer;
-  } catch {
+  } catch (err) {
+    // Never asked, so "not found" would be a false answer.
+    if (isStripeEgressRefusal(err)) throw err;
     return null;
   }
 }
@@ -99,7 +101,8 @@ export async function getSubscription(
   const stripe = getStripe(config);
   try {
     return await stripe.subscriptions.retrieve(subscriptionId);
-  } catch {
+  } catch (err) {
+    if (isStripeEgressRefusal(err)) throw err;
     return null;
   }
 }

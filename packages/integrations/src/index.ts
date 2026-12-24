@@ -22,3 +22,4 @@ export * from "./scheduling/calendly";
 export * from "./dev/github";
 export * from "./dev/trello";
 export * from "./n8n/webhook";
+export { isStripeEgressRefusal } from "./lib/egress";

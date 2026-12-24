@@ -16,13 +16,15 @@ const store = vi.hoisted(() => ({
   steps: [] as any[],
 }));
 
-/** scalar equality, nested objects, and {gte, lt} on dates */
+/** scalar equality, nested objects, NOT, {startsWith} on text and {gte, lt} on dates */
 function matches(row: any, where: any): boolean {
   return Object.entries(where ?? {}).every(([k, v]) => {
+    if (k === "NOT") return [v].flat().every((w) => !matches(row, w));
     const x = row[k];
     if (v instanceof Date) return x === v;
     if (v && typeof v === "object") {
-      const op = v as { gte?: Date; lt?: Date };
+      const op = v as { gte?: Date; lt?: Date; startsWith?: string };
+      if (op.startsWith !== undefined) return typeof x === "string" && x.startsWith(op.startsWith);
       if ("gte" in op || "lt" in op) {
         return (op.gte === undefined || x >= op.gte) && (op.lt === undefined || x < op.lt);
       }
@@ -46,15 +48,18 @@ const NOW = new Date();
 const tenantOf: Record<string, string> = { "co-a": "tenant-a", "co-b": "tenant-b" };
 const pipelineOf = (companyId: string) => ({ companyId, company: { tenantId: tenantOf[companyId] } });
 const DAY = 24 * 60 * 60 * 1000;
-const runRow = (companyId: string, daysAgo = 0) => ({ createdAt: new Date(NOW.getTime() - daysAgo * DAY), pipeline: pipelineOf(companyId) });
+const runRow = (companyId: string, daysAgo = 0, id = "run-1") => ({ id, createdAt: new Date(NOW.getTime() - daysAgo * DAY), pipeline: pipelineOf(companyId) });
 const stepRow = (companyId: string) => ({ createdAt: NOW, run: { pipeline: pipelineOf(companyId) } });
 const draftRow = (companyId: string) => ({ createdAt: NOW, companyId, company: { tenantId: tenantOf[companyId] } });
 
 beforeEach(() => {
   // co-a (tenant-a): 2 runs now + 1 run 10 days ago (previous 7-day window), 3 steps, 1 draft.
+  // co-a also holds a draft being read on the phone (`pdr_`) in both windows: it is no run and is never counted.
   // co-b (tenant-b): 5 runs now + 3 runs 10 days ago, 7 steps, 4 drafts.
   store.runs = [
     runRow("co-a"), runRow("co-a"), runRow("co-a", 10),
+    runRow("co-a", 0, "pdr_1"), runRow("co-a", 10, "pdr_2"),
+    runRow("co-a", 0, "pex_1"), runRow("co-a", 10, "pex_2"), // MOB-04: a question to the phone is no run
     ...Array.from({ length: 5 }, () => runRow("co-b")),
     ...Array.from({ length: 3 }, () => runRow("co-b", 10)),
   ];

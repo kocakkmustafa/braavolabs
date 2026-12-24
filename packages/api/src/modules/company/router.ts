@@ -6,6 +6,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { revokeKnowledgeCompany } from "../memory/knowledge-selection-hooks";
 import { logger } from "../../lib/logger";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
+import { requireMemberCompany } from "../../lib/company-scope";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { PLAN_LIMITS, MODEL_MODES, type ModelMode } from "@ai-company-os/core";
@@ -31,9 +32,12 @@ import { companyMembersRouter } from "./members";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { toPublicCompany } from "./redact";
 import { companyCreateConfig } from "./create-config";
+import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasoning-effort";
 import { buildModelsOverview } from "./models-overview";
+import { assertCompanyModeChange, assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
+import { budgetLedger } from "./budget-ledger";
 import { loadCompanyActivity } from "./activity";
 import { BUDGET_CONFIG_KEY, parseMonthlyBudget, validateBudgetInput } from "./budget";
 import {
@@ -490,7 +494,18 @@ companyRouter.get("/:id/models", async (req, res, next) => {
       select: { id: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildModelsOverview(req.auth!.tenantId, company.id));
+    const authority = modelAuthorityEnabled()
+      ? await loadModelAuthority({ tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role }) : undefined;
+    res.json(await buildModelsOverview(req.auth!.tenantId, company.id, new Date(), authority));
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/companies/:id/models/options (MAL-08): the models that may be put on an agent now, and why not.
+// Read only, for every member; the write is judged again by the agent routes. 404 while AGENT_MODEL_AUTHORITY is off.
+companyRouter.get("/:id/models/options", async (req, res, next) => {
+  try {
+    if (!modelAuthorityEnabled()) throw new AppError(404, "Not found");
+    res.json(await buildModelOptions({ tenantId: req.auth!.tenantId, companyId: req.params.id, role: req.auth!.role }));
   } catch (err) { next(err); }
 });
 
@@ -508,14 +523,24 @@ companyRouter.get("/:id/summary", async (req, res, next) => {
 
 // GET /api/v1/companies/:id/budget/projects — proje (=pipeline) bazlı bu ay harcaması (BRA-P1-06-N3).
 // Yetki: router-wide authMiddleware (/summary ile aynı okuma erişimi); salt-okur, yeni rbac eylemi yok.
+// KOD-04: with `?ledger=1` a member of the company also gets `ledger` (budget-ledger.ts), null when it could
+// not be read. Without it the answer is unchanged.
 companyRouter.get("/:id/budget/projects", async (req, res, next) => {
   try {
+    const withLedger = req.query?.ledger === "1";
+    if (withLedger) await requireMemberCompany(req.params.id, req.auth!);
     const company = await prisma.company.findFirst({
       where: { id: req.params.id, tenantId: req.auth!.tenantId },
       select: { id: true, config: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(await buildProjectBudget(req.auth!.tenantId, company.id, company.config));
+    const view = await buildProjectBudget(req.auth!.tenantId, company.id, company.config);
+    if (!withLedger) { res.json(view); return; }
+    const ledger = await budgetLedger({ tenantId: req.auth!.tenantId, companyId: company.id }).catch((err: unknown) => {
+      logger.warn({ err, companyId: company.id }, "Budget ledger could not be read");
+      return null;
+    });
+    res.json({ ...view, ledger });
   } catch (err) { next(err); }
 });
 
@@ -608,6 +633,8 @@ companyRouter.patch("/:id/model-mode", async (req, res, next) => {
       });
       if (!existing) throw new AppError(404, "Company not found");
       const merged = applyCompanyModeSettings(existing.config, v.value);
+      // MAL-08: the mode itself stays with every member; a stored list it takes into use is judged.
+      await assertCompanyModeChange({ tenantId, companyId: req.params.id, role: req.auth!.role, before: existing.config, after: merged });
       const result = await prisma.company.updateMany({
         where: { id: req.params.id, tenantId, updatedAt: existing.updatedAt },
         data: { config: merged as any },
@@ -682,6 +709,15 @@ const agentUpdateSchema = z.object({
   modelMode: z.enum(MODEL_MODES).nullable().optional(),
   modelModeConfig: z.unknown().optional(),
 });
+// MAL-08: exists only while AGENT_MODEL_AUTHORITY is on, so with it off the body parses exactly as before. null = the model's default.
+const agentEffortField = {
+  reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  /** What the person saw: another stored model or level answers 409 AGENT_CHANGED. */
+  expected: z.object({ model: z.string().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() }).strict().optional(),
+};
+
+/** agents.model of a row created without one (schema.prisma): what a derived cheap model starts from. */
+const NEW_AGENT_MODEL = "claude-sonnet-4-20250514";
 
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
@@ -695,6 +731,12 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
     const tools = await guardAgentTools({
       tenantId: req.auth!.tenantId, role: req.auth!.role, requested: data.tools ?? [], previous: [], where: "company.agent.create",
     });
+    const modeFields = agentModeFields(data);
+    // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
+    await assertModelChange({
+      tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
+      before: { model: NEW_AGENT_MODEL }, after: { modelMode: modeFields.modelMode, modelModeConfig: modeFields.modelModeConfig },
+    });
     const agent = await createAgentGuarded(req.auth!.tenantId, (db) => db.agent.create({
       data: {
         companyId: company.id,
@@ -702,7 +744,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         role: data.role,
         systemPrompt: data.systemPrompt ?? "",
         tools: tools as any,
-        ...agentModeFields(data),
+        ...modeFields,
       },
     }));
 
@@ -713,7 +755,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         action: "agent.create",
         resource: "agent",
         resourceId: agent.id,
-        details: { companyId: company.id, name: data.name, role: data.role },
+        details: { companyId: company.id, name: data.name, role: data.role, ...(modelAuthorityEnabled() ? { modelMode: agent.modelMode, modelModeConfig: agent.modelModeConfig } : {}) },
       },
     });
 
@@ -733,9 +775,9 @@ const agentComposeSchema = z.object({
   description: z.string().min(10).max(4000),
 }).strict();
 
-async function runComposer(tenantId: string, description: string) {
+async function runComposer(tenantId: string, description: string, companyId: string) {
   try {
-    return await composeAgent(tenantId, description);
+    return await composeAgent(tenantId, description, companyId);
   } catch (err) {
     // Surface common composer failures as 400 with actionable copy
     // instead of a generic 500. Two big buckets:
@@ -818,7 +860,7 @@ companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req,
     await findOwnCompany(req, companyId);
     const { description } = agentComposeSchema.parse(req.body);
     await precheckAgentCapacity(req.auth!.tenantId); // BRA-UX-API-03k: no LLM spend for a tenant already at its agent limit
-    const result = await runComposer(req.auth!.tenantId, description);
+    const result = await runComposer(req.auth!.tenantId, description, companyId);
     res.json({
       draft: result.agent,
       droppedTools: result.droppedTools,
@@ -863,7 +905,9 @@ companyRouter.post("/:id/agents/compose", agentComposeLimiter, (_req, res) => {
 // PATCH /api/v1/companies/:companyId/agents/:agentId — update agent
 companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
   try {
-    const { modelMode, modelModeConfig, ...updateData } = agentUpdateSchema.parse(req.body);
+    const { modelMode, modelModeConfig, expected, ...updateData }: z.infer<typeof agentUpdateSchema>
+      & { reasoningEffort?: ReasoningEffort | null; expected?: { model?: string; reasoningEffort?: ReasoningEffort | null } } =
+      (modelAuthorityEnabled() ? agentUpdateSchema.extend(agentEffortField) : agentUpdateSchema).parse(req.body);
     const { agent: updated } = await updateAgentWithHistory({
       tenantId: req.auth!.tenantId,
       companyId: req.params.companyId,
@@ -872,6 +916,7 @@ companyRouter.patch("/:companyId/agents/:agentId", async (req, res, next) => {
       data: { ...updateData, tools: updateData.tools as any, ...agentModeFields({ modelMode, modelModeConfig }) },
       kind: "update",
       toolActor: { role: req.auth!.role },
+      expected,
     });
 
     res.json(updated);

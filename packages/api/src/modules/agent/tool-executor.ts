@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { isDeniedBeforeSend } from "../../lib/egress-rules";
 import { effectiveAutonomy } from "../company/team-defaults";
 /**
  * Tool Executor — executes tool calls with approval gates,
@@ -29,7 +30,7 @@ import {
 } from "./registry";
 import { notifyTenantUsers } from "../../services/push";
 import { publishRunEvent } from "../../lib/runEvents";
-import { runWithToolCallContext } from "../../lib/tool-call-context";
+import { runWithToolCallContext, type ToolCallContext } from "../../lib/tool-call-context";
 import { NOT_APPROVAL_PENDING_CALL } from "./approval-pause";
 import { checkPaidRuntimeGates } from "./paid-runtime-gates";
 import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError, type ToolCallGateOpts } from "../../lib/outbound-gates";
@@ -92,6 +93,8 @@ export interface ToolExecResult {
    * have charged; the replay reports it "result unknown, do not repeat" (never "ran and failed", never "not run"); the estimate stays counted.
    */
   outcomeUnknown?: true;
+  /** SW-5: the egress rules refused the call before it was sent. A spent approval stays spent; the same action may be asked for again. */
+  notSent?: true;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -451,6 +454,8 @@ async function settlePaidSpend(
   reservation: { spendId: string; estimateMicros: number; done: boolean },
   base: Exclude<SpendOutcome, "cancelled_in_flight">,
   output?: unknown,
+  /** The egress rules refused the request before anything was sent: nothing can be charged for it. */
+  notSent = false,
 ): Promise<void> {
   if (reservation.done || !context.runId) return;
   reservation.done = true;
@@ -465,7 +470,8 @@ async function settlePaidSpend(
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
     await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
     // A missing status cannot rule out a cancellation. Keep the reservation in that case.
-    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output) : null;
+    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output)
+      : status !== null && outcome === "failed" && notSent ? 0 : null;
     if (actual !== null) {
       await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
     }
@@ -1490,6 +1496,9 @@ export async function executeTool(
   // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
   let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
   let uncertain = false;
+  let release: (() => Promise<unknown>) | undefined;
+  const callContext: ToolCallContext = { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
+    ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) };
   try {
     let acknowledge: (() => Promise<unknown>) | undefined;
     // Internal delegation owns its own resume protocol. A dynamic override
@@ -1502,6 +1511,7 @@ export async function executeTool(
     if (paidEffect && paidReservation) {
       const where = paidEffect;
       acknowledge = () => prisma.taskEffect.updateMany({ where, data: { completed: true } });
+      release = async () => (await import("../../lib/task-effects")).releaseEffect(where);
       uncertain = true;
     } else if (protectEffects && runId && !repeatable) {
       if (!runStepId) throw new Error("Missing task step");
@@ -1511,11 +1521,10 @@ export async function executeTool(
       if (claim === "completed") throw new Error("Action already completed. Do not repeat.");
       uncertain = true;
       if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
-      acknowledge = claim;
+      ({ acknowledge, release } = claim);
     }
     const output = await runWithToolCallContext(
-      { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
-        ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) },
+      callContext,
       async () => {
         if (!runPin) return tool.handler(scopedInput);
         const { executeMcpTool, parseConnectorToolName } = await import("../marketplace/dynamic-tools");
@@ -1579,10 +1588,14 @@ export async function executeTool(
       if (ran.paidError) return { output: ran.output, status: "FAILED", durationMs, error: ran.paidError, ...(ran.paidBase === "unknown" ? { outcomeUnknown: true as const } : {}) };
       return { output: ran.output, status: "COMPLETED", durationMs };
     }
-    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way.
+    // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way,
+    // unless the egress rules refused the request before it was sent (ONY-09) and no earlier request of this call had left.
+    const notSent = isDeniedBeforeSend(err) && !callContext.requestLeft;
+    // SW-5: nothing was asked for, so the "already requested" mark goes too. If that fails it stays: the safe side.
+    if (notSent) await release?.().catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) {
       const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed");
+      await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed", undefined, notSent);
     }
 
     let failedCallId: string | undefined;
@@ -1611,7 +1624,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...(uncertain || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");

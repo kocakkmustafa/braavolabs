@@ -3,6 +3,8 @@ import { ResumeClaimError } from "../agent/resume-claim";
 
 /** Not lost ownership: this runner still closes the run. As a ResumeClaimError it bypasses provider retry and failover. */
 export class ScopeStopError extends ResumeClaimError {
+  /** True when an earlier try of the same call had already left, so its cost is unknown. */
+  afterSend = false;
   constructor(reason: string) {
     super(false);
     this.message = reason;

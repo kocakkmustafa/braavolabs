@@ -14,6 +14,7 @@ import { tenantTx } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { scopesKey } from "../pipeline/public-pipeline";
+import { bindSchedule } from "../pipeline/schedule-session";
 import { stepAgent } from "../pipeline/step-agent";
 import { canonicalJson } from "../skills-registry/signing";
 
@@ -125,7 +126,7 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
     const { step, scope, definition } = body.parse(req.body ?? {});
     const auth = req.auth!;
     const where = { id: req.params.id as string, company: memberCompany(auth) };
-    await tenantTx(async tx => {
+    const saved = await tenantTx(async tx => {
       const visible = await tx.pipeline.findFirst({ where, select: { id: true } });
       if (!visible) throw new AppError(404, "Pipeline not found");
       await tx.$queryRaw`SELECT p.id FROM pipelines p JOIN companies c ON c.id = p.company_id
@@ -153,11 +154,14 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
       const all = Object.entries(object(own(found.config, scopesKey))).filter(([id]) => id !== auth.userId);
       if (mine.length) all.push([auth.userId, Object.fromEntries(mine)]);
       const { [scopesKey]: _before, ...config } = object(found.config);
-      await tx.pipeline.update({ where, data: { config: { ...config, ...(all.length ? { [scopesKey]: Object.fromEntries(all) } : {}) } as Prisma.InputJsonObject } });
+      const row = await tx.pipeline.update({ where, data: { config: { ...config, ...(all.length ? { [scopesKey]: Object.fromEntries(all) } : {}) } as Prisma.InputJsonObject } });
       await tx.activityLog.create({ data: { tenantId: auth.tenantId, actor: auth.userId, action: "pipeline.computer_scope.update",
         // Everybody in the workspace can read this log: how many apps, not which.
         resource: "pipeline", resourceId: visible.id, details: { step, apps: scope?.apps.length ?? 0, window: Boolean(scope?.window) } } });
+      return row;
     }, { isolationLevel: "ReadCommitted" });
+    // OTO-06: on a schedule this is what lets its runs ask on this person's computer.
+    await bindSchedule(auth, saved, scope ? "allow" : "withdraw");
     res.json({ step, scope });
   } catch (err) { next(err); }
 });

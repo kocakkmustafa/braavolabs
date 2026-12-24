@@ -1,5 +1,29 @@
 [
   {
+    "file": "packages/api/src/lib/hosted-usage.ts",
+    "kind": "executeRaw",
+    "count": 2,
+    "reason": "EK4-06 tenant transactions (runWithTenant + tenantTx) only. An atomic add to one counter row, and the first sample of the day of the tenant's media size; both are ON CONFLICT writes that Prisma cannot express. tenant_id is bound in each. Bound values only."
+  },
+  {
+    "file": "packages/api/src/lib/hold-settlement.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GOZ-04 inside the spend store's tenant transaction. One row lock (FOR NO KEY UPDATE) on the hold's own run, joined to its company's tenant, before the worst-case amount is added; Prisma has no row lock. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction (tenantTx) only. Three row locks in the order every run writer uses: the bound tenant and its own run FOR KEY SHARE, then the caller's own RUNNING step FOR SHARE, joined to its run and its company's tenant, before the cost per model is written under it. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/pipeline/model-cost.ts",
+    "kind": "executeRaw",
+    "count": 3,
+    "reason": "GOZ-04 tenant transaction only. One transaction-local lock_timeout, and two upserts of run_model_costs that Prisma cannot express: one raises a row and never lowers it, one adds a worst-case settlement. The tenant is bound on the insert, the step was checked against it in the same transaction, and row-level security applies. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/computer-target.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -198,6 +222,12 @@
     "reason": "Parameterized member and session locks within tenantTx plus a transaction-local validated UUID consumed by the run insert trigger."
   },
   {
+    "file": "packages/api/src/modules/pipeline/schedule-session.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "OTO-06, both inside the caller's tenantTx. One reads the membership of the schedule's owner FOR SHARE by bound company, tenant and user id, so that it holds until the run is written. The other is set_config with a bound session id, local to the transaction."
+  },
+  {
     "file": "packages/api/src/modules/pipeline/schedule-policy.ts",
     "kind": "queryRaw",
     "count": 1,
@@ -236,14 +266,20 @@
   {
     "file": "packages/api/src/lib/artifact-review.ts",
     "kind": "queryRaw",
+    "count": 2,
+    "reason": "Pairing role only. lock_artifact_review locks the bound tenant run, account, both live sessions and enrolled credential and reads the DB clock; artifact_decision_audited counts one audit line. Tenant and all IDs are bound parameters, and both definers compare the tenant with app.tenant_id."
+  },
+  {
+    "file": "packages/api/src/modules/approval/artifact-review-mount.ts",
+    "kind": "queryRaw",
     "count": 1,
-    "reason": "Restricted authority transaction locks the bound tenant run, account, both live sessions and enrolled credential before checking the DB clock. Tenant and all IDs bound in SQL."
+    "reason": "Pairing role only: reads the live draft of one run FOR SHARE, which Prisma cannot express, so that it cannot be replaced before the decision commits. Tenant, user, run and session are bound parameters."
   },
   {
     "file": "packages/api/src/index.ts",
     "kind": "queryRaw",
     "count": 1,
-    "reason": "/health liveness probe `SELECT 1`: touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
+    "reason": "/health and /ready probe: a constant or one database setting (app.rls_fail_closed), touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
     "file": "packages/api/src/lib/task-effects.ts",
@@ -530,8 +566,8 @@
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Due-count reads before the erasure deletes (same transaction as the deletes); bound parameters."
+    "count": 3,
+    "reason": "Reads of the due ids and counts before the erasure deletes (same transaction as the deletes); bound parameters."
   },
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",

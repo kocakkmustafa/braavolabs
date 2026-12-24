@@ -1,9 +1,14 @@
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
+import { refuseStoppedWork } from "../governance/stopped-work";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
+import { costConsentRefusal } from "../spend-cap/run-cost-consent";
+import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
+import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -21,7 +26,7 @@ import { controlInput } from "../external/webhook";
 import { executeTool, guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope, type ToolExecResult } from "./tool-executor";
 import { runLocalAgentLoop } from "./claude-local";
 import { approvalIdFromPauseError, approvalPauseText } from "./approval-pause";
-import { assertReasoningEffortSupported, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
+import { assertReasoningEffortSupported, supportedReasoningEfforts, UnsupportedReasoningEffortError, type ReasoningEffort } from "../../services/reasoning-effort";
 import {
   chatCompletion,
   LOCAL_PROVIDERS,
@@ -29,6 +34,7 @@ import {
   ToolsUnsupportedError,
   type AIClientConfig,
   type AIProviderType,
+  type ChatCompletionOptions,
   type ChatCompletionResult,
   type ChatMessage,
   type ChatToolCall,
@@ -131,7 +137,8 @@ export interface AgentGovContext {
    * answered, before that turn's tools run) and of every paid tool charge. The sequential executor adds them up so a step that
    * FAILS or is CUT still reports what it already paid. A callback that throws never breaks the loop (see `notifyPaidDelta`).
    */
-  onPaid?: (deltaUsd: number) => void;
+  /** GOZ-04: `model` names a model turn exactly as its spend hold does; absent for tool charges and the local CLI. */
+  onPaid?: (deltaUsd: number, model?: string) => void;
   /** BRA-209: one token pair per model response, before tool execution. Tool charges have no token usage. */
   onUsage?: (inputTokens: number | null, outputTokens: number | null) => void;
 }
@@ -140,13 +147,14 @@ export interface AgentGovContext {
  * BRA-335 PR-1 (M1): report one paid amount to `govContext.onPaid`. A delta that is not a finite number >= 0 counts as 0 (and a
  * warning is logged): a bad figure must never REDUCE a total. A callback that throws is swallowed and logged: the loop goes on.
  */
-export function notifyPaidDelta(cb: ((deltaUsd: number) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}): void {
+export function notifyPaidDelta(cb: ((deltaUsd: number, model?: string) => void) | undefined, delta: unknown, ctx: { runStepId?: string } = {}, model?: string): void {
   if (typeof cb !== "function") return;
   let d = 0;
   if (typeof delta === "number" && Number.isFinite(delta) && delta >= 0) d = delta;
   else logger.warn({ runStepId: ctx.runStepId }, "onPaid: the paid amount is not a finite number >= 0; counted as 0");
   try {
-    cb(d);
+    if (model === undefined) cb(d);
+    else cb(d, model);
   } catch (err) {
     logger.warn({ runStepId: ctx.runStepId, err }, "onPaid callback threw (ignored; the loop goes on)");
   }
@@ -978,7 +986,9 @@ async function callProvider(
   assertResumeClaim?: () => Promise<void>,
   singleSend?: SingleSend,
   tenantId?: string,
+  stopScope?: ChatCompletionOptions["stopScope"],
 ): Promise<ChatCompletionResult> {
+  let tried = false;
   const invoke = async () => {
     if (assertResumeClaim) await assertResumeClaim();
     return chatCompletion(config, systemPrompt, messages, maxTokens, {
@@ -987,6 +997,11 @@ async function callProvider(
       ...(assertResumeClaim ? { assertResumeClaim } : {}),
       ...(singleSend ? { singleSend } : {}),
       ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(stopScope !== undefined ? { stopScope } : {}),
+    }).catch((err) => {
+      if (err instanceof ScopeStopError && tried) err.afterSend = true;
+      tried = true;
+      throw err;
     });
   };
   // MAL-01: a governed send is exactly one wire request, never retried here.
@@ -1008,6 +1023,8 @@ export interface ProviderAgentLoopConfig {
    * An empty effective tool set always forbids dispatch. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
@@ -1021,6 +1038,8 @@ export interface ProviderAgentLoopConfig {
   tenantId?: string;
   /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
   companyId?: string;
+  /** MAL-01: what a call without a run belongs to, so it can be held against the budgets under the cap. */
+  callSession?: CallSession;
   /**
    * MAL-01: credential source of an aiConfigOverride (the tenant link it came
    * from). Classifies the override's spend route exactly like a chain link;
@@ -1193,6 +1212,8 @@ async function runProviderAgentLoopInner(
   let activeSource: ProviderChainSource | undefined = failover?.source ?? config.overrideSource;
   let effectiveReasoningEffort: ReasoningEffort | undefined;
   const authorizeModel = teamDispatch(config.tenantId, govContext, failover?.tenantId);
+  // ONY-05: a run is stopped by its own gate; a loop without one asks before every turn.
+  const stopScope = govContext ? false : config.companyId ? { companyId: config.companyId } : undefined;
   const cbTenant = failover?.tenantId ?? govContext?.tenantId;
   // SEC-BRA-06c: acting tenant for ungoverned tool scoping (also on the aiConfigOverride path).
   const toolTenant = cbTenant ?? config.tenantId;
@@ -1353,6 +1374,7 @@ async function runProviderAgentLoopInner(
     await switchToNextProvider("circuit breaker open (3 failures / 5min)", 0);
   }
 
+  let sessionCallIdUsed = false;
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
   const pendingReplySteers: DrainedSteer[] = [];
   for (let turn = 0; turn < effectiveMaxTurns && totalCost < budgetUsd; turn++) {
@@ -1378,13 +1400,15 @@ async function runProviderAgentLoopInner(
     let unpriced = false;
     const attemptTurn = async (): Promise<ChatCompletionResult> => {
       unpriced = false;
+      const requestedEffort = config.reasoningEffort ??
+        supportedReasoningEfforts(callConfig).find(level => level === config.preferredEffort);
       // The active link can change between turns or after a provider failure.
       // Bind the effective effort to this attempt and recheck on transport retries.
-      const effort = authorizeModel ? await authorizeModel(callConfig, config.reasoningEffort) : config.reasoningEffort;
-      if (authorizeModel) effectiveReasoningEffort = effort;
+      const effort = authorizeModel ? await authorizeModel(callConfig, requestedEffort) : requestedEffort;
+      if (authorizeModel || config.preferredEffort) effectiveReasoningEffort = effort;
       const checkAttempt = authorizeModel ? async () => {
         await beforeModel?.();
-        await authorizeModel(callConfig, config.reasoningEffort);
+        await authorizeModel(callConfig, requestedEffort);
       } : beforeModel;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
       // Founder spending policy 2026-12-20: a platform-key paid call is refused
@@ -1402,7 +1426,7 @@ async function runProviderAgentLoopInner(
         const sendConfig = callConfig;
         // The member's key is released for this one send, after its approval.
         const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
-          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant);
+          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant, stopScope);
         const tools = wantNativeTools ? toolDefs : undefined;
         const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
@@ -1451,13 +1475,13 @@ async function runProviderAgentLoopInner(
         }
       }
       // MAL-01: outside a governed run (research, compare, cascade) under the cap flag a cloud call needs
-      // the customer's own key and goes out as one wire request. There is no run to hold against, so it
-      // proceeds only while no customer budget applies (run-less holds need a schema change).
+      // the customer's own key and goes out as one wire request. A named session is held against the
+      // budgets (lib/session-call-hold.ts); any other call proceeds only while no customer budget applies.
       const ungoverned = !govContext && capped && !LOCAL_PROVIDERS.has(callConfig.provider);
       if (ungoverned) {
         const free = routeOf(activeSource, callConfig.provider);
         if (free !== "tenant-key") throw new SpendBlocked(free === "subscription" ? "unbounded" : "platform-off");
-        const budgeted = toolTenant
+        const budgeted = config.callSession ? !toolTenant : toolTenant
           ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
           : true;
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
@@ -1472,18 +1496,28 @@ async function runProviderAgentLoopInner(
           throw new SpendBlocked("unavailable");
         }
       }
+      const send = async (tools: typeof toolDefs | undefined) => {
+        const token = ungoverned ? mintSingleSend() : undefined;
+        const dial = () => callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, beforeModel, token, toolTenant, stopScope);
+        const session = config.callSession;
+        if (!token || !session || !toolTenant) return dial();
+        // The ledger's own id names the first send only; another send is another paid call.
+        const hold = await holdSessionCall(toolTenant, sessionCallIdUsed ? { ...session, callId: undefined } : session, {
+          provider: callConfig.provider, model: callConfig.model,
+          bound: measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens }) });
+        sessionCallIdUsed = true;
+        let answer: ChatCompletionResult;
+        try {
+          answer = await dial();
+        } catch (err) {
+          await failSessionCall(hold, err, token);
+          throw err;
+        }
+        await settleSessionCall(hold, answer);
+        return answer;
+      };
       try {
-        return await callProvider(
-          callConfig,
-          effectiveSystemPrompt,
-          messages,
-          maxTokens,
-          wantNativeTools ? toolDefs : undefined,
-          effort,
-          beforeModel,
-          ungoverned ? mintSingleSend() : undefined,
-          toolTenant,
-        );
+        return await send(wantNativeTools ? toolDefs : undefined);
       } catch (err) {
         if (err instanceof ToolsUnsupportedError && wantNativeTools) {
           // Graceful degradation (plan §2.1): prompt-embedded single shot.
@@ -1497,8 +1531,7 @@ async function runProviderAgentLoopInner(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
             "Native tool-use unsupported — downgrading to prompt-embedded tools",
           );
-          return await callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, undefined, effort, beforeModel,
-            ungoverned ? mintSingleSend() : undefined, toolTenant);
+          return await send(undefined);
         }
         throw err;
       }
@@ -1581,7 +1614,9 @@ async function runProviderAgentLoopInner(
     // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
     ledger.usd = totalCost + costUsd;
     // BRA-335 PR-1: tell the executor now (before the tools run), so a step that fails or is cut later still reports this turn
-    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId });
+    // GOZ-04: an unpriced call has no hold; it is named as in its `model.cost.unknown` row.
+    notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId },
+      unpriced ? result.model || callConfig.model : callConfig.model);
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
@@ -1748,6 +1783,8 @@ export async function runAgentLoop(config: {
   /** Exact provider requests can forbid all returned tool calls. */
   rejectToolCalls?: boolean;
   reasoningEffort?: ReasoningEffort;
+  /** The agent's own setting (MAL-08): sent only to a model that has the level, never a reason to fail. */
+  preferredEffort?: ReasoningEffort;
   systemPrompt: string;
   userMessage: string;
   toolNames: string[];
@@ -1760,6 +1797,8 @@ export async function runAgentLoop(config: {
   tenantId?: string;
   /** AJS-12: acting company of an ungoverned call; a governed one has it in govContext. */
   companyId?: string;
+  /** MAL-01: what a call without a run belongs to, so it can be held against the budgets under the cap. */
+  callSession?: CallSession;
   /**
    * Full governance context. When provided, every tool call goes through
    * executeTool() — approval gate, tenant isolation, rate limiting, audit.
@@ -1835,6 +1874,7 @@ export async function runAgentLoop(config: {
       }
     } : undefined;
     await checkLocal?.();
+    if (!gov) await refuseStoppedWork(config);
     logger.info("Using local Claude CLI for agent loop");
     return runLocalAgentLoop({
       systemPrompt: config.systemPrompt,
@@ -1872,6 +1912,12 @@ export async function runAgentLoop(config: {
   // failover now both live where the `await`s are explicit.
   if (config.tenantId) {
     const chain = await buildTenantProviderChain(config.tenantId);
+    // MAL-02: the worker checked the approved limit when the job began. The providers are read anew for every loop, so the
+    // check follows that read: one added meanwhile never serves a run whose approved limit does not cover it.
+    if (config.govContext && runCostConsentEnabled()) {
+      const lost = await costConsentRefusal(config.govContext.tenantId, config.govContext.runId);
+      if (lost) throw new SpendBlocked(lost);
+    }
     if (memberGov) {
       if (memberGov.tenantId !== config.tenantId) throw new SpendBlocked("tenant mismatch");
       const member = await memberKeyLink(memberGov, chain[0]?.config, config.model);

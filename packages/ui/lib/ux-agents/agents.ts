@@ -10,7 +10,7 @@ export interface AgentDraft { name: string; role: string; systemPrompt: string; 
 export interface DraftResult { draft: AgentDraft; droppedTools: string[]; provider: string | null; model: string | null }
 export interface CreatedAgent { id: string | null; name: string; role: string; tools: string[]; droppedTools: string[] }
 
-export type AgentFailure = "session" | "payment" | "forbidden" | "notFound" | "rateLimit" | "timeout" | "network" | "noProvider" | "badDraft" | "badResponse" | "generic";
+export type AgentFailure = "session" | "payment" | "forbidden" | "notFound" | "rateLimit" | "timeout" | "network" | "noProvider" | "badDraft" | "badResponse" | "stopped" | "generic";
 
 export type ComposerState =
   | { phase: "idle" }
@@ -55,6 +55,7 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
   if (!error || typeof error !== "object") return "generic";
   const r = error as { status?: unknown; name?: unknown; code?: unknown; message?: unknown };
   const message = typeof r.message === "string" ? r.message : "";
+  if (r.code === "SCOPE_STOPPED") return "stopped"; // before 409: the draft itself is fine
   if (r.status === 401 || r.name === "SessionChangedError") return "session";
   if (r.status === 402) return "payment";
   if (r.status === 403) return "forbidden";

@@ -76,6 +76,7 @@ describe("409 → mesaj anahtarı", () => {
     for (const code of CONFLICT_CODES) expect(actionErrorKey(new ApiRequestError(409, "x", code))).toBe(`app.inbox.conflict.${code}`);
   });
   it("kodsuz/bilinmeyen 409 genel, 403 yetki, diğerleri genel hata", () => {
+    expect(actionErrorKey(new ApiRequestError(409, "x", "cost-limit-not-enforced"))).toBe("app.runCost.limitLost");
     expect(actionErrorKey(new ApiRequestError(409, "x"))).toBe("app.inbox.conflict.generic");
     expect(actionErrorKey(new ApiRequestError(409, "x", "other"))).toBe("app.inbox.conflict.generic");
     expect(actionErrorKey(new ApiRequestError(403, "x"))).toBe("app.inbox.actionForbidden");

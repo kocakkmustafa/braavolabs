@@ -8,6 +8,8 @@ import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { assertLocalClaudeAllowed } from "../../lib/egress-guard";
 import { AppError } from "../../middleware/error";
+import { refuseStoppedWork } from "../governance/stopped-work";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { planLimitHint } from "../../lib/subscription-copy";
 import { assertNoReservedStepNames } from "../pipeline/reserved-step-names";
 import { slugify } from "@ai-company-os/core";
@@ -39,6 +41,7 @@ async function callAI(
 ): Promise<string> {
   if (isLocalMode) {
     assertLocalClaudeAllowed();
+    await refuseStoppedWork({ tenantId });
     // Build conversation as text for CLI (Claude Code local mode)
     const prompt = messages
       .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
@@ -393,6 +396,7 @@ export async function startBuildSession(
     messages.push({ role: "assistant", content: assistantText });
     parsed = parseBuilderResponse(assistantText);
   } catch (err) {
+    if (err instanceof ScopeStopError) throw err; // says nothing about the provider
     // No more "fallback dummy spec" — building a company without an LLM
     // produced generic placeholder agents that confused users (3 lookalike
     // companies named "For", "My AI Company" populated production DB during
@@ -463,12 +467,24 @@ export async function continueBuildSession(
     throw new AppError(402, `Company limit reached for your current plan.${planLimitHint(capacity.limit)}`);
   }
 
-  session.messages.push({ role: "user", content: userResponse });
-  session.turn++;
+  // A refusal by the global Stop leaves the session as it was: the same answer can be sent again and uses no turn.
+  // Only what this call added goes away: another answer may be under way in the same session.
+  const added: ChatMessage[] = [];
+  const add = (message: ChatMessage) => { added.push(message); session.messages.push(message); };
+  const ask = () => callAI(SYSTEM_PROMPT, session.messages, session.tenantId).catch((err: unknown) => {
+    if (err instanceof ScopeStopError) {
+      session.messages = session.messages.filter((m) => !added.includes(m));
+      session.turn--;
+    }
+    throw err;
+  });
 
-  const assistantText = await callAI(SYSTEM_PROMPT, session.messages, session.tenantId);
+  add({ role: "user", content: userResponse });
+  const turn = ++session.turn;
 
-  session.messages.push({ role: "assistant", content: assistantText });
+  const assistantText = await ask();
+
+  add({ role: "assistant", content: assistantText });
 
   const parsed = parseBuilderResponse(assistantText);
 
@@ -476,15 +492,15 @@ export async function continueBuildSession(
     if (session.status !== "clarifying") throw new AppError(409, "Build session already answered");
     session.companySpec = buildSpec(parsed.company);
     session.status = "ready";
-  } else if (session.turn >= MAX_CLARIFICATION_TURNS) {
+  } else if (turn >= MAX_CLARIFICATION_TURNS) {
     // Force ready after max turns — Claude should make best guesses
-    session.messages.push({
+    add({
       role: "user",
       content:
         "No more questions. Please create the company with your best judgment based on the information provided so far. Output the JSON spec now.",
     });
 
-    const finalText = await callAI(SYSTEM_PROMPT, session.messages, session.tenantId);
+    const finalText = await ask();
 
     session.messages.push({ role: "assistant", content: finalText });
     session.turn++;

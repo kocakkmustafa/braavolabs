@@ -5,7 +5,7 @@ import type { PrismaClient } from "@prisma/client";
  * contact + deal model delegates are used, so a structural subset keeps both. */
 type HubSpotPrisma = Pick<PrismaClient, "contact" | "deal">;
 import pino from "pino";
-import { checkSdkEgress } from "../lib/egress";
+import { checkTenantSdkEgress } from "../lib/egress";
 
 const logger = pino({ name: "hubspot" });
 
@@ -23,14 +23,14 @@ interface HubSpotRequest {
 
 /**
  * Runs before each request with the final URL. OFF: nothing changes. ON: a
- * request without a rule throws before a socket opens. The SDK sends through
+ * request without a rule or the tenant's approval throws before a socket opens. The SDK sends through
  * node-fetch, which follows redirects with no switch reachable from here, but
  * asks an agent function for the agent of every hop: the first hop gets the
  * default agent, any further hop is refused before its socket.
  */
-function bindEgress(ctx: unknown): unknown {
+async function bindEgress(ctx: unknown): Promise<unknown> {
   const request = ctx as HubSpotRequest;
-  if (!checkSdkEgress(request.getUrl(), String(request.getHttpMethod()))) return ctx;
+  if (!await checkTenantSdkEgress(request.getUrl(), String(request.getHttpMethod()))) return ctx;
   let sent = false;
   request.setAgent(() => {
     if (sent) throw new Error("Redirect refused by egress rules");

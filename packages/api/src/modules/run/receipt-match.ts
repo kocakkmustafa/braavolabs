@@ -39,6 +39,46 @@ export const toMicros = (value: unknown): bigint | null => {
 
 const byAgentId = <T>(entries: Iterable<[string, T]>) => Array.from(entries).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
 
+export type Unit = { manager: boolean; agentId: string | null; stepIds: string[]; cost: bigint; paid: bigint };
+
+/** What is compared: each step on its own, the manager as one unit. Null when a recorded cost is unreadable. */
+export function compareUnits(steps: readonly Step[], settledByStep: ReadonlyMap<string, bigint>, run: { costUsd: unknown; pipeline: Pipeline }) {
+  const runRecorded = toMicros(run.costUsd);
+  if (runRecorded === null) return null;
+  let stepsRecorded = 0n;
+  const recorded = new Map<string, bigint>();
+  for (const step of steps) {
+    const cost = toMicros(step.costUsd);
+    if (cost === null) return null;
+    stepsRecorded += cost;
+    recorded.set(step.id, cost);
+  }
+  // Two separate gaps, never netted against each other: cost on the run but
+  // on no step, and steps recording more than the run.
+  const runGap = runRecorded - stepsRecorded;
+  let unassigned = runGap > 0n ? runGap : 0n;
+  const stepsOverRun = runGap < 0n ? -runGap : 0n;
+  // The hierarchical runner records its manager's own calls on the run only
+  // (manager-close.ts), never on the dispatch row; a retry opens a new
+  // dispatch row for the same manager. All of them form one unit, recognised
+  // structurally (never by name alone) and owning the run-only cost.
+  const managerRows = steps.filter((step) => isManagerDispatchRow(step, run.pipeline));
+  const units: Unit[] = [];
+  if (managerRows.length) {
+    const sum = (map: ReadonlyMap<string, bigint>) => managerRows.reduce((total, step) => total + (map.get(step.id) ?? 0n), 0n);
+    units.push({ manager: true, agentId: managerRows[0].agentId, stepIds: managerRows.map((step) => step.id),
+      cost: sum(recorded) + unassigned, paid: sum(settledByStep) });
+    unassigned = 0n;
+  }
+  const managerIds = new Set(managerRows.map((step) => step.id));
+  for (const step of steps) {
+    if (managerIds.has(step.id)) continue;
+    units.push({ manager: false, agentId: step.agentId, stepIds: [step.id],
+      cost: recorded.get(step.id) ?? 0n, paid: settledByStep.get(step.id) ?? 0n });
+  }
+  return { runRecorded, unassigned, stepsOverRun, units };
+}
+
 /** Pure part. Null when a recorded cost is unreadable. */
 export function matchReceipts(
   charges: readonly Charge[],
@@ -88,37 +128,10 @@ export function matchReceipts(
   // An open hold may sit in the recorded cost as an estimate, and a live run
   // can still record cost: compare only a finished run with every hold closed.
   if (open || !run.finished) return settledOnly("pending");
-  const runRecorded = toMicros(run.costUsd);
-  if (runRecorded === null) return null;
-  let stepsRecorded = 0n;
-  const recorded = new Map<string, bigint>();
-  for (const step of steps) {
-    const cost = toMicros(step.costUsd);
-    if (cost === null) return null;
-    stepsRecorded += cost;
-    recorded.set(step.id, cost);
-  }
-  // Two separate gaps, never netted against each other: cost on the run but
-  // on no step, and steps recording more than the run.
-  const runGap = runRecorded - stepsRecorded;
-  let unassigned = runGap > 0n ? runGap : 0n;
-  const stepsOverRun = runGap < 0n ? -runGap : 0n;
-  // The hierarchical runner records its manager's own calls on the run only
-  // (manager-close.ts), never on the dispatch row; a retry opens a new
-  // dispatch row for the same manager. All of them form one unit, recognised
-  // structurally (never by name alone) and owning the run-only cost.
-  const managerRows = steps.filter((step) => isManagerDispatchRow(step, run.pipeline));
-  const units: { agentId: string | null; cost: bigint; paid: bigint }[] = [];
-  if (managerRows.length) {
-    const sum = (map: Map<string, bigint>) => managerRows.reduce((total, step) => total + (map.get(step.id) ?? 0n), 0n);
-    units.push({ agentId: managerRows[0].agentId, cost: sum(recorded) + unassigned, paid: sum(settledByStep) });
-    unassigned = 0n;
-  }
-  const managerIds = new Set(managerRows.map((step) => step.id));
-  for (const step of steps) {
-    if (managerIds.has(step.id)) continue;
-    units.push({ agentId: step.agentId, cost: recorded.get(step.id) ?? 0n, paid: settledByStep.get(step.id) ?? 0n });
-  }
+  const compared = compareUnits(steps, settledByStep, run);
+  if (!compared) return null;
+  const { runRecorded, stepsOverRun, units } = compared;
+  let unassigned = compared.unassigned;
   for (const unit of units) {
     if (unit.agentId === null) {
       // Receipts always name an agent (conflict above); this is recorded cost only.
@@ -152,8 +165,8 @@ export function matchReceipts(
   };
 }
 
-/** Match of one run, read inside the caller's transaction. Null when unreadable or over the read cap. */
-export async function readRunMatch(tx: Tx, tenantId: string, runId: string, charges: readonly Charge[]): Promise<RunMatch | null> {
+/** Run and steps to match, read inside the caller's transaction. Null when unreadable or over the read cap. */
+export async function readMatchInput(tx: Tx, tenantId: string, runId: string) {
   const run = await tx.run.findFirst({
     where: { id: runId, pipeline: { company: { tenantId } } },
     select: { costUsd: true, status: true, pipeline: { select: { pipelineType: true, managerAgentId: true } } },
@@ -168,5 +181,11 @@ export async function readRunMatch(tx: Tx, tenantId: string, runId: string, char
   if (steps.length > STEP_READ_CAP) return null;
   // A stopped run can leave a step RUNNING whose in-flight turn records cost later.
   const finished = TERMINAL.has(run.status) && !steps.some((step) => step.status === "RUNNING");
-  return matchReceipts(charges, steps, { costUsd: run.costUsd, finished, pipeline: run.pipeline });
+  return { steps, run: { costUsd: run.costUsd, finished, pipeline: run.pipeline } };
+}
+
+/** Match of one run, read inside the caller's transaction. Null when unreadable or over the read cap. */
+export async function readRunMatch(tx: Tx, tenantId: string, runId: string, charges: readonly Charge[]): Promise<RunMatch | null> {
+  const input = await readMatchInput(tx, tenantId, runId);
+  return input && matchReceipts(charges, input.steps, input.run);
 }

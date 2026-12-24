@@ -38,6 +38,8 @@ export interface ReplayOutcome {
   toolCallId?: string;
   /** NOT_RUN / UNKNOWN: the approval was already used and no result is known: the action MAY have run (see the guidance text). */
   mayHaveRun?: true;
+  /** NOT_RUN only: the call was refused before anything left the platform (SW-5); its approval is used, its outcome is known. */
+  notSent?: true;
   /** RAN only: false when the result is not in the checkpoint's tool message. */
   resultKept?: false;
 }
@@ -72,7 +74,7 @@ export interface RunApprovedPausedCallsArgs {
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true }, output: unknown): string {
+function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true }, output: unknown): string {
   switch (outcome.state) {
     case "RAN":
       return JSON.stringify(output ?? {});
@@ -89,7 +91,7 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
         // ONE meaning: the approval was used, no result was recorded: it may have run and the outcome is unknown
         return JSON.stringify({ error: `The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. ${NOT_RUN_SUFFIX}` });
       }
-      return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}. Its outcome may be unknown. ${NOT_RUN_SUFFIX}` });
+      return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
   }
 }
 
@@ -126,14 +128,14 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     try {
       const current = await prisma.approval.findFirst({ where: { id: approvalId, runId, run: runScope }, select: { metadata: true } });
       const meta = asRecord(current?.metadata);
-      const existing = asRecord(meta.execution).state;
+      const { state: existing, notSent: existingNotSent } = asRecord(meta.execution);
       // a loser of a double-resume race must not overwrite what the winner recorded
-      if (outcome.state === "NOT_RUN" && (existing === "RAN" || existing === "FAILED" || existing === "UNKNOWN")) return;
+      if (outcome.state === "NOT_RUN" && (existing === "RAN" || existing === "FAILED" || existing === "UNKNOWN" || (existingNotSent === true && !outcome.notSent))) return;
       // r2 (R1): "result unknown" never replaces a recorded result either
       if (outcome.state === "UNKNOWN" && (existing === "RAN" || existing === "FAILED")) return;
       await prisma.approval.updateMany({
         where: { id: approvalId, runId, run: runScope },
-        data: { metadata: { ...meta, execution: { state: outcome.state, at: new Date().toISOString(), ...(outcome.error ? { error: outcome.error.slice(0, 500) } : {}) } } as never },
+        data: { metadata: { ...meta, execution: { state: outcome.state, at: new Date().toISOString(), ...(outcome.error ? { error: outcome.error.slice(0, 500) } : {}), ...(outcome.notSent ? { notSent: true } : {}) } } as never },
       });
       const action = { RAN: "approval.executed", FAILED: "approval.execution_failed", DEFERRED: "approval.run_deferred", NOT_RUN: "approval.run_skipped", UNKNOWN: "approval.run_outcome_unknown" }[outcome.state];
       await prisma.activityLog.create({
@@ -180,8 +182,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // model sees is still the TRUE state, but it carries `replayableApprovalId` (teyit r4 B-1): the loop seeds its checkpoint from
     // these messages, so a step cut and re-parked afterwards must still FIND the approved call on the next resume
     // (`pausedToolMessageIndex` recognises the marker); otherwise "not in the checkpoint" and the approved action would be lost.
-    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false) => {
-      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}) };
+    const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false, notSent = false) => {
+      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}) };
       if (idx >= 0) {
         const content = toolMessageContent(outcome, output);
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
@@ -205,6 +207,17 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       const recordIsOfTheSpend = Number.isFinite(recordedAt) && recordedAt >= row.consumedAt.getTime();
       if (recordIsOfTheSpend && execution.state === "UNKNOWN" && toolName.startsWith("mcp_") && isMcpRecovery(execution.error)) {
         const outcome: ReplayOutcome = { approvalId, toolName, state: "UNKNOWN", mayHaveRun: true, error: execution.error };
+        if (idx >= 0) {
+          messages[idx] = { ...messages[idx], content: toolMessageContent(outcome, undefined) };
+          await persist();
+        }
+        outcomes.push(outcome);
+        continue;
+      }
+      // SW-5: refused before anything was sent. Only a record with this mark counts: a plain NOT_RUN can come from the loser of a
+      // double resume while the winner is still running the call.
+      if (execution.state === "NOT_RUN" && execution.notSent === true && recordIsOfTheSpend) {
+        const outcome: ReplayOutcome = { approvalId, toolName, state: "NOT_RUN", notSent: true, ...(typeof execution.error === "string" ? { error: execution.error } : {}) };
         if (idx >= 0) {
           messages[idx] = { ...messages[idx], content: toolMessageContent(outcome, undefined) };
           await persist();
@@ -293,6 +306,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
         else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        else if (res.notSent) await finish("NOT_RUN", `${res.error ?? "refused"}. Nothing was sent; a new request needs a new approval`, undefined, idx, res.toolCallId, false, false, true); // SW-5
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;

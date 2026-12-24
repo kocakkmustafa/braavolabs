@@ -119,6 +119,14 @@ describe("POST /settings/ai-config/test — tenant-owned provider only", () => {
     expect(ai.chatCompletion).not.toHaveBeenCalled();
   });
 
+  it("passes a global Stop on: it says nothing about the key", async () => {
+    const { ScopeStopError } = await import("../../pipeline/scope-stop-guard");
+    const stop = new ScopeStopError("Global stop is engaged (tenant)");
+    ai.getTenantAIConfig.mockResolvedValue({ provider: "ANTHROPIC", model: "m" });
+    ai.chatCompletion.mockRejectedValue(stop);
+    expect((await invoke(handler)).nextError).toBe(stop);
+  });
+
   it("tests an explicit tenant Anthropic BYOK config without substituting a shared key", async () => {
     ai.getTenantAIConfig.mockResolvedValue({
       provider: "ANTHROPIC",
