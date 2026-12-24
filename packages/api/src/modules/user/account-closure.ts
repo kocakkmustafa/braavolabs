@@ -23,6 +23,7 @@ import { syncAppleSeats } from "../team-seats/apple-seats";
 import { cancelRunForScope, STOPPABLE } from "../governance/scope-stop";
 import { revokeKnowledgeMember } from "../memory/knowledge-selection-hooks";
 import { memberLeft } from "../team-seats/store";
+import { endedBy } from "../run/execution-assignment";
 import { transferSoleOwnerships } from "./owner-transfer";
 
 type Tx = Prisma.TransactionClient;
@@ -130,7 +131,7 @@ async function endAccess(tx: Tx, { tenantId, userId }: Subject) {
   // A watch key works only together with the live key of its phone, so it ends with this line.
   await tx.deviceCredential.updateMany({ where: live, data: now });
   await tx.executorCredential.updateMany({ where: live, data: now });
-  await tx.executionAssignment.updateMany({ where: { tenantId, userId, ended: false }, data: { ended: true } });
+  await tx.executionAssignment.updateMany({ where: { tenantId, userId, ended: false }, data: endedBy("revoked") });
   await tx.telegramLink.updateMany({ where: live, data: now });
   await tx.scopedPermission.updateMany({ where: live, data: now });
 }

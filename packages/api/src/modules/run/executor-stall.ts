@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { grantClockIn } from "../approval/grant-clock";
-import { scoped } from "./execution-assignment";
+import { scoped, type EndedReason } from "./execution-assignment";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { executorContractEnabled } from "./executor-dispatch";
 import { waits } from "./executor-worker";
@@ -36,13 +36,15 @@ export type StallEvent = {
   id: string; kind: StallKind; desktopKind: (typeof desktopKind)[StallKind]; since: string;
   runId: string; stepId: string; attempt: string; assignmentId: string; computerId: string;
   effectId: string | null; effectHash: string | null;
+  // Why the assignment ended; null while it is live, or when no reason was recorded.
+  endedReason: EndedReason | null;
   // The owner may abandon this effect now (POST /effects/:effectId/abandon):
   // only once its assignment ended or its computer was revoked.
   abandonable: boolean;
 };
 
 type Tx = Prisma.TransactionClient;
-type Assignment = { id: string; runId: string; stepId: string; attempt: Date; computerId: string; ended: boolean; expiresAt: Date };
+type Assignment = { id: string; runId: string; stepId: string; attempt: Date; computerId: string; ended: boolean; endedReason?: string | null; expiresAt: Date };
 
 // Stable per (owner, kind, assignment, effect): the same condition keeps its
 // id across polls, so a client raises once and clears when the id is gone.
@@ -56,7 +58,7 @@ function event(actor: Actor, kind: StallKind, since: Date, a: Assignment, effect
   const effectId = effect?.id ?? null;
   return { id: stallId(actor, kind, a.id, effectId), kind, desktopKind: desktopKind[kind], since: since.toISOString(),
     runId: a.runId, stepId: a.stepId, attempt: a.attempt.toISOString(), assignmentId: a.id, computerId: a.computerId,
-    effectId, effectHash: effect?.effectHash ?? null,
+    effectId, effectHash: effect?.effectHash ?? null, endedReason: (a.ended && a.endedReason as EndedReason) || null,
     abandonable: effectId !== null && (kind === "takeover_unsettled" || kind === "return_unsettled") };
 }
 
@@ -77,7 +79,7 @@ export function classifyEffect(actor: Actor, now: Date, e: { id: string; effectH
   return overdue <= now.getTime() ? event(actor, "turn_overdue", new Date(overdue), a, e) : null;
 }
 
-const assignmentSelect = { id: true, runId: true, stepId: true, attempt: true, computerId: true, ended: true, expiresAt: true } as const;
+const assignmentSelect = { id: true, runId: true, stepId: true, attempt: true, computerId: true, ended: true, endedReason: true, expiresAt: true } as const;
 
 async function stallsIn(tx: Tx, actor: Actor, computerId?: string) {
   const { tenantId, userId } = actor;
