@@ -76,6 +76,10 @@ describe("the picture of a look", () => {
       expect(sight.unused).toBe(false);
     }
     expect(canCarryPicture(null)).toBe(false);
+    vi.stubEnv("ANTHROPIC_BASE_URL", "");
+    expect(canCarryPicture(claude)).toBe(true);
+    vi.stubEnv("MODEL_TEXT_MASKING", "true");
+    expect(canCarryPicture(claude)).toBe(false);
   });
 
   it.each([["not allowed any more", async () => false], ["not known", async () => { throw new Error("database"); }]] as const)(

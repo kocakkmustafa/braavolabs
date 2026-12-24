@@ -53,6 +53,7 @@ of provider and before the fallback without tools.
 
 Never in Postgres, `tool_calls`, the transcript, a checkpoint, an event, a log, an error report or a trace. A step that goes on
 later, or a second request, has only the line "Picture 3 was here and is gone"; the agent looks again if it must.
+While `MODEL_TEXT_MASKING` (EK1-06) is on nothing is looked at: masking covers text, not a picture. The agent hears "cannot see".
 The owner's tick stays stored while the switch is off and counts again when it is on: the computer still asks for every attempt.
 The picture goes only to the provider that was named in the question. A fallback to another provider or a handoff
 drops it. The loop tells the tool which provider it is using at that moment. First version: Anthropic at its own address only;

@@ -3,10 +3,11 @@
 import type { AIClientConfig, ChatMessage } from "../../services/ai-client";
 
 export const lookTool = "computer_look";
-/** First version: only this company, and only at its own address. */
+/** First version: only this company, and only at its own address. Not while personal data is masked in what a model
+ * reads (EK1-06, MODEL_TEXT_MASKING): that covers text, never a picture. */
 export const sightProvider = "ANTHROPIC";
 export const canCarryPicture = (config: Pick<AIClientConfig, "provider"> | null) =>
-  config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim();
+  config?.provider === sightProvider && !process.env.ANTHROPIC_BASE_URL?.trim() && process.env.MODEL_TEXT_MASKING !== "true";
 
 export type PictureFacts = { number: number; width: number; height: number; pngSha256: string };
 /** Whatever writes this as JSON (a checkpoint, a log, the binding of a paid call) gets the facts, never the bytes. */
