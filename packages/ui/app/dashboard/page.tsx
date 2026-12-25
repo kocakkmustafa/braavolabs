@@ -575,7 +575,7 @@ function ActivityFeed({
 }) {
   const stateLabel = useStateLabel();
   const relativeLocale = useRelativeLocale();
-  const all = useTranslations();
+  const words = useTranslations();
   const runtimeCopy = useRuntimeTranslations("runtime");
   const uiText = useLegacyTranslations("uiCopy");
   type ActivityItem = { text: string; time: string; icon: string; iconColor?: string };
@@ -596,7 +596,7 @@ function ActivityFeed({
 
     approvals.slice(0, 2).forEach((a) => {
       all.push({
-        text: outsideAsk(a) ? approvalTitle(a, all) : runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
+        text: outsideAsk(a) ? approvalTitle(a, words) : runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
         time: timeAgo(a.createdAt, relativeLocale),
         icon: outsideAsk(a) ? "approval" : "paid",
         iconColor: "var(--bv-status-running)",
@@ -613,7 +613,7 @@ function ActivityFeed({
     });
 
     return all.slice(0, 7);
-  }, [runs, approvals, risks, relativeLocale, all]);
+  }, [runs, approvals, risks, relativeLocale, words]);
 
   if (!loaded) {
     return (
