@@ -48,8 +48,9 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
     answer.current = null;
   }, [busy]);
 
-  function ask(next: Change) {
-    opener.current = document.activeElement as HTMLElement | null;
+  // The button itself, not the focused element: Safari does not focus a button that is clicked.
+  function ask(next: Change, from: HTMLElement) {
+    opener.current = from;
     setAsked(next);
   }
 
@@ -87,11 +88,11 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="bv-btn bv-btn-ghost disabled:opacity-50" style={button}
-              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) ask(next); else void change(next); }}>
+              onClick={(e) => { const next = { kind: "grant", company } as const; if (company.active) ask(next, e.currentTarget); else void change(next); }}>
               {t(company.active ? "asksReplace" : "asksCreate")}
             </button>
             {company.active && (
-              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => ask({ kind: "revoke", company })}>
+              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={(e) => ask({ kind: "revoke", company }, e.currentTarget)}>
                 {t("asksRevoke")}
               </button>
             )}

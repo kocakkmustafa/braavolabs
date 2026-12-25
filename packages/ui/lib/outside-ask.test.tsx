@@ -73,6 +73,15 @@ describe("an outside ask on the web", () => {
     expect(readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8")).toContain("}, [connectionId]);");
   });
 
+  it("after its question the keyboard goes back to the button, or to what came of the change", () => {
+    const source = readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8");
+    expect(source).toContain("if (!asked && !answer.current) returnFocus(opener.current);");
+    expect(source).toContain('setFailed("change"); answer.current = "[role=alert]";');
+    expect(source).toContain("<p tabIndex={-1}"); // the line of the company, after its key was taken back
+    expect(source.match(/setAsked\((?!null)[^)]*\)/g)).toEqual(["setAsked(next)"]); // only behind the line that remembers the button
+    expect(source.match(/\bask\([^=\n]*e\.currentTarget\)/g)).toHaveLength(2); // Safari does not focus a clicked button
+  });
+
   it("the page offers it only when the server says so", () => {
     expect(readFileSync(resolve(__dirname, "../app/connections/page.tsx"), "utf8")).toContain("{c.asks && token && <OutsideAsks");
   });

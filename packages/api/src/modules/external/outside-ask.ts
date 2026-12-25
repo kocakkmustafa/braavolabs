@@ -21,7 +21,7 @@ import { assertTransitioned, resumeToRunning } from "../run/resume";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
 import { GRANTS_KEY } from "../webhook/intake-source";
 import { credentialView } from "../webhook/credential-store";
-import { OUTSIDE_ASK, describeAsk, outsideAskOf, shownLabel, shownText, type StoredAsk } from "./outside-ask-text";
+import { OUTSIDE_ASK, describeAsk, outsideAskOf, shownLabel, shownText, type StoredAsk, WITHDRAWN } from "./outside-ask-text";
 
 type Tx = Prisma.TransactionClient;
 
@@ -32,8 +32,6 @@ export const MAX_PER_HOUR = 60;
 export const MIN_SECONDS = 300;
 export const MAX_SECONDS = 24 * 60 * 60;
 export const DEFAULT_SECONDS = 60 * 60;
-/** metadata.closedBy of an ask its own program took back. */
-const WITHDRAWN = "flow:withdrawn";
 
 /** The slot of a connection's credential in webhook_credentials. No intake source and no provider has a name with a colon and "flow". */
 export const flowSlot = (connectionId: string): string => `flow:${connectionId}`;

@@ -70,8 +70,10 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
     // same transaction only when the CAS won, so a lost race leaves no log.
     await tenantTx(async (tx) => {
       // OTO-02: the ask of an outside program ends with its run; the program then reads a no. Approval first, then run.
-      await tx.approval.updateMany({ where: { runId: run.id, tenantId: req.auth!.tenantId, type: OUTSIDE_ASK, status: "PENDING" },
-        data: { status: "REJECTED", decidedAt: new Date() } });
+      await tx.approval.updateMany({
+        where: { runId: run.id, tenantId: req.auth!.tenantId, type: OUTSIDE_ASK, status: "PENDING" },
+        data: { status: "REJECTED", decidedAt: new Date() },
+      });
       const o = await transitionRun(tx, run.id, "FAILED", {
         tenantId: req.auth!.tenantId,
         extra: {
