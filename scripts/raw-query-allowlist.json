@@ -714,6 +714,12 @@
     "reason": "EK1-06 caller's tenant transaction (tenantTx). Row locks Prisma cannot take: the person's own user row FOR SHARE together with the check of verified e-mail and role, so that a demotion waits or wins, and the same row FOR NO KEY UPDATE while a grant is made, so that two requests cannot both take the last place and a second phone key cannot be enrolled in between. Bound user and tenant only."
   },
   {
+    "file": "packages/api/src/modules/run/open-card.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "GUV-03 tenant transaction (tenantTx) only. One row lock (FOR NO KEY UPDATE) on a run that already waits for a person, joined to its company's tenant, so that the answer to another card cannot set it going between the check and the new card. Prisma has no row lock; an update that changes nothing would touch updated_at and fire the row triggers of runs. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/run/run-owner.ts",
     "kind": "queryRaw",
     "count": 3,
