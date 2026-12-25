@@ -26,6 +26,10 @@
  * Site permission exception (ONY-06 d): an unanswered question gives no permission and
  * says nothing about the run, which is never cancelled for it.
  *
+ * APPROVALS_WAIT (OTO-02, default OFF): a card then has no limit of ours. gone-sweep.ts looks after the waiting ones; the rule
+ * above is left for what cannot wait (a site question, the grant of a phone) and for the time an outside program set itself.
+ * With the switch OFF again the rule covers every row, also one that was allowed to wait.
+ *
  * Idempotent — re-running this cron twice in the same minute won't
  * double-cancel anything because each transition uses
  * `updateMany({ where: { status: PENDING } })`.
@@ -39,6 +43,10 @@ import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { endQuestions, isPermissionQuestion } from "./open-gate";
 import { grantClock } from "./grant-clock";
+import { sweepWaitingCards } from "./gone-sweep";
+import { mayWait } from "./open-ended";
+import { approvalsWait } from "./wait-switch";
+import { OUTSIDE_ASK } from "../external/outside-ask-text";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { notifyTenantUsers, notifyUser } from "../../services/push";
 import { closeLapsedReviews, isOrderedReviewGateEnabled } from "../pipeline/ordered-review-gate";
@@ -68,6 +76,10 @@ export async function runApprovalExpiry(): Promise<void> {
     if (pairingAuthority()) {
       await import("./artifact-review-mount").then(m => m.sweepLeftDrafts()).catch((err) => logger.error({ err }, "Erasing left drafts failed"));
     }
+    if (approvalsWait()) {
+      await sweepWaitingCards().then((done) => { if (done.taken || done.closed || done.failed) logger.info(done, "Waiting approvals looked at"); })
+        .catch((err) => logger.error({ err }, "Looking at waiting approvals failed"));
+    }
     try {
       await runApprovalExpiryImpl();
     } finally {
@@ -81,7 +93,10 @@ async function runApprovalExpiryImpl(): Promise<void> {
   const now = await grantClock();
   if (!Number.isFinite(now.getTime())) throw new Error("Approval timing unavailable");
   const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);
-  const due = { OR: [{ createdAt: { lte: cutoff } }, { expiresAt: { lte: now } }] };
+  const old = { OR: [{ createdAt: { lte: cutoff } }, { expiresAt: { lte: now } }] };
+  const own = { type: OUTSIDE_ASK, expiresAt: { lte: now } } as const; // the end its own program set
+  const waits = approvalsWait();
+  const due: Prisma.ApprovalWhereInput = waits ? { OR: [{ openEnded: false, ...old }, own] } : old;
 
   // Freeze time for the sweep. Seek by values, never by offset or by a
   // cursor row that may disappear on deletion. A failed row stays eligible
@@ -102,7 +117,7 @@ async function runApprovalExpiryImpl(): Promise<void> {
         ] }] }),
       },
       select: {
-        id: true, createdAt: true, runId: true, type: true, tenantId: true, metadata: true,
+        id: true, createdAt: true, expiresAt: true, runId: true, type: true, tenantId: true, metadata: true,
         run: { select: {
           tenantId: true, workspaceId: true,
           pipeline: { select: { company: { select: { id: true, tenantId: true } } } },
@@ -115,6 +130,8 @@ async function runApprovalExpiryImpl(): Promise<void> {
     scanned += stale.length;
     const notices: Array<{ tenantId: string; id: string; to: string | null | undefined }> = [];
     for (const approval of stale) {
+      // A card that may wait and was not taken over just now (an error above): the next hour, never closed for its age.
+      if (waits && mayWait(approval) && !(approval.type === OUTSIDE_ASK && approval.expiresAt && approval.expiresAt <= now)) continue;
       // BRA-ADAY-7: the sweep above is system-scoped (it spans tenants), but every
       // per-approval write is tenant-scoped work — run it under the approval's own
       // tenant so each unit is RLS-bound and multi-statement units are atomic

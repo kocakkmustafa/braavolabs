@@ -80,6 +80,13 @@ export function withWait<T extends object>(row: T): Omit<T, "openEnded"> & { ope
   return { ...rest, ...(rest.type === OUTSIDE_ASK ? {} : { expiresAt: null }), openEnded: true } as unknown as Omit<T, "openEnded"> & { openEnded: true };
 }
 
+/** Why the server closed a waiting card (gone-sweep.ts, or the time of the outside program itself); nobody decided it. Read from the stored row. */
+export function goneOf(row: { type?: unknown; openEnded?: unknown; metadata: unknown }): { gone?: string } {
+  const m = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {};
+  if (m.closedBy === "system:gone" && typeof m.gone === "string") return { gone: m.gone };
+  return row.openEnded === true && row.type === OUTSIDE_ASK && m.closedBy === "system:expiry" ? { gone: "program_deadline" } : {};
+}
+
 /** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
 const MAX_AGENT_TEXT = 2_000;
 
@@ -92,6 +99,7 @@ export function runDetailApproval<T extends { type?: unknown; metadata: unknown 
   const shown = withWait(projectApprovalRow(withOutsideAsk(withEscapeDisplay(withApprovalDetails(row)))));
   return {
     ...shown,
+    ...goneOf(row),
     metadata: {
       ...shown.metadata,
       ...(row.type === "INPUT" && typeof m.question === "string" ? { question: m.question } : {}),

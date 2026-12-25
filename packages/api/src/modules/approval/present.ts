@@ -9,7 +9,7 @@ import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { type ApprovalArtifact, artifactFromDraft, extractArtifactFromInput } from "./artifact";
 import { withApprovalDetails } from "./details";
 import { canonicalize } from "./exact-action";
-import { type APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWait, withWholeQuestion } from "./list-select";
+import { type APPROVAL_LIST_SELECT, goneOf, projectApprovalRow, withEscapeDisplay, withWait, withWholeQuestion } from "./list-select";
 
 const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
 
@@ -102,8 +102,8 @@ export async function presentApprovals(rows: ListedApproval[], actor: { tenantId
   }));
   // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
   const shown = (await attachArtifacts(safe, actor.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(withOutsideAsk).map(projectApprovalRow);
-  return shown.map(({ actionHash, ...row }) => withWait({
-    ...row, ...(row.openEnded && row.status === "PENDING" ? { shown: shownDigest(row, actionHash) } : {}),
+  return shown.map(({ actionHash, ...row }, i) => withWait({
+    ...row, ...goneOf(rows[i]!), ...(row.openEnded && row.status === "PENDING" ? { shown: shownDigest(row, actionHash) } : {}),
   }));
 }
 
