@@ -9,6 +9,7 @@ const approvalCreate = vi.hoisted(() => vi.fn());
 const connFindFirst = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn((await import("../../../lib/db")).prisma), // a card and its run in one unit
   prisma: {
     approval: { create: (...a: unknown[]) => approvalCreate(...a), deleteMany: vi.fn().mockResolvedValue({ count: 1 }) },
     run: {
