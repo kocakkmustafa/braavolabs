@@ -433,6 +433,8 @@ export default function ConnectionsPage() {
                       {t("app.connections.pollNow")}
                     </button>
                     <button
+                      type="button"
+                      aria-expanded={isOpen}
                       onClick={() => toggle(c.id)}
                       className="bv-btn bv-btn-ghost bv-btn-sm flex-1"
                     >
