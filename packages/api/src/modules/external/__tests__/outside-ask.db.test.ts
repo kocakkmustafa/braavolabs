@@ -342,6 +342,22 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect(await status(request)).toBe("refused");
   });
 
+  it("a yes that was first stays a yes: the hard stop that waited for it changes nothing", async () => {
+    const { request, card } = await asked(); let stop!: ReturnType<typeof person>;
+    await db.$transaction(async tx => { // the yes, not committed yet when the stop looks at the run
+      await tx.approval.updateMany({ where: { runId: card.runId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await tx.run.update({ where: { id: card.runId }, data: { status: "COMPLETED", state: "COMPLETED" } });
+      stop = person("POST", `/api/governance/hard-stop/${card.runId}`, {});
+      await vi.waitFor(async () => { // it waits for a lock of this transaction
+        const [{ n }] = await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+        expect(n).toBeGreaterThan(0);
+      }, { timeout: 15_000 });
+    }, { timeout: 20_000 });
+    expect((await stop).status).toBe(400); // not in a stoppable state any more
+    expect(await status(request)).toBe("approved");
+    expect((await db.run.findUniqueOrThrow({ where: { id: card.runId } })).status).toBe("COMPLETED");
+  });
+
   it("while a Stop holds the company nothing new is asked and nobody says yes", async () => {
     const { request, card } = await asked();
     process.env.GOVERNANCE_SCOPE_STOP = "true";
