@@ -57,7 +57,7 @@ describe("an outside ask on the web", () => {
   it("the bell, the dashboard and the run page never put the program's words into a sentence of ours", () => {
     for (const [file, times] of [["components/NotificationBell.tsx", 1], ["app/dashboard/page.tsx", 2], ["components/runs/RunDetailLegacy.tsx", 1]] as const) {
       const source = readFileSync(resolve(__dirname, "..", file), "utf8");
-      expect(source.match(/outsideAsk\((a|item)\) \? approvalTitle\(\1, (t|all)\) : /g), file).toHaveLength(times);
+      expect(source.match(/outsideAsk\((a|item)\) \? approvalTitle\(\1, (t|words)\) : /g), file).toHaveLength(times);
     }
   });
 
