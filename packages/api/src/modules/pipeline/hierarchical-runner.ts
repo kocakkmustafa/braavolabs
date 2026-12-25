@@ -19,6 +19,8 @@ import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { currentRunOwner } from "../run/owner-context";
+import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
@@ -333,7 +335,7 @@ function ensureDelegateToolRegistered(): void {
       const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
       const created = resumedRow
-        ? await prisma.runStep.update({
+        ? await ownedWrite(ctx.runId, (db) => db.runStep.update({
             where: { id: resumedRow.id, status: "PENDING", ...owned },
             data: {
               status: "RUNNING",
@@ -341,9 +343,10 @@ function ensureDelegateToolRegistered(): void {
               error: null,
               startedAt,
               completedAt: null,
+              ...outsideActionSaved(ctx.runId),
             },
-          })
-        : await prisma.runStep.create({
+          }))
+        : await ownedWrite(ctx.runId, (db) => db.runStep.create({
             data: {
               runId: ctx.runId,
               agentId: worker.id,
@@ -354,7 +357,7 @@ function ensureDelegateToolRegistered(): void {
               input: args as any,
               startedAt,
             },
-          });
+          }));
       // What this row already paid (it is inside the resume floor): the row keeps the running sum, the run's
       // counter only gets the NEW cost, so nothing is counted twice and nothing is lost.
       const priorRowCostUsd = resumedRow?.costUsd ?? 0;
@@ -649,8 +652,10 @@ export async function processHierarchicalRun(opts: {
   // An approval can be decided before the opening worker parks. Wait outside
   // the transaction, then let BullMQ retry if the row is still in flight.
   while (dispatch?.kind === "busy") {
-    if (Date.now() >= deadline) {
-      if (dispatch.owner && await opts.ownerFinished?.(dispatch.owner.jobId)) {
+    // GUV-03: this worker owns the run, so whoever holds that row is gone.
+    const mine = !!currentRunOwner(runId);
+    if (mine || Date.now() >= deadline) {
+      if (dispatch.owner && (mine || await opts.ownerFinished?.(dispatch.owner.jobId))) {
         dispatch = await acquire(dispatch.owner);
         if (dispatch.kind !== "busy") break;
       }
@@ -668,7 +673,7 @@ export async function processHierarchicalRun(opts: {
   const claimedAt = dispatch.startedAt;
   const continued = dispatch.kind === "resume" ? dispatch : undefined;
   const managerKey = { id: managerStepId, runId, status: "RUNNING" as const, startedAt: claimedAt, ...ownRunStep(tenantId) };
-  const assertManager = opts.jobId ? createResumeGuard(async () =>
+  const assertManager = opts.jobId ? createResumeGuard(async () => await stillOwnsRun(runId) &&
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
   const budgetStop: DelegationContext["budgetStop"] = { reason: null };

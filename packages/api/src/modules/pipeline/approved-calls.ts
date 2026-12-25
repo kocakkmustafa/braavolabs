@@ -23,6 +23,7 @@ import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
+import { outsideActionSaved } from "../run/run-owner";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import type { PaidSpend } from "../approval/paid-spend";
 
@@ -156,7 +157,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       if (!row) return;
       await prisma.runStep.updateMany({
         where,
-        data: { transcript: { ...asRecord(row?.transcript), messages } as never },
+        data: { transcript: { ...asRecord(row?.transcript), messages } as never, ...outsideActionSaved(runId) },
       });
     } catch (err) {
       logger.warn({ runId, runStepId, err }, "approved call: persisting the checkpoint failed (non-fatal)");

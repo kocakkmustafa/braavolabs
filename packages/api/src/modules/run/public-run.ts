@@ -11,6 +11,10 @@ export const INTERNAL_RUN_COLUMNS = [
   "memberPayerUserId",
   "memberPayerProvider",
   "targetComputerId",
+  // GUV-03: which worker has the run (run-owner.ts).
+  "ownerFence",
+  "ownerUntil",
+  "ownerSweeps",
 ] as const satisfies readonly (keyof Run)[];
 
 type InternalRunColumn = (typeof INTERNAL_RUN_COLUMNS)[number];

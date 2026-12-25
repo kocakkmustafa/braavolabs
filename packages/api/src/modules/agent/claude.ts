@@ -62,6 +62,8 @@ import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { ownRunStep } from "../run/own-run-step";
+import { currentRunOwner } from "../run/owner-context";
+import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
 import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
 
 /**
@@ -729,7 +731,7 @@ async function persistTurnCheckpoint(
         id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
         ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
       },
-      data: { transcript: live as any },
+      data: { transcript: live as any, ...outsideActionSaved(govContext.runId) },
     });
     if (count === 0) {
       logger.warn(
@@ -805,6 +807,11 @@ async function checkTurnBoundaryInterrupt(
 
   const checkpoint = buildCheckpoint();
   const persisted = await persistTurnCheckpoint(govContext, checkpoint);
+  // GUV-03: with a run owner as well, or a worker that lost the run could freeze its old transcript into the handoff below.
+  if (!persisted && currentRunOwner(govContext.runId)) {
+    const unsaved = await unsavedTurn(govContext.runId);
+    if (unsaved.lost) throw unsaved;
+  }
   if (!persisted && govContext.toolGuard) throw new ResumeClaimError(false);
 
   // A handoff stops every sibling. Only the targeted step can freeze its
@@ -1720,13 +1727,17 @@ async function runProviderAgentLoopInner(
             },
             ...toolMessages,
           ];
-      const saved = await persistTurnCheckpoint(
+      const save = () => persistTurnCheckpoint(
         govContext,
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
         !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
       );
+      let saved = await save();
+      // GUV-03: with a run owner a turn that acted must be on record before anything goes on; else a resume could repeat it.
+      if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) saved = await save();
+      if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
       if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
     }
 
@@ -1904,7 +1915,7 @@ export async function runAgentLoop(config: {
       companyId: config.companyId,
       // EKP-05: a governed run keeps its approval level (team floor included) on the local path.
       ...(gov ? { approval: { tenantId: gov.tenantId, companyId: gov.companyId, autonomy: gov.autonomy ?? "BALANCED" },
-        audit: { runId: gov.runId, runStepId: gov.runStepId, recordCalls: !!gov.hierarchical } } : {}),
+        audit: { runId: gov.runId, runStepId: gov.runStepId, recordCalls: !!gov.hierarchical, ...(gov.hierarchical === "worker" ? { delegated: true } : {}) } } : {}),
       assertResumeClaim: checkLocal ? async () => {
         await checkLocal();
         admitted = true;

@@ -64,6 +64,7 @@ describe("RESERVED_RUN_COLUMNS vs the Run model", () => {
         "idempotencyKey", "planVersion", "evidenceRef", "retryCount", "heartbeatAt", "deadline",
         "deliveryApprovedById", "deliveryApprovedAt",
         "ownerConsentUserId", "ownerConsentPlanHash", "memberPayerUserId", "memberPayerProvider", "targetComputerId",
+        "ownerFence", "ownerUntil", "ownerSweeps",
       ].sort(),
     );
   });

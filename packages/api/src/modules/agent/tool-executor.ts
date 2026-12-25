@@ -62,7 +62,9 @@ import {
   type ApprovalStamp,
   type ExactAction,
 } from "../approval/exact-action";
-import { grantClock } from "../approval/grant-clock";
+import { grantClock, grantClockIn } from "../approval/grant-clock";
+import { currentRunOwner } from "../run/owner-context";
+import { lostRunRefusal, noteOutsideAction, ownedWrite } from "../run/run-owner";
 
 export interface ToolExecResult {
   output: unknown;
@@ -1296,8 +1298,11 @@ export async function executeTool(
             const store = installationId ? await import("../marketplace/connector-spend-store") : null;
             const reserved = await reserveAndConsume(paidSpendDeps(context.tenantId), {
               ...(month ? { month: tx => month(tx as never, estimateMicros, true) } : {}),
-              ...(store && installationId ? { installationId,
-                install: tx => store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros }) } : {}),
+              ...(store && installationId ? { installationId } : {}),
+              ...(currentRunOwner(context.runId) || (store && installationId) ? {
+                // GUV-03: the run row is share-locked here, so a worker that lost the run spends no grant.
+                install: async tx => await lostRunRefusal(tx as never, context.runId!)
+                  ?? (store && installationId ? store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros }) : null) } : {}),
               effectKey: paidEffect?.effectKey,
               tenantId: context.tenantId,
               runId: context.runId,
@@ -1329,7 +1334,7 @@ export async function executeTool(
             exactStamp = buildApprovalStamp(action);
           }
         } else {
-          const grant = await consumeGrant(prisma, expectedGrant, grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) });
+          const grant = await ownedWrite(context.runId!, (db) => consumeGrant(db, expectedGrant, currentRunOwner(context.runId) ? () => grantClockIn(db) : grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) }));
           if (grant.ok) {
             grantConsumed = true;
             mcpGrantSpent = !!runPin && context.replayApproved === true;
@@ -1349,6 +1354,7 @@ export async function executeTool(
           }
         }
       } catch (err) {
+        if (err instanceof ResumeClaimError) throw err;
         if (err instanceof GrantClockUnavailable) {
           return {
             output: null, status: "FAILED", durationMs: Date.now() - start,
@@ -1490,6 +1496,11 @@ export async function executeTool(
     return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
 
+  // GUV-03, no-op without a run owner. Nothing was sent yet: what was reserved for the call is given back.
+  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool, context.hierarchical === "worker").catch(async (err) => {
+    if (paidReservation) await settlePaidSpend(context, paidReservation, "failed", undefined, true);
+    throw err;
+  });
   if (guard && event) {
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
@@ -1581,6 +1592,8 @@ export async function executeTool(
     if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
+    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again.
+    if (err instanceof ResumeClaimError && currentRunOwner(context.runId)) throw err;
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
     if (ran) {

@@ -712,5 +712,17 @@
     "kind": "queryRaw",
     "count": 2,
     "reason": "EK1-06 caller's tenant transaction (tenantTx). Row locks Prisma cannot take: the person's own user row FOR SHARE together with the check of verified e-mail and role, so that a demotion waits or wins, and the same row FOR NO KEY UPDATE while a grant is made, so that two requests cannot both take the last place and a second phone key cannot be enrolled in between. Bound user and tenant only."
+  },
+  {
+    "file": "packages/api/src/modules/run/run-owner.ts",
+    "kind": "queryRaw",
+    "count": 3,
+    "reason": "GUV-03 tenant transaction (runWithTenant + tenantTx) only. Two row locks (FOR NO KEY UPDATE) on one run, joined to its company's tenant, before it is taken or written by its owner, and one read of its owner time against the database clock; Prisma has neither. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/run/run-owner.ts",
+    "kind": "executeRaw",
+    "count": 3,
+    "reason": "GUV-03 tenant transaction (runWithTenant + tenantTx) only. Take, renew and give back the owner time of one run by the database clock, joined to its company's tenant; the last two only for the caller's own number. Prisma cannot write the database clock and would touch updated_at. Bound values only."
   }
 ]
