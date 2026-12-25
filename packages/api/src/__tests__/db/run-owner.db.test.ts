@@ -327,6 +327,56 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect((await steps(runId)).find((s) => s.id === manager.id)!.status).toBe("FAILED");
   }, 60_000);
 
+  /** A manager run whose manager paid 0.5 and whose delegate paid 2 and then hangs; its worker is given up in the database. */
+  async function managerCutOff(outside: boolean) {
+    Object.assign(owner.OWNER_LEASE, { renewMs: 3_600_000 });
+    const pipeline = await db.pipeline.create({ data: { companyId: seed.companyId, name: "H", trigger: "MANUAL", steps: [], pipelineType: "HIERARCHICAL", managerAgentId: agentId } });
+    const worker = await db.agent.create({ data: { companyId: seed.companyId, name: "Hand", role: "hand", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    const run = await db.run.create({ data: { pipelineId: pipeline.id, status: "PENDING", tenantId: seed.tenantId, workspaceId: seed.companyId, budgetUsd: 50, input: { task: "do it" } } });
+    const [hanging, back, left] = [latch(), latch(), latch()];
+    type Paid = Gov & { onPaid: (usd: number, model: string) => void };
+    loopMock.mockImplementationOnce(async ({ govContext }: { govContext: Paid }) => {
+      govContext.onPaid(0.5, "m");
+      await executeTool("delegate", { agentId: worker.id, task: "part" }, govContext as never).finally(left.open);
+      return answer("late", 0.5);
+    }).mockImplementationOnce(async ({ govContext }: { govContext: Paid }) => {
+      govContext.onPaid(2, "m");
+      if (outside) await callProbe(govContext);
+      hanging.open();
+      await back.opened;
+      return answer("late", 2);
+    });
+    await enqueue(run.id);
+    await hanging.opened;
+    return { runId: run.id, workerId: worker.id, leave: async () => { back.open(); await left.opened; } };
+  }
+
+  it("a manager run that is cut off has cost what manager and delegate paid, for the run and for every limit that reads it", async () => {
+    const { runId, workerId, leave } = await managerCutOff(true);
+    // A limit sees the money while the run is at work, not only at its end.
+    await waitFor(async () => Number((await readRun(runId)).costUsd) === 2.5, "the run's cost while it works");
+    await waitFor(async () => (await steps(runId)).some((s) => s.agentId === workerId && Number(s.costUsd) === 2), "the delegate's own cost");
+    await cutOff(runId);
+    expect(await take(runId)).toMatchObject({ kind: "ended", costUsd: 2.5 });
+    await leave();
+    expect(Number((await readRun(runId)).costUsd)).toBe(2.5);
+  }, 60_000);
+
+  it("a manager run that another worker takes up starts from everything paid before, and counts nothing twice", async () => {
+    const { runId, leave } = await managerCutOff(false);
+    await waitFor(async () => Number((await readRun(runId)).costUsd) === 2.5, "the run's cost while it works");
+    await cutOff(runId);
+    loopMock.mockImplementationOnce(async ({ govContext }: { govContext: { onPaid: (usd: number, model: string) => void } }) => {
+      govContext.onPaid(0.25, "m");
+      return answer("done", 0.25);
+    });
+    await enqueue(runId);
+    const run = await waitFor(async () => { const r = await readRun(runId); return r.status === "COMPLETED" && r; }, "run COMPLETED");
+    await leave();
+    expect(Number(run.costUsd)).toBe(2.75);
+    expect(Number((await readRun(runId)).costUsd)).toBe(2.75);
+  }, 60_000);
+
   it("a worker that stopped between an approval request and the pause: the approval is kept with the step", async () => {
     const approvalId = randomUUID();
     const { approvalPauseText } = await import("../../modules/agent/approval-pause");

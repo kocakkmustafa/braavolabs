@@ -8,6 +8,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { ownerWhere } from "../run/owner-context";
 import type { ModelCosts } from "./model-cost";
 
 export async function writeStepCostFloor(runStepId: string, tenantId: string, usd: number, claim?: { startedAt: Date }): Promise<void> {
@@ -33,6 +34,28 @@ export async function writeStepCostFloor(runStepId: string, tenantId: string, us
 }
 
 /**
+ * GUV-03: the same for a manager run as a whole, whose figure is otherwise written only when the run ends or pauses: every limit reads it.
+ * Raise-only, and only while this manager still holds its row and this worker its run. Best effort like the write above.
+ */
+export async function writeManagerRunCostFloor(
+  o: { runId: string; tenantId: string; managerStepId: string; managerStartedAt: Date }, usd: number,
+): Promise<void> {
+  if (!Number.isFinite(usd) || usd <= 0) return;
+  try {
+    await prisma.run.updateMany({
+      where: {
+        id: o.runId, pipeline: { company: { tenantId: o.tenantId } }, ...ownerWhere(o.runId),
+        steps: { some: { id: o.managerStepId, status: "RUNNING", startedAt: o.managerStartedAt } },
+        OR: [{ costUsd: null }, { costUsd: { lt: usd } }],
+      },
+      data: { costUsd: usd },
+    });
+  } catch (err) {
+    logger.warn({ runId: o.runId, usd, errName: err instanceof Error ? err.name : typeof err }, "manager run cost floor write failed (non-fatal)");
+  }
+}
+
+/**
  * BRA-335 PR-2: how long a step's exit waits for its pending cost write before it goes on (the step's result never changes; a database
  * that does not answer must not hold a step forever). A mutable object only so a test can shorten it.
  */
@@ -46,7 +69,7 @@ export const STEP_COST_DRAIN = { maxMs: 3000 };
  * STEP_COST_DRAIN) for the one in flight, so no write of this step starts after the step ended.
  * Crash window: between the provider's answer and the arrival of the write at most ONE paid turn can be missing from the row.
  */
-export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number; claimStartedAt?: Date | null; modelCosts?: Pick<ModelCosts, "finish"> }): {
+export function createStepCostTail(o: { runStepId: string; tenantId: string; floorUsd: () => number; claimStartedAt?: Date | null; modelCosts?: Pick<ModelCosts, "finish">; write?: (usd: number) => Promise<void> }): {
   schedule: () => void;
   drain: () => Promise<void>;
   finish: () => Promise<void>;
@@ -58,7 +81,8 @@ export function createStepCostTail(o: { runStepId: string; tenantId: string; flo
     while (dirty) {
       dirty = false;
       try {
-        await writeStepCostFloor(o.runStepId, o.tenantId, o.floorUsd(), o.claimStartedAt ? { startedAt: o.claimStartedAt } : undefined);
+        if (o.write) await o.write(o.floorUsd());
+        else await writeStepCostFloor(o.runStepId, o.tenantId, o.floorUsd(), o.claimStartedAt ? { startedAt: o.claimStartedAt } : undefined);
       } catch {
         /* writeStepCostFloor never throws; a throwing floorUsd must not stop the step either */
       }
