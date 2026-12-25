@@ -34,6 +34,7 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findUnique: (...a: unknown[]) => runFindUnique(...a) },
     runStep: {
+      findFirst: async () => null,
       create: (...a: unknown[]) => runStepCreate(...a),
       update: (...a: unknown[]) => runStepUpdate(...a),
     },

@@ -360,7 +360,7 @@ export default function PipelinesPage() {
                   className="bv-mono"
                   style={{ color: "var(--color-on-surface-variant)", marginBottom: 0 }}
                 >
-                  {stepCount}{" "}{uiText("m33a8b197a5dc")}{lastRun ? runtimeCopy("m45fd9c2d5d48", { value0: timeAgo(lastRun.createdAt, relativeLocale) }) : ""}
+                  {t("app.revisions.stepCount", { n: stepCount })}{lastRun ? runtimeCopy("m45fd9c2d5d48", { value0: timeAgo(lastRun.createdAt, relativeLocale) }) : ""}
                   {" · "}
                   <span style={{ color: "var(--color-outline)" }}>{companyName}</span>
                 </p>
