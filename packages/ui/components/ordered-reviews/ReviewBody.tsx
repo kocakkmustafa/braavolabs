@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { agentFacts, asText, signedCount, type ReviewState, type ReviewView, type Shown } from "../../lib/ordered-reviews/parse";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
@@ -19,8 +19,10 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 const Text = ({ label, value }: { label: string; value: string }) => <pre role="region" aria-label={label} tabIndex={0} dir="auto" style={box}>{value}</pre>;
-const Lines = ({ items, none }: { items: string[]; none: string }) => items.length === 0 ? <p style={{ ...muted, margin: 0 }}>{none}</p>
+const Lines = ({ items, none }: { items: ReactNode[]; none: string }) => items.length === 0 ? <p style={{ ...muted, margin: 0 }}>{none}</p>
   : <ul style={{ margin: 0, paddingInlineStart: 18, fontSize: 14 }}>{items.map((line, i) => <li key={i} dir="auto" style={{ overflowWrap: "anywhere" }}>{line}</li>)}</ul>;
+/** Each part keeps its own reading direction: an Arabic date beside a Latin tool name stays in one piece. */
+const Parts = ({ of }: { of: (string | null | undefined)[] }) => <>{of.filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}</>;
 
 /** Everything the signatures cover, to read. There is nothing to press in here: a signature needs the phone's key. */
 export default function ReviewBody({ review, t, format }: { review: ReviewView; t: T; format: Formats }) {
@@ -55,7 +57,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
       </div>
       {review.attempt > 1 && (
         <Section title={t("attempt", { count: review.attempt })}>
-          <Lines none={t("attemptNone")} items={review.earlierAttempts.flatMap(a => a.tools.map(tool => `${tool.name} · ${tool.status}${a.endedAt ? ` · ${format.time(a.endedAt)}` : ""}`))} />
+          <Lines none={t("attemptNone")} items={review.earlierAttempts.flatMap(a => a.tools.map(tool => <Parts of={[tool.name, tool.status, a.endedAt && format.time(a.endedAt)]} />))} />
         </Section>
       )}
       <Section title={t("reviewers")}>
@@ -66,7 +68,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
         <p style={{ ...muted, margin: 0 }}>{t("requester")}: <bdi>{name(review.requester)}</bdi></p>
       </Section>
       <Section title={`${t("step")}: ${step.name}`}>
-        <p dir="auto" style={{ ...muted, margin: 0 }}>{review.companyName} · {t("role")}: {step.agentRole}</p>
+        <p style={{ ...muted, margin: 0 }}><bdi>{review.companyName}</bdi> · {t("role")}: <bdi>{step.agentRole}</bdi></p>
       </Section>
       {value(t("input"), input, review.inputFrom.length ? t("inputFrom", { steps: review.inputFrom.join(", ") }) : t("inputRun"))}
       {review.memory.map(m => <div key={m.key} style={{ minWidth: 0 }}>{value(t("memory", { name: m.key }), m)}</div>)}
@@ -75,7 +77,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
         <Lines none={t("none")} items={agentFacts(agent)} />
       </Section>
       <Section title={t("tools")}><Lines none={t("none")} items={tools} /></Section>
-      <Section title={t("connectors")}><Lines none={t("none")} items={review.connectors.map(c => `${c.name} · ${c.server} · ${c.title} · ${c.description}`)} /></Section>
+      <Section title={t("connectors")}><Lines none={t("none")} items={review.connectors.map(c => <Parts of={[c.name, c.server, c.title, c.description]} />)} /></Section>
       {review.connectors.map((c, i) => <div key={i} style={{ minWidth: 0 }}>{value(`${t("connectors")}: ${c.name}`, c.parameters)}</div>)}
       <Section title={t("models")}><Lines none={t("modelsNone")} items={facts} /></Section>
       <Section title={t("settings")}><Text label={t("settings")} value={asText(step.config)} /></Section>

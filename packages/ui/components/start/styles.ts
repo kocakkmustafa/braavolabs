@@ -14,3 +14,5 @@ export const btn: CSSProperties = {
   background: "var(--color-surface-container-high)", color: "var(--color-on-surface)", border: "1px solid var(--color-outline-variant)",
 };
 export const btnPrimary: CSSProperties = { ...btn, background: "var(--color-primary)", color: "var(--color-on-primary)", border: "1px solid transparent" };
+/** An inline colour hides the browser's own look of a disabled button: this one shows it. */
+export const dimmed = (off: boolean): CSSProperties | undefined => (off ? { opacity: 0.6, cursor: "not-allowed" } : undefined);
