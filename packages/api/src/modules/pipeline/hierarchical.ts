@@ -41,7 +41,6 @@ import { readManagerCheckpoint } from "./manager-checkpoint";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { currentRunOwner } from "../run/owner-context";
-import { outsideActionSaved } from "../run/run-owner";
 
 export interface ManagerInvocation {
   pipeline: Pipeline & { manager?: Agent | null };
@@ -173,7 +172,7 @@ export async function recordManagerDispatch(opts: {
       if (row.agentId !== managerId) return { kind: "invalid" };
       const claimed = await tx.runStep.updateMany({
         where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
-        data: { status: "RUNNING", startedAt, completedAt: null, error: null, ...outsideActionSaved(runId),
+        data: { status: "RUNNING", startedAt, completedAt: null, error: null,
           input: { ...previous, ...delivery } },
       });
       if (claimed.count !== 1) return { kind: "lost" };

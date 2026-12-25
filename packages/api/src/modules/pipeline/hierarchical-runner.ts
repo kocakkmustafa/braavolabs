@@ -20,7 +20,7 @@ import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { currentRunOwner } from "../run/owner-context";
-import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
+import { ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
@@ -347,7 +347,6 @@ function ensureDelegateToolRegistered(): void {
               error: null,
               startedAt,
               completedAt: null,
-              ...outsideActionSaved(ctx.runId),
             },
           }))
         : await ownedWrite(ctx.runId, (db) => db.runStep.create({

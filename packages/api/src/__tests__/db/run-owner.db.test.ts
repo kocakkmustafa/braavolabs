@@ -5,7 +5,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -25,18 +25,7 @@ vi.mock("../../services/takeover-config", async (original) => ({
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
 // What happens between two steps of the code under test; nothing unless a case sets it.
-const hook = vi.hoisted(() => ({ beforeTransition: null as null | (() => Promise<void>), clockDown: false }));
-vi.mock("../../modules/run/transition", async (original) => {
-  const actual = await original<typeof import("../../modules/run/transition")>();
-  return { ...actual, transitionRun: async (...a: Parameters<typeof actual.transitionRun>) => {
-    if (a[2] === "NEEDS_APPROVAL") {
-      const before = hook.beforeTransition;
-      hook.beforeTransition = null;
-      await before?.();
-    }
-    return actual.transitionRun(...a);
-  } };
-});
+const hook = vi.hoisted(() => ({ clockDown: false }));
 vi.mock("../../modules/approval/grant-clock", async (original) => {
   const actual = await original<typeof import("../../modules/approval/grant-clock")>();
   return { ...actual, grantClock: async () => { if (hook.clockDown) throw new Error("no connection left"); return actual.grantClock(); } };
@@ -126,7 +115,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     send.mockReset().mockResolvedValue({ ok: true });
     loopMock.mockReset().mockImplementation(async () => answer("done", 0.01));
   });
-  afterEach(() => { vi.unstubAllEnvs(); hook.beforeTransition = null; hook.clockDown = false; });
+  afterEach(() => { vi.unstubAllEnvs(); hook.clockDown = false; });
 
   const answer = (text: string, usd: number) => ({
     finalContent: text, turns: [{ content: text, inputTokens: 1, outputTokens: 1, costUsd: usd, stopReason: "end_turn", toolCalls: [] }],
@@ -202,6 +191,41 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     await new Promise((r) => setTimeout(r, 500));
     expect(loopMock).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it.each(["PENDING", "FAILED"] as const)("a step that was stopped (%s) with an outside action nobody knows the result of: told once, not repeated; a person may start it again", async (status) => {
+    const { runId, stepId } = await deadWorker({ transcript: saved, outsideActionAt: new Date() });
+    await db.runStep.update({ where: { id: stepId, run: { tenantId: seed.tenantId } }, data: { status } });
+    expect(await take(runId)).toMatchObject({ kind: "ended", error: owner.OUTSIDE_UNKNOWN });
+    expect((await readRun(runId)).status).toBe("FAILED");
+    expect((await steps(runId)).every((s) => s.outsideActionAt === null)).toBe(true);
+    await patch(runId, { status: "PENDING" });
+    expect((await take(runId)).kind).toBe("taken");
+  }, 60_000);
+
+  it("a delegate stopped inside an outside action, then a resume: the run ends with a plain text, the action is not repeated", async () => {
+    const { ResumeClaimError } = await import("../../modules/agent/resume-claim");
+    const pipeline = await db.pipeline.create({ data: { companyId: seed.companyId, name: "H", trigger: "MANUAL", steps: [], pipelineType: "HIERARCHICAL", managerAgentId: agentId } });
+    const worker = await db.agent.create({ data: { companyId: seed.companyId, name: "Halted", role: "hand3", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    const run = await db.run.create({ data: { pipelineId: pipeline.id, status: "PENDING", tenantId: seed.tenantId, workspaceId: seed.companyId, budgetUsd: 50, input: { task: "do it" } } });
+    loopMock.mockImplementationOnce(async ({ govContext }: { govContext: Gov }) => {
+      await executeTool("delegate", { agentId: worker.id, task: "part" }, govContext as never);
+      return answer("late", 0);
+    }).mockImplementationOnce(async ({ govContext }: { govContext: Gov }) => {
+      send.mockImplementationOnce(async () => { await patch(run.id, { status: "PAUSED" }); throw new ResumeClaimError(false); });
+      await callProbe(govContext);
+      return answer("late", 0);
+    });
+    await enqueue(run.id);
+    await waitFor(async () => { const r = await readRun(run.id); return send.mock.calls.length === 1 && r.ownerUntil === null && r; }, "the first leg over");
+    expect((await steps(run.id)).some((s) => s.outsideActionAt !== null)).toBe(true);
+    const loops = loopMock.mock.calls.length;
+    await patch(run.id, { status: "RUNNING", error: null, completedAt: null });
+    await enqueue(run.id);
+    const over = await waitFor(async () => { const r = await readRun(run.id); return r.status === "FAILED" && r; }, "run FAILED");
+    expect(over.error).toBe(owner.OUTSIDE_UNKNOWN);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(loopMock).toHaveBeenCalledTimes(loops);
   }, 60_000);
 
   it("a worker that stands still and comes back late: no model turn, no outside call, no write of it counts", async () => {
@@ -507,20 +531,24 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     const gate = (runId: string) => requireStepApproval({ tenantId: seed.tenantId, runId, stepIndex: 0, stepName: "work", agentRole: "worker", config: { risk: "high" } } as never);
     const cards = (runId: string) => db.approval.findMany({ where: { runId, tenantId: seed.tenantId } });
     const told = (approvalId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, action: "approval.requested", details: { path: ["approvalId"], equals: approvalId } } });
-    const asked = async (between: (runId: string) => Promise<unknown>) => {
-      const runId = await newRun();
-      const got = await take(runId);
+    const mine = async () => {
+      const id = await newRun();
+      const got = await take(id);
       if (got.kind !== "taken") throw new Error("not taken");
-      hook.beforeTransition = async () => { await between(runId); };
-      expect(await inTenant(() => ctx.runAsOwner(got.owner, () => gate(runId)))).toMatchObject({ proceed: false, reason: "gate_unavailable" });
-      return runId;
+      return { id, ask: () => inTenant(() => ctx.runAsOwner(got.owner, () => gate(id))) };
     };
-    let next: Awaited<ReturnType<typeof take>> | undefined;
-    const runId = await asked(async (id) => { await cutOff(id); next = await take(id); });
+    // It asked, and stopped before it told anybody.
+    const { id: runId, ask } = await mine();
+    expect(await ask()).toMatchObject({ reason: "awaiting_approval" });
     const [card] = await cards(runId);
-    expect(card).toMatchObject({ status: "PENDING" });
+    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "approval.requested", details: { path: ["approvalId"], equals: card.id } } });
+    await patch(runId, { status: "RUNNING" });
+    await cutOff(runId);
+    const next = await take(runId);
+    await expect(ask()).rejects.toMatchObject({ lost: true });
+    expect(await cards(runId)).toMatchObject([{ id: card.id, status: "PENDING" }]);
     expect(await told(card.id)).toBe(0);
-    if (next?.kind !== "taken") throw new Error("not taken");
+    if (next.kind !== "taken") throw new Error("not taken");
     const second = next.owner;
     for (let i = 0; i < 2; i++) {
       await patch(runId, { status: "RUNNING" });
@@ -528,8 +556,11 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     }
     expect(await cards(runId)).toHaveLength(1);
     expect(await told(card.id)).toBe(1);
-    // Still the owner, but the run was paused meanwhile: the question is taken back, as before.
-    expect(await cards(await asked((id) => patch(id, { status: "PAUSED" })))).toEqual([]);
+    // Still the owner, but the run was paused meanwhile: no question is left.
+    const paused = await mine();
+    await patch(paused.id, { status: "PAUSED" });
+    expect(await paused.ask()).toMatchObject({ proceed: false, reason: "gate_unavailable" });
+    expect(await cards(paused.id)).toEqual([]);
   }, 60_000);
 
   it("with the switch off as well: a manager run shows its cost while it works, and ends with the same figure", async () => {
@@ -643,28 +674,34 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
       expect(loopMock).toHaveBeenCalledTimes(1);
     }, 60_000);
 
-    /** A worker that asked a person and was gone before it could say that the run waits: RUNNING with an open question. */
+    /** RUNNING with an open question, as a worker of an older version left it when it was gone between the two (openCard writes both at once). */
     async function goneWhileAsking(kind: "step" | "tool") {
       vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
       vi.stubEnv("STEP_APPROVAL_GATE", "true");
       await db.agent.update({ where: { id: agentId, company: { tenantId: seed.tenantId } }, data: { autonomy: "AUTONOMOUS" } });
       const runId = await newRun("PENDING");
+      const [asked, gone] = [latch(), latch()];
       if (kind === "step") await setSteps([{ name: "work", order: 0, config: { risk: "high" } }]);
       else loopMock.mockImplementation(async ({ govContext }: LoopArgs) => {
         const result = await executeTool(ASKING, { q: 1 }, govContext as never);
-        if (result.status !== "COMPLETED") throw new Error("the worker is gone");
+        if (result.status !== "COMPLETED") {
+          asked.open();
+          await gone.opened;
+          const { ApprovalPauseInterrupt } = await import("../../modules/agent/claude");
+          throw new ApprovalPauseInterrupt(runId, [result.approvalId!], 0.01, []);
+        }
         return answer("done", 0.01);
       });
-      const [asked, gone] = [latch(), latch()];
-      hook.beforeTransition = async () => { asked.open(); await gone.opened; };
       Object.assign(owner.OWNER_LEASE, { renewMs: 3_600_000 });
       await enqueue(runId);
-      await asked.opened;
+      const idle = async () => (await queue.runQueue.getJobCounts("active", "waiting", "delayed").then((c) => c.active + c.waiting + c.delayed)) === 0;
+      if (kind === "tool") await asked.opened;
+      else await waitFor(async () => (await readRun(runId)).status === "WAITING_APPROVAL" && await idle(), "the question is asked and the job is over");
       const card = await db.approval.findFirstOrThrow({ where: { runId, tenantId: seed.tenantId, status: "PENDING" } });
-      // Its process ended here: whatever it still does belongs to nobody. A new owner is needed to see that, so the number goes up.
-      await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { ownerFence: { increment: 1 }, ownerUntil: old() } });
+      await db.runStep.updateMany({ where: { runId, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING", startedAt: new Date(), output: Prisma.DbNull } });
+      await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING", ownerFence: { increment: 1 }, ownerUntil: old() } });
       gone.open();
-      await waitFor(async () => (await queue.runQueue.getJobCounts("active", "waiting", "delayed").then((c) => c.active + c.waiting + c.delayed)) === 0, "the job is over");
+      await waitFor(idle, "the job is over");
       await age(runId);
       expect(await readRun(runId)).toMatchObject({ status: "RUNNING" });
       return { runId, card };

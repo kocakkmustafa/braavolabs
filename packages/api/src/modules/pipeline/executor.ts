@@ -55,7 +55,7 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
-import { CUT_OFF, outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
+import { CUT_OFF, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -346,7 +346,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
     claimedAt = new Date();
     const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
       where: { id: row!.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", ...outsideActionSaved(runId), startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
     }));
     if (claimed.count !== 1) return { kind: "lost" };
   }

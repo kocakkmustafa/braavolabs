@@ -421,6 +421,25 @@ function cutTurnResults(calls: ChatToolCall[], progress: TurnProgress): AgentTur
 }
 
 /**
+ * True while a begun call has no known result. A delegation whose own step waits to go on is no such call: that step carries what is
+ * unknown in it, and goes on when the same task is asked for again.
+ */
+async function unknownResult(gov: AgentGovContext, calls: ChatToolCall[], progress: TurnProgress): Promise<boolean> {
+  const open = [...progress.begun].filter((i) => !progress.done.has(i)).map((i) => calls[i]);
+  if (open.length === 0) return false;
+  if (open.some((c) => c.name !== "delegate")) return true;
+  try {
+    const waiting = await prisma.runStep.findMany({
+      where: { runId: gov.runId, status: "PENDING", name: { startsWith: "delegate:" }, ...ownRunStep(gov.tenantId) }, select: { agentId: true, input: true },
+    });
+    return !open.every((c) => {
+      const asked = parseToolArgs(c.argumentsJson) as { agentId?: unknown; task?: unknown } | null;
+      return waiting.some((w) => w.agentId === asked?.agentId && (w.input as { task?: unknown } | null)?.task === asked?.task);
+    });
+  } catch { return true; }
+}
+
+/**
  * Execute the tool calls of one turn — provider-agnostic (E2/T4).
  *
  * Governed path (govContext present): every call goes through executeTool()
@@ -1778,7 +1797,8 @@ async function runProviderAgentLoopInner(
           { role: "assistant", content: result.content, toolCalls: requestedCalls },
           ...toToolMessages(cutTurnResults(requestedCalls, progress)),
         ], turnBase + turns.length + 1, toolUseMode, totalCost + costUsd, systemPromptHash);
-        const save = () => persistTurnCheckpoint(govContext, cut, undefined, taken, progress.done.size < progress.begun.size);
+        const unknown = await unknownResult(govContext, requestedCalls, progress);
+        const save = () => persistTurnCheckpoint(govContext, cut, undefined, taken, unknown);
         if (!await save()) await save();
       }
       throw err;
