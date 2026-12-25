@@ -184,8 +184,9 @@ async function openOrAsk(tx: Prisma.TransactionClient, action: ExactAction, stor
   const { tenantId, runId } = action;
   const actionHash = computeActionHash(action);
   const mine = { runId, tenantId, actionHash };
+  // OTO-02: a card that waited has no end, so its spent yes has none either: a question inside the stage may be answered days later.
   const spent = await tx.approval.findFirst({
-    where: { ...mine, status: "APPROVED", consumedAt: { not: null }, expiresAt: { gt: new Date() } }, select: { id: true },
+    where: { ...mine, status: "APPROVED", consumedAt: { not: null }, OR: [{ expiresAt: { gt: new Date() } }, { openEnded: true }] }, select: { id: true },
   });
   if (spent) return { kind: "open" };
 

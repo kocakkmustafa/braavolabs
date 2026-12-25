@@ -233,6 +233,43 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     expect(rows[0].output).toMatchObject({ content: "bought" });
   });
 
+  it("OTO-02 (APPROVALS_WAIT): a step with a yes of its own goes on with it after a question inside it, days later; another action or a rerun asks", async () => {
+    for (const k of ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "APPROVALS_WAIT"]) vi.stubEnv(k, "true");
+    try {
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      const gated = (runId: string, text = "one", delivery = {}) => runWithTenant(seed.tenantId, () =>
+        executeStep(runId, { ...STEP, config: { needsApproval: true, text } } as never, 0, {}, undefined, delivery));
+      const runId = await seedRun(db, seed, "RUNNING");
+      const goOn = () => db.run.update({ where: { id: runId }, data: { status: "RUNNING", state: null } });
+      const asks = () => db.approval.findMany({ where: { runId, status: "PENDING" } });
+      expect((await gated(runId)).status).toBe("INTERRUPTED");
+      const [card] = await asks();
+      await db.approval.update({ where: { id: card!.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) } });
+      await goOn();
+      const inside = await mkApproval(runId, "PENDING");
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES) as never } });
+        throw new ApprovalPauseInterrupt(runId, [inside.id], 0.4);
+      });
+      expect((await gated(runId)).status).toBe("INTERRUPTED");
+      const days = new Date(Date.now() - 3 * 24 * 60 * 60_000);
+      await db.approval.update({ where: { id: card!.id }, data: { decidedAt: days, consumedAt: days, expiresAt: days } });
+      await db.approval.update({ where: { id: inside.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      // The step was edited meanwhile, or a person starts it over: that is another yes.
+      for (const again of [() => gated(runId, "two"), () => gated(runId, "one", { rerunOf: randomUUID() })]) {
+        await goOn();
+        expect(await again()).toMatchObject({ status: "INTERRUPTED", reasoning: "Step is waiting for approval" });
+        const [other] = await asks();
+        await db.approval.delete({ where: { id: other!.id } });
+      }
+      await goOn();
+      loopMock.mockResolvedValueOnce({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      expect((await gated(runId)).status).toBe("COMPLETED");
+      expect(await asks()).toHaveLength(0);
+      expect(await stepRows(runId)).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("resumed CASCADE step (#374 Codex executor.ts:439): the strong attempt gets the REMAINING budget (run budget - paused leg), not almost the whole budget again", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

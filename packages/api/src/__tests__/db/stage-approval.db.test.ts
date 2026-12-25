@@ -306,6 +306,27 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("AJS-09 a person approves before 
     expect(await cards(id)).toHaveLength(2);
   }, LONG);
 
+  it("S9 b (APPROVALS_WAIT) a stage that was opened stays open while a question inside it waits for days", async () => {
+    vi.stubEnv("APPROVALS_WAIT", "true");
+    try {
+      const { passStageApproval } = await import("../../modules/pipeline/stage-approval");
+      const steps = [first];
+      await plan(steps);
+      const { id } = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "RUNNING", input: {} } });
+      const pass = () => passStageApproval({ tenantId: seed.tenantId, runId: id, firstIndex: 0, steps });
+      expect((await pass()).kind).toBe("waiting");
+      const [card] = await cards(id);
+      await db.approval.update({ where: { id: card!.id }, data: { status: "APPROVED", decidedAt: new Date(), decidedBy: admin.userId, expiresAt: new Date(Date.now() + 60_000) } });
+      await db.run.update({ where: { id }, data: { status: "RUNNING", state: null } });
+      expect((await pass()).kind).toBe("open");
+      const days = new Date(Date.now() - 3 * 24 * 60 * 60_000);
+      await db.approval.update({ where: { id: card!.id }, data: { decidedAt: days, consumedAt: days, expiresAt: days } });
+      expect((await pass()).kind).toBe("open");
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin.userId, action: "run.retry", resource: "run", resourceId: id } });
+      expect((await pass()).kind).toBe("waiting");
+    } finally { vi.stubEnv("APPROVALS_WAIT", "false"); }
+  }, LONG);
+
   it("S10 the evidence of the milestone comes first, then the question; the run says what it waits for", async () => {
     await plan([{ ...design, config: { milestone: true } }, deliver]);
     const id = await start();

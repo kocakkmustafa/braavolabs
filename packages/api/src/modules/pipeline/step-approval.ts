@@ -36,6 +36,7 @@ import {
 } from "../approval/exact-action";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { approvalsWait } from "../approval/wait-switch";
+import { readApprovalPauseMarker, readCheckpointMessages } from "./approval-resume";
 import type { ReviewedAgent, Signed } from "./ordered-review";
 import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
@@ -200,6 +201,8 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     return { proceed: true, gated: true };
   }
 
+  if (approvalsWait() && !input.delivery?.rerunOf && await parkedAfterYes(input, actionHash)) return { proceed: true, gated: true, resumeOnly: true };
+
   // One transaction with the run's wait (openCard). An open card for the same action is used again: putting the step back in the queue
   // makes no second one.
   const card = await openCard(input.runId, input.tenantId, async (tx) => {
@@ -244,6 +247,19 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   }
   logger.info({ runId: input.runId, step: input.stepName, approvalId }, "Step gate: step requires approval — paused");
   return { proceed: false, reason: "awaiting_approval", approvalId };
+}
+
+/**
+ * OTO-02: the step had its yes, began, and was parked by a question of its own. It goes on from there with the same yes: asked again
+ * for the step, a person who is slow would be asked in turns without end (the answer inside is over before the step is approved).
+ */
+async function parkedAfterYes({ tenantId, runId, stepIndex }: StepGateInput, actionHash: string): Promise<boolean> {
+  const spent = await prisma.approval.findFirst({
+    where: { runId, tenantId, actionHash, status: "APPROVED", consumedAt: { not: null }, openEnded: true }, select: { id: true } });
+  if (!spent) return false;
+  const last = await prisma.runStep.findFirst({ where: { runId, stepIndex, run: { pipeline: { company: { tenantId } } } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { status: true, output: true, transcript: true } });
+  return last?.status === "PENDING" && !!readApprovalPauseMarker(last.output) && !!readCheckpointMessages(last.transcript);
 }
 
 /** Hiyerarşik/başka yürütücü adım yapılandırmasını zorlayamıyorsa fail-closed için: kapı açık + gated adım var mı. */

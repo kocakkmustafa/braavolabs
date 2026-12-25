@@ -529,9 +529,10 @@ export async function executeStep(
     agentRole,
     config: stepDef.config,
     agent,
+    delivery,
     ...(hasOrderedReview(stepDef) ? {
       received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
-      companyConfig: run.pipeline.company.config, delivery } : {}),
+      companyConfig: run.pipeline.company.config } : {}),
   }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
   if (!gate) {
     return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
@@ -613,6 +614,8 @@ export async function executeStep(
   }
   // EKP-08 w: these signatures were spent on a parked attempt. Without its checkpoint the step would start over unsigned.
   if (gate.resumeOnly && !resumed) {
+    // OTO-02: the parked step was there when the gate looked, so another worker has it now.
+    if (!gate.signed) return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the step", output: null, costUsd: 0, toolCallIds: [] };
     return { stepId: "", status: "FAILED", reasoning: "The signed step could not go on from where it stopped; start a new run", output: null, costUsd: 0, toolCallIds: [] };
   }
   if (!resumed && last.kind === "none" && last.left) {
