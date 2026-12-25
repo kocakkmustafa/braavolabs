@@ -104,7 +104,8 @@ async function settledPrefix(
 
 // Only a persisted, settled checkpoint of a previous claim can advance
 // the attempt sequence. An old, truncated or modified prompt is not a counter.
-// Turn 0 (paused before the first request) counts only while the step has no hold at all.
+// Turn 0 (paused before the first request) counts only while the step has no hold at all
+// and no request of unknown price on record: such a request is sent without a hold.
 export async function resumedTurnBase(scope: {
   tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date;
 }) {
@@ -123,7 +124,9 @@ export async function resumedTurnBase(scope: {
     const turn = (step?.transcript as { turn?: unknown } | null)?.turn;
     if (!step?.agentId || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
         !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
-          projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt)) {
+          projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt) ||
+        (turn === 0 && await tx.activityLog.findFirst({ where: { tenantId, resource: "run", resourceId: runId,
+          action: "model.cost.unknown", details: { path: ["runStepId"], equals: stepId } }, select: { id: true } }))) {
       throw new SpendBlocked("unverified checkpoint");
     }
     return turn;
