@@ -9,6 +9,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { runWithTenant } from "../../lib/tenant-context";
+import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { requirePermission } from "../../middleware/require-permission";
 import { systemScope } from "../../middleware/system-scope";
@@ -107,8 +108,9 @@ outsideAskRouter.post(
   },
 );
 
-/** Mounted under /external-connections/:id/asks, behind its sign-in. */
+/** Mounted under /external-connections/:id/asks. */
 export const outsideAskGrantRouter = Router({ mergeParams: true });
+outsideAskGrantRouter.use(authMiddleware);
 outsideAskGrantRouter.use((_req, _res, next) => next(outsideAsksEnabled() ? undefined : new AppError(404, "Not found")));
 
 type Person = { tenantId: string; userId: string };

@@ -27,6 +27,8 @@ import { outsideAsksEnabled } from "./outside-ask";
 import { alreadyRetried, executionActions, personControlEnabled, personControls, reviewPersonControl, sendPersonControl } from "./person-control";
 
 export const externalRouter = Router();
+// OTO-02: the credential with which an outside flow asks for approvals; signs in by itself (outside-ask-routes.ts).
+externalRouter.use("/:id/asks", outsideAskGrantRouter);
 externalRouter.use(authMiddleware);
 
 // Never select encryptedCredentials — the plaintext key must never round-trip.
@@ -291,9 +293,6 @@ externalRouter.get("/:id/health", async (req, res, next) => {
     res.json(await connectionHealth(conn));
   } catch (err) { next(err); }
 });
-
-// OTO-02: the credential with which an outside flow asks for approvals (outside-ask-routes.ts).
-externalRouter.use("/:id/asks", outsideAskGrantRouter);
 
 // ── Control plane ──────────────────────────────────────────────
 
