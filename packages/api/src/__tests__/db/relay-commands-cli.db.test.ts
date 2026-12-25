@@ -91,7 +91,14 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
       // The computer: what `braavo spawn --bridge codex app-server` builds with BRAAVO_RELAY_RECEIPTS=1.
       const program = join(folder, "codex.cjs");
       writeFileSync(program, STAND_IN, { mode: 0o700 });
-      const transport = createRelayTransport({ cfg: { apiUrl, token: owner.token }, receipts: true, save: () => undefined });
+      const transport = createRelayTransport({
+        cfg: { apiUrl, token: owner.token }, receipts: true, save: () => undefined,
+        // Receipts travel in requests of their own and may overtake each other; here one always does.
+        fetchImpl: async (url: string, init?: RequestInit) => {
+          if (typeof init?.body === "string" && init.body.includes('"command-receipt"') && init.body.includes("cmd_00000005")) await new Promise(r => setTimeout(r, 500));
+          return fetch(url, init);
+        },
+      });
       const bridge = new RelayBridge(transport, makeSpawnBridgeHandlers(childRef, undefined, undefined, { killGraceMs: 2_000 }, undefined, turns), { receipts: true });
       ended = spawnVendorBridged(program, ["app-server"], { cwd: folder, bridge, childRef, label: "codex", turns, receipts: true }) as Promise<number>;
       const requests = () => existsSync(join(folder, "requests"))
@@ -139,7 +146,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL || !cli || process.pla
       sub.stream.destroy();
       await closed;
       for (const n of [5, 6]) expect((await send(`cmd_0000000${n}`, { type: "steer", message: `sent in the gap ${n}` })).status).toBe(202);
-      await until(async () => expect((await outcomes()).slice(3)).toEqual([["cmd_00000005", "written"], ["cmd_00000006", "written"]]));
+      // The order that counts is the one in which the program got them (below); each has exactly one receipt.
+      await until(async () => expect((await outcomes()).slice(3).sort()).toEqual([["cmd_00000005", "written"], ["cmd_00000006", "written"]]));
       expect(carriedOut()).toEqual([
         { method: "turn/start", text: "first" },
         ...["second", "sent in the gap 5", "sent in the gap 6"].map(text => ({ method: "turn/steer", text, turn: "turn-1" })),

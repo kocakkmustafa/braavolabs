@@ -408,6 +408,24 @@ flag are in the signed review. The picture goes over `agent/approval-frame.md`: 
 click step, which that same computer must claim and which has its own
 execution grant. Both answers must come within the 60 seconds of the one preview.
 
+## The agent's own look (`COMPUTER_LOOK`)
+
+Default off; needs `COMPUTER_ACTIONS` and the owner's tick `look` on the step's scope. The reasons are in
+`docs/computer-look.md`; this is what a computer has to know.
+
+- Ask with `GET /executor/v1/offers?looks=1`. Without it no look is listed, so an older client never meets
+  one. `about.effect.op` is `picture` or `open`; `about.look` is `{runId, attempt, number, provider, window}`.
+- Claim and report as for every step. There is no effect, no grant and nothing to settle.
+- Answer once with `POST /executor/v1/assignments/:id/seen`: `{computerId, keyId, connectionId, outcome, width,
+  height, pointsWidth, pointsHeight, hidden, pngSha256, pngBase64?, issuedAtMs, signature}`. The signature is
+  over op `seen`: assignment id, outcome, the five numbers, the hash and the time; the hash binds the bytes.
+- `outcome` is `picture`, `opened` (only for `open`), `declined`, `not_shown` or `no_picture` (only for
+  `picture`). Only `picture` has sizes, a hash and bytes; every other one sends 0 and "". PNG, at most 1024
+  on a side, 512 KiB.
+- `201` ends the step. `409` is every refusal, without a reason; `404` while the switch is off.
+- `declined` ends looking for the attempt of the asking step. The computer asks its owner itself; the
+  platform believes the answer of the enrolled key.
+
 ## Worker integration
 
 A pipeline step whose definition has `config.executionHost: "computer"` never

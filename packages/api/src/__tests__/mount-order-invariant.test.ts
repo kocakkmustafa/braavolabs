@@ -97,7 +97,8 @@ describe("index.ts mount order", () => {
     // 70 → 71: ONY-09 approved outbound destinations `/egress-rules` (404 while EGRESS_RULES_APPROVAL and EGRESS_RULES_ENFORCE are off).
     // 71 → 72: ENT-03 body parser of `/skill-install/v1/consume` (reads nothing while SKILL_INSTALL_AUTHORITY is off).
     // 72 → 73: OTO-02 an outside flow asks for an approval, `/hooks/outside/asks` (passes on while OUTSIDE_APPROVAL_ASKS is off).
-    expect(mounts().length).toBe(73);
+    // 73 → 74: GUV-01 support removes a lost second step, `/ops/second-step` (404 while SECOND_STEP_SIGN_IN is off).
+    expect(mounts().length).toBe(74);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

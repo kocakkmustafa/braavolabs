@@ -44,7 +44,8 @@ interface FetchOptions extends RequestInit {
 export class ApiRequestError extends Error {
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
-    /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown) {
+    /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown,
+    /** Only with SECOND_STEP_REQUIRED at sign-in: see second-step.ts. */ public readonly secondStepHandle?: string) {
     super(message);
     this.name = "ApiRequestError";
   }
@@ -180,10 +181,12 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
   // Support closed the account while this session was open: end it and say why.
   if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
   throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
-    typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined);
+    typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined,
+    body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
 }
 
-const AUTH_ROUTES_WITH_SESSION = new Set(["/auth/verify-email/resend", "/auth/security", "/auth/sign-out-everywhere"]);
+const AUTH_ROUTES_WITH_SESSION = new Set(["/auth/verify-email/resend", "/auth/security", "/auth/sign-out-everywhere",
+  "/auth/second-step/setup", "/auth/second-step/confirm", "/auth/second-step/recovery-codes", "/auth/second-step/off"]);
 
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
   return (await apiFetchWithHeaders<T>(path, options)).data;

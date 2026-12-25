@@ -48,7 +48,7 @@ const mac = (secret: string, timestamp: string, body: Buffer) =>
 const refused = () => new AppError(401, "Invalid webhook signature");
 
 /** Whom a request comes from. Every way to fail is the same 401, and each costs one HMAC. */
-async function verify(req: Request): Promise<{ flow: Flow; secret: string }> {
+async function verify(req: Request<{ companySlug: string }>): Promise<{ flow: Flow; secret: string }> {
   const [source, signature, timestamp] = ["x-webhook-source", "x-webhook-signature", "x-webhook-timestamp"].map((h) => req.headers[h]);
   if (typeof source !== "string" || typeof signature !== "string" || typeof timestamp !== "string" ||
       !/^\d{13}$/.test(timestamp) || Math.abs(Date.now() - Number(timestamp)) > WINDOW_MS) throw refused();
@@ -89,7 +89,7 @@ outsideAskRouter.post(
   "/:companySlug",
   (_req: Request, _res: Response, next: NextFunction) => next(outsideAsksEnabled() ? undefined : "router"),
   systemScope("webhook:outside-ask"), raw({ type: "*/*", limit: "16kb" }),
-  async (req, res, next) => {
+  async (req: Request<{ companySlug: string }>, res: Response, next: NextFunction) => {
     try {
       if (await overLimit(`ip:${req.ip}`, PER_ADDRESS)) throw new AppError(429, "Too many calls");
       const { flow, secret } = await verify(req);

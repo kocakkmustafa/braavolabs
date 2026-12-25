@@ -79,6 +79,7 @@ import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
 import { opsRouter, serverFlagState } from "./modules/ops/router";
 import { accountClosureRouter } from "./modules/ops/account-closure.router";
+import { secondStepOpsRouter } from "./modules/ops/second-step.router";
 import { createReadLatencyMetrics } from "./middleware/readLatency";
 import { accountMailState } from "./integrations/account-mail";
 import { createHealthHandlers, markShuttingDown, isShuttingDown, readyDrainDelayMs } from "./lib/health";
@@ -320,6 +321,7 @@ api.use("/skill-install/v1", skillInstallRouter());
 api.use("/bench", benchRouter);
 // Platform-admin-only: close the account of a person under 18. 404 while ACCOUNT_CLOSURE is off.
 api.use("/ops/account-closures", accountClosureRouter);
+api.use("/ops/second-step", secondStepOpsRouter);
 // BRA-OPS-02: platform-admin-only, read-only server flag state.
 api.use("/ops", opsRouter);
 api.use("/users", userRouter);

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { sendEmail } = vi.hoisted(() => ({ sendEmail: vi.fn() }));
 vi.mock("../email", () => ({ sendEmail }));
 
-import { sendConnectionCodeEmail, sendPasswordResetEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
+import { sendConnectionCodeEmail, sendPasswordResetEmail, sendSecondStepEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
 import { NOTIFICATION_LOCALES } from "../../lib/notificationLocale";
 import { notificationText } from "../../lib/notificationCopy";
 
@@ -105,5 +105,17 @@ describe("transactional email language and token-link boundaries", () => {
     expect(sendEmail.mock.calls[0][0].body).toContain('<html lang="en"');
     await expect(sendPasswordResetEmail({ to: "a@example.invalid", resetUrl: "https://example.invalid/reset", locale: "ar" })).rejects.toThrow("synthetic mail failure");
     await expect(sendVerifyEmail({ to: "a@example.invalid", verifyUrl: "https://example.invalid/verify", locale: "tr" })).rejects.toThrow("synthetic mail failure");
+  });
+});
+
+describe("the mail about the second step", () => {
+  it.each(NOTIFICATION_LOCALES.flatMap((locale) => (["on", "off"] as const).map((what) => [locale, what] as const)))("%s, %s: says what happened and whom to write, without a button", async (locale, what) => {
+    await sendSecondStepEmail({ to: "recipient@example.invalid", what, locale });
+    const { subject, body } = sendEmail.mock.calls[0][0];
+    expect(subject).toBe(notificationText(locale, `secondStep.${what}`));
+    if (locale !== "en") expect(subject).not.toBe(notificationText("en", `secondStep.${what}`));
+    expect(body).toContain("support@yulalab.com");
+    expect(body).not.toContain("token=");
+    expect(body).not.toContain("background:#1d4ed8");
   });
 });

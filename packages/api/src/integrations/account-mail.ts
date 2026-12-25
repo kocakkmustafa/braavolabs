@@ -9,7 +9,7 @@ import { accountMailFailedCounter } from "../lib/telemetry";
 import { sendEmail } from "./email";
 import { emailProvider, emailProviderName, EmailSendError } from "./email-providers";
 
-export type AccountMailKind = "welcome" | "verify" | "reset" | "connect";
+export type AccountMailKind = "welcome" | "verify" | "reset" | "connect" | "second-step";
 
 /** A provider that says nothing is given up after this time, so that "send again" can answer. */
 const TIMEOUT_MS = 15_000;
@@ -17,7 +17,7 @@ const TIMEOUT_MS = 15_000;
 type Counts = Record<AccountMailKind, { sent: number; failed: number }>;
 const zero = (): Counts => ({
   welcome: { sent: 0, failed: 0 }, verify: { sent: 0, failed: 0 }, reset: { sent: 0, failed: 0 },
-  connect: { sent: 0, failed: 0 },
+  connect: { sent: 0, failed: 0 }, "second-step": { sent: 0, failed: 0 },
 });
 
 let counts = zero();

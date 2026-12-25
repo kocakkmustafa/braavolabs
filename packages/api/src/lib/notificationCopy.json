@@ -57,7 +57,12 @@
     "connect.preheader": "Bir bilgisayarı bağlama kodun. 10 dakika geçerlidir.",
     "connect.heading": "Bilgisayarını bağla",
     "connect.body": "Hesabına yeni bir bilgisayar bağlanmak istiyor (kimliğinin sonu: {computer}). Bu kodu yalnızca bilgisayarı sen bağlıyorsan gir:",
-    "connect.expiry": "Kod 10 dakika geçerlidir ve bir kez kullanılır. Bunu sen istemediysen kodu kimseye verme ve parolanı değiştir."
+    "connect.expiry": "Kod 10 dakika geçerlidir ve bir kez kullanılır. Bunu sen istemediysen kodu kimseye verme ve parolanı değiştir.",
+    "secondStep.on": "İki adımlı giriş açıldı",
+    "secondStep.onBody": "Braavolabs hesabına girerken artık doğrulama uygulamasındaki kod da sorulacak.",
+    "secondStep.off": "İki adımlı giriş kapatıldı",
+    "secondStep.offBody": "Braavolabs hesabına girerken artık ikinci bir kod sorulmayacak.",
+    "secondStep.notYou": "Bunu sen yapmadıysan hemen support@yulalab.com adresine yaz ve parolanı değiştir."
   },
   "en": {
     "common.tagline": "Braavolabs — a workspace for models and agents.",
@@ -117,7 +122,12 @@
     "connect.preheader": "Your code to connect a computer. It is valid for 10 minutes.",
     "connect.heading": "Connect your computer",
     "connect.body": "A new computer wants to connect to your account (its ID ends in {computer}). Enter this code only if you are connecting it yourself:",
-    "connect.expiry": "The code is valid for 10 minutes and works once. If you did not ask for it, do not share the code and change your password."
+    "connect.expiry": "The code is valid for 10 minutes and works once. If you did not ask for it, do not share the code and change your password.",
+    "secondStep.on": "Two-step sign-in is on",
+    "secondStep.onBody": "Signing in to your Braavolabs account now also asks for a code from an authenticator app.",
+    "secondStep.off": "Two-step sign-in is off",
+    "secondStep.offBody": "Signing in to your Braavolabs account no longer asks for a second code.",
+    "secondStep.notYou": "If this was not you, write to support@yulalab.com right away and change your password."
   },
   "es-419": {
     "common.tagline": "Braavolabs — un espacio de trabajo para modelos y agentes.",
@@ -177,7 +187,12 @@
     "connect.preheader": "Tu código para conectar una computadora. Es válido durante 10 minutos.",
     "connect.heading": "Conecta tu computadora",
     "connect.body": "Una computadora nueva quiere conectarse a tu cuenta (su ID termina en {computer}). Ingresa este código solo si la estás conectando tú:",
-    "connect.expiry": "El código es válido durante 10 minutos y funciona una sola vez. Si no lo pediste, no lo compartas y cambia tu contraseña."
+    "connect.expiry": "El código es válido durante 10 minutos y funciona una sola vez. Si no lo pediste, no lo compartas y cambia tu contraseña.",
+    "secondStep.on": "El inicio de sesión en dos pasos está activado",
+    "secondStep.onBody": "Al iniciar sesión en tu cuenta de Braavolabs, ahora también se pide un código de una aplicación de autenticación.",
+    "secondStep.off": "El inicio de sesión en dos pasos está desactivado",
+    "secondStep.offBody": "Al iniciar sesión en tu cuenta de Braavolabs ya no se pide un segundo código.",
+    "secondStep.notYou": "Si no fuiste tú, escribe de inmediato a support@yulalab.com y cambia tu contraseña."
   },
   "pt-BR": {
     "common.tagline": "Braavolabs — um espaço de trabalho para modelos e agentes.",
@@ -237,7 +252,12 @@
     "connect.preheader": "Seu código para conectar um computador. É válido por 10 minutos.",
     "connect.heading": "Conecte seu computador",
     "connect.body": "Um novo computador quer se conectar à sua conta (o ID termina em {computer}). Digite este código somente se você mesmo estiver fazendo a conexão:",
-    "connect.expiry": "O código é válido por 10 minutos e funciona uma única vez. Se você não o pediu, não compartilhe o código e altere sua senha."
+    "connect.expiry": "O código é válido por 10 minutos e funciona uma única vez. Se você não o pediu, não compartilhe o código e altere sua senha.",
+    "secondStep.on": "O login em duas etapas está ativado",
+    "secondStep.onBody": "Ao entrar na sua conta do Braavolabs, agora também será pedido um código de um aplicativo autenticador.",
+    "secondStep.off": "O login em duas etapas está desativado",
+    "secondStep.offBody": "Ao entrar na sua conta do Braavolabs, não será mais pedido um segundo código.",
+    "secondStep.notYou": "Se não foi você, escreva imediatamente para support@yulalab.com e altere sua senha."
   },
   "de": {
     "common.tagline": "Braavolabs — ein Arbeitsbereich für Modelle und Agenten.",
@@ -297,7 +317,12 @@
     "connect.preheader": "Dein Code zum Verbinden eines Computers. Er ist 10 Minuten gültig.",
     "connect.heading": "Verbinde deinen Computer",
     "connect.body": "Ein neuer Computer möchte sich mit deinem Konto verbinden (seine ID endet auf {computer}). Gib diesen Code nur ein, wenn du ihn selbst verbindest:",
-    "connect.expiry": "Der Code ist 10 Minuten gültig und funktioniert einmal. Wenn du ihn nicht angefordert hast, gib ihn nicht weiter und ändere dein Passwort."
+    "connect.expiry": "Der Code ist 10 Minuten gültig und funktioniert einmal. Wenn du ihn nicht angefordert hast, gib ihn nicht weiter und ändere dein Passwort.",
+    "secondStep.on": "Die Anmeldung in zwei Schritten ist an",
+    "secondStep.onBody": "Beim Anmelden in deinem Braavolabs-Konto wird jetzt auch ein Code aus einer Authenticator-App abgefragt.",
+    "secondStep.off": "Die Anmeldung in zwei Schritten ist aus",
+    "secondStep.offBody": "Beim Anmelden in deinem Braavolabs-Konto wird kein zweiter Code mehr abgefragt.",
+    "secondStep.notYou": "Wenn du das nicht warst, schreib sofort an support@yulalab.com und ändere dein Passwort."
   },
   "fr": {
     "common.tagline": "Braavolabs — un espace de travail pour les modèles et les agents.",
@@ -357,7 +382,12 @@
     "connect.preheader": "Votre code pour connecter un ordinateur. Il est valable 10 minutes.",
     "connect.heading": "Connectez votre ordinateur",
     "connect.body": "Un nouvel ordinateur souhaite se connecter à votre compte (son identifiant se termine par {computer}). Saisissez ce code uniquement si vous le connectez vous-même :",
-    "connect.expiry": "Le code est valable 10 minutes et ne fonctionne qu'une fois. Si vous ne l'avez pas demandé, ne le partagez pas et changez votre mot de passe."
+    "connect.expiry": "Le code est valable 10 minutes et ne fonctionne qu'une fois. Si vous ne l'avez pas demandé, ne le partagez pas et changez votre mot de passe.",
+    "secondStep.on": "La connexion en deux étapes est activée",
+    "secondStep.onBody": "La connexion à votre compte Braavolabs demande désormais aussi un code d’une application d’authentification.",
+    "secondStep.off": "La connexion en deux étapes est désactivée",
+    "secondStep.offBody": "La connexion à votre compte Braavolabs ne demande plus de second code.",
+    "secondStep.notYou": "Si ce n’était pas vous, écrivez tout de suite à support@yulalab.com et changez votre mot de passe."
   },
   "ja": {
     "common.tagline": "Braavolabs — モデルとエージェントのためのワークスペース。",
@@ -417,7 +447,12 @@
     "connect.preheader": "コンピューターを接続するためのコードです。有効期限は 10 分です。",
     "connect.heading": "コンピューターを接続",
     "connect.body": "新しいコンピューターがアカウントへの接続を求めています（ID の末尾: {computer}）。ご自身で接続している場合にのみ、このコードを入力してください:",
-    "connect.expiry": "コードは 10 分間有効で、1 回だけ使用できます。心当たりがない場合は、コードを誰にも教えず、パスワードを変更してください。"
+    "connect.expiry": "コードは 10 分間有効で、1 回だけ使用できます。心当たりがない場合は、コードを誰にも教えず、パスワードを変更してください。",
+    "secondStep.on": "2 段階サインインがオンになりました",
+    "secondStep.onBody": "Braavolabs アカウントへのサインイン時に、認証アプリのコードも必要になりました。",
+    "secondStep.off": "2 段階サインインがオフになりました",
+    "secondStep.offBody": "Braavolabs アカウントへのサインイン時に、2 つ目のコードは不要になりました。",
+    "secondStep.notYou": "心当たりがない場合は、すぐに support@yulalab.com に連絡し、パスワードを変更してください。"
   },
   "ar": {
     "common.tagline": "Braavolabs — مساحة عمل للنماذج والوكلاء.",
@@ -477,7 +512,12 @@
     "connect.preheader": "رمزك لتوصيل جهاز كمبيوتر. الرمز صالح لمدة 10 دقائق.",
     "connect.heading": "وصّل جهاز الكمبيوتر",
     "connect.body": "يريد جهاز كمبيوتر جديد الاتصال بحسابك (ينتهي معرّفه بـ {computer}). أدخل هذا الرمز فقط إذا كنت أنت من يقوم بتوصيله:",
-    "connect.expiry": "الرمز صالح لمدة 10 دقائق ويُستخدم مرة واحدة. إذا لم تطلبه، فلا تشاركه مع أحد وغيّر كلمة المرور."
+    "connect.expiry": "الرمز صالح لمدة 10 دقائق ويُستخدم مرة واحدة. إذا لم تطلبه، فلا تشاركه مع أحد وغيّر كلمة المرور.",
+    "secondStep.on": "تم تفعيل تسجيل الدخول بخطوتين",
+    "secondStep.onBody": "أصبح تسجيل الدخول إلى حسابك في Braavolabs يتطلب أيضًا رمزًا من تطبيق مصادقة.",
+    "secondStep.off": "تم إيقاف تسجيل الدخول بخطوتين",
+    "secondStep.offBody": "لم يعد تسجيل الدخول إلى حسابك في Braavolabs يتطلب رمزًا ثانيًا.",
+    "secondStep.notYou": "إذا لم تكن أنت من فعل ذلك، فراسل support@yulalab.com فورًا وغيّر كلمة المرور."
   },
   "it": {
     "common.tagline": "Braavolabs — uno spazio di lavoro per modelli e agenti.",
@@ -537,7 +577,12 @@
     "connect.preheader": "Il tuo codice per collegare un computer. È valido per 10 minuti.",
     "connect.heading": "Collega il tuo computer",
     "connect.body": "Un nuovo computer vuole collegarsi al tuo account (il suo ID termina con {computer}). Inserisci questo codice solo se lo stai collegando tu:",
-    "connect.expiry": "Il codice è valido per 10 minuti e funziona una sola volta. Se non l'hai richiesto, non condividerlo e cambia la password."
+    "connect.expiry": "Il codice è valido per 10 minuti e funziona una sola volta. Se non l'hai richiesto, non condividerlo e cambia la password.",
+    "secondStep.on": "L’accesso in due passaggi è attivo",
+    "secondStep.onBody": "Per accedere al tuo account Braavolabs ora serve anche un codice di un’app di autenticazione.",
+    "secondStep.off": "L’accesso in due passaggi è disattivato",
+    "secondStep.offBody": "Per accedere al tuo account Braavolabs non serve più un secondo codice.",
+    "secondStep.notYou": "Se non sei stato tu, scrivi subito a support@yulalab.com e cambia la password."
   },
   "ko": {
     "common.tagline": "Braavolabs — 모델과 에이전트를 위한 워크스페이스.",
@@ -597,7 +642,12 @@
     "connect.preheader": "컴퓨터 연결용 코드입니다. 10분 동안 유효합니다.",
     "connect.heading": "컴퓨터 연결",
     "connect.body": "새 컴퓨터가 계정에 연결하려고 합니다(ID 끝자리: {computer}). 직접 연결하는 경우에만 이 코드를 입력하세요:",
-    "connect.expiry": "코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다. 요청한 적이 없다면 코드를 공유하지 말고 비밀번호를 변경하세요."
+    "connect.expiry": "코드는 10분 동안 유효하며 한 번만 사용할 수 있습니다. 요청한 적이 없다면 코드를 공유하지 말고 비밀번호를 변경하세요.",
+    "secondStep.on": "2단계 로그인이 켜졌습니다",
+    "secondStep.onBody": "이제 Braavolabs 계정에 로그인할 때 인증 앱의 코드도 필요합니다.",
+    "secondStep.off": "2단계 로그인이 꺼졌습니다",
+    "secondStep.offBody": "이제 Braavolabs 계정에 로그인할 때 두 번째 코드를 묻지 않습니다.",
+    "secondStep.notYou": "본인이 한 일이 아니라면 즉시 support@yulalab.com으로 연락하고 비밀번호를 변경하세요."
   },
   "id": {
     "common.tagline": "Braavolabs — ruang kerja untuk model dan agen.",
@@ -657,7 +707,12 @@
     "connect.preheader": "Kode Anda untuk menghubungkan komputer. Berlaku selama 10 menit.",
     "connect.heading": "Hubungkan komputer Anda",
     "connect.body": "Komputer baru ingin terhubung ke akun Anda (ID-nya berakhiran {computer}). Masukkan kode ini hanya jika Anda sendiri yang menghubungkannya:",
-    "connect.expiry": "Kode berlaku selama 10 menit dan hanya dapat digunakan sekali. Jika Anda tidak memintanya, jangan bagikan kode ini dan ubah kata sandi Anda."
+    "connect.expiry": "Kode berlaku selama 10 menit dan hanya dapat digunakan sekali. Jika Anda tidak memintanya, jangan bagikan kode ini dan ubah kata sandi Anda.",
+    "secondStep.on": "Login dua langkah aktif",
+    "secondStep.onBody": "Masuk ke akun Braavolabs kini juga meminta kode dari aplikasi autentikator.",
+    "secondStep.off": "Login dua langkah nonaktif",
+    "secondStep.offBody": "Masuk ke akun Braavolabs tidak lagi meminta kode kedua.",
+    "secondStep.notYou": "Jika ini bukan Anda, segera tulis ke support@yulalab.com dan ubah kata sandi."
   },
   "pl": {
     "common.tagline": "Braavolabs — obszar roboczy dla modeli i agentów.",
@@ -717,7 +772,12 @@
     "connect.preheader": "Twój kod do połączenia komputera. Jest ważny przez 10 minut.",
     "connect.heading": "Połącz swój komputer",
     "connect.body": "Nowy komputer chce połączyć się z Twoim kontem (jego identyfikator kończy się na {computer}). Wpisz ten kod tylko wtedy, gdy łączysz go samodzielnie:",
-    "connect.expiry": "Kod jest ważny przez 10 minut i działa jeden raz. Jeśli to nie Twoja prośba, nie udostępniaj kodu i zmień hasło."
+    "connect.expiry": "Kod jest ważny przez 10 minut i działa jeden raz. Jeśli to nie Twoja prośba, nie udostępniaj kodu i zmień hasło.",
+    "secondStep.on": "Logowanie dwuetapowe jest włączone",
+    "secondStep.onBody": "Logowanie na konto Braavolabs wymaga teraz także kodu z aplikacji uwierzytelniającej.",
+    "secondStep.off": "Logowanie dwuetapowe jest wyłączone",
+    "secondStep.offBody": "Logowanie na konto Braavolabs nie wymaga już drugiego kodu.",
+    "secondStep.notYou": "Jeśli to nie Ty, napisz od razu na support@yulalab.com i zmień hasło."
   },
   "hi": {
     "common.tagline": "Braavolabs — मॉडल और एजेंट के लिए वर्कस्पेस।",
@@ -777,7 +837,12 @@
     "connect.preheader": "कंप्यूटर कनेक्ट करने के लिए आपका कोड। यह 10 मिनट तक मान्य है।",
     "connect.heading": "अपना कंप्यूटर कनेक्ट करें",
     "connect.body": "एक नया कंप्यूटर आपके खाते से कनेक्ट होना चाहता है (उसकी ID के अंतिम अक्षर: {computer})। यह कोड तभी डालें जब आप स्वयं उसे कनेक्ट कर रहे हों:",
-    "connect.expiry": "कोड 10 मिनट तक मान्य है और एक ही बार काम करता है। अगर आपने इसे नहीं मांगा, तो कोड किसी को न दें और अपना पासवर्ड बदलें।"
+    "connect.expiry": "कोड 10 मिनट तक मान्य है और एक ही बार काम करता है। अगर आपने इसे नहीं मांगा, तो कोड किसी को न दें और अपना पासवर्ड बदलें।",
+    "secondStep.on": "दो चरणों वाला साइन-इन चालू है",
+    "secondStep.onBody": "अब आपके Braavolabs खाते में साइन इन करने पर ऑथेंटिकेटर ऐप का कोड भी माँगा जाएगा।",
+    "secondStep.off": "दो चरणों वाला साइन-इन बंद है",
+    "secondStep.offBody": "अब आपके Braavolabs खाते में साइन इन करने पर दूसरा कोड नहीं माँगा जाएगा।",
+    "secondStep.notYou": "अगर यह आपने नहीं किया, तो तुरंत support@yulalab.com पर लिखें और अपना पासवर्ड बदलें।"
   },
   "zh-Hans": {
     "common.tagline": "Braavolabs — 面向模型和智能体的工作区。",
@@ -837,6 +902,11 @@
     "connect.preheader": "用于连接电脑的验证码，10 分钟内有效。",
     "connect.heading": "连接您的电脑",
     "connect.body": "有一台新电脑想连接到您的账户（其 ID 结尾为 {computer}）。仅当您本人正在连接时才输入此验证码：",
-    "connect.expiry": "验证码 10 分钟内有效，只能使用一次。如果不是您本人请求的，请勿告诉任何人，并更改您的密码。"
+    "connect.expiry": "验证码 10 分钟内有效，只能使用一次。如果不是您本人请求的，请勿告诉任何人，并更改您的密码。",
+    "secondStep.on": "两步登录已开启",
+    "secondStep.onBody": "现在登录你的 Braavolabs 账户时，还需要输入身份验证器应用中的验证码。",
+    "secondStep.off": "两步登录已关闭",
+    "secondStep.offBody": "现在登录你的 Braavolabs 账户时，不再需要第二个验证码。",
+    "secondStep.notYou": "如果这不是你本人的操作，请立即写信至 support@yulalab.com 并更改密码。"
   }
 }

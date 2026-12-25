@@ -1,13 +1,17 @@
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { proposalPrefix } from "./anchor-run";
-import { teamOf, permittedScope } from "./computer-scope";
+import { covers, teamOf, permittedScope } from "./computer-scope";
 
 // BRA-455 BIL-02: a `pca_` run holds the one action an agent asked for on its owner's
 // computer (computer-proposal.ts). The marker below is written by the server only, and no
 // client chooses a run id, so a run is a proposal exactly when its id says so.
 type Tx = Prisma.TransactionClient;
 const id = z.string().min(1).max(200);
+const side = z.number().int().nonnegative();
+const seenFacts = z.strictObject({ outcome: z.enum(["picture", "opened", "declined", "not_shown", "no_picture"]),
+  width: side, height: side, pointsWidth: side, pointsHeight: side });
+export type Seen = z.infer<typeof seenFacts>;
 export const proposalMarkerSchema = z.strictObject({
   v: z.literal(1),
   parentRunId: id,
@@ -18,6 +22,10 @@ export const proposalMarkerSchema = z.strictObject({
   computerId: z.string().uuid().nullable(),
   // Only this window (its exact title); null: any window of the app.
   window: z.string().min(1).max(500).nullable(),
+  // docs/computer-look.md: a look or an app to open, no action. Absent: an action.
+  sight: z.enum(["picture", "open"]).optional(),
+  // What the computer answered to it.
+  seen: seenFacts.optional(),
 });
 export type ProposalMarker = z.infer<typeof proposalMarkerSchema>;
 export const isProposal = (runId: string) => runId.startsWith(proposalPrefix);
@@ -65,7 +73,5 @@ Promise<ProposalMarker | "other" | "changed" | null> {
   const found = permittedScope(row, await teamOf(tx, actor.tenantId, row.companyId), actor.userId, row.stepIndex, row.name);
   if (found?.changed) return "changed";
   const scope = found?.scope;
-  return scope && row.app !== null && scope.apps.includes(row.app) &&
-    (scope.window === undefined || scope.window === marker.window) &&
-    (scope.computerId === undefined || scope.computerId === marker.computerId) ? marker : null;
+  return scope && (!marker.sight || scope.look) && row.app !== null && covers(scope, { ...marker, app: row.app }) ? marker : null;
 }

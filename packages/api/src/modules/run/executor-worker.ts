@@ -7,7 +7,7 @@ import {
 import { scoped } from "./execution-assignment";
 import { executionGrantsRequired, resultBound } from "./execution-gate";
 import { isProposal, liveProposal } from "./proposal-run";
-import { lookSchema } from "./look-input";
+import { lookSchema, sightSchema } from "./look-input";
 import { effectInputRefused, effectInputSchema } from "./effect-input";
 
 // BRA-428 G21 worker side. A pipeline step whose definition says
@@ -173,8 +173,10 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
 export type Offer = Omit<AttemptBinding, "tenantId" | "userId"> & {
   // op "look": an agent asked for a click, and the computer takes its picture first (POST .../click); no effect
   // follows that step. A desktop from before it shows it as a step it cannot carry out.
-  about: { task: string; step: string; effect: { app: string; op: string } | null } };
-export async function computerOffers(actor: Actor, runId?: string): Promise<Offer[]> {
+  about: { task: string; step: string; effect: { app: string; op: string } | null;
+    /** op "picture" and "open" (docs/computer-look.md): who asks, so that one yes covers one attempt; the named window; for a picture its number and who gets it. */
+    look?: { runId: string; attempt: string; window: string | null; number?: number; provider?: string } } };
+export async function computerOffers(actor: Actor, runId?: string, looks = false): Promise<Offer[]> {
   if (!executorContractEnabled()) return [];
   const runs = await scoped(actor.tenantId, tx => tx.run.findMany({ where: { tenantId: actor.tenantId, ownerUserId: actor.userId, status: "RUNNING",
     completedAt: null, ...(runId ? { id: runId } : {}) },
@@ -197,19 +199,30 @@ export async function computerOffers(actor: Actor, runId?: string): Promise<Offe
           defs.filter(d => d.name === step.name).length !== 1))) continue;
       const binding = await scoped(actor.tenantId, async tx => {
         const session = await readWorkSession(tx, actor, run.id);
-        if (!session || session.closed || !await liveProposal(tx, actor, run.id)) return null;
+        const proposal = session && !session.closed ? await liveProposal(tx, actor, run.id) : null;
+        if (!session || !proposal) return null;
         const taken = await tx.executionAssignment.findFirst({ where: { tenantId: actor.tenantId, stepId: step.id,
           attempt: step.startedAt! }, select: { id: true } }) ?? await tx.executionEffect.findFirst({ where: {
           tenantId: actor.tenantId, settledAt: null, assignment: { tenantId: actor.tenantId, runId: run.id,
             step: { runId: run.id, name: step.name } } },
           select: { id: true } });
         return taken ? null : { runId: run.id, stepId: step.id, attempt: step.startedAt!, sessionId: session.sessionId,
-          revision: session.revision };
+          revision: session.revision, marker: proposal === "other" ? null : proposal };
       });
       if (!binding) continue;
+      const { marker, ...signed } = binding;
+      if (marker?.sight) {
+        const sight = sightSchema.safeParse(step.input);
+        // A client that did not ask for them cannot read a list with them.
+        if (!looks || !sight.success) continue;
+        const { app, kind: _kind, ...more } = sight.data;
+        out.push({ ...signed, about: { task: run.pipeline?.name ?? "", step: step.name, effect: { app, op: marker.sight },
+          look: { runId: marker.parentRunId, attempt: new Date(marker.parentAttemptMs).toISOString(), window: marker.window, ...more } } });
+        continue;
+      }
       const effect = effectInputSchema.safeParse(step.input);
       const look = isProposal(run.id) ? lookSchema.safeParse(step.input) : null;
-      out.push({ ...binding, about: { task: run.pipeline?.name ?? "", step: step.name,
+      out.push({ ...signed, about: { task: run.pipeline?.name ?? "", step: step.name,
         effect: effect.success ? { app: effect.data.app, op: effect.data.op } : look?.success ? { app: look.data.app, op: "look" } : null } });
     }
   }
