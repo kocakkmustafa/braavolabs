@@ -264,6 +264,36 @@ export type CancelOutcome = "stopped" | "ended";
 type ClosedApproval = { type: string; metadata: unknown };
 
 /**
+ * Close every approval of a run that ends by a stop, and an open HANDOFF ledger with it. Inside the transaction of the stop
+ * and BEFORE the run is written (lock order approval -> run, rows by id). A stop that is refused afterwards rolls them back.
+ */
+export async function closeOpenApprovals(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<Array<ClosedApproval & { id: string }>> {
+  const tenantScope = { pipeline: { company: { tenantId } } };
+  const open = await tx.approval.findMany({
+    where: { runId, status: "PENDING", run: tenantScope },
+    select: { id: true, type: true, metadata: true },
+    orderBy: { id: "asc" },
+  });
+  const closed: typeof open = [];
+  for (const a of open) {
+    const { count } = await tx.approval.updateMany({
+      where: { id: a.id, status: "PENDING", run: tenantScope },
+      data: { status: "REJECTED", decidedAt: new Date() },
+    });
+    if (count !== 1) continue;
+    closed.push(a);
+    const handoffId = a.type === "HANDOFF" ? asRecord(a.metadata).handoffId : undefined;
+    if (typeof handoffId === "string" && handoffId) {
+      await tx.handoffLedger.updateMany({
+        where: { id: handoffId, status: "OPEN", tenantId, runId },
+        data: { status: "CANCELLED", completedAt: new Date() },
+      });
+    }
+  }
+  return closed;
+}
+
+/**
  * Cancel one run for a scope stop. Same order as /runs/:id/stop: open approvals are closed FIRST (and an open
  * HANDOFF ledger with them), the run is transitioned SECOND, so a concurrent approve cannot deadlock or revive
  * it. A run that already reached a terminal state other than CANCELLED rolls the closures back ("ended").
@@ -273,31 +303,11 @@ export async function cancelRunForScope(actor: Actor, runId: string, latchId: st
   const tenantId = actor.tenantId;
   const tenantScope = { pipeline: { company: { tenantId } } };
   class Ended extends Error {}
-  const closedRows: ClosedApproval[] = [];
+  const closedRows: Array<ClosedApproval & { id: string }> = [];
   try {
     const outcome = await tenantTx(async (tx) => {
-      const open = (await tx.approval.findMany({
-        where: { runId, status: "PENDING", run: tenantScope },
-        select: { id: true, type: true, metadata: true },
-        orderBy: { id: "asc" },
-      })) as Array<{ id: string; type: string; metadata: unknown }>;
-      const closedIds: string[] = [];
-      for (const a of open) {
-        const closed = await tx.approval.updateMany({
-          where: { id: a.id, status: "PENDING", run: tenantScope },
-          data: { status: "REJECTED", decidedAt: new Date() },
-        });
-        if (closed.count !== 1) continue;
-        closedIds.push(a.id);
-        closedRows.push(a);
-        const handoffId = a.type === "HANDOFF" ? asRecord(a.metadata).handoffId : undefined;
-        if (typeof handoffId === "string" && handoffId) {
-          await tx.handoffLedger.updateMany({
-            where: { id: handoffId, status: "OPEN", tenantId, runId },
-            data: { status: "CANCELLED", completedAt: new Date() },
-          });
-        }
-      }
+      closedRows.push(...await closeOpenApprovals(tx, tenantId, runId));
+      const closedIds = closedRows.map(a => a.id);
       const o = await transitionRun(tx, runId, "CANCELLED", {
         tenantId,
         extra: { completedAt: new Date() },
