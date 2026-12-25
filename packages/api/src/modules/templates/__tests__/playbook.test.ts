@@ -95,13 +95,17 @@ describe("cap inheritance", () => {
     expect(cap).toEqual({ maxSteps: 3, warnRatio: 0.8 });
     expect(capSource).toEqual({ maxSteps: "observed" });
   });
-  it("treats budgetUsd 0 as no budget and caps USD at the observed spend when the run had no USD limit", () => {
+  it("treats budgetUsd 0 as no budget and never makes up a USD limit", () => {
     expect(inheritCap({ jobBudget: null, budgetUsd: 0, observedSteps: 1 }).cap).toEqual({ maxSteps: 1, warnRatio: 0.8 });
-    const spent = inheritCap({ jobBudget: null, budgetUsd: null, observedSteps: 2, observedUsd: 0.3 });
-    expect(spent.cap).toEqual({ maxSteps: 2, maxUsd: 0.3, warnRatio: 0.8 });
-    expect(spent.capSource).toEqual({ maxSteps: "observed", maxUsd: "observed" });
-    expect(inheritCap({ jobBudget: null, budgetUsd: null, observedSteps: 2, observedUsd: 0 }).cap.maxUsd).toBeUndefined();
-    expect(inheritCap({ jobBudget: { maxUsd: 0.1, warnRatio: 0.8 }, budgetUsd: null, observedSteps: 2, observedUsd: 0.05 }).capSource.maxUsd).toBe("inherited");
+    expect(inheritCap({ jobBudget: { maxUsd: 0.1, warnRatio: 0.8 }, budgetUsd: null, observedSteps: 2 }).capSource.maxUsd).toBe("inherited");
+  });
+  it("does not apply a USD limit that an earlier capture took from the cost, and keeps one a person set", () => {
+    const cap = { maxSteps: 2, maxUsd: 0.02, warnRatio: 0.8 };
+    const read = (maxUsd: "observed" | "inherited") =>
+      readPlaybookMarker({ playbook: marker({ cap: { ...cap }, capSource: { maxSteps: "observed", maxUsd } }) });
+    expect(read("observed")).toMatchObject({ cap: { maxSteps: 2, warnRatio: 0.8 }, capSource: { maxSteps: "observed" } });
+    expect(read("observed")!.cap.maxUsd).toBeUndefined();
+    expect(read("inherited")!.cap).toEqual(cap);
   });
   it("keeps a lower jobBudget USD over a higher budgetUsd", () => {
     expect(inheritCap({ jobBudget: { maxUsd: 1, warnRatio: 0.8 }, budgetUsd: 9, observedSteps: 1 }).cap.maxUsd).toBe(1);

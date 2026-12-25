@@ -133,6 +133,30 @@ export async function resumedTurnBase(scope: {
   }));
 }
 
+const usd = (micros: bigint) => String(Number(micros) / 1e6);
+
+/**
+ * Why a run's own USD limit refuses a call: the limit, the most the call can cost and an amount that is enough for it.
+ * Steps that run side by side share what is left, so each of them needs its part of a raise. Undefined when the run has
+ * no such limit (something else was too small).
+ */
+async function limitTooSmall(tx: Prisma.TransactionClient, at: {
+  runId: string; companyId: string; tenantId: string; maximum: bigint; left: bigint; alone: boolean;
+}): Promise<string | undefined> {
+  const run = await tx.run.findFirst({
+    where: { id: at.runId, pipeline: { companyId: at.companyId, company: { tenantId: at.tenantId } } },
+    select: { budgetUsd: true, jobBudget: true, _count: { select: { steps: { where: { status: "RUNNING" } } } } },
+  });
+  const { modelAllowanceMicros } = await import("../modules/pipeline/loop-budget");
+  const limit = run ? modelAllowanceMicros(run.budgetUsd, run.jobBudget) : 0;
+  if (!run || !(limit > 0) || limit === Infinity) return undefined;
+  const sharing = BigInt(at.alone ? 1 : Math.max(1, run._count.steps));
+  const needed = BigInt(limit) + (at.maximum - at.left) * sharing;
+  const cents = needed / 10_000n + 1n; // the next whole cent
+  return `the run's limit of ${usd(BigInt(limit))} USD is too small. This call can cost up to ${usd(at.maximum)} USD and ` +
+    `${usd(at.left)} USD is left for it. Set the limit to at least ${usd(cents * 10_000n)} USD.`;
+}
+
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
@@ -159,9 +183,11 @@ export async function reservedProviderCall(
   const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId,
     ...(bound ? { bound } : {}) });
   let permit: Permit | undefined;
+  let tooSmall: string | undefined;
   const store = spendStore({
     target: () => runId,
     async admit(tx, call, period) {
+      tooSmall = undefined; // a transaction may run again
       const a = await providerAuthority.approved(tx, attempt, period);
       // The route and the approved key source must name the same payer: member key or company key, never swapped.
       const expected = source === "member-key" ? "member" : "tenant";
@@ -172,8 +198,14 @@ export async function reservedProviderCall(
       if (!a || a.runId !== runId || a.stepId !== stepId || a.companyId !== companyId ||
           a.claimAt.getTime() !== claimStartedAt.getTime() || a.model !== model) return null;
       // remaining = +Infinity: the customer set no task budget (no platform-imposed allowance on their own key).
-      if (Number.isNaN(request.remaining) || request.remaining < 0 || (request.remaining !== Infinity &&
-          (!Number.isFinite(request.remaining) || (a.maximum !== null && a.maximum > BigInt(Math.floor(request.remaining * 1e6)))))) return null;
+      if (Number.isNaN(request.remaining) || request.remaining < 0) return null;
+      if (request.remaining !== Infinity) {
+        const left = BigInt(Math.floor(request.remaining * 1e6));
+        if (a.maximum > left) {
+          tooSmall = await limitTooSmall(tx, { runId, companyId, tenantId, maximum: a.maximum, left, alone: !!scope.hierarchical });
+          return null;
+        }
+      }
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
       if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
@@ -216,7 +248,7 @@ export async function reservedProviderCall(
     await claim("turn", callId);
   }
   const decision = await runWithTenant(tenantId, () => reserve(store, attempt));
-  if (decision.decision !== "allow") throw new SpendBlocked(decision.reason);
+  if (decision.decision !== "allow") throw new SpendBlocked(tooSmall ?? decision.reason);
   // A lost response, Stop or exception is NOT proof of no charge. Never
   // replay this attempt or use token-price estimates as final evidence.
   let result: ChatCompletionResult;
