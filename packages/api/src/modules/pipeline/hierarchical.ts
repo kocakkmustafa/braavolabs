@@ -33,6 +33,7 @@
  * full fidelity.
  */
 
+import { ownsRunIn } from "../run/run-owner";
 import { Prisma, type Agent, type Pipeline } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import type { ChatMessage } from "../../services/ai-client";
@@ -144,7 +145,7 @@ export async function recordManagerDispatch(opts: {
         AND p.manager_agent_id = ${managerId} AND p.pipeline_type = 'HIERARCHICAL'
       FOR UPDATE OF r
     `;
-    if (!run) return { kind: "lost" };
+    if (!run || !await ownsRunIn(tx, runId)) return { kind: "lost" };
     const scope = { runId, stepIndex: 0, name, run: { pipeline: { company: { tenantId } } } };
     // Separate statement after the lock wait. Never skip over a newer attempt
     // (or another manager) to find an older, apparently reusable checkpoint.

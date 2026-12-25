@@ -21,7 +21,7 @@ owned, nothing is swept and no owner column is written; what holds with the swit
 - A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
 - A question to a person and the run that waits for it are written in one transaction (`open-card.ts`, with the switch off as well). A run that
-  is `RUNNING` with an open question can only come from an older version. It is left alone until the answer. Then the answer's own job or the sweep takes it up, and the same action uses that approval once. A no from a person ends the run. A
+  is `RUNNING` with an open question can only come from an older version. It is left alone until the answer. Then the answer's own job or the sweep takes it up, and the same action uses that approval once. A no ends the run, except for a sandbox escape or a handoff proposal. A
   question nobody answered in time is asked again. A worker that comes back late takes no question back. When the queue starts such a run
   again before the answer, a tool that is not paid can ask a second time: two cards for one action, each of them allows it once.
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
@@ -33,18 +33,19 @@ Directly before a tool runs that may leave a trace, `run_steps.outside_action_at
 the same write. A turn that is cut in the middle is saved too (with the switch off as well); the mark then stays while a call has no known result. If the next owner finds it set on any step that did not end well (cut off, stopped or failed), nobody knows whether the
 action happened: the run ends as `FAILED` with a plain text and the action is not repeated, also after a global stop and a resume. The marks are
 cleared with that text: a person who then starts the run again knows what may happen twice. In a manager run the manager's row carries the mark as well until the manager's own turn is saved, because
-a manager that is asked again may word the task differently. When the note itself cannot be written, the turn ends and nothing is run. A handoff leg that was cut off goes on from its own saved turns. A turn that called tools and could not be saved ends the step. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
+a manager that is asked again may word the task differently. When the note itself cannot be written, the turn ends and that tool is not run; calls beside it may have run. A handoff leg that was cut off goes on from its own saved turns. A turn that called tools and could not be saved ends the step. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
 
 `RUN_TASK_EFFECTS` is not required: this note works without it. With both on, both apply.
 
-A model answer that was paid for but never arrived cannot be recognised; that turn is asked again, once per takeover.
+A model answer that was paid for but never arrived cannot be recognised; that turn is asked again, once per takeover. In a
+manager run all turns of a delegate may be paid again when the manager words the task differently.
 
 What a run has paid is written while it works, for a manager run the manager's and its delegates' turns together, with the switch off as
 well. The limits that read the run's cost see it at their next check. At most the turn under way is missing, and the last paid turn of a worker that lost the run.
 
 ## Sweep
 
-Once a minute, a `RUNNING` run that had an owner, has had none for two minutes and has no live job gets one (`PENDING` runs belong to
+Once a minute, a `RUNNING` run that had an owner, has none now, was not changed for two minutes and has no live job gets one (`PENDING` runs belong to
 `pending-sweeper.ts`). After three such rounds without an end it becomes `FAILED` (`RUN_ORPHANED`). Never swept: a run that waits for a person or for its own
 computer, one that has no job by design, and one that never had an owner. A dead worker's job counts as live until the queue notices, so recovery can take
 about ten minutes.

@@ -121,6 +121,25 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
     expect(loopMock).not.toHaveBeenCalled();
   });
 
+  it.each(["PAUSED", "CANCELLED"] as const)("a person stops the run just after a job has read it: it stays %s and no model is asked", async (stopped) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", "false");
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+    const runId = await newRun("work");
+    const { prisma: app } = await import("../../lib/db");
+    const runs = app.run as unknown as Record<"findUnique" | "findFirst", (...a: unknown[]) => Promise<{ id?: string; status?: string } | null>>;
+    const real = { findUnique: runs.findUnique, findFirst: runs.findFirst };
+    let done = false;
+    for (const how of ["findUnique", "findFirst"] as const) runs[how] = async function (this: unknown, ...a: unknown[]) {
+      const read = await real[how].apply(this, a);
+      if (!done && read?.status === "RUNNING") { done = true; await db.run.update({ where: { id: runId }, data: { status: stopped } }); }
+      return read;
+    };
+    try { await pass(runId); } finally { Object.assign(runs, real); }
+    expect(done).toBe(true);
+    expect(await status(runId)).toBe(stopped);
+    expect(loopMock).not.toHaveBeenCalled();
+  });
+
   describe.each(["true", "false"])("one owner per run: %s", (on) => {
     beforeEach(() => { vi.stubEnv("RUN_SINGLE_OWNER", on); });
 
