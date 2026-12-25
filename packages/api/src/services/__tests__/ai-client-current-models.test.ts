@@ -112,7 +112,7 @@ describe("Gemini: a signed tool call goes back as it came", () => {
   ])("tells a refusal of %s", async (_what, body, reason) => {
     answer(body);
     const result = await chatCompletion(google, "s", ask, 100);
-    expect(result).toMatchObject({ stopReason: "refused", content: `[Google gave no answer: ${reason}]` });
+    expect(result).toMatchObject({ stopReason: "refused", content: "" });
   });
 
   it("keeps text that came before a refusal, and an ordinary end stays ordinary", async () => {
@@ -196,7 +196,7 @@ describe("a stored model that is no longer offered", () => {
   });
 
   it("Anthropic too", async () => {
-    anthropicCreate.mockRejectedValueOnce(Object.assign(new Error("404 not_found_error"), { status: 404 }));
+    anthropicCreate.mockRejectedValueOnce(Object.assign(new Error("404 not_found_error: model: gone"), { status: 404 }));
     await expect(chatCompletion(cfg("ANTHROPIC", "claude-sonnet-4-20250514"), "s", ask, 100)).rejects.toThrow(sentence("ANTHROPIC", "claude-sonnet-4-20250514"));
   });
 

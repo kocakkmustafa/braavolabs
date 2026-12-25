@@ -65,7 +65,12 @@ describe("offered and retired models", () => {
   });
 
   it("only a refusal about the model counts", () => {
-    expect(refusesTheModel(404, "")).toBe(true);
+    expect(refusesTheModel(410, "")).toBe(true);
+    expect(refusesTheModel(404, "The model `gpt-4o` does not exist or you do not have access to it.")).toBe(true);
+    expect(refusesTheModel(404, "Invalid URL (POST /chat/completions)")).toBe(false);
+    expect(refusesTheModel(404, "No endpoints found matching your data policy")).toBe(false);
+    expect(refusesTheModel(400, "tool calling is not supported with this model")).toBe(false);
+    expect(refusesTheModel(400, "The model gpt-4 is not supported")).toBe(true);
     expect(refusesTheModel(400, "Model Not Exist")).toBe(true);
     expect(refusesTheModel(400, "this model's maximum context length is 8192 tokens")).toBe(false);
     expect(refusesTheModel(401, "model not found")).toBe(false);

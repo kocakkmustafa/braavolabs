@@ -201,7 +201,9 @@ export class ProviderHttpError extends Error {
   }
 }
 
-const isRetiredRefusal = (err: ProviderHttpError) => err.message === retiredModelMessage(err.provider, err.model);
+/** The provider refused a model that is no longer offered; the message is the sentence for the person. */
+export const isRetiredRefusal = (err: unknown): boolean =>
+  err instanceof ProviderHttpError && err.message === retiredModelMessage(err.provider, err.model);
 
 class ProviderCredentialError extends Error {
   readonly status = 401;
@@ -331,6 +333,8 @@ export function isModelCompatibleWithProvider(provider: AIProviderType, model: s
   if (!m) return false;
 
   if (LOCAL_PROVIDERS.has(provider)) {
+    // Open weights: LM Studio and other local servers use the same name as the cloud providers.
+    if (m.startsWith("openai/gpt-oss")) return true;
     for (const p of Object.keys(PROVIDER_MODELS) as AIProviderType[]) {
       if (LOCAL_PROVIDERS.has(p)) continue;
       if (knownModels(p).some((e) => m.startsWith(modelFamily(e)))) return false;
@@ -594,7 +598,7 @@ function modelFields({ provider, model }: AIClientConfig, maxTokens: number): Re
   const limit = (provider === "OPENAI" && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
     ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
   // From GPT-5.4 on Chat Completions takes tools only with "none".
-  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?$/.test(m)) return { ...limit, reasoning_effort: "none" };
+  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
   if (provider === "DEEPSEEK" && /^deepseek-(flash|v4)/.test(m)) return { ...limit, thinking: { type: "disabled" } };
   if (provider === "QWEN" && /^qwen(3\.[5-9]|4)-/.test(m)) return { ...limit, enable_thinking: false };
   // Always reasons, and at "high" when nothing is said.
@@ -652,7 +656,7 @@ export function toGeminiTools(tools: ChatToolDef[]): Array<Record<string, unknow
  * an older transcript) have none; Google's page names a fixed text for them. */
 export function toGeminiContents(messages: ChatMessage[], model = ""): Array<Record<string, unknown>> {
   const idToCall = new Map<string, { name: string; ownId?: string }>();
-  const signs = !/^gemini-(pro|flash|[12][.-])/.test(model.trim().toLowerCase()) && model !== "";
+  const signs = !/^gemini-((pro|flash)$|[12][.-])/.test(model.trim().toLowerCase()) && model !== "";
   let results: Array<Record<string, unknown>> | undefined;
   const contents: Array<Record<string, unknown>> = [];
   for (const m of messages) {
@@ -1140,8 +1144,7 @@ async function callGoogle(
   // A held back prompt has no candidate at all; a held back answer names its reason instead of STOP.
   const reason: unknown = data.promptFeedback?.blockReason ?? candidate.finishReason;
   const refused = toolCalls.length === 0 && typeof reason === "string" && GEMINI_REFUSALS.test(reason);
-  // An empty answer would look like finished work without a result.
-  const content = refused && !text ? `[Google gave no answer: ${reason}]` : text;
+  const content = text;
 
   return {
     content,

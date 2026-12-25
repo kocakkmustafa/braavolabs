@@ -41,6 +41,7 @@ import {
   type ChatMessage,
   type ChatToolCall,
   type ChatToolDef,
+  isRetiredRefusal,
 } from "../../services/ai-client";
 import {
   buildTenantProviderChain,
@@ -1592,7 +1593,7 @@ async function runProviderAgentLoopInner(
             settled = posted;
             return posted.result;
           } catch (err) {
-            if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) throw err;
+            if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked || isRetiredRefusal(err)) throw err;
             throw new SpendBlocked("unavailable");
           }
         }
@@ -1788,7 +1789,8 @@ async function runProviderAgentLoopInner(
     }).finally(() => { ledger.acted ||= progress.begun.size > 0; });
 
     turns.push({
-      content: result.content,
+      // An empty answer would look like finished work without a result.
+      content: result.content || (result.stopReason === "refused" ? "[The provider held the answer back and gave no text.]" : result.content),
       toolCalls: toolCallResults,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
