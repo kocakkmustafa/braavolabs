@@ -33,7 +33,7 @@ import { WaitingForLine } from "../pipelines/StageGates";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
-import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
+import { approvalTitle, askTakenBack, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
 import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
@@ -460,7 +460,7 @@ export default function RunDetailPage() {
                             <div className="bv-approval-title">
                               {(outsideAsk(a) ? approvalTitle(a, t) : wholeQuestion(a)) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
-                            <div className="bv-approval-meta bv-mono">{a.status}</div>
+                            <div className="bv-approval-meta bv-mono">{askTakenBack(a) ? t("app.inbox.takenBack") : a.status}</div>
                           </div>
                         </li>
                       ))}

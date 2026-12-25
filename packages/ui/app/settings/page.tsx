@@ -1510,24 +1510,21 @@ function ForgeField({
   const fieldId = useId();
   return (
     <div>
-      <label htmlFor={fieldId} className="bv-micro text-outline mb-1.5 block">{label}</label>
-      <div className="relative">
-        <input
-          id={fieldId}
-          type={type}
-          placeholder={placeholder}
-          value={value}
-          onChange={onChange ? (e) => onChange(e.target.value) : undefined}
-          readOnly={readOnly}
-          className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none bg-surface-container border border-outline-variant/30 text-on-surface placeholder:text-outline focus:border-primary/50 transition-colors"
-          style={{ ...(readOnly ? { opacity: 0.75, cursor: "default" } : {}), ...(badge ? { paddingInlineEnd: 120 } : {}) }}
-        />
-        {badge && (
-          <span className="absolute end-3 top-1/2 -translate-y-1/2 bv-pill bv-pill-cyan">
-            {badge}
-          </span>
-        )}
+      {/* The badge stands beside the label: inside the field it covered a long address. */}
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={fieldId} className="bv-micro text-outline">{label}</label>
+        {badge && <span className="bv-pill bv-pill-cyan">{badge}</span>}
       </div>
+      <input
+        id={fieldId}
+        type={type}
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange ? (e) => onChange(e.target.value) : undefined}
+        readOnly={readOnly}
+        className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none bg-surface-container border border-outline-variant/30 text-on-surface placeholder:text-outline focus:border-primary/50 transition-colors"
+        style={readOnly ? { opacity: 0.75, cursor: "default" } : undefined}
+      />
     </div>
   );
 }

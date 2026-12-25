@@ -12,7 +12,7 @@ import ApprovalReading from "../components/approvals/ApprovalReading";
 import ApprovalSheet from "../components/approvals/ApprovalSheet";
 import { ApprovalGroups } from "../components/inbox/InboxParts";
 import { OutsideAsks } from "../components/connections/OutsideAsks";
-import { approvalTitle, contentCut, outsideAsk } from "./approvalReading";
+import { approvalTitle, askTakenBack, contentCut, outsideAsk } from "./approvalReading";
 
 const dir = resolve(__dirname, "../messages");
 const locales = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => [f.slice(0, -5), JSON.parse(readFileSync(resolve(dir, f), "utf8"))] as const);
@@ -44,6 +44,14 @@ describe("an outside ask on the web", () => {
     expect(contentCut(row())).toBe(false);
     for (const outside of [undefined, null, {}, { program: "", platform: "N8N", text: "t" }, { program: "p", platform: "N8N", text: "" }]) expect(contentCut(row({ outsideAsk: outside }))).toBe(true);
     expect(outsideAsk(row({ type: "SPEND" }))).toBeNull();
+  });
+
+  it("knows an ask its program took back, and no other", () => {
+    const ask = row().outsideAsk;
+    expect(askTakenBack(row({ status: "REJECTED", outsideAsk: { ...ask, withdrawn: true } }))).toBe(true);
+    for (const other of [row(), row({ outsideAsk: { ...ask, withdrawn: "yes" } }), row({ outsideAsk: null }), row({ type: "SPEND", outsideAsk: { ...ask, withdrawn: true } })]) expect(askTakenBack(other)).toBe(false);
+    const page = readFileSync(resolve(__dirname, "../components/runs/RunDetailLegacy.tsx"), "utf8");
+    expect(page).toContain('askTakenBack(a) ? t("app.inbox.takenBack") : a.status');
     expect(approvalTitle(row({ type: "SPEND" }), String)).toContain("Send it?");
   });
 

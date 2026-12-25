@@ -304,7 +304,7 @@ export function RunStepHeatmap({
                 "linear-gradient(90deg, rgba(0,209,255,0.10) 0%, rgba(0,209,255,0.65) 100%)",
             }}
           />
-          <span>{uiText("m66114b892e7f")}{" "}{uiText(metric === "cost" ? "m7962e0ef9564" : "maca226308ff4")}</span>
+          <span>{uiText("m66114b892e7f")}</span>
         </div>
         <span>{uiText("m4f7017581fe7")}{" "}{enriched.steps.length} <span aria-hidden="true" className="inline-block rtl:-scale-x-100">→</span></span>
       </div>
