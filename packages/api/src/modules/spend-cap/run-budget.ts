@@ -24,6 +24,7 @@ import type { JobBudget } from "../run/job-budget";
 import { UNPRICED_ACTION } from "../run/receipt-coverage";
 import { authorizedAgentLimit, authorizedScopeLimits, budgetMicros } from "./scope-limits";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "./spend-stop";
+import { OUTSIDE_TRIGGER } from "../run/anchor-run";
 
 type Tx = Prisma.TransactionClient;
 type Level = "tenant" | "company" | "project" | "agent";
@@ -201,6 +202,7 @@ export function applyRecords(run: RunLedger, own: readonly { id: string; action:
 async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string; projectId?: string }, start: Date): Promise<RunLedger[]> {
   const since = { gte: start };
   const where: Prisma.RunWhereInput = {
+    trigger: { not: OUTSIDE_TRIGGER }, // the ask of an outside program has no step and costs nothing (OTO-02)
     pipeline: { company: { tenantId }, ...(scope.companyId ? { companyId: scope.companyId } : {}) },
     ...(scope.projectId ? { pipelineId: scope.projectId } : {}),
     OR: [{ createdAt: since }, { updatedAt: since }, { completedAt: since }, { status: { in: [...LIVE] } },

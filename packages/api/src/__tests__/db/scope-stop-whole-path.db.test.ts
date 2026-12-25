@@ -11,6 +11,7 @@
  *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
  *   S7  a run ended by a hard stop whose step still works: the Stop ends that step too, the run keeps its own reason
  *   S8  a Stop pressed several times pushes once
+ *   H   the hard stop of one run, with the switch OFF: no further turn, its own end stays, its approvals end with it
  */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -19,7 +20,7 @@ import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
@@ -113,12 +114,14 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     const { governanceRouter } = await import("../../modules/governance/router");
     const { pipelineRouter } = await import("../../modules/pipeline/router");
     const { runRouter } = await import("../../modules/run/router");
+    const { approvalRouter } = await import("../../modules/approval/router");
     const { errorHandler } = await import("../../middleware/error");
     const app = express();
     app.use(express.json());
     app.use("/governance", governanceRouter);
     app.use("/pipelines", pipelineRouter);
     app.use("/runs", runRouter);
+    app.use("/approvals", approvalRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -315,6 +318,124 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [{ name: "write", agentRole: "writer", order: 0 }] } });
     }
   }, LONG);
+
+  describe("H a hard stop with the global Stop switched off", () => {
+    const steps = (n: number) => db.pipeline.update({ where: { id: seed.pipelineId },
+      data: { steps: ["write", "check"].slice(0, n).map((name, order) => ({ name, agentRole: "writer", order })) } });
+    /** Starts a run and stops it hard while the model gives its answer number `at`; returns it when its job is over. */
+    const stoppedDuring = async (at: number) => {
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => {
+        await gate.promise;
+        if (wire.calls === at) expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
+      };
+      id = await startRun();
+      gate.resolve();
+      await until(async () => { const r = await run(id); return r.steps.length > 0 && r.steps.every(x => x.status !== "RUNNING"); }, "the end of the step");
+      const { runQueue } = await import("../../lib/queue");
+      await until(async () => (await runQueue.getActiveCount()) === 0, "the end of the job");
+      return run(id);
+    };
+    const closing = (id: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: id, action: { in: ["run.completed", "run.failed", "run.governance_stop"] } } });
+    beforeEach(() => { vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false"); });
+    afterEach(async () => {
+      wire.during = undefined;
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
+      await steps(1);
+    });
+
+    it.each(["false", "true"])("H1 a step at work takes no further turn (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+      const over = await stoppedDuring(1);
+      expect(wire.calls).toBe(1);
+      expect(over).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ status: "FAILED", error: "The run was stopped." }] });
+      expect(await closing(over.id)).toBe(0);
+    }, LONG);
+
+    it.each([["false", 1], ["true", 1], ["false", 2], ["true", 2]] as const)("H2 a step that ends by itself leaves the run its own end (JOB_STATE_DUAL_WRITE=%s, %i steps)", async (dual, n) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+      await steps(n);
+      const over = await stoppedDuring(2);
+      expect(wire.calls).toBe(2);
+      expect(over).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ status: "COMPLETED" }] });
+      expect(await closing(over.id)).toBe(0);
+    }, LONG);
+
+    it.each(["false", "true"])("H3 the approvals of the run end with it, and a later yes starts nothing (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+      const id = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      const other = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
+      const ask = (runId: string, type: "SPEND" | "INPUT") => db.approval.create({ data: { tenantId: seed.tenantId, runId, type, status: "PENDING", description: "d" } });
+      const mine = [await ask(id, "SPEND"), await ask(id, "INPUT")];
+      const foreign = await ask(other, "SPEND");
+      expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).body).toEqual({ success: true, status: "FAILED", stopType: "hard_stop" });
+      const jobs = await (await import("../../lib/queue")).runQueue.getJobCounts();
+      for (const a of mine) {
+        expect(await db.approval.findUniqueOrThrow({ where: { id: a.id } })).toMatchObject({ status: "REJECTED", decidedBy: null });
+        expect((await call("POST", `/approvals/${a.id}/decide`, { decision: "APPROVED", note: "yes" })).status).toBe(409);
+        expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: a.id, action: "approval.closed_by_stop" } })).toBe(1);
+      }
+      expect(await run(id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
+      expect(await (await import("../../lib/queue")).runQueue.getJobCounts()).toEqual(jobs);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: foreign.id } })).status).toBe("PENDING");
+      expect((await run(other)).status).toBe("WAITING_APPROVAL");
+    }, LONG);
+
+    it("H4 a person can still repeat a step of a run that was stopped hard", async () => {
+      const over = await stoppedDuring(1);
+      wire.during = undefined;
+      expect(await call("POST", `/runs/steps/${over.steps[0].id}/rerun`, {})).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(wire.calls).toBe(3);
+      expect(await run(over.id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
+    }, LONG);
+
+    it.each(["false", "true"])("H5 nothing starts the run again: not a card made after the stop, pause and resume, or retry (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+      const id = await seedRun(db, seed, "RUNNING", "RUNNING");
+      expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
+      const { runQueue } = await import("../../lib/queue");
+      const jobs = await runQueue.getJobCounts();
+      const late = await db.approval.create({ data: { tenantId: seed.tenantId, runId: id, type: "SPEND", status: "PENDING", description: "d" } });
+      await call("POST", `/approvals/${late.id}/decide`, { decision: "APPROVED" });
+      expect((await run(id)).status).toBe("FAILED");
+      await db.approval.deleteMany({ where: { id: late.id } });
+      expect((await call("POST", `/runs/${id}/retry`, {})).status).toBe(409);
+      expect((await call("POST", `/runs/${id}/pause`, {})).status).toBe(409);
+      expect((await call("POST", `/runs/${id}/resume`, {})).status).toBeGreaterThanOrEqual(400);
+      expect(await run(id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
+      expect(await runQueue.getJobCounts()).toEqual(jobs);
+    }, LONG);
+
+    it("H6 a run that failed in another way beside a step at work still gets its last write", async () => {
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => {
+        await gate.promise;
+        if (wire.calls === 2) await db.run.update({ where: { id }, data: { status: "FAILED" } });
+      };
+      id = await startRun();
+      gate.resolve();
+      expect(await until(async () => { const r = await run(id); return r.status === "COMPLETED" && r; }, "the last write")).toMatchObject({ error: null });
+    }, LONG);
+
+    it("H7 a run stopped during the last answer stays CANCELLED", async () => {
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => {
+        await gate.promise;
+        if (wire.calls === 2) expect((await call("POST", `/runs/${id}/stop`, {})).status).toBe(200);
+      };
+      id = await startRun();
+      gate.resolve();
+      await until(async () => (await run(id)).steps[0]?.status === "COMPLETED", "the end of the step");
+      const { runQueue } = await import("../../lib/queue");
+      await until(async () => (await runQueue.getActiveCount()) === 0, "the end of the job");
+      expect((await run(id)).status).toBe("CANCELLED");
+      expect(await closing(id)).toBe(0);
+    }, LONG);
+  });
 
   it("S8 a Stop pressed several times is one push for a run that meets all of them", async () => {
     const { runGovernanceChecks } = await import("../../modules/governance/engine");

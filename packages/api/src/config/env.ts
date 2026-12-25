@@ -397,6 +397,7 @@ const envShape = z.object({
   MAKE_RUN_AUTHORITY: z.string().optional(),
   EXTERNAL_RETRY_STOP: z.string().optional(), // OTO-03, same rule
   EXTERNAL_PERSON_CONTROL: z.string().optional(), // OTO-03, same rule (external/person-control.ts)
+  OUTSIDE_APPROVAL_ASKS: z.string().optional(), // OTO-02, same rule (external/outside-ask.ts)
   EXTERNAL_TARGET_LIST: z.string().optional(), // OTO-03, same rule (external/agent-targets.ts)
   MODEL_TEXT_MASKING: z.string().optional(), // EK1-06: only "true" is ON (lib/personal-data.ts)
   // Vapi voice webhook HMAC secret — used to verify inbound Vapi callbacks.

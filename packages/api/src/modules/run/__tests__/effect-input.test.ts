@@ -121,7 +121,7 @@ describe("supervised effect input v2", () => {
       step({ x: 1.5 }), step({ value: null }), step({ value: "0" }), step({ value: "07" }), step({ op: "drag" }), step({ app: "" }),
       step({ approvalId: "" }), step({ approvalId: null }), step({ actionHash: null }), step({ ...typed, approvalId: "p16_1" }), step({ ...scrolled, actionHash: "v1:" + "a".repeat(64) }), step({ actionHash: "a".repeat(64) }), step({ selector: "x" }), step({ ...typed, pngSha256: "c".repeat(64) }),
       step({ ...typed, value: null }), step({ ...typed, value: "" }), step({ ...typed, value: "hi \ud83d" }), step({ approvalId: "\udc00" }), step({ ...typed, x: 1, y: 2 }), step({ ...scrolled, x: null }), step({ ...scrolled, y: null }),
-      ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "5001,0", "0,-5001", "10000,0", "1,0\n"].map(value => step({ ...scrolled, value })),
+      ...["down", "3", "1,2,3", "1.5,0", "01,0", "-0,1", " 1,0", "5001,0", "0,-5001", "10000,0", "1,0\n", "0,0"].map(value => step({ ...scrolled, value })),
       ...["s+cmd", "shift+cmd+s", "Cmd+s", "cmd+", "cmd", "cmd+a+b", "ab", "cmd+space", "cmd+alt+escape", "cmd+alt+shift+q", "cmd+s\n"]
         .map(value => step({ ...typed, op: "key", value }))])
       expect([effectInputSchema.safeParse(bad).success, effectInputRefused(bad)], JSON.stringify(bad)).toEqual([false, true]);

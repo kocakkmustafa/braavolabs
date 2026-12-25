@@ -2269,6 +2269,9 @@ enum ApprovalType {
   // the approval is REJECTED but the run is NOT cancelled/failed — the agent is
   // told via SteeringMessage(INPUT) and the run resumes without the escape.
   SANDBOX_ESCAPE
+  // OTO-02: a program OUTSIDE asks a person and reads the answer; no step of an agent. metadata.outsideAsk holds who
+  // asked and its words, the run has no steps and never executes (modules/external/outside-ask.ts).
+  OUTSIDE_ASK
 }
 
 enum ApprovalStatus {
