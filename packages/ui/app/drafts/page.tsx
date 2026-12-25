@@ -57,6 +57,17 @@ export default function DraftsPage() {
   // The version of the draft whose whole content was opened (`lib/draftReading.ts`).
   const [openedVersion, setOpenedVersion] = useState<string | null>(null);
   const decisionInFlight = useRef(false);
+  const shown = useRef<HTMLDivElement>(null);
+
+  function openDraft(id: string) {
+    sounds.click();
+    setSelectedDraft(id);
+    // One column: the draft stands below the whole list, so the page goes there.
+    if (window.matchMedia?.("(max-width: 1000px)").matches) requestAnimationFrame(() => {
+      shown.current?.scrollIntoView({ block: "start" });
+      shown.current?.focus({ preventScroll: true });
+    });
+  }
 
   useEffect(() => {
     // Also when the person signs out: nothing of the account before stays for the next one.
@@ -279,7 +290,7 @@ export default function DraftsPage() {
               return (
                 <button
                   key={d.id}
-                  onClick={() => { sounds.click(); setSelectedDraft(d.id); }}
+                  onClick={() => openDraft(d.id)}
                   className="bv-glass"
                   style={{
                     display: "block",
@@ -345,8 +356,10 @@ export default function DraftsPage() {
 
           {/* Right: preview panel — sticky */}
           <div
+            ref={shown}
+            tabIndex={-1}
             className="bv-glass draft-shown"
-            style={{ position: "sticky", top: 84, borderRadius: 16, overflow: "hidden", minWidth: 0 }}
+            style={{ position: "sticky", top: 84, scrollMarginTop: 84, borderRadius: 16, overflow: "hidden", minWidth: 0 }}
           >
             {activeDraft ? (
               <>

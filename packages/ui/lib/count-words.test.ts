@@ -34,6 +34,11 @@ describe("a number and its word", () => {
     }
   });
 
+  it.each(LOCALES)("%s: the summary of a plan can be written for every number", (locale) => {
+    const t = translator(locale);
+    for (const n of [0, 1, 2, 3, 11, 100]) expect(t("app.jobs.kaput.dag.summary", { steps: n, levels: n, edges: n })).not.toMatch(/[{}#]/);
+  });
+
   it("the languages with more than two forms use them", () => {
     const ar = translator("ar"), pl = translator("pl"), de = translator("de");
     expect([1, 2, 3, 11, 100].map((n) => ar("app.abTests.variantsCountTemplate", { count: n }))).toEqual(["متغير واحد", "متغيران", "3 متغيرات", "11 متغيرًا", "100 متغير"]);
@@ -43,6 +48,12 @@ describe("a number and its word", () => {
 });
 
 describe("the page of one run and the drafts on a narrow page", () => {
+  it("a chosen draft is brought into view where it stands below the list", () => {
+    const page = readFileSync(join(UI, "app/drafts/page.tsx"), "utf8");
+    expect(page).toContain("onClick={() => openDraft(d.id)}");
+    expect(page).toMatch(/matchMedia\?\.\("\(max-width: 1000px\)"\)[\s\S]{0,120}shown\.current\?\.scrollIntoView/);
+    expect(page).toMatch(/ref=\{shown\}\s+tabIndex=\{-1\}\s+className="bv-glass draft-shown"/);
+  });
   const source = (path: string) => readFileSync(join(UI, path), "utf8");
   // The classes of the narrow rule stood in the style sheet of the page, but on no element.
   it.each([
