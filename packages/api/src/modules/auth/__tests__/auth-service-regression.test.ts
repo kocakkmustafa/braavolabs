@@ -165,7 +165,8 @@ beforeEach(() => {
   });
   db.user.updateMany.mockImplementation(async ({ where, data }) => {
     const selected = users.filter((u) => matches(u, where));
-    selected.forEach((u) => Object.assign(u, data));
+    selected.forEach((u) => Object.assign(u, data, data.tokenVersion?.increment
+      ? { tokenVersion: (u.tokenVersion ?? 0) + data.tokenVersion.increment } : {}));
     return { count: selected.length };
   });
   db.user.create.mockImplementation(async ({ data }) => {
@@ -773,6 +774,18 @@ describe.each([
   { surface: "GitHub web", signIn: () => githubCallback("synthetic-github-code"),
     profile: (email: string) => githubProfile({ email }, [{ email, primary: true, verified: true }]) },
 ])("$surface linking to an account created with an unproven email", ({ signIn, profile }) => {
+  it("raises the session number with the link, and the proven owner gets the new one", async () => {
+    vi.stubEnv("SIGN_OUT_EVERYWHERE", "true");
+    try {
+      users = [makeUser({ passwordHash: "chosen-at-registration", tokenVersion: 4 } as never)];
+      profile("owner@gmail.com");
+      const result = await signIn();
+      expect((users[0] as { tokenVersion?: number }).tokenVersion).toBe(5);
+      expect(jwt.decode(result.token)).toMatchObject({ tv: 5 });
+      expect(jwt.decode(result.refreshToken)).toMatchObject({ tv: 5 });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("drops the registration password and reset token and ends earlier sessions", async () => {
     const other = makeUser({ id: "bystander", email: "other@example.test" });
     users = [makeUser({ passwordHash: "chosen-at-registration" }), other];

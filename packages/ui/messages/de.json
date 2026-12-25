@@ -2141,6 +2141,16 @@
       "server": "Cloud-Server",
       "computer": "Dein Computer",
       "unknown": "Ausführungsort unbekannt"
+    },
+    "signOutEverywhere": {
+      "title": "Auf allen Geräten abmelden",
+      "note": "Beendet jede Sitzung deines Kontos, auch diese: Browser, Telefone, Computer und die Befehlszeile. Mitteilungen kommen dort erst nach einer neuen Anmeldung wieder. Arbeit in der Cloud läuft weiter.",
+      "button": "Überall abmelden",
+      "question": "Jetzt alle Sitzungen beenden? Du musst dich auch hier neu anmelden.",
+      "confirm": "Ja, überall abmelden",
+      "cancel": "Abbrechen",
+      "busy": "Wird abgemeldet…",
+      "failed": "Der Server hat es nicht bestätigt. Bitte versuche es noch einmal."
     }
   },
   "static": {

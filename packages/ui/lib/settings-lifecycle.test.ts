@@ -100,6 +100,7 @@ function settingsHarness() {
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     // ONY-09: the approved destinations card has its own test (lib/egress-rules-card.test.tsx).
     if (name.endsWith("/EgressRulesCard")) return { default: () => null };
+    if (name.endsWith("/SignOutEverywhereCard")) return { default: ({ children }: { children?: unknown }) => children ?? null };
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.
     if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };

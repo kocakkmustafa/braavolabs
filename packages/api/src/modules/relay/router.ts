@@ -28,12 +28,13 @@ import { pairedApproval } from "../approval/paired-approval";
  */
 import { createHash, randomUUID } from "node:crypto";
 import { Router } from "express";
-import { authMiddleware } from "../../middleware/auth";
+import { authMiddleware, type AuthPayload } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
 import { getCookieAccessToken } from "../../lib/authCookies";
 import { logger } from "../../lib/logger";
 import { isAccountClosed } from "../../lib/account-closure";
+import { sessionEnded } from "../../lib/session-version";
 import { runWithTenant } from "../../lib/tenant-context";
 import { redis } from "../../lib/redis";
 import {
@@ -95,9 +96,9 @@ import {
   type RegistryRedis,
 } from "./registry-store";
 
-/** A stream is authorised once, at its start: an account closed since then ends it at the next heartbeat. */
-const accountEnded = ({ tenantId, userId }: { tenantId: string; userId: string }) =>
-  runWithTenant(tenantId, () => isAccountClosed(tenantId, userId));
+/** A stream is authorised once, at its start: an account closed or signed out since then ends it at the next heartbeat. */
+const accountEnded = async (auth: AuthPayload) =>
+  await sessionEnded(auth) || await runWithTenant(auth.tenantId, () => isAccountClosed(auth.tenantId, auth.userId));
 
 export const relayRouter = Router();
 relayRouter.use(capturePairingHandle);

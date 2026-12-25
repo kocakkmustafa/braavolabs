@@ -2141,6 +2141,16 @@
       "server": "Cloud server",
       "computer": "Your computer",
       "unknown": "Run location unknown"
+    },
+    "signOutEverywhere": {
+      "title": "Sign out on all devices",
+      "note": "Ends every session of your account, this one too: browsers, phones, computers and the command line. Notifications stop until you sign in there again. Work in the cloud goes on.",
+      "button": "Sign out everywhere",
+      "question": "End all sessions now? You will have to sign in again here too.",
+      "confirm": "Yes, sign out everywhere",
+      "cancel": "Cancel",
+      "busy": "Signing out…",
+      "failed": "The server did not confirm it. Please try again."
     }
   },
   "static": {

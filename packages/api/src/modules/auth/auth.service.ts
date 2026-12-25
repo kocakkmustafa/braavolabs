@@ -18,6 +18,7 @@ import { AppError } from "../../middleware/error";
 import { createPushSession, renewPushSession } from "../../lib/pushOwnership";
 import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
+import { endSessionsData, sameSessionVersion, signOutEverywhereEnabled } from "../../lib/session-version";
 import { accountClosedError, refuseSessionOfClosedAccount, type ClosedAccountPass } from "../../lib/account-closure-pass";
 import { bindGoogleAuthClient } from "../../lib/egress-guard";
 import { relaySealedEnvelopeEnabled } from "../relay/sealed";
@@ -78,11 +79,14 @@ export async function issueTokenPair(
   await refuseSessionOfClosedAccount(payload);
   // New authenticated login creates a SID; refresh explicitly preserves or
   // omits it. A legacy/retired refresh must never mint fresh push authority.
-  const { pushSessionId: _ignored, ...identity } = payload;
+  // The number was read together with the credential, so a sign-in that raced a sign-out or a reset carries the
+  // old one and is refused. A caller that forgets it gets a session that a raised number refuses.
+  const { pushSessionId: _ignored, tokenVersion, ...identity } = payload;
+  const version = signOutEverywhereEnabled() ? { tv: tokenVersion ?? 0 } : {};
   const sid = options === undefined ? crypto.randomUUID() : options.pushSessionId;
   const jti = crypto.randomBytes(16).toString("hex");
   const sign = (enabled: boolean) => {
-    const claims = { ...identity, ...(enabled && sid ? { pushSessionId: sid } : {}) };
+    const claims = { ...identity, ...version, ...(enabled && sid ? { pushSessionId: sid } : {}) };
     return { token: signToken(claims), refreshToken: signRefreshToken({ ...claims, jti }) };
   };
   let tokens = sign(Boolean(sid));
@@ -110,7 +114,11 @@ export async function issueTokenPair(
   return tokens;
 }
 
+/** What a token says about its session. `tv`: lib/session-version.ts. */
+export type SignedInAs = { userId: string; tenantId?: string; tv?: unknown };
+
 type RefreshTokenPayload = AuthPayload & {
+  tv?: unknown;
   typ?: string;
   jti?: string;
 };
@@ -166,11 +174,16 @@ export async function refreshTokens(
   if (!user) {
     throw new AppError(401, "User no longer exists");
   }
+  // Also when Redis could not forget the key at the sign-out.
+  if (signOutEverywhereEnabled() && !sameSessionVersion(decoded.tv, user.tokenVersion)) {
+    throw new AppError(401, "Refresh token has been revoked");
+  }
 
   const payload: AuthPayload = {
     userId: user.id,
     tenantId: user.tenantId,
     role: user.role,
+    tokenVersion: user.tokenVersion,
   };
 
   const tokens = await issueTokenPair(payload, {
@@ -255,7 +268,7 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
 }
 
 /**
- * Verify a refresh token's signature + shape and return its userId, WITHOUT
+ * Verify a refresh token's signature + shape and return whose it is, WITHOUT
  * rotating it or touching Redis. Used by POST /auth/logout so a user whose
  * short-lived ACCESS token has expired (idle app) can still be identified from
  * the refresh token they are signing out, and have every session revoked —
@@ -265,36 +278,45 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
  * expired refresh token is already dead (its Redis allowlist key shares the
  * same TTL), so there is nothing to revoke in that case anyway.
  */
-export function userIdFromRefreshToken(refreshToken: string): string | null {
+export function sessionFromRefreshToken(refreshToken: string): SignedInAs | null {
   try {
     const decoded = jwt.verify(refreshToken, env.JWT_SECRET, {
       algorithms: ["HS256"],
     }) as RefreshTokenPayload;
     if (decoded.typ !== "refresh" || !decoded.jti || !decoded.userId) return null;
-    return decoded.userId;
+    return decoded;
   } catch {
     return null;
   }
 }
 
-/** False when Redis could not end the sessions. Throws when the pairing sessions could not be ended. */
-export async function revokeAllRefreshTokens(userId: string): Promise<boolean> {
+/** Every refresh key of the person that Redis knows now. Throws when Redis does not answer. */
+export async function refreshKeysOf(userId: string): Promise<string[]> {
   // SCAN — never KEYS. `redis.keys()` walks the entire keyspace in one
   // blocking call; on a busy production Redis with hundreds of thousands
   // of session keys that's a multi-second pause that stalls BullMQ, the
   // rate limiter, and every other Redis-backed primitive (auth lockout,
   // idempotency cache, OAuth state). SCAN with COUNT 100 is cursored
   // and yields to other clients every batch.
-  try {
-    const pattern = `refresh:${userId}:*`;
-    let cursor = "0";
-    const collected: string[] = [];
-    do {
-      const [next, batch] = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100);
-      cursor = next;
-      collected.push(...batch);
-    } while (cursor !== "0");
+  const pattern = `refresh:${userId}:*`;
+  let cursor = "0";
+  const collected: string[] = [];
+  do {
+    const [next, batch] = await redis.scan(cursor, "MATCH", pattern, "COUNT", 100);
+    cursor = next;
+    collected.push(...batch);
+  } while (cursor !== "0");
+  return collected;
+}
 
+/**
+ * False when Redis could not end the sessions. Throws when the pairing sessions could not be ended.
+ * With `keys` only those end: the ones read before the moment the caller means, null when they could not be read.
+ */
+export async function revokeAllRefreshTokens(userId: string, keys?: string[] | null): Promise<boolean> {
+  try {
+    if (keys === null) return false;
+    const collected = keys ?? await refreshKeysOf(userId);
     if (collected.length === 0) return true;
     // Pipeline the deletes so we don't issue one round-trip per key on
     // a user who has accumulated a long-lived set of refresh tokens.
@@ -459,6 +481,7 @@ export async function register(data: {
     userId: result.user.id,
     tenantId: result.tenant.id,
     role: result.user.role,
+    tokenVersion: result.user.tokenVersion,
   });
 
   // Welcome email — fire-and-forget. Already swallows errors internally,
@@ -593,6 +616,7 @@ export async function login(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion,
   });
 
   try {
@@ -635,6 +659,10 @@ function unverifiedAccountResetData(user: { emailVerifiedAt?: Date | null }) {
     ? {}
     : { passwordHash: null, resetTokenHash: null, resetTokenExpiresAt: null };
 }
+
+/** The number after the link, which ended every earlier session. If a sign-out raced it, this sign-in is refused too and the next one works. */
+const versionAfterLink = (user: { emailVerifiedAt?: Date | null; tokenVersion?: number | null }) =>
+  signOutEverywhereEnabled() && !user.emailVerifiedAt ? { tokenVersion: (user.tokenVersion ?? 0) + 1 } : {};
 
 /**
  * Push ownership of an account nobody has proven they own: the notification
@@ -703,6 +731,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
           avatarUrl: payload.picture ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
+          ...(user.emailVerifiedAt ? {} : endSessionsData()),
         },
       });
       if (linked.count !== 1) {
@@ -715,6 +744,7 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
         avatarUrl: payload.picture ?? user.avatarUrl,
         emailVerifiedAt,
         ...unverifiedAccountResetData(user),
+        ...versionAfterLink(user),
       };
     }
   }
@@ -821,6 +851,7 @@ export async function googleCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion,
   });
 
   return {
@@ -900,7 +931,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
   // ends those rows too. Before the write: when they cannot be removed, the link stays valid and is tried again.
   // Once more after it, for a sign-in with the old password in between.
   const endLogins = async () => {
-    if (relaySealedEnvelopeEnabled()) await prisma.pushSession.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
+    if (relaySealedEnvelopeEnabled() || signOutEverywhereEnabled()) await prisma.pushSession.deleteMany({ where: { userId: user.id, tenantId: user.tenantId } });
   };
   await endLogins();
 
@@ -911,7 +942,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
         resetTokenHash: tokenHash,
         resetTokenExpiresAt: { gt: new Date() },
       },
-      data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null },
+      data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null, ...endSessionsData() },
     });
     return reset.count;
   });
@@ -1036,6 +1067,7 @@ async function resolveVerifiedProviderIdentity(
           avatarUrl: avatarUrl ?? user.avatarUrl,
           emailVerifiedAt,
           ...unverifiedAccountResetData(user),
+          ...(user.emailVerifiedAt ? {} : endSessionsData()),
         },
       });
       if (linked.count !== 1) {
@@ -1048,6 +1080,7 @@ async function resolveVerifiedProviderIdentity(
         avatarUrl: avatarUrl ?? user.avatarUrl,
         emailVerifiedAt,
         ...unverifiedAccountResetData(user),
+        ...versionAfterLink(user),
       };
     }
   }
@@ -1195,6 +1228,7 @@ export async function githubCallback(
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion,
   });
 
   return {
@@ -1308,6 +1342,7 @@ async function upsertAndIssueTokens(args: {
     userId: user!.id,
     tenantId: user!.tenantId,
     role: user!.role,
+    tokenVersion: user!.tokenVersion,
   });
 
   return {

@@ -183,6 +183,8 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined);
 }
 
+const AUTH_ROUTES_WITH_SESSION = new Set(["/auth/verify-email/resend", "/auth/security", "/auth/sign-out-everywhere"]);
+
 export async function apiFetch<T>(path: string, options: FetchOptions = {}): Promise<T> {
   return (await apiFetchWithHeaders<T>(path, options)).data;
 }
@@ -192,8 +194,8 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   const { token, headers, signal, timeoutMs = 180_000, ...rest } = options;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
-  // A 401 under /auth/* is a real credential failure, except on the one route there that takes the session.
-  const usesSession = !path.startsWith("/auth/") || path === "/auth/verify-email/resend";
+  // A 401 under /auth/* is a real credential failure, except on the routes there that take the session.
+  const usesSession = !path.startsWith("/auth/") || AUTH_ROUTES_WITH_SESSION.has(path);
   if (token && token !== session.token && usesSession) throw new SessionChangedError();
 
   const deadline = requestDeadline(timeoutMs, signal);
@@ -328,6 +330,10 @@ export const api = {
       // Offline / already-expired — the local clear still signs the user out.
     }
   },
+  /** What the server offers for the security of the sign-in; 404 while everything is off. */
+  signInSecurity: (token: string) => apiFetch<{ signOutEverywhere?: boolean }>("/auth/security", { token }),
+  /** Ends every session of the account, this one too. The caller clears the local session. */
+  signOutEverywhere: (token: string) => apiFetch<{ message: string }>("/auth/sign-out-everywhere", { method: "POST", token }),
   register: (data: { email: string; password: string; name: string; tenantName: string; ref?: string }) =>
     apiFetch<{ token: string; user: any; tenant: any }>("/auth/register", {
       method: "POST", body: JSON.stringify(data),

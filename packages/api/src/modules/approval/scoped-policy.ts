@@ -84,7 +84,7 @@ export async function observePermissionRole(tx: Tx, target: {
   [tenantId, userId, companyId, agentId, runId].forEach(value => id.parse(value));
   const [member] = await tx.$queryRaw<Array<{ revision: string }>>`
     SELECT encode(sha256(convert_to(jsonb_build_array(
-      u.id, u.xmin::text, u.role, m.id, m.xmin::text, m.role,
+      u.id, COALESCE(u.authority_version, 0), u.role, m.id, m.xmin::text, m.role,
       c.id, c.xmin::text, a.id, a.xmin::text, a.role, a.autonomy, a.tools
     )::text, 'UTF8')), 'hex') AS revision
     FROM users u

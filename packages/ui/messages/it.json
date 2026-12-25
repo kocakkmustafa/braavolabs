@@ -2141,6 +2141,16 @@
       "server": "Server cloud",
       "computer": "Il tuo computer",
       "unknown": "Luogo di esecuzione sconosciuto"
+    },
+    "signOutEverywhere": {
+      "title": "Esci da tutti i dispositivi",
+      "note": "Termina tutte le sessioni del tuo account, compresa questa: browser, telefoni, computer e riga di comando. Le notifiche si fermano finché non accedi di nuovo da lì. Il lavoro nel cloud continua.",
+      "button": "Esci ovunque",
+      "question": "Terminare ora tutte le sessioni? Dovrai accedere di nuovo anche qui.",
+      "confirm": "Sì, esci ovunque",
+      "cancel": "Annulla",
+      "busy": "Uscita in corso…",
+      "failed": "Il server non lo ha confermato. Riprova."
     }
   },
   "static": {

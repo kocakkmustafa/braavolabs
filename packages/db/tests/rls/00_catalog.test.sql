@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(48);
+SELECT plan(49);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -482,6 +482,15 @@ SELECT is(
 SELECT is(
   (SELECT column_default || ':' || is_nullable FROM information_schema.columns WHERE table_schema = 'paired_audit' AND table_name = 'decisions' AND column_name = 'channel'),
   '''phone''::text:NO', 'Watch decision: a decision without a named channel is the phone''s');
+-- GUV-02: every change of a person's row passes the version that their stored permissions are pinned to.
+SELECT is(
+  (SELECT p.prosecdef::text || ':' || array_to_string(p.proconfig, ',') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text
+            || E'\n' || t.tgenabled::text || ':' || pg_get_triggerdef(t.oid)
+     FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid WHERE t.tgrelid = 'public.users'::regclass AND t.tgname = 'authority_version'),
+  E'false:search_path=pg_catalog:true\n'
+  || 'O:CREATE TRIGGER authority_version BEFORE INSERT OR UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION raise_authority_version()',
+  'users.authority_version: raised by an enabled trigger on every row, pinned path, none for PUBLIC');
 -- EKP-01: a table that wants the system scope asks rls_open(), so that the switch closes it too.
 SELECT is(
   (SELECT string_agg(tablename || '.' || policyname, ',' ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public'
