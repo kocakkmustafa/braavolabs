@@ -606,18 +606,14 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect((await steps(runId)).some((s) => s.id !== stepId && s.status === "COMPLETED")).toBe(true);
   }, 60_000);
 
-  it("the row a handoff left is no cut-off leg of it, however close the two clocks are", async () => {
-    for (const own of [false, true]) {
-      loopMock.mockClear();
-      const { runId, stepId } = await deadWorker({ transcript: saved });
-      const row = (await steps(runId))[0];
-      await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED", claimedAt: new Date(row.createdAt.getTime() + 5_000), ...(own ? { runStepId: stepId } : {}),
-        reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m", toProvider: "DEEPSEEK", checkpoint: { messages: [saved.messages[0]], turn: 0 } } as never });
-      await enqueue(runId);
-      await waitFor(async () => (await readRun(runId)).status === (own ? "COMPLETED" : "FAILED"), own ? "run COMPLETED" : "run FAILED");
-      expect(loopMock).toHaveBeenCalledTimes(own ? 1 : 0);
-      if (own) expect((await steps(runId)).some((s) => s.id !== stepId && s.status === "COMPLETED")).toBe(true);
-    }
+  it("a handoff made before the step had a row names none: the cut-off row is its own leg, however close the two clocks are", async () => {
+    const { runId, stepId } = await deadWorker({ transcript: saved });
+    await handoff(runId, new Date((await steps(runId))[0].createdAt.getTime() + 5_000));
+    await enqueue(runId);
+    await waitFor(async () => (await readRun(runId)).status === "COMPLETED", "run COMPLETED");
+    expect(loopMock).toHaveBeenCalledTimes(1);
+    expect(loopMock.mock.calls[0][0].resumeMessages.slice(0, saved.messages.length)).toEqual(saved.messages);
+    expect((await steps(runId)).map((s) => [s.id, s.status])).toEqual([[stepId, "COMPLETED"]]);
   }, 60_000);
 
   it("a worker that lost the run spends no approval", async () => {
