@@ -148,11 +148,12 @@ describe.skipIf(!hasTestDb)("KOD-13 deploy health, whole path", () => {
   it("finds a merge record behind thousands of others, shows every page, and both lookups are served by the index alone", async () => {
     const commit = sha();
     await merge(commit, 70);
-    // 3,000 other merges of this company among the rows of another tenant: none of them may hide the one above.
+    // 3,000 other merges of this company, over 33 hours, among other events of its tenant and the merges of another company:
+    // none of them may hide the one above.
     await db.$executeRawUnsafe(`INSERT INTO activity_log (id, tenant_id, actor, action, resource, resource_id, details, created_at)
-      SELECT gen_random_uuid()::text, CASE WHEN i % 10 = 0 THEN $1 ELSE $3 END, 'webhook', CASE WHEN i % 10 = 0 THEN 'deploy_health.merge_record' ELSE 'webhook.push' END, 'company', CASE WHEN i % 10 = 0 THEN $2 ELSE $4 END,
+      SELECT gen_random_uuid()::text, CASE WHEN i % 10 < 5 THEN $1 ELSE $3 END, 'webhook', CASE WHEN i % 10 BETWEEN 1 AND 4 THEN 'webhook.push' ELSE 'deploy_health.merge_record' END, 'company', CASE WHEN i % 10 < 5 THEN $2 ELSE $4 END,
         jsonb_build_object('repository', 'acme/app', 'mergeCommitSha', md5(i::text) || '00000000', 'prNumber', i, 'signedAtMs', 1, 'mergedAtMs', 1),
-        now() at time zone 'utc' - i * interval '2 seconds' FROM generate_series(1, 30000) i`, a.tenantId, a.companyId, b.tenantId, b.companyId);
+        now() at time zone 'utc' - i * interval '4 seconds' FROM generate_series(1, 30000) i`, a.tenantId, a.companyId, b.tenantId, b.companyId);
     await deploy(commit, "failure");
     const first = await page();
     expect(first.records[0]).toMatchObject({ kind: "health", reported: "unhealthy", prNumber: 70 });
@@ -162,13 +163,14 @@ describe.skipIf(!hasTestDb)("KOD-13 deploy health, whole path", () => {
     expect(seen.size).toBe(4 * PAGE);
 
     // The statements Prisma sends for the two lookups, on a private copy of the rows with this one index, built from its
-    // definition in the catalogue. On the shared table the planner may pick another index, depending on what the other test
-    // files left there; here it reads by this index or reads everything.
+    // definition in the catalogue. On the shared table the planner's choice depends on what the other test files left there;
+    // here it reads by this index or reads everything, and what it read is counted.
     await db.$transaction(async (tx) => {
-      const defs = await tx.$queryRawUnsafe<{ indexdef: string }[]>("SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'activity_log_deploy_health_idx'");
-      expect(defs).toHaveLength(1);
+      const [own] = await tx.$queryRawUnsafe<{ def: string; valid: boolean }[]>(`SELECT pg_get_indexdef(indexrelid) AS def, indisvalid AS valid
+        FROM pg_index WHERE indexrelid = to_regclass('public.activity_log_deploy_health_idx')`);
+      expect(own?.valid).toBe(true);
       await tx.$executeRawUnsafe(`CREATE TEMP TABLE kod13_log ON COMMIT DROP AS SELECT * FROM public.activity_log WHERE tenant_id IN ('${a.tenantId}', '${b.tenantId}')`);
-      await tx.$executeRawUnsafe(defs[0].indexdef.replace("ON public.activity_log ", "ON kod13_log "));
+      await tx.$executeRawUnsafe(own.def.replace("ON public.activity_log ", "ON kod13_log "));
       await tx.$executeRawUnsafe("ANALYZE kod13_log");
       await tx.$executeRawUnsafe("SET LOCAL enable_seqscan = off");
       const explain = async (sql: string, ...values: unknown[]) =>
@@ -183,22 +185,26 @@ describe.skipIf(!hasTestDb)("KOD-13 deploy health, whole path", () => {
       const lookup = `SELECT id, details FROM kod13_log WHERE tenant_id = $1 AND created_at >= $2 AND resource_id = $3 AND action = $4
         AND (details #> ARRAY['mergeCommitSha']::text[])::jsonb = $5::jsonb ORDER BY created_at ASC, id ASC LIMIT 1`;
       const values = [a.tenantId, since, a.companyId, "deploy_health.merge_record", JSON.stringify(commit)];
-      const own = await tx.activityLog.count({ where: { tenantId: a.tenantId, resourceId: a.companyId, action: { in: ["deploy_health.merge_record", "deploy_health.record"] } } });
-      expect(own).toBeGreaterThan(3_000);
+      const mine = { tenantId: a.tenantId, resourceId: a.companyId, action: { in: ["deploy_health.merge_record", "deploy_health.record"] } };
+      const all = await tx.activityLog.count({ where: mine });
+      const recent = await tx.activityLog.count({ where: { ...mine, createdAt: { gte: since } } });
+      expect(all).toBeGreaterThan(3_000);
+      expect(recent).toBeLessThan(2_500);
 
       const one = await explain(lookup, ...values);
       expect(one).toContain("activity_log_deploy_health_idx");
       expect(read(one)).toBeGreaterThan(0);
-      expect(read(one)).toBeLessThanOrEqual(own); // records of this company, never the 27,000 other rows
+      expect(read(one)).toBeLessThanOrEqual(recent); // records of this company inside the window, no other row
       const list = await explain(`SELECT id FROM kod13_log WHERE tenant_id = $1 AND resource_id = $2 AND action IN ($3, $4)
         ORDER BY created_at DESC, id DESC LIMIT ${PAGE + 1}`, a.tenantId, a.companyId, "deploy_health.merge_record", "deploy_health.record");
       expect(list).toContain("activity_log_deploy_health_idx");
-      expect(read(list)).toBeLessThanOrEqual(own);
+      expect(read(list)).toBeLessThanOrEqual(all);
       const other = await explain(lookup.replace("action = $4", "lower(action) = $4"), ...values); // the check can fail
       expect(other).not.toContain("activity_log_deploy_health_idx");
       expect(read(other)).toBeGreaterThan(30_000);
 
-      // A prepared statement that is used again and again keeps the plan with the index (no generic plan takes over).
+      // Prisma sends prepared statements: used again and again, the statement can still be served by the partial index. Which of
+      // the table's other indexes the planner prefers on a given day is its choice and is not checked here.
       await tx.$executeRawUnsafe(`PREPARE kod13 (text, timestamp, text, text, jsonb) AS ${lookup}`);
       const args = `'${a.tenantId}', '${since.toISOString()}', '${a.companyId}', 'deploy_health.merge_record', '"${commit}"'`;
       for (let i = 0; i < 8; i++) await tx.$queryRawUnsafe(`EXECUTE kod13 (${args})`);
