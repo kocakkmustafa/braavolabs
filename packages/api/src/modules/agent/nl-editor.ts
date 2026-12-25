@@ -41,7 +41,7 @@ export interface NLEditResult {
 
 // ─── Known model aliases ──────────────────────────────────
 
-// Every target is a model the Anthropic API serves today. Retired Claude 3 /
+// Every target is a model its provider serves today (deprecation pages, 2026-12-25). Retired Claude 3 /
 // 4.0 ids resolve to the current model of the same family instead of an id
 // that would fail at run time; the edit summary shows the resolved id.
 const MODEL_ALIASES: Record<string, string> = {
@@ -65,6 +65,8 @@ const MODEL_ALIASES: Record<string, string> = {
   "gpt-4": "gpt-6-sol",
   "gpt-4o": "gpt-6-sol",
   "gpt-3.5": "gpt-6-luna",
+  "gpt-6-sol": "gpt-6-sol",
+  "gpt-6-luna": "gpt-6-luna",
 };
 
 // ─── Known tool names ─────────────────────────────────────

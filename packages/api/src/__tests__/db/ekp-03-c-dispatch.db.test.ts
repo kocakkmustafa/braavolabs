@@ -31,12 +31,12 @@ vi.mock("../../lib/logger", () => {
 });
 
 type Policy = { prepareRequest(): { headers: Record<string, string> } };
-const reply = (status = 200, usage = { prompt_tokens: 30, completion_tokens: 10 }) => async (_url: string, _init: unknown, policy: Policy) => {
+const reply = (status = 200, usage = { prompt_tokens: 30, completion_tokens: 10 }, refusal = "no") => async (_url: string, _init: unknown, policy: Policy) => {
   wire.push(String(policy.prepareRequest().headers.Authorization).replace("Bearer ", ""));
   return status === 200
     ? new Response(JSON.stringify({ model: "deepseek-chat", choices: [{ message: { content: "done" }, finish_reason: "stop" }], usage }),
       { status: 200, headers: { "content-type": "application/json" } })
-    : new Response("no", { status });
+    : new Response(refusal, { status });
 };
 
 /** First reply asks for the probe tool, the second one finishes. */
@@ -558,6 +558,17 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
       dispatch.mockReset().mockImplementation(reply());
       await refused(f.step(), /price-unknown/);
       expect(dispatch).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  }, 300_000);
+
+  it.each(["deepseek-chat", "deepseek-coder"])("%s, no longer offered: the step ends with the sentence, once, on no other key and without a cost", async (model) => {
+    const f = await setup({ model });
+    try {
+      dispatch.mockReset().mockImplementation(reply(400, undefined, "Model Not Exist"));
+      await refused(f.step(), new RegExp(`^The model "${model}" is no longer offered by DEEPSEEK\\. Choose another model`));
+      expect(f.sent()).toEqual([f.keys.alice]);
+      expect((await f.holds()).filter(h => h.state !== "cancelled")).toEqual([]);
+      expect(await f.log("model.cost.unknown")).toHaveLength(0);
     } finally { await f.dispose(); }
   }, 300_000);
 

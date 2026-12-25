@@ -221,9 +221,9 @@ describe("getProviderModels — live listing", () => {
     mockedFindFirst.mockResolvedValue(row("GROQ"));
     const f = stubSafeFetch(async () =>
       okJson({ data: [
-        { id: "llama-3.3-70b-versatile" },
-        { id: "llama-3.1-8b-instant" },
-        { id: "llama-3.3-70b-versatile" },   // dupe
+        { id: "openai/gpt-oss-120b" },
+        { id: "openai/gpt-oss-20b" },
+        { id: "openai/gpt-oss-120b" },   // dupe
         { id: "  " },                         // blank
         { notId: true },
       ] }),
@@ -231,7 +231,7 @@ describe("getProviderModels — live listing", () => {
 
     const r = await getProviderModels(TENANT, "GROQ");
     expect(r.source).toBe("live");
-    expect(r.models).toEqual(["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]);
+    expect(r.models).toEqual(["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
 
     const [url, init] = f.mock.calls[0] as [string, RequestInit];
     expect(String(url)).toBe("https://api.groq.com/openai/v1/models");
@@ -252,17 +252,17 @@ describe("getProviderModels — live listing", () => {
     mockedFindFirst.mockResolvedValue(row("OPENAI"));
     stubSafeFetch(async () =>
       okJson({ data: [
-        { id: "gpt-4o" },
+        { id: "gpt-6-sol" },
         { id: "whisper-1" },
         { id: "text-embedding-3-large" },
         { id: "dall-e-3" },
         { id: "tts-1-hd" },
-        { id: "o1" },
+        { id: "gpt-6-luna" },
       ] }),
     );
 
     const r = await getProviderModels(TENANT, "OPENAI");
-    expect(r.models).toEqual(["gpt-4o", "o1"]);
+    expect(r.models).toEqual(["gpt-6-sol", "gpt-6-luna"]);
   });
 
   it("tenant baseUrl override wins over the default and trailing slashes are trimmed", async () => {
@@ -350,12 +350,12 @@ describe("getProviderModels — live listing", () => {
   it("ANTHROPIC: dedicated endpoint with x-api-key + anthropic-version headers", async () => {
     mockedFindFirst.mockResolvedValue(row("ANTHROPIC"));
     const f = stubSafeFetch(async () =>
-      okJson({ data: [{ id: "claude-sonnet-4-5-20250929" }, { id: "claude-haiku-4-5-20251001" }] }),
+      okJson({ data: [{ id: "claude-sonnet-5-5" }, { id: "claude-haiku-4-5-20251001" }] }),
     );
 
     const r = await getProviderModels(TENANT, "ANTHROPIC");
     expect(r.source).toBe("live");
-    expect(r.models).toEqual(["claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001"]);
+    expect(r.models).toEqual(["claude-sonnet-5-5", "claude-haiku-4-5-20251001"]);
 
     const [url, init] = f.mock.calls[0] as [string, RequestInit];
     expect(String(url)).toContain("https://api.anthropic.com/v1/models");
@@ -368,15 +368,15 @@ describe("getProviderModels — live listing", () => {
     mockedFindFirst.mockResolvedValue(row("GOOGLE"));
     const f = stubSafeFetch(async () =>
       okJson({ models: [
-        { name: "models/gemini-1.5-pro", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-3.5-flash-lite", supportedGenerationMethods: ["generateContent"] },
         { name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] },
-        { name: "models/gemini-2.0-flash" }, // capability field absent → tolerated
+        { name: "models/gemini-helium" }, // capability field absent → tolerated
       ] }),
     );
 
     const r = await getProviderModels(TENANT, "GOOGLE");
     expect(r.source).toBe("live");
-    expect(r.models).toEqual(["gemini-1.5-pro", "gemini-2.0-flash"]);
+    expect(r.models).toEqual(["gemini-3.5-flash-lite", "gemini-helium"]);
 
     const [url, init] = f.mock.calls[0] as [string, RequestInit];
     expect(String(url)).toContain("generativelanguage.googleapis.com/v1beta/models");
@@ -387,10 +387,19 @@ describe("getProviderModels — live listing", () => {
 
 // ─── 5-minute cache ───────────────────────────────────────
 
+describe("getProviderModels — ended models", () => {
+  it("leaves out of the live list what the provider has ended, also under the name of a snapshot", async () => {
+    mockedFindFirst.mockResolvedValue(row("OPENAI"));
+    stubSafeFetch(async () => okJson({ data: ["gpt-4.1", "gpt-4o-2024-08-06", "gpt-6-sol", "gpt-5.2", "o3-2025-04-16"].map((id) => ({ id })) }));
+    const r = await getProviderModels("t-ended", "OPENAI");
+    expect(r).toMatchObject({ source: "live", models: ["gpt-6-sol", "gpt-5.2"] });
+  });
+});
+
 describe("getProviderModels — cache", () => {
   it("second call within the TTL is served from cache (single upstream fetch)", async () => {
     mockedFindFirst.mockResolvedValue(row("GROQ"));
-    const f = stubSafeFetch(async () => okJson({ data: [{ id: "llama-3.3-70b-versatile" }] }));
+    const f = stubSafeFetch(async () => okJson({ data: [{ id: "openai/gpt-oss-120b" }] }));
 
     const first = await getProviderModels(TENANT, "GROQ");
     const second = await getProviderModels(TENANT, "GROQ");
@@ -402,7 +411,7 @@ describe("getProviderModels — cache", () => {
 
   it("cache is tenant-scoped — another tenant triggers its own fetch", async () => {
     mockedFindFirst.mockResolvedValue(row("GROQ"));
-    const f = stubSafeFetch(async () => okJson({ data: [{ id: "llama-3.3-70b-versatile" }] }));
+    const f = stubSafeFetch(async () => okJson({ data: [{ id: "openai/gpt-oss-120b" }] }));
 
     await getProviderModels("tenant-A", "GROQ");
     await getProviderModels("tenant-B", "GROQ");
@@ -415,13 +424,13 @@ describe("getProviderModels — cache", () => {
     stubSafeFetch(async () => {
       calls += 1;
       if (calls === 1) throw new Error("ETIMEDOUT");
-      return okJson({ data: [{ id: "llama-3.1-8b-instant" }] });
+      return okJson({ data: [{ id: "openai/gpt-oss-20b" }] });
     });
 
     const first = await getProviderModels(TENANT, "GROQ");
     expect(first.source).toBe("static");
     const second = await getProviderModels(TENANT, "GROQ");
     expect(second.source).toBe("live");
-    expect(second.models).toEqual(["llama-3.1-8b-instant"]);
+    expect(second.models).toEqual(["openai/gpt-oss-20b"]);
   });
 });

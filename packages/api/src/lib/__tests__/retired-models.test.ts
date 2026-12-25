@@ -9,13 +9,14 @@ import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, PROVIDER_DEFAULT_MODELS
 import { REAL_RUN_DEFAULT_MODELS, REAL_RUN_PRICES } from "../../modules/bench/real-run/pricing";
 import { listPrice, settledMicros, worstCaseMicros } from "../../modules/spend-cap/route-policy";
 import { priceForModel } from "../modelPricing";
-import { isRetiredModel, NEW_AGENT_MODEL, refusesTheModel, RETIRED_MODELS } from "../retired-models";
+import { ENDED_MODELS, isRetiredModel, NEW_AGENT_MODEL, refusesTheModel, RETIRED_MODELS } from "../retired-models";
 
 const cloud = (Object.keys(PROVIDER_MODELS) as AIProviderType[]).filter((p) => !LOCAL_PROVIDERS.has(p));
 const bound = { inputBytes: 1000, messageCount: 1, maxOutputTokens: 100 };
 
 describe("offered and retired models", () => {
-  it("the web holds the same two lists", () => {
+  it("the web holds the same three lists", () => {
+    expect(web.ENDED_MODELS).toEqual(ENDED_MODELS);
     expect(web.OFFERED_MODELS).toEqual(PROVIDER_MODELS);
     expect(web.RETIRED_MODELS).toEqual(RETIRED_MODELS);
   });
@@ -54,6 +55,33 @@ describe("offered and retired models", () => {
     }
     for (const m of ["gpt-4o", "gemini-1.5-pro", "deepseek-chat", "moonshot-v1-128k", "qwen-max", "mistral-large-latest", "llama-3.3-70b-versatile"]) {
       expect(priceForModel(m)).not.toBeNull();
+    }
+  });
+
+  it("a snapshot counts as the model it is a snapshot of, a longer name does not", () => {
+    for (const [p, m] of [["OPENAI", "gpt-4o-2024-08-06"], ["OPENAI", "gpt-4-turbo-2024-04-09"], ["OPENAI", "gpt-4.1-2025-04-14"],
+      ["ANTHROPIC", "claude-sonnet-4-5-20250929"], ["GOOGLE", "gemini-1.5-pro-002"], ["KIMI", " Kimi-K2.6 "]]) {
+      expect([m, isRetiredModel(p, m), web.isRetiredModel(m, p)]).toEqual([m, true, true]);
+    }
+    for (const [p, m] of [["OPENAI", "gpt-4o-mine"], ["OPENAI", "gpt-5.2"], ["ANTHROPIC", "claude-haiku-4-5-20251001"], ["GOOGLE", "gemini-pro-latest"],
+      ["GOOGLE", "gemini-2.5-flash-lite"], ["GROQ", "gpt-4o"], ["constructor", "name"]]) {
+      expect([m, isRetiredModel(p, m), web.isRetiredModel(m, p)]).toEqual([m, false, false]);
+    }
+  });
+
+  it("an ended name stays with its provider and is not swapped", () => {
+    for (const [p, names] of Object.entries(ENDED_MODELS) as Array<[AIProviderType, string[]]>) {
+      for (const m of names) expect(resolveModelForProvider(p, m, "tenant-model")).toBe(m);
+    }
+    expect(resolveModelForProvider("OPENAI", "gpt-9", "tenant-model")).toBe("tenant-model");
+  });
+
+  it("a local server or an own endpoint is asked for the names it may have", () => {
+    for (const p of ["OLLAMA", "LMSTUDIO", "CUSTOM"] as const) {
+      for (const m of ["gpt-6-sol", "gpt-4.1", "openai/gpt-oss-120b", "deepseek-v4-pro:cloud", "kimi-k3", "gpt-oss:20b"]) {
+        expect(resolveModelForProvider(p, m, "tenant-model")).toBe(m);
+      }
+      for (const m of ["gpt-4o", "gpt-oss-120b", "glm-4.7-flash", "claude-sonnet-5-5"]) expect(resolveModelForProvider(p, m, "tenant-model")).toBe("tenant-model");
     }
   });
 

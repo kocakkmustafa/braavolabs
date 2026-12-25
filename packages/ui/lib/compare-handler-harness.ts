@@ -47,6 +47,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (!value?.id || value.status !== "PENDING") throw new Error("Invalid compare start response"); return value; },
     compareSession: async (...args: any[]) => { h.calls.push(["poll", ...args]);
       return parseCompareSession(await (h.pendingPoll?.promise ?? h.result), args[1], args[2]); },
+    getAIConfig: async (...args: any[]) => { h.calls.push(["ai", ...args]); return await h.aiConfig; },
     getCompany: async (...args: any[]) => { h.calls.push(["company", ...args]); return await (h.pendingCompany?.promise ?? {id: h.companyId, name: "Synthetic", status: "ACTIVE", agents: [], pipelines: []}); },
   };
   const element = (type: any, props: any) => ({type, props: props ?? {}});
@@ -89,6 +90,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
   h.render = (commitEffects = true) => { stateCursor = refCursor = memoCursor = effectCursor = 0; h.tree = Component({companyId: h.companyId}); if (commitEffects) h.flushEffects(); return h.tree; };
   h.mount = async () => { h.render(); await settle(); h.render(); h.writes = []; };
   h.find = (type: string, label?: string) => { const node = walk(h.tree, n => n.type === type && (!label || n.props["aria-label"] === label || n.props.children === label)); if (!node) throw new Error(`Missing actual ${type}: ${label}`); return node; };
+  h.where = (test: (node: any) => boolean) => walk(h.tree, test);
   h.change = (type: string, label: string, value: string) => { h.find(type, label).props.onChange({target: {value}}); h.render(); };
   h.click = (label: string) => { const result = h.find("button", label).props.onClick(); h.render(); return result; };
   h.query = (value = "Synthetic question for comparison") => h.change("textarea", "query", value);

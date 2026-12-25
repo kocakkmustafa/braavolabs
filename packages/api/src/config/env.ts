@@ -66,8 +66,8 @@ const envShape = z.object({
   AUTH_COOKIE_MODE: z.string().optional().default("false").transform((v) => v === "true"),
   LLM_PROVIDER: z.enum(["local", "api"]).default("api"),
   ANTHROPIC_API_KEY: z.string().optional(),
-  // Default to Sonnet 4.5 (best price/perf for typical agent workloads). Override
-  // via env for callers that need Opus 4 or Haiku 4.5. Validate against the
+  // Default to Sonnet 5.5 (best price/perf for typical agent workloads). Override
+  // via env for callers that need Opus or Haiku. Validate against the
   // PROVIDER_MODELS list in services/ai-client.ts before changing the default.
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
   STRIPE_SECRET_KEY: z.string().optional(),

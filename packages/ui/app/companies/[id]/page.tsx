@@ -135,6 +135,22 @@ export default function CompanyDetailPage() {
     return () => { active = false; };
   }, [revision, tenantId, companyId, hydrated]);
 
+  // An agent stores only the model's name, and a name of another provider is not used at run time. So whether an old
+  // name matters is known only with the provider; it is asked for only when there is such a name.
+  const oldName = isRetiredModel(modelDraft) || Boolean(company?.agents?.some((a: { model?: string | null }) => isRetiredModel(a.model)));
+  const [aiProvider, setAiProvider] = useState<{ tenantId: typeof tenantId; id: string | null }>({ tenantId, id: null });
+  useEffect(() => {
+    const owner = captureAuthSession();
+    if (!oldName || !hydrated || !owner.token) return;
+    let active = true;
+    api.getAIConfig(owner.token)
+      .then(config => { if (active && isAuthSessionCurrent(owner)) setAiProvider({ tenantId, id: config.provider }); })
+      .catch(() => {}); // without the answer there is no notice; a run still says it
+    return () => { active = false; };
+  }, [oldName, hydrated, tenantId]);
+  const noLongerOffered = (model: string | null | undefined) =>
+    aiProvider.tenantId === tenantId && aiProvider.id !== null && isRetiredModel(model, aiProvider.id);
+
   useEffect(() => {
     if (!token || !company || tab !== "runs") return;
     apiFetch<any[]>(`/dashboard/runs?companyId=${company.id}&limit=50`, { token })
@@ -606,7 +622,7 @@ export default function CompanyDetailPage() {
                               </button>
                             </div>
                           )}
-                          {isRetiredModel(editingAgentId === a.id ? modelDraft : a.model) && (
+                          {noLongerOffered(editingAgentId === a.id ? modelDraft : a.model) && (
                             <p role="status" style={{ fontSize: 12, color: "var(--bv-status-failed)", marginTop: 2 }}>{t("app.settings.aiModelRetired")}</p>
                           )}
                           {modelError && editingAgentId === a.id && (

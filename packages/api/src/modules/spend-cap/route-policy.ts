@@ -148,6 +148,13 @@ export function listPrice(model: string): Scaled | null {
   return entry ? { input: entry.input, output: entry.output } : null;
 }
 
+/** The higher rate of a long prompt, or null when none is listed for this model and size. */
+export function listPriceAt(model: string, inputTokens: number): { inputPerM: number; outputPerM: number } | null {
+  const key = priceEntry(model)?.key;
+  const tier = key !== undefined && Object.hasOwn(TIER_OVERRIDES, key) ? TIER_OVERRIDES[key] : null;
+  return tier && inputTokens > tier.aboveInputTokens ? { inputPerM: tier.inputPerM, outputPerM: tier.outputPerM } : null;
+}
+
 function worstPrice(model: string): Scaled | null {
   const entry = priceEntry(model);
   if (!entry) return null;

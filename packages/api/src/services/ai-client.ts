@@ -311,6 +311,15 @@ function modelFamily(entry: string): string {
   return entry.toLowerCase().replace(/-\d{8}$/, "");
 }
 
+/**
+ * Offered here from the beginning and still offered. With RETIRED_MODELS these are the names that a local server or a
+ * person's own endpoint is not asked for. The newer ones are not among them: such a server may well have them.
+ */
+const OFFERED_FROM_THE_START: readonly string[] = [
+  "mistral-small-latest", "meta-llama/llama-3.3-70b-instruct", "gpt-oss-120b",
+  "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash", "glm-4.7", "glm-4.6",
+];
+
 /** Offered now or once: which provider a name belongs to does not change when it is no longer offered. */
 const knownModels = (provider: AIProviderType): string[] => [...PROVIDER_MODELS[provider], ...(RETIRED_MODELS[provider] ?? [])];
 
@@ -333,12 +342,7 @@ export function isModelCompatibleWithProvider(provider: AIProviderType, model: s
   if (!m) return false;
 
   if (LOCAL_PROVIDERS.has(provider)) {
-    // Open weights: LM Studio and other local servers use the same name as the cloud providers.
-    if (m.startsWith("openai/gpt-oss")) return true;
-    for (const p of Object.keys(PROVIDER_MODELS) as AIProviderType[]) {
-      if (LOCAL_PROVIDERS.has(p)) continue;
-      if (knownModels(p).some((e) => m.startsWith(modelFamily(e)))) return false;
-    }
+    if ([...OFFERED_FROM_THE_START, ...Object.values(RETIRED_MODELS).flat()].some((e) => m.startsWith(modelFamily(e)))) return false;
     // ANTHROPIC catalogue families don't cover legacy claude ids — treat the
     // whole `claude-` namespace as cloud-only.
     if (m.startsWith("claude-")) return false;
@@ -346,7 +350,8 @@ export function isModelCompatibleWithProvider(provider: AIProviderType, model: s
   }
 
   if (provider === "ANTHROPIC") return m.startsWith("claude-");
-  return knownModels(provider).some((e) => m.startsWith(modelFamily(e)));
+  // An ended name stays with its provider too, so that the run ends with the sentence and not on another model.
+  return isRetiredModel(provider, m) || knownModels(provider).some((e) => m.startsWith(modelFamily(e)));
 }
 
 /**
@@ -483,7 +488,7 @@ export const PROVIDER_INFO: Record<AIProviderType, {
   DEEPSEEK:   { label: "DeepSeek", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.deepseek.com — strong reasoning at low $/M tokens" },
   KIMI:       { label: "Kimi by Moonshot",  cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.kimi.ai — OpenAI-compatible" },
   QWEN:       { label: "Qwen by Alibaba",   cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at modelstudio.console.alibabacloud.com (DashScope) — strong on multilingual + Chinese" },
-  CEREBRAS:   { label: "Cerebras (fast, free tier)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at cloud.cerebras.ai — free ~1M tokens/day ; gpt-oss-120b" },
+  CEREBRAS:   { label: "Cerebras (fast, free tier)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at cloud.cerebras.ai — free ~1M tokens/day; gpt-oss-120b" },
   ZHIPU:      { label: "Zhipu GLM (free Flash)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at z.ai — GLM-4.x-Flash permanently free (text + vision); GLM-4.7/4.6 paid; OpenAI-compatible" },
   OLLAMA:     { label: "Ollama (local Gemma)",   cost: "free",       privacy: "local", setupHint: "Install ollama.com → run `ollama pull gemma3:4b` → set base URL to http://localhost:11434/v1" },
   LMSTUDIO:   { label: "LM Studio (local)",      cost: "free",       privacy: "local", setupHint: "Install lmstudio.ai → load Gemma 3 4B → start server → use http://localhost:1234/v1" },
