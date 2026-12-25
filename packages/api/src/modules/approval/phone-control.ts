@@ -221,13 +221,14 @@ export async function drainPhoneControls(): Promise<void> {
 /**
  * Inside the transaction that recorded the signature (lib/paired-outbox.ts), after `verdict` came from the database
  * function: the decision's activity row. With the mark of ENT-10 a run is continued even if this process dies before
- * settlePhoneControl; the order is then not sent any more and the agent has to ask again.
+ * settlePhoneControl; the order is then not sent any more and the agent has to ask again. A rejection has a mark of its
+ * own: its run is then cancelled by the same sweeper.
  */
 export async function recordPhoneControl(tx: Tx, actor: Actor, phoneApprovalId: string, action: ExactAction, verdict: "APPROVED" | "REJECTED") {
   const { approvalId, runId } = phoneControlInput.parse(action.input);
   await tx.activityLog.create({ select: { id: true }, data: { tenantId: actor.tenantId, actor: actor.userId,
     action: `approval.${verdict.toLowerCase()}`, resource: "approval", resourceId: approvalId,
-    details: { runId, amountUsd: null, channel: "phone", phoneApprovalId, ...(verdict === "APPROVED" ? { resume: RESUME_OPEN } : {}) } } });
+    details: { runId, amountUsd: null, channel: "phone", phoneApprovalId, [verdict === "APPROVED" ? "resume" : "cancel"]: RESUME_OPEN } } });
 }
 
 /** After the commit of the signature: the run goes on (or is cancelled), the order is sent once, the job is queued. */
@@ -248,6 +249,7 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
     if (!row || !user || !state) return null;
     if (verdict === "REJECTED") {
       if (isActiveRun(state)) await cancelRunAfterReject(tx, input.runId, tenantId);
+      await closeResume(tx, row.id, tenantId, "done", "cancel");
       return null;
     }
     let from: JobState = state;

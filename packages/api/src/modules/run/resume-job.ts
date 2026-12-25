@@ -39,15 +39,19 @@ export async function withinQueueTime<T>(work: Promise<T>, ms = QUEUE_ANSWER_MS)
   }
 }
 
-/** `outcome` replaces "open" and stays on the row for the audit trail. */
-export async function closeResume(tx: Pick<Prisma.TransactionClient, "activityLog">, approvalId: string, tenantId: string, outcome: string) {
+/**
+ * `outcome` replaces "open" and stays on the row for the audit trail. `cancel` (OTO-02): the same mark for a rejection
+ * signed on a phone, open until its run is cancelled. A name of its own: "resume" always means that the run goes on.
+ */
+export async function closeResume(tx: Pick<Prisma.TransactionClient, "activityLog">, approvalId: string, tenantId: string, outcome: string,
+  kind: "resume" | "cancel" = "resume") {
   const mark = await tx.activityLog.findFirst({
-    where: { tenantId, resource: "approval", resourceId: approvalId, details: { path: ["resume"], equals: RESUME_OPEN } },
+    where: { tenantId, resource: "approval", resourceId: approvalId, details: { path: [kind], equals: RESUME_OPEN } },
     select: { id: true, details: true },
   });
   if (!mark) return;
   await tx.activityLog.updateMany({ where: { id: mark.id, tenantId },
-    data: { details: { ...(mark.details as Prisma.JsonObject), resume: outcome } } });
+    data: { details: { ...(mark.details as Prisma.JsonObject), [kind]: outcome } } });
 }
 
 type MarkTx = Pick<Prisma.TransactionClient, "activityLog" | "approval">;

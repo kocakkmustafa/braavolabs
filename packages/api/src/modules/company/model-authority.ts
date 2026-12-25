@@ -47,11 +47,18 @@ export interface ModelAuthorityView {
   efforts(model: string): ReasoningEffort[];
   /** The model a run really uses for a stored one: an incompatible id falls back to the tenant's own. */
   runsOn(model: string): string | null;
+  /** The mode of an agent of this company that has none of its own. */
+  inheritedMode: ModelMode;
   /** Models worth offering. A local endpoint has no catalogue here, so only the configured one is known. */
   known: string[];
 }
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+const effectiveMode = (config: unknown, agentMode: ModelMode | null): ModelMode => resolveEffectiveModelMode({
+  agentMode, companyMode: parseCompanyModelMode(config), autoSelectionEnabled: parseAutoSelectionEnabled(config),
+}).mode;
+const inheritedMode = (config: unknown): ModelMode => effectiveMode(config, null);
 
 /** A stored limit that does not parse is not "no limit". A missing key or null is. */
 function budgetUnreadable(config: unknown): boolean {
@@ -111,6 +118,7 @@ export async function loadModelAuthority(
     refusal,
     efforts,
     runsOn,
+    inheritedMode: inheritedMode(company.config),
     known: usable
       ? [...new Set([usable.config.model, ...(local ? [] : PROVIDER_MODELS[usable.provider])])].filter(isSafeModelName)
       : [],
@@ -188,8 +196,10 @@ export async function assertModelChange(input: {
   const added = addedModels(input.before, input.after);
   const effort = input.after.reasoningEffort;
   const newEffort = effort !== undefined && effort !== (input.before?.reasoningEffort ?? null);
-  const derives = input.after.modelMode === "CASCADE" && turnsModeOn(input.before, input.after);
-  if (added.length === 0 && !newEffort && !derives) return;
+  // Back to the mode of the company: which one that is, the authority says below.
+  const inherits = input.after.modelMode === null && turnsModeOn(input.before, input.after);
+  const cascades = input.after.modelMode === "CASCADE" && turnsModeOn(input.before, input.after);
+  if (added.length === 0 && !newEffort && !cascades && !inherits) return;
   if ((added.length > 0 || newEffort) && !mayChooseModel(input.role)) {
     throw new AppError(403, "Changing the model of an agent needs an administrator", undefined, "MODEL_CHANGE_FORBIDDEN");
   }
@@ -198,6 +208,7 @@ export async function assertModelChange(input: {
     const reason = authority.refusal(model);
     if (reason !== null) refuse(reason, input.companyId);
   }
+  const derives = cascades || (inherits && authority.inheritedMode === "CASCADE" && input.before?.modelMode !== "CASCADE");
   if (derives) await assertDerivedModel(authority, input.before, input.after, input.companyId);
   // Back to the model's default is always possible. A level must exist for the model the agent will run on, and like a
   // model it is not set, higher or lower, while the limit is reached.
@@ -216,15 +227,12 @@ export async function assertCompanyModeChange(input: {
   tenantId: string; companyId: string; role: string; before: unknown; after: unknown;
 }): Promise<void> {
   if (!modelAuthorityEnabled()) return;
-  const mode = (config: unknown, agentMode: ModelMode | null) => resolveEffectiveModelMode({
-    agentMode, companyMode: parseCompanyModelMode(config), autoSelectionEnabled: parseAutoSelectionEnabled(config),
-  }).mode;
   const agents = await prisma.agent.findMany({
     where: { companyId: input.companyId, company: { tenantId: input.tenantId } },
     select: { model: true, modelMode: true, modelModeConfig: true },
   });
   const reached = agents.map(agent => ({
-    agent, from: mode(input.before, agent.modelMode as ModelMode | null), to: mode(input.after, agent.modelMode as ModelMode | null),
+    agent, from: effectiveMode(input.before, agent.modelMode as ModelMode | null), to: effectiveMode(input.after, agent.modelMode as ModelMode | null),
   })).filter(a => a.from !== a.to && a.to !== "DIRECT");
   if (reached.length === 0) return;
   const authority = await loadModelAuthority(input);
