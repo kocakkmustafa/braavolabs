@@ -532,6 +532,16 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect(await cards(await asked((id) => patch(id, { status: "PAUSED" })))).toEqual([]);
   }, 60_000);
 
+  it("with the switch off as well: a manager run shows its cost while it works, and ends with the same figure", async () => {
+    vi.stubEnv("RUN_SINGLE_OWNER", "false");
+    const { runId, workerId, leave } = await managerCutOff(false);
+    await waitFor(async () => Number((await readRun(runId)).costUsd) === 2.5, "the run's cost while it works");
+    await leave();
+    const run = await waitFor(async () => { const r = await readRun(runId); return r.status === "COMPLETED" && r; }, "run COMPLETED");
+    expect(Number(run.costUsd)).toBe(2.5);
+    expect(Number((await steps(runId)).find((s) => s.agentId === workerId)!.costUsd)).toBe(2);
+  }, 60_000);
+
   it("a worker that stopped between an approval request and the pause: the approval is kept with the step", async () => {
     const approvalId = randomUUID();
     const { approvalPauseText } = await import("../../modules/agent/approval-pause");

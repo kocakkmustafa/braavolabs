@@ -73,7 +73,8 @@ async function runManager(delegations: Array<{ agentId: string; task: string }>,
 }
 
 const workerLoops = () => runAgentLoopMock.mock.calls.filter((c) => !(c[0] as any).toolNames.includes("delegate")).length;
-const lastRunUpdate = () => prismaMock.run.updateMany.mock.calls.at(-1)![0].data;
+/** The last write of the run, with the cost that the same transaction wrote just before it. */
+const lastRunUpdate = () => Object.assign({}, ...prismaMock.run.updateMany.mock.calls.slice(-2).map((c) => c[0].data));
 
 beforeEach(() => {
   vi.clearAllMocks();

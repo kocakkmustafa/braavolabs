@@ -18,6 +18,7 @@ import type { InboxBucket } from "@ai-company-os/core";
 import RunPlace from "../RunPlace";
 import { contentCut } from "../../lib/approvalReading";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
+import { dimmed } from "../start/styles";
 import JobDrawer from "./JobDrawer";
 import WaitingStrip from "./WaitingStrip";
 import BucketUrlSync from "./BucketUrlSync";
@@ -148,7 +149,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
   const moreBtn = (loading: boolean, failed: boolean, onClick: () => void) => (
     <div style={{ textAlign: "center", marginTop: 12 }}>
       {failed && <p role="alert" style={{ ...muted, color: "var(--color-error)", marginBottom: 6 }}>{t("app.inbox.loadMoreError")}</p>}
-      <button type="button" disabled={loading} onClick={onClick} style={btn}>{loading ? t("app.inbox.loadingMore") : t("app.inbox.loadMore")}</button>
+      <button type="button" disabled={loading} onClick={onClick} style={{ ...btn, ...dimmed(loading) }}>{loading ? t("app.inbox.loadingMore") : t("app.inbox.loadMore")}</button>
     </div>
   );
   const riskLabel = (a: InboxApproval) => { const r = approvalRisk(a as { details?: { risk?: unknown } | null }); return r ? t("app.jobs.riskLabel", { value: t(`app.jobs.risk.${r}`) }) : null; };

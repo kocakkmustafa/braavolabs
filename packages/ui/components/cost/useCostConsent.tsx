@@ -26,7 +26,7 @@ export interface CostStart<T> {
 }
 
 /** The trigger is often disabled while its start runs, so give the page a moment to enable it again. */
-function returnFocus(target: HTMLElement | null, tries = 6) {
+export function returnFocus(target: HTMLElement | null, tries = 6) {
   if (!target?.isConnected || target === document.body || tries === 0) return;
   if (document.querySelector("dialog[open]")) return;
   target.focus();

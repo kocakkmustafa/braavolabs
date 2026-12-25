@@ -30,6 +30,13 @@ describe("BRA-240 — onay güvencesi (#386 Ş1): bayrak açıkken İşler'deki 
     expect(html).toContain("app.approvalCenter.danger.phraseLabel:app.approvalCenter.danger.phrase");
     expect(approveDisabled(html)).toBe(true);
   });
+  it("a disabled Approve looks disabled, an open one does not", () => {
+    const style = (html: string) => /<button[^>]*style="([^"]*)"[^>]*>app\.inbox\.approve</.exec(html)![1];
+    expect(style(render(approval({ amountUsd: "12.50" }), true))).toMatch(/cursor:not-allowed.*opacity:0\.6/);
+    const open = style(render(approval({ amountUsd: null }), true));
+    expect(open).toContain("cursor:pointer");
+    expect(open).not.toContain("opacity");
+  });
   it("yüksek risk ya da geri alınamaz: aynı güvence", () => {
     for (const details of [{ risk: "high" }, { reversible: false }]) {
       const html = render(approval({ amountUsd: null, details }), true);

@@ -121,7 +121,7 @@ beforeEach(() => {
     if (!checkScope("run.updateMany", a?.where)) return { count: 0 };
     if (a?.data?.status) runStatus = a.data.status;
     if (a?.data?.costUsd !== undefined) runCost = Math.max(runCost, Number(a.data.costUsd));
-    if (a?.data?.status === "COMPLETED" || a?.data?.status === "FAILED") terminal = a.data;
+    if (a?.data?.status === "COMPLETED" || a?.data?.status === "FAILED") terminal = { ...a.data, costUsd: runCost };
     return { count: 1 };
   });
   m.run.findUnique.mockImplementation(async () => ({
