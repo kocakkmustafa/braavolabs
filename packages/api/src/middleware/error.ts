@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
 import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
 import { logger } from "../lib/logger";
+import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
@@ -57,8 +58,9 @@ export function errorHandler(
 ) {
   if (err instanceof AppError) {
     res.status(err.statusCode).json({
-      // The one refusal every client shows as it is: in the language of the request.
-      error: err.code === ACCOUNT_CLOSED ? accountClosedMessageFor(req.headers["accept-language"]) : err.message,
+      // The refusals every client shows as they are: in the language of the request.
+      error: err.code === ACCOUNT_CLOSED ? accountClosedMessageFor(req.headers["accept-language"])
+        : err.code === SECOND_STEP_REQUIRED ? secondStepMessageFor(req.headers["accept-language"]) : err.message,
       details: err.details,
       ...(err.code ? { code: err.code } : {}),
     });

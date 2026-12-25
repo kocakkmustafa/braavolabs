@@ -294,6 +294,8 @@ const envShape = z.object({
   ACCOUNT_CLOSURE: z.enum(["true", "false", ""]).optional(),
   // GUV-02: end every session of a person at once (lib/session-version.ts). Default OFF; read on each call.
   SIGN_OUT_EVERYWHERE: z.enum(["true", "false", ""]).optional(),
+  // GUV-01: the second step of a sign-in (lib/second-step.ts). Default OFF; read on each call.
+  SECOND_STEP_SIGN_IN: z.enum(["true", "false", ""]).optional(),
   // EK4-04 Team seats (modules/team-seats). All are read from process.env on each call and declared here so a
   // mistyped value stops the boot. The seat price has no default: unset shows no price.
   TEAM_SEATS: z.enum(["true", "false", ""]).optional(),

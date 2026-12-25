@@ -1,6 +1,6 @@
 # Account mail
 
-Four mails belong to an account: welcome, address check, password reset and the code that connects a computer (`ENROLLMENT_CODE`, off). `integrations/account-mail.ts` sends all four.
+Five mails belong to an account: welcome, address check, password reset, the code that connects a computer (`ENROLLMENT_CODE`, off) and the word that the second step was switched on or off (`SECOND_STEP_SIGN_IN`, off). `integrations/account-mail.ts` sends all five.
 
 ## When a mail does not leave
 
