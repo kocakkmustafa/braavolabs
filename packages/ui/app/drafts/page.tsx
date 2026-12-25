@@ -404,6 +404,7 @@ export default function DraftsPage() {
                     color: "var(--color-on-surface)",
                     maxHeight: "46vh",
                     overflow: "auto",
+                    outlineOffset: -2, // inside: outside it lay over the date below
                     whiteSpace: "pre-wrap",
                   }}
                 >
@@ -423,7 +424,7 @@ export default function DraftsPage() {
                 <div
                   className="bv-mono"
                   style={{
-                    padding: "0 22px 12px",
+                    padding: "4px 22px 12px",
                     color: "var(--color-outline)",
                     fontSize: 11,
                   }}

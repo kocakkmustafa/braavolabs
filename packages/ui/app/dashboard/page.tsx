@@ -717,7 +717,7 @@ function ApprovalsPanel({
         </div>
         {approvals.length > 0 && (
           <span className="bv-pill bv-pill-amber">
-            {approvals.length}{" "}{uiText("mc9b9115552be")}</span>
+            {t("app.approvalCenter.live", { count: approvals.length })}</span>
         )}
       </header>
 

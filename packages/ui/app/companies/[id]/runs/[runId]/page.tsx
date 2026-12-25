@@ -405,7 +405,7 @@ export default function RunDetailPage() {
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
                 {wholeQuestion(asked)}
               </p>
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
                 <input
                   key={asked.id}
                   ref={answerField}
@@ -413,7 +413,7 @@ export default function RunDetailPage() {
                   onChange={(e) => { const id = asked.id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
                   onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) handleAnswer(asked.id); }}
                   placeholder={t("app.runDetail.answerPlaceholder")}
-                  className="flex-1 rounded-xl px-4 py-3 text-sm outline-none"
+                  className="flex-[1_1_220px] min-w-0 rounded-xl px-4 py-3 text-sm outline-none"
                   style={{
                     background: "var(--color-surface-container-low)",
                     border: "1px solid rgba(96,165,250,0.25)",

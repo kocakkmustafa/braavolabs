@@ -440,13 +440,13 @@ export default function PipelinesPage() {
             alignItems: "center",
             justifyContent: "center",
             padding: 16,
-            zIndex: 50,
+            zIndex: 110, // above the bell, which stood on the close button of a narrow window
           }}
         >
           <div
             className="bv-glass bv-rise"
             onClick={(e) => e.stopPropagation()}
-            style={{ width: "100%", maxWidth: 440, maxHeight: "100%", overflowY: "auto", padding: 24 }}
+            style={{ width: "100%", maxWidth: 440, maxHeight: "100%", overflowY: "auto", padding: 24, background: "var(--color-surface-container-low)" }}
           >
             {/* Modal header */}
             <div className="flex items-center gap-3 mb-4">

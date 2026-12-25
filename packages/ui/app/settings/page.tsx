@@ -1459,12 +1459,12 @@ function SettingsContent() {
                     >{uiText("m9bdeb5968503")}</button>
                   </div>
                   </SignOutEverywhereCard>
-                  <div className="flex items-center justify-between py-3.5">
+                  <div className="flex items-center justify-between gap-3 py-3.5">
                     <div>
                       <p className="text-sm font-medium text-on-surface">{uiText("m7775a95698f6")}</p>
                       <p className="bv-caption mt-0.5">{uiText("me7ec08fd87b4")}</p>
                     </div>
-                    <button className="bv-btn bv-btn-danger bv-btn-sm">{uiText("mb3ebf6fede5b")}</button>
+                    <button className="bv-btn bv-btn-danger bv-btn-sm shrink-0 whitespace-nowrap">{uiText("mb3ebf6fede5b")}</button>
                   </div>
                 </div>
               </div>
@@ -1520,10 +1520,10 @@ function ForgeField({
           onChange={onChange ? (e) => onChange(e.target.value) : undefined}
           readOnly={readOnly}
           className="w-full px-3.5 py-2.5 rounded-xl text-sm outline-none bg-surface-container border border-outline-variant/30 text-on-surface placeholder:text-outline focus:border-primary/50 transition-colors"
-          style={readOnly ? { opacity: 0.75, cursor: "default" } : undefined}
+          style={{ ...(readOnly ? { opacity: 0.75, cursor: "default" } : {}), ...(badge ? { paddingInlineEnd: 120 } : {}) }}
         />
         {badge && (
-          <span className="absolute right-3 top-1/2 -translate-y-1/2 bv-pill bv-pill-cyan">
+          <span className="absolute end-3 top-1/2 -translate-y-1/2 bv-pill bv-pill-cyan">
             {badge}
           </span>
         )}

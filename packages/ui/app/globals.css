@@ -1389,6 +1389,10 @@ html.light .bv-approval-item { background: rgba(15,23,42,0.02); }
   .bv-runs-row > :nth-child(2),
   .bv-runs-row > :nth-child(5) { display: none; }
 }
+/* No sidebar below this width: the steer box takes the whole line. */
+@media (max-width: 1023px) {
+  .bv-run-steer { inset-inline: 0 !important; padding-inline: 16px !important; }
+}
 @container bv-dash (max-width: 600px) {
   .bv-metrics    { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .bv-metric     { padding: 14px; }

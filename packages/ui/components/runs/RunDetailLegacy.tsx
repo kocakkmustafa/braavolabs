@@ -1328,10 +1328,11 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
 
   return (
     <div
+      className="bv-run-steer"
       style={{
         position: "fixed",
-        left: 248,
-        right: 24,
+        insetInlineStart: 248,
+        insetInlineEnd: 24,
         bottom: 0,
         zIndex: 30,
         padding: "16px 28px 22px",
@@ -1345,8 +1346,8 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           display: "flex",
           gap: 12,
           alignItems: "flex-end",
-          background: "linear-gradient(135deg,#171b24,#0d0f15)",
-          border: "1px solid rgba(58,65,80,0.8)",
+          background: "var(--color-surface-container-low)",
+          border: "1px solid var(--color-outline-variant)",
           borderRadius: 16,
           padding: 12,
           boxShadow: "0 24px 60px -20px rgba(0,0,0,0.9)",
@@ -1359,11 +1360,11 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           style={{
             position: "absolute",
             top: -10,
-            left: 40,
+            insetInlineStart: 40,
             fontSize: 10,
             letterSpacing: "0.1em",
             textTransform: "uppercase",
-            color: "#7DD3FC",
+            color: "var(--color-on-surface-variant)",
             background: "var(--color-background)",
             padding: "0 8px",
           }}
@@ -1379,6 +1380,7 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           rows={1}
           style={{
             flex: 1,
+            minWidth: 0,
             background: "transparent",
             border: 0,
             outline: "none",

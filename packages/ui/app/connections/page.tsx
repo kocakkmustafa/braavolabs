@@ -725,13 +725,13 @@ export default function ConnectionsPage() {
             background: "rgba(3,4,7,0.72)",
             backdropFilter: "blur(6px)",
             display: "flex", alignItems: "center", justifyContent: "center",
-            padding: 24, zIndex: 90
+            padding: 24, zIndex: 110
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="bv-glass bv-rise w-full max-w-[480px] overflow-y-auto"
-            style={{ borderRadius: 20, maxHeight: "100%" }}
+            style={{ borderRadius: 20, maxHeight: "100%", background: "var(--color-surface-container-low)" }}
           >
             {/* Modal header */}
             <div
