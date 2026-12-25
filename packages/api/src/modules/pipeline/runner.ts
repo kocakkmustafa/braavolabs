@@ -36,7 +36,7 @@ import { runSingleOwnerEnabled, saveRunCost, takeRun, workAsOwner } from "../run
 import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
-import { recoverCrashedRun } from "../run/crash-recovery";
+import { recoverOrEnd, refuseWithCards, tellHeld } from "../run/ended-cards";
 import { holdForMilestone, waitingForMilestone } from "./milestone-park";
 import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
@@ -329,7 +329,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // (a webhook or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
   const playbookRefusal = await playbookRunGate(run, tenantId);
   if (playbookRefusal) {
-    const failed = await prisma.run.updateMany({
+    const failed = await refuseWithCards(tenantId, runId, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
     });
@@ -346,7 +346,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   const costRefusal = runCostConsentEnabled() ? await costConsentRefusal(tenantId, runId) : null;
   if (costRefusal) {
     const error = `${costRefusal}: The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.`;
-    const failed = await prisma.run.updateMany({
+    const failed = await refuseWithCards(tenantId, runId, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
@@ -364,7 +364,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   const digestRefusal = await admitDigestRun(run, tenantId);
   if (digestRefusal) {
     const { error, reason } = digestRefusal;
-    const failed = await prisma.run.updateMany({
+    const failed = await refuseWithCards(tenantId, runId, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
@@ -380,7 +380,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // KOD-02: a run started for one computer never starts work on the server: its pipeline was changed since the launch.
   if (targetRunRefused(run)) {
     const error = "This run was started for a computer, and its workflow is no longer a computer task. Nothing was run.";
-    const failed = await prisma.run.updateMany({
+    const failed = await refuseWithCards(tenantId, runId, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
@@ -454,7 +454,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
-    const rec = await recoverCrashedRun(prisma, runId, { tenantId, maxRetries });
+    const rec = await recoverOrEnd(runId, { tenantId, maxRetries });
     if (rec.action === "lost") {
       logger.warn({ runId }, "Crash recovery lost the race — exiting without side effects");
       return;
@@ -674,6 +674,25 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   for (const orderIndex of sortedOrders) {
     const stepsAtOrder = stepGroups.get(orderIndex)!;
 
+    // Check if run was cancelled/paused externally
+    const currentRun = await prisma.run.findUnique({
+      where: { id: runId },
+      select: { status: true },
+    });
+    if (
+      currentRun?.status === "CANCELLED" ||
+      currentRun?.status === "PAUSED" ||
+      currentRun?.status === "WAITING_APPROVAL"
+    ) {
+      // WAITING_APPROVAL is set by tool-executor.ts when it spawns an
+      // Approval row — exiting here lets the BullMQ job complete cleanly
+      // and waits for /approvals/:id/decide to call enqueueRun() again.
+      // Asked before the clock below: the time a person takes is not the run's.
+      logger.info({ runId, status: currentRun.status }, "Run stopped externally");
+      await publishRunEvent(runId, { type: "RUN_STATUS", status: currentRun.status, reason: "stopped externally" });
+      return;
+    }
+
     // ── Wall-clock timeout check (ISS-009) ───────────────────────────────
     // Soft cap: bail before launching the next step group if we're already
     // past the budget. Prevents a slow Claude call inside an in-flight step
@@ -706,24 +725,6 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       });
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Run timed out after ${Math.round(elapsed / 1000)}s.`, costUsd: totalCost });
       runFailedCounter.add(1, { runId });
-      return;
-    }
-
-    // Check if run was cancelled/paused externally
-    const currentRun = await prisma.run.findUnique({
-      where: { id: runId },
-      select: { status: true },
-    });
-    if (
-      currentRun?.status === "CANCELLED" ||
-      currentRun?.status === "PAUSED" ||
-      currentRun?.status === "WAITING_APPROVAL"
-    ) {
-      // WAITING_APPROVAL is set by tool-executor.ts when it spawns an
-      // Approval row — exiting here lets the BullMQ job complete cleanly
-      // and waits for /approvals/:id/decide to call enqueueRun() again.
-      logger.info({ runId, status: currentRun.status }, "Run stopped externally");
-      await publishRunEvent(runId, { type: "RUN_STATUS", status: currentRun.status, reason: "stopped externally" });
       return;
     }
 
@@ -1036,7 +1037,9 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // checked: a run whose final step overshot the job budget ended COMPLETED. Re-check the FINAL total
   // strictly (only an overshoot stops it; reaching the limit while finishing is a success), like the
   // hierarchical runner. Inert for a run with no jobBudget.
-  if (!failed) {
+  // A run that waits for a person is not measured either: the job that ends it later does it.
+  const waits = !failed && (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }))?.status === "WAITING_APPROVAL";
+  if (!failed && !waits) {
     const finalBudget = await checkGovernance(runId, tenantId, totalCost, { finalJobBudget: true });
     if (!finalBudget.allowed) {
       failed = true;
@@ -1046,9 +1049,12 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     }
   }
 
-  // Finalize run
+  // Finalize run. Not measured above: it ends here only while it still waits. After a yes in between, the job of that decision
+  // measures and ends it.
+  const end = (extra: Parameters<typeof writeLifecycle>[3]): Promise<boolean> => waits
+    ? writeLifecycle(runId, tenantId, "COMPLETED", extra, { onlyIfStatus: ["WAITING_APPROVAL"] }) : writeEnd(failed ? "FAILED" : "COMPLETED", extra);
   if (
-    !(await writeEnd(failed ? "FAILED" : "COMPLETED", {
+    !(await end({
       output: { lastStepOutput: previousOutput } as any,
       costUsd: totalCost,
       // Surface the first failed step's reasoning at run-level. Without this,
@@ -1060,6 +1066,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     }))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
+    if (!failed) await tellHeld(runId, tenantId);
     return;
   }
 

@@ -10,7 +10,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 const updateMany = vi.hoisted(() => vi.fn());
-vi.mock("../../../lib/db", () => ({ prisma: { run: { updateMany: (...a: unknown[]) => updateMany(...a) } } }));
+vi.mock("../../../lib/db", () => {
+  const prisma = { run: { updateMany: (...a: unknown[]) => updateMany(...a) }, $queryRaw: async () => [], approval: { findMany: async () => [] } };
+  return { prisma, tenantTx: async (fn: (tx: unknown) => unknown) => fn(prisma) };
+});
 const transitionRunMock = vi.hoisted(() => vi.fn());
 vi.mock("../transition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../transition")>();
