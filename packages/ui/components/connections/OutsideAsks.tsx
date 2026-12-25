@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { API_BASE, api, type OutsideAskCompany } from "../../lib/api";
 import { Modal } from "../cost/CostConsentDialog";
+import { returnFocus } from "../cost/useCostConsent";
 
 const text = { margin: 0, color: "var(--color-on-surface)", fontSize: 14, lineHeight: 1.5, overflowWrap: "anywhere" } as const;
 const mono = { ...text, fontFamily: "var(--font-mono, monospace)", fontSize: 13, userSelect: "all" } as const;
@@ -24,6 +25,16 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
   // The session is renewed while the page is open; a key that is shown only once must not go away with it.
   const session = useRef(token);
   session.current = token;
+
+  // The keyboard goes back to the button that asked. After a change that button can be gone or switched off: then to what is said here.
+  const opener = useRef<HTMLElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const open = (next: Change) => { opener.current = document.activeElement as HTMLElement | null; setAsked(next); };
+  useEffect(() => {
+    if (asked || busy || !opener.current) return;
+    returnFocus(opener.current.isConnected ? opener.current : heading.current);
+    opener.current = null;
+  }, [asked, busy]);
 
   useEffect(() => {
     let here = true;
@@ -45,7 +56,7 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
 
   return (
     <section data-testid="outside-asks" className="px-5 py-4" style={{ display: "grid", gap: 10 }}>
-      <h3 style={{ ...text, fontWeight: 600 }}>{t("asksTitle")}</h3>
+      <h3 ref={heading} tabIndex={-1} style={{ ...text, fontWeight: 600 }}>{t("asksTitle")}</h3>
       <p style={{ ...text, fontSize: 13, color: "var(--color-on-surface-variant)" }}>{t("asksBody")}</p>
       {state?.companies.length === 0 && <p style={text}>{t("asksNone")}</p>}
       {state?.companies.map((company) => (
@@ -65,11 +76,11 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="bv-btn bv-btn-ghost disabled:opacity-50" style={button}
-              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) setAsked(next); else void change(next); }}>
+              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) open(next); else void change(next); }}>
               {t(company.active ? "asksReplace" : "asksCreate")}
             </button>
             {company.active && (
-              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => setAsked({ kind: "revoke", company })}>
+              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => open({ kind: "revoke", company })}>
                 {t("asksRevoke")}
               </button>
             )}

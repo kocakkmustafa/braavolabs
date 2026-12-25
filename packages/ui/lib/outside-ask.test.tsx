@@ -65,6 +65,14 @@ describe("an outside ask on the web", () => {
     expect(readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8")).toContain("}, [connectionId]);");
   });
 
+  it("after its question the keyboard goes back to the button, or to the heading when that button is gone", () => {
+    const source = readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8");
+    expect(source).toContain("if (asked || busy || !opener.current) return;");
+    expect(source).toContain("returnFocus(opener.current.isConnected ? opener.current : heading.current);");
+    expect(source).toContain("<h3 ref={heading} tabIndex={-1}");
+    expect(source.match(/setAsked\((?!null)[^)]*\)/g)).toEqual(["setAsked(next)"]); // only behind the line that remembers the button
+  });
+
   it("the page offers it only when the server says so", () => {
     expect(readFileSync(resolve(__dirname, "../app/connections/page.tsx"), "utf8")).toContain("{c.asks && token && <OutsideAsks");
   });
