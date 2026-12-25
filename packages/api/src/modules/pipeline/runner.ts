@@ -36,7 +36,7 @@ import { runSingleOwnerEnabled, saveRunCost, takeRun, workAsOwner } from "../run
 import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
-import { recoverOrEnd, refuseWithCards } from "../run/ended-cards";
+import { recoverOrEnd, refuseWithCards, tellHeld } from "../run/ended-cards";
 import { holdForMilestone, waitingForMilestone } from "./milestone-park";
 import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
@@ -1049,9 +1049,12 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     }
   }
 
-  // Finalize run
+  // Finalize run. Not measured above: it ends here only while it still waits. After a yes in between, the job of that decision
+  // measures and ends it.
+  const end = (extra: Parameters<typeof writeLifecycle>[3]): Promise<boolean> => waits
+    ? writeLifecycle(runId, tenantId, "COMPLETED", extra, { onlyIfStatus: ["WAITING_APPROVAL"] }) : writeEnd(failed ? "FAILED" : "COMPLETED", extra);
   if (
-    !(await writeEnd(failed ? "FAILED" : "COMPLETED", {
+    !(await end({
       output: { lastStepOutput: previousOutput } as any,
       costUsd: totalCost,
       // Surface the first failed step's reasoning at run-level. Without this,
@@ -1063,6 +1066,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     }))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
+    if (!failed) await tellHeld(runId, tenantId);
     return;
   }
 

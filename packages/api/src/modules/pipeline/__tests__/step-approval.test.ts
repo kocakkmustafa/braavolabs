@@ -22,8 +22,8 @@ function match(row: Row, where: Row): boolean {
   return Object.entries(where).every(([k, v]) => row[k] === v);
 }
 
-vi.mock("../../../lib/db", () => ({
-  prisma: {
+vi.mock("../../../lib/db", () => {
+  const prisma = {
     run: {
       findUnique: async (args?: Record<string, unknown>) => (h.runReads.push(args ?? {}), {
         id: "run-1", budgetUsd: 1, input: {}, status: h.runStatus,
@@ -46,8 +46,9 @@ vi.mock("../../../lib/db", () => ({
       create: async ({ data }: any) => { const r = { id: `ap-${++h.seq}`, consumedAt: null, decidedAt: null, ...data }; h.approvals.push(r); return r; },
       deleteMany: async ({ where }: any) => { h.deleteWheres.push(where); const n = h.approvals.length; h.approvals = h.approvals.filter((r) => !match(r, where)); return { count: n - h.approvals.length }; },
     },
-  },
-}));
+  };
+  return { prisma, tenantTx: async (fn: (tx: unknown) => unknown) => fn(prisma) }; // a card and its run in one unit
+});
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
 vi.mock("../../agent/claude", () => ({
@@ -184,7 +185,7 @@ describe("STEP_APPROVAL_GATE açık", () => {
     expect(h.approvals).toHaveLength(1);
   });
 
-  it("koşu WAITING_APPROVAL'a geçirilemezse adım çalışmaz, onay geri çekilir (FAILED)", async () => {
+  it("koşu WAITING_APPROVAL'a geçirilemezse adım çalışmaz, onay hiç açılmaz (FAILED)", async () => {
     h.transition.mockResolvedValue({ ok: false, reason: "illegal_transition" });
     h.runStatus = "COMPLETED";
     const r = await executeStep("run-1", GATED, 1, {});
@@ -193,20 +194,19 @@ describe("STEP_APPROVAL_GATE açık", () => {
     expect(h.approvals).toHaveLength(0);
   });
 
-  it("PR-1b: geri çekme (deleteMany) ve gate'in koşu okuması kiracı kapsamlı", async () => {
+  it("PR-1b: geçiş kiracı kapsamlı; onay açılmadığından geri çekilecek bir şey yok", async () => {
     h.transition.mockResolvedValue({ ok: false, reason: "illegal_transition" });
     h.runStatus = "COMPLETED";
     await executeStep("run-1", GATED, 1, {});
-    expect(h.deleteWheres).toHaveLength(1);
-    expect(h.deleteWheres[0]).toMatchObject({ status: "PENDING", tenantId: "t-1" });
-    // the gate's own status re-read (after the transition failed) is the last run read and names the tenant
-    expect(h.runReads.at(-1)).toMatchObject({ where: { id: "run-1", pipeline: { company: { tenantId: "t-1" } } } });
+    expect(h.deleteWheres).toHaveLength(0);
+    expect(h.approvals).toHaveLength(0);
+    expect(h.transition.mock.calls.at(-1)![3]).toMatchObject({ tenantId: "t-1" });
   });
 
   it("paralel kardeş koşuyu zaten bekletiyorsa ikinci kapı da bekler (çalışmaz)", async () => {
     h.transition
       .mockImplementationOnce(async () => { h.runStatus = "WAITING_APPROVAL"; return { ok: true }; })
-      .mockResolvedValue({ ok: false, reason: "noop" });
+      .mockResolvedValueOnce({ ok: false, reason: "lost_race" }).mockResolvedValue({ ok: true });
     const [a, b] = await Promise.all([
       executeStep("run-1", GATED, 1, {}),
       executeStep("run-1", { ...GATED, name: "İkinci" }, 2, {}),
@@ -269,9 +269,9 @@ describe("STEP_APPROVAL_GATE açık", () => {
     expect((await executeStep("run-1", b, 1, {})).status).toBe("COMPLETED");
   });
 
-  it("kapıya geçiş yalnız RUNNING koşudan (onlyIfStatus) — /stop,/pause ezilmez", async () => {
+  it("kapıya geçiş yalnız çalışan ya da zaten bekleyen koşudan (onlyIfStatus) — /stop,/pause ezilmez", async () => {
     await executeStep("run-1", GATED, 1, {});
-    expect(h.transition.mock.calls[0][3]).toMatchObject({ onlyIfStatus: ["RUNNING"], tenantId: "t-1" });
+    expect(h.transition.mock.calls[0][3]).toMatchObject({ onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"], tenantId: "t-1" });
   });
 
   it("requireStepApproval doğrudan: kapalı adım proceed", async () => {

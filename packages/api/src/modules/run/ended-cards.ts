@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
-import { tenantTx } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
+import { publishRunEvent } from "../../lib/runEvents";
 import { hasGate, isPermissionQuestion } from "../approval/open-gate";
 import { closeOpenApprovals, type ClosedApproval } from "../governance/scope-stop";
 import { recoverCrashedRun, type CrashRecoveryOutcome } from "./crash-recovery";
@@ -79,4 +80,10 @@ export async function recoverOrEnd(runId: string, opts: { tenantId: string; maxR
     if (rec.action === "failed") await closeCardsOf(tx, opts.tenantId, runId, "FAILED");
     return rec;
   });
+}
+
+/** After the commit of a good end that did not happen: whoever follows the run live is told when it waits for a person instead. */
+export async function tellHeld(runId: string, tenantId: string): Promise<void> {
+  const run = await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
+  if (run?.status === "WAITING_APPROVAL") await publishRunEvent(runId, { type: "RUN_STATUS", status: run.status, reason: "waiting for approval" });
 }

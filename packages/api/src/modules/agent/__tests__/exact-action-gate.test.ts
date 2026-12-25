@@ -21,7 +21,7 @@ const voiceAgentFindFirst = vi.fn();
 const placeOutboundCall = vi.fn();
 
 vi.mock("../../../lib/db", () => ({
-  tenantTx: (fn: (tx: unknown) => unknown) => fn({ $queryRaw: databaseTime }),
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({ ...(await import("../../../lib/db")).prisma, $queryRaw: databaseTime }),
   prisma: {
     runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
     approval: {

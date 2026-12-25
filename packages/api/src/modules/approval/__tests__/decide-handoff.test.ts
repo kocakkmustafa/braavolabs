@@ -17,6 +17,7 @@ vi.mock("../../../lib/logger", () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+const runNow = vi.hoisted(() => ({ status: "WAITING_APPROVAL" }));
 const approvalFindUnique = vi.hoisted(() => vi.fn());
 const approvalUpdate = vi.hoisted(() => vi.fn());
 const approvalUpdateMany = vi.hoisted(() => vi.fn());
@@ -41,7 +42,7 @@ vi.mock("../../../lib/db", () => {
     // 02c-3: run writes go through transitionRun (findFirst + updateMany CAS); both are
     // adapted back onto the spies below with the old `{ where: { id }, data }` shape.
     run: {
-      findFirst: async () => ({ status: "WAITING_APPROVAL" }),
+      findFirst: async () => ({ status: runNow.status }),
       updateMany: async (a: { where: { id: string }; data: unknown }) => { txRun({ where: { id: a.where.id }, data: a.data }); return { count: 1 }; },
     },
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
@@ -191,10 +192,12 @@ describe("approval decide — HANDOFF branch (B4b/B4d)", () => {
 
   it("REJECT → run stays FAILED (NOT CANCELLED), ledger CANCELLED (B4d)", async () => {
     approvalFindUnique.mockResolvedValue(handoffApproval());
+    runNow.status = "FAILED";
     const { res, nextErr } = await invoke(decideHandler, { params: { id: "ap-1" }, body: { decision: "REJECTED" } });
+    runNow.status = "WAITING_APPROVAL";
 
     expect(nextErr).toBeUndefined();
-    // Inside the tx, HANDOFF+REJECT flips run to FAILED (not CANCELLED).
+    // Inside the tx, HANDOFF+REJECT leaves the run FAILED (not CANCELLED).
     expect(txRun).toHaveBeenCalledWith(expect.objectContaining({ data: { status: "FAILED", completedAt: expect.any(Date) } }));
     // No CANCELLED anywhere for the run.
     const cancelledRun = [...txRun.mock.calls, ...runUpdate.mock.calls].find((c: any) => c[0]?.data?.status === "CANCELLED");

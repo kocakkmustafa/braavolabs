@@ -24,7 +24,8 @@ vi.mock("../../../lib/db", () => {
     // the tenant-isolation guard resolves the connection id before any gate is reached
     externalConnection: { findFirst: vi.fn().mockResolvedValue({ id: "c1", tenantId: "tenant-A", platform: "N8N", label: "x" }), findMany: vi.fn().mockResolvedValue([{ id: "c1" }]) },
   };
-  return { prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
+  return { tenantTx: async (fn: (tx: unknown) => unknown) => fn(base), // a card and its run in one unit
+    prisma: new Proxy(base, { get: (t, k: string) => t[k] ?? new Proxy({}, { get: () => vi.fn().mockResolvedValue(null) }) }) };
 });
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
