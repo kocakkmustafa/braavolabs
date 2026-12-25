@@ -146,7 +146,7 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
         expect(await approval(id)).toMatchObject({ status: "APPROVED", consumedAt: null });
         expect(await said(runId)).toEqual([INACTIVE]);
         // The decision itself keeps its earlier effect on the run: legacy restarts everything that has not ended.
-        const restarted = !dual && !["CANCELLED", "COMPLETED"].includes(status);
+        const restarted = !dual && !["CANCELLED", "COMPLETED", "FAILED"].includes(status);
         expect((await run(runId)).status).toBe(restarted ? "RUNNING" : status);
         expect(m.enqueue).toHaveBeenCalledTimes(restarted ? 1 : 0);
       });
@@ -184,7 +184,7 @@ d("Make, Zapier and generic controls need a live run (real Postgres)", () => {
       for (const id of ids) expect(await approve(id)).toBeUndefined();
       expect(m.fetch).not.toHaveBeenCalled();
       for (const id of ids) expect((await approval(id)).consumedAt).toBeNull();
-      expect((await said(runId))[1]).toMatch(dual ? /was not run: The run was not active|was not run: Control no longer/ : /was not run: The run was stopped or paused after this was requested\./);
+      expect((await said(runId))[1]).toMatch(dual || status === "FAILED" ? /was not run: The run was not active|was not run: Control no longer/ : /was not run: The run was stopped or paused after this was requested\./);
       await setRun(runId, "RUNNING");
       expect(await approve(await request(runId, conn))).toBeUndefined();
       expect(m.fetch).toHaveBeenCalledTimes(1);
