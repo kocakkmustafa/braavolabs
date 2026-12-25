@@ -36,7 +36,8 @@ const v = z.literal(DEEP_LINK_VERSION);
 const approvalLink = z.object({ v, kind: z.literal("approval"), id: id.optional(), toolName: toolName.optional() }).strict();
 const riskLink = z.object({ v, kind: z.literal("risk"), id: id.optional(), stopType: stopType.optional() }).strict();
 const draftLink = z.object({ v, kind: z.literal("draft"), id: id.optional(), companyId: id.optional() }).strict();
-const runLink = z.object({ v, kind: z.literal("run"), id: id.optional() }).strict();
+// EK4-05: the open question of the run that can be answered on the notification itself (WATCH_REPLY).
+const runLink = z.object({ v, kind: z.literal("run"), id: id.optional(), question: id.optional() }).strict();
 // SOH-09 d: the digest skip notice also names its pipeline; the phone opens it when present.
 const companyLink = z.object({ v, kind: z.literal("company"), id: id.optional(), pipelineId: id.optional() }).strict();
 
@@ -61,7 +62,7 @@ const KNOWN_FIELDS: Record<DeepLinkKind, readonly string[]> = {
   approval: ["id", "toolName"],
   risk: ["id", "stopType"],
   draft: ["id", "companyId"],
-  run: ["id"],
+  run: ["id", "question"],
   company: ["id", "pipelineId"],
 };
 

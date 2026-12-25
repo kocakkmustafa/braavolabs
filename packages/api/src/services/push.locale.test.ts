@@ -53,6 +53,15 @@ describe("per-device push rendering", () => {
     expect(deadFromDeliveries).toEqual([[]]);
   });
 
+  it("carries the reply category only for a run's question that names its id", async () => {
+    ownership.currentDevices.mockResolvedValue([device("a", "en")]);
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "run", id: "r1", question: "q1" } });
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "run", id: "r1" } });
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "approval", id: "a1", question: "q1" } });
+    expect(messagesAt(0)[0]).toMatchObject({ categoryId: "braavo.question", data: { v: 1, kind: "run", id: "r1", question: "q1" } });
+    for (const i of [1, 2]) expect(messagesAt(i)[0]).not.toHaveProperty("categoryId");
+  });
+
   it("wakes the app for an approval only, and only with the literal switch (MOB-11)", async () => {
     ownership.currentDevices.mockResolvedValue([device("a", "en")]);
     const wakes = async (value: string, kind: "approval" | "risk") => {
@@ -133,6 +142,20 @@ describe("per-device push rendering", () => {
     await notifyUser("owner-A", "company", { ...payload, data: { kind: "company" } });
     expect(ownership.currentDevices).toHaveBeenCalledExactlyOnceWith("owner-A");
     expect(messagesAt()[0]).toMatchObject({ channelId: "default", priority: "default" });
+  });
+
+  it("gives the full question and its reply field only to the people named for it", async () => {
+    db.user.findMany.mockResolvedValue([{ id: "owner-A" }, { id: "member-B" }]);
+    ownership.currentDevices.mockResolvedValueOnce([device("one", "tr")]).mockResolvedValueOnce([device("two", "tr")]);
+    await notifyTenantUsers("tenant-A", "approval", { ...payload, body: "Short", data: { kind: "run", id: "run-1" } },
+      { userIds: ["owner-A"], body: "The whole question", link: { question: "q1" } });
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    expect(messagesAt(0)).toHaveLength(1);
+    expect(messagesAt(0)[0]).toMatchObject({ body: "The whole question", categoryId: "braavo.question" });
+    expect(messagesAt(1)).toHaveLength(1);
+    expect(messagesAt(1)[0].body).toBe("Short");
+    expect(messagesAt(1)[0]).not.toHaveProperty("categoryId");
+    expect(JSON.stringify(messagesAt(1))).not.toContain("q1");
   });
 
   it("keeps tenant enumeration, default risks and bounded 100-message delivery calls", async () => {
