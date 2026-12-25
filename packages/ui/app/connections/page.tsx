@@ -23,6 +23,7 @@ import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../componen
 import { OutsideAsks } from "../../components/connections/OutsideAsks";
 import { returnFocus } from "../../components/cost/useCostConsent";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
+import { Modal } from "../../components/cost/CostConsentDialog";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
 import { useTranslations } from "next-intl";
@@ -253,13 +254,33 @@ export default function ConnectionsPage() {
     setBusy(null);
   }
 
+  // Taking a connection away deletes its key and its runs here, so it asks first.
+  const [leaving, setLeaving] = useState<{ id: string; label: string } | null>(null);
+  const [notRemoved, setNotRemoved] = useState<string | null>(null);
+  const leaveButton = useRef<HTMLElement | null>(null);
+  const connectButton = useRef<HTMLButtonElement>(null);
+  const removed = useRef(false);
+  useEffect(() => {
+    if (!leaving) returnFocus(leaveButton.current);
+  }, [leaving]);
+  useEffect(() => {
+    if (!removed.current) return;
+    removed.current = false;
+    // The card and its button are gone; the way to a new connection is always there.
+    if (document.activeElement === document.body) connectButton.current?.focus();
+  }, [conns]);
+
   async function remove(id: string) {
-    if (!token) return;
+    if (!token || busy === id) return;
+    setLeaving(null);
+    setNotRemoved(null);
     setBusy(id);
     try {
       await api.deleteExternalConnection(token, id);
+      removed.current = true;
       setConns((p) => p.filter((c) => c.id !== id));
-    } catch { /* ignore */ }
+      setRuns(({ [id]: _gone, ...rest }) => rest);
+    } catch { setNotRemoved(id); }
     setBusy(null);
   }
 
@@ -284,6 +305,7 @@ export default function ConnectionsPage() {
           </div>
           <div className="bv-page-head-actions">
             <button
+              ref={connectButton}
               onClick={() => { setFormErr(null); setShowForm(true); }}
               className="bv-btn bv-btn-primary"
             >
@@ -447,14 +469,22 @@ export default function ConnectionsPage() {
                       {t("app.connections.runsToggle")}
                     </button>
                     <button
-                      onClick={() => remove(c.id)}
-                      disabled={busy === c.id}
-                      className="bv-btn bv-btn-danger bv-btn-sm bv-btn-icon disabled:opacity-50"
+                      onClick={(event) => {
+                        if (busy === c.id) return;
+                        leaveButton.current = event.currentTarget;
+                        setLeaving({ id: c.id, label: c.label });
+                      }}
+                      aria-disabled={busy === c.id}
+                      className="bv-btn bv-btn-danger bv-btn-sm bv-btn-icon aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                       title={t("app.connections.disconnect")}
                      aria-label={t("app.connections.disconnect")} type="button">
                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>delete</span>
                     </button>
                   </div>
+
+                  {notRemoved === c.id && (
+                    <p role="alert" className="bv-caption px-5 pb-3" style={{ color: "var(--bv-status-failed)" }}>{t("app.connections.asksFailed")}</p>
+                  )}
 
                   {/* Expanded: control plane + mirrored runs */}
                   {isOpen && (
@@ -671,6 +701,17 @@ export default function ConnectionsPage() {
             if (answer) control(id, review.type, review.targetId, { reviewId: review.reviewId, ...answer });
           }}
         />
+      )}
+
+      {leaving && (
+        <Modal title={t("app.connections.disconnect")} icon="link_off" testId="disconnect-dialog" onClose={() => setLeaving(null)}>
+          <p className="[overflow-wrap:anywhere]" style={{ margin: 0, fontSize: 14, fontWeight: 600 }}><bdi>{leaving.label}</bdi></p>
+          <p style={{ margin: 0, fontSize: 14, lineHeight: 1.5 }}>{t("app.connections.disconnectAsk")}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="bv-btn bv-btn-ghost" style={{ minHeight: 44, flex: "1 1 140px" }} onClick={() => setLeaving(null)}>{t("app.connections.cancel")}</button>
+            <button type="button" className="bv-btn bv-btn-danger" style={{ minHeight: 44, flex: "1 1 140px", whiteSpace: "normal" }} onClick={() => void remove(leaving.id)}>{t("app.connections.disconnect")}</button>
+          </div>
+        </Modal>
       )}
 
       {/* ── Connect modal ── */}

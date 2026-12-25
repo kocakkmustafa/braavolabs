@@ -20,6 +20,7 @@ import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
+import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
 
 interface RunStep {
@@ -733,9 +734,7 @@ export default function RunDetailPage() {
 
             {/* Utility actions */}
             <div className="flex flex-col gap-2 mt-4">
-              <button className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
-                <span className="material-symbols-outlined" style={{ fontSize: 14 }}>timeline</span>{uiText("mf09738cc6fac")}</button>
-              <button className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
+              <button type="button" onClick={() => saveRunTrail(run)} className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
                 <span className="material-symbols-outlined" style={{ fontSize: 14 }}>download</span>{uiText("md63109311e5c")}</button>
             </div>
           </div>

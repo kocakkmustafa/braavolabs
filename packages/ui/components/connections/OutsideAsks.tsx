@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { API_BASE, api, type OutsideAskCompany } from "../../lib/api";
 import { Modal } from "../cost/CostConsentDialog";
+import { returnFocus } from "../cost/useCostConsent";
 
 const text = { margin: 0, color: "var(--color-on-surface)", fontSize: 14, lineHeight: 1.5, overflowWrap: "anywhere" } as const;
 const mono = { ...text, fontFamily: "var(--font-mono, monospace)", fontSize: 13, userSelect: "all" } as const;
@@ -24,6 +25,9 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
   // The session is renewed while the page is open; a key that is shown only once must not go away with it.
   const session = useRef(token);
   session.current = token;
+  const part = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const answer = useRef<string | null>(null);
 
   useEffect(() => {
     let here = true;
@@ -32,19 +36,37 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
     return () => { here = false; };
   }, [connectionId]);
 
+  // Closed without a yes: back to the button that asked.
+  useEffect(() => {
+    if (!asked && !answer.current) returnFocus(opener.current);
+  }, [asked]);
+  // The pressed button was closed meanwhile: the keyboard goes to what came of it, unless the person has moved on.
+  useEffect(() => {
+    if (busy || !answer.current) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || part.current?.contains(at)) part.current?.querySelector<HTMLElement>(answer.current)?.focus();
+    answer.current = null;
+  }, [busy]);
+
+  function ask(next: Change) {
+    opener.current = document.activeElement as HTMLElement | null;
+    setAsked(next);
+  }
+
   async function change({ kind, company }: Change) {
     if (busy) return;
+    answer.current = kind === "grant" ? "[data-testid=outside-asks-shown]" : `[data-testid=${JSON.stringify(`outside-asks-${company.companyId}`)}] button`;
     setAsked(null); setBusy(true); setFailed(null); setShown(null);
     try {
       if (kind === "grant") setShown({ companyId: company.companyId, key: (await api.grantOutsideAsks(session.current, connectionId, company.companyId)).secret });
       else await api.revokeOutsideAsks(session.current, connectionId, company.companyId);
       setState((s) => s && { ...s, companies: s.companies.map((c) => (c.companyId === company.companyId ? { ...c, active: kind === "grant" } : c)) });
-    } catch { setFailed("change"); }
+    } catch { setFailed("change"); answer.current = "[role=alert]"; }
     setBusy(false);
   }
 
   return (
-    <section data-testid="outside-asks" className="px-5 py-4" style={{ display: "grid", gap: 10 }}>
+    <section ref={part} data-testid="outside-asks" className="px-5 py-4" style={{ display: "grid", gap: 10 }}>
       <h3 style={{ ...text, fontWeight: 600 }}>{t("asksTitle")}</h3>
       <p style={{ ...text, fontSize: 13, color: "var(--color-on-surface-variant)" }}>{t("asksBody")}</p>
       {state?.companies.length === 0 && <p style={text}>{t("asksNone")}</p>}
@@ -58,25 +80,25 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
             </>
           )}
           {shown?.companyId === company.companyId && (
-            <div role="status" style={{ display: "grid", gap: 4 }}>
+            <div role="status" tabIndex={-1} data-testid="outside-asks-shown" style={{ display: "grid", gap: 4 }}>
               <p style={{ ...text, fontWeight: 600 }}>{t("asksSecret")}</p>
               <code dir="ltr" data-testid="outside-asks-key" style={mono}>{shown.key}</code>
             </div>
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="bv-btn bv-btn-ghost disabled:opacity-50" style={button}
-              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) setAsked(next); else void change(next); }}>
+              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) ask(next); else void change(next); }}>
               {t(company.active ? "asksReplace" : "asksCreate")}
             </button>
             {company.active && (
-              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => setAsked({ kind: "revoke", company })}>
+              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => ask({ kind: "revoke", company })}>
                 {t("asksRevoke")}
               </button>
             )}
           </div>
         </div>
       ))}
-      {failed && <p role="alert" style={{ ...text, color: "var(--bv-status-failed)" }}>{failed === "load" ? surface("loadFailed") : t("asksFailed")}</p>}
+      {failed && <p role="alert" tabIndex={-1} style={{ ...text, color: "var(--bv-status-failed)" }}>{failed === "load" ? surface("loadFailed") : t("asksFailed")}</p>}
       {asked && (
         <Modal title={t(asked.kind === "grant" ? "asksReplace" : "asksRevoke")} icon="key" testId="outside-asks-dialog" onClose={() => setAsked(null)}>
           <p style={{ ...text, fontWeight: 600 }}><bdi>{asked.company.name}</bdi></p>

@@ -1393,7 +1393,8 @@ html.light .bv-approval-item { background: rgba(15,23,42,0.02); }
   .bv-metrics    { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .bv-metric     { padding: 14px; }
   .bv-page-head  { flex-direction: column; align-items: stretch; }
-  .bv-page-head-actions { justify-content: space-between; }
+  .bv-page-head-actions { justify-content: space-between; flex-wrap: wrap; }
+  .bv-page-head-actions > * { min-width: 0; max-width: 100%; }
   .bv-display    { font-size: 24px !important; }
   .bv-runs-row {
     grid-template-columns: 1fr auto;

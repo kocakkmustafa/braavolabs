@@ -35,6 +35,7 @@ import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
+import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
 
 interface RunDetail {
@@ -243,13 +244,6 @@ export default function RunDetailPage() {
                     }}
                   />
                 )}
-              </div>
-
-              <div className="bv-page-head-actions">
-                <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>history</span>{uiText("m9ce742313269")}</button>
-                <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>replay</span>{uiText("mc191d4f884e6")}</button>
               </div>
             </div>
 
@@ -527,11 +521,8 @@ export default function RunDetailPage() {
                     }}
                   >
                     <button
-                      className="bv-btn bv-btn-ghost bv-btn-sm"
-                      style={{ width: "100%", justifyContent: "center" }}
-                    >
-                      <span className="material-symbols-outlined" style={{ fontSize: 15 }}>timeline</span>{uiText("m8905a490325a")}</button>
-                    <button
+                      type="button"
+                      onClick={() => saveRunTrail(run)}
                       className="bv-btn bv-btn-ghost bv-btn-sm"
                       style={{ width: "100%", justifyContent: "center" }}
                     >
