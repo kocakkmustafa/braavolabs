@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { lockOpenCards } from "../run/ended-cards";
 import { ownRunStep } from "../run/own-run-step";
 import { ownsRunIn } from "../run/run-owner";
 
@@ -33,6 +34,7 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
   const { id, runId, managerId, tenantId, startedAt, outcome, costUsd } = args;
   try {
     return await tenantTx(async (tx) => {
+      if (outcome.kind !== "park" && !args.observedStop) await lockOpenCards(tx, tenantId, runId); // before the run, as a decision does
       if (!await ownsRunIn(tx, runId)) throw new ClaimReplaced(); // GUV-03
       // Raise only, before the lifecycle write reads the row for its receipt: the run may already show more than this manager knows
       // of (an amount settled in between, a last write of the manager before it).

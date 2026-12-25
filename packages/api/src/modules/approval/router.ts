@@ -225,8 +225,8 @@ export async function driveApprovedRun(
     // BRA-227 PR-1a: the legacy write below is unchecked (transitionRun skips the graph while the flag is off), so
     // an approval decided on a run that already ENDED (/stop, completed) used to move it back to RUNNING and
     // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
-    // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
-    // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    // itself stands (same as the flag-ON path, where decideResume refuses it). A run that FAILED has ended too: its approvals
+    // end with it (run/ended-cards.ts). Every other state keeps the legacy behaviour (A/B, PAUSED, already RUNNING) unchanged.
     // teyit #391 r3 Y-1 (mixed flags, EXACT on + DUAL_WRITE off): without this, EVERY decision of a parallel group enqueues a job and
     // two such jobs take each other's rows as "lost": the run stays RUNNING with no carrier. With EXACT on only the LAST decision
     // starts a job (run lock + other-gate check, as in the flag-on path below). EXACT off (live): none of this runs.
@@ -241,7 +241,7 @@ export async function driveApprovedRun(
     }
     const cur = await readRunState(tx, runId, tenantId);
     if (!cur) throw new AppError(404, "Run not found");
-    if (isTerminal(cur)) return { enqueue: false, from: cur };
+    if (isTerminal(cur) || cur === "FAILED") return { enqueue: false, from: cur };
     const r = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: false });
     return { enqueue: true, from: r.from };
   }
