@@ -380,7 +380,8 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
       scores.push({
         taskId: task.id,
         score,
-        judgeNotes: String(parsed?.notes ?? "").slice(0, 400),
+        // The database takes neither a NUL nor half of a character that the cut left over.
+        judgeNotes: String(parsed?.notes ?? "").slice(0, 400).replace(/[\0\p{Cs}]/gu, ""),
         toolUseMode: answer.toolUseMode ?? null,
         provider: answer.provider ?? null,
         model: answer.model ?? null,

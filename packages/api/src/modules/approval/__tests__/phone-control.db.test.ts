@@ -110,7 +110,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { controlBinding } = await import("../../external/webhook");
       const { encrypt } = await import("../../../lib/encryption");
       const { credentialsAad } = await import("../../external/poller");
-      const { sweepLostResumes, RESUME_GRACE_MS } = await import("../../run/approval-resume-sweeper");
+      const { sweepLostRejections, sweepLostResumes, RESUME_GRACE_MS } = await import("../../run/approval-resume-sweeper");
       const transaction: AuthorityTransaction = (work) =>
         pairing.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
@@ -253,6 +253,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await approval(refused.id)).toMatchObject({ status: "REJECTED", decidedBy: userId, consumedAt: null });
       expect((await run(refused.runId)).status).toBe("CANCELLED");
       expect(await mark(refused.id)).not.toHaveProperty("resume");
+      expect(await mark(refused.id)).toMatchObject({ cancel: "done" });
 
       // Signed, but the control lapsed before it arrived: the signature is not kept either.
       const late = await waiting();
@@ -301,10 +302,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
 
       // The process dies between the signature and the rest: the sweeper continues the run, nothing is sent.
       // Stopped in that gap: it stays stopped, nothing is sent.
-      const commitOnly = async (id: string) => {
-        const body = await signed(id, "APPROVED");
+      const commitOnly = async (id: string, verdict: "APPROVED" | "REJECTED" = "APPROVED") => {
+        const body = await signed(id, verdict);
         await runWithTenant(tenantId, () => transaction(async tx =>
-          expect(await commitPairedDecision(tx, pair.phoneScope, id, "APPROVED", body.envelope)).toBe(true)));
+          expect(await commitPairedDecision(tx, pair.phoneScope, id, verdict, body.envelope)).toBe(true)));
         const { runId, actionHash } = await approval(id);
         const [row] = await db.$queryRaw<{ review: string }[]>`SELECT review_json AS review FROM paired_approvals WHERE approval_id = ${id}`;
         const action = JSON.parse(row.review);
@@ -322,6 +323,26 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await runWithTenant(tenantId, () => sweepLostResumes({ tenantId, now: Date.now() + RESUME_GRACE_MS + 1000 }));
       expect((await run(died.runId)).status).toBe("RUNNING");
       expect(enqueue).toHaveBeenCalledTimes(1);
+
+      // A rejection in the same gap: the sweeper cancels the run, and only once nothing newer was asked.
+      reset();
+      const lostNo = await waiting();
+      await commitOnly(await open(lostNo.id) as string, "REJECTED");
+      const at = Date.now() + RESUME_GRACE_MS + 1000;
+      const sweepNo = (now?: number) => runWithTenant(tenantId, () => sweepLostRejections({ tenantId, now }));
+      expect(await sweepNo()).toBe(0);
+      expect((await run(lostNo.runId)).status).toBe("WAITING_APPROVAL");
+      await runWithTenant(tenantId, () => sweepLostResumes({ tenantId, now: at }));
+      expect((await run(lostNo.runId)).status).toBe("WAITING_APPROVAL");
+      expect(await sweepNo(at)).toBe(1);
+      expect((await run(lostNo.runId)).status).toBe("CANCELLED");
+      expect(await sweepNo(at)).toBe(0);
+      const movedOn = await waiting();
+      await commitOnly(await open(movedOn.id) as string, "REJECTED");
+      await db.approval.create({ data: { runId: movedOn.runId, type: "INPUT", status: "PENDING", description: "a newer question", createdAt: new Date(Date.now() + 1000) } });
+      expect(await sweepNo(at)).toBe(0);
+      expect((await run(movedOn.runId)).status).toBe("WAITING_APPROVAL");
+      expect(enqueue).not.toHaveBeenCalled();
 
       reset();
       const stopped = await waiting();

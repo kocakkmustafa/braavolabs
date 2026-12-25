@@ -27,10 +27,11 @@ import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { hasGate } from "../approval/open-gate";
 import { runQueue } from "../../lib/queue";
 import type { JobState } from "./job-state";
-import { lockRun } from "./lock";
+import { lockApproval, lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
 import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
-import { resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
+import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
+import { transitionRun } from "./transition";
 
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
 export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -139,6 +140,46 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
   return result;
 }
 
+/**
+ * OTO-02: a rejection signed on a phone is committed before its run is cancelled. What a process that died in between
+ * left behind is cancelled here, as the decide route does it at once. A run that moved on or asked something new since
+ * is left alone. Returns how many runs were cancelled.
+ */
+export async function sweepLostRejections(opts: { now?: number; tenantId?: string } = {}): Promise<number> {
+  const now = opts.now ?? Date.now();
+  const rejected = await prisma.approval.findMany({
+    where: { decidedAt: { gte: new Date(now - RESUME_MAX_AGE_MS), lt: new Date(now - RESUME_GRACE_MS) }, status: "REJECTED", type: "EXTERNAL_CONTROL",
+      run: { status: "WAITING_APPROVAL", pipeline: { company: opts.tenantId ? { tenantId: opts.tenantId } : {} } } },
+    select: { id: true, runId: true, decidedAt: true, run: { select: { pipeline: { select: { company: { select: { tenantId: true } } } } } } },
+    orderBy: { decidedAt: "desc" }, take: RESUME_SWEEP_BATCH,
+  });
+  let cancelled = 0;
+  for (const { id, runId, decidedAt, run } of rejected) {
+    const tenantId = run.pipeline?.company.tenantId;
+    if (!tenantId) continue;
+    try {
+      cancelled += await runWithTenant(tenantId, () => tenantTx(async (tx) => {
+        // Approval first, then run: the order of every decision.
+        await lockApproval(tx, id, tenantId);
+        await lockRun(tx, runId, tenantId);
+        const scope = { pipeline: { company: { tenantId } } };
+        const mark = await tx.activityLog.findFirst({ where: { tenantId, resource: "approval", resourceId: id,
+          details: { path: ["cancel"], equals: RESUME_OPEN } }, select: { id: true } });
+        const still = await tx.run.findFirst({ where: { id: runId, status: "WAITING_APPROVAL", ...scope }, select: { id: true } });
+        if (!mark || !still) return 0;
+        const newer = await tx.approval.findFirst({ where: { runId, createdAt: { gt: decidedAt! }, run: scope }, select: { id: true } });
+        if (!newer) assertTransitioned(await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: ["WAITING_APPROVAL"], extra: { completedAt: new Date() } }),
+          { status: 409, message: "Run cannot be cancelled from its current state" });
+        await closeResume(tx, id, tenantId, newer ? "not_waiting" : "swept", "cancel");
+        return newer ? 0 : 1;
+      }));
+    } catch (err) {
+      logger.warn({ runId, err: (err as Error)?.name }, "Rejected on the phone: run could not be cancelled, next tick tries again");
+    }
+  }
+  return cancelled;
+}
+
 let timer: NodeJS.Timeout | null = null;
 let running = false;
 
@@ -147,7 +188,7 @@ export function initApprovalResumeSweeper(): void {
   timer = setInterval(() => {
     if (running) return;
     running = true;
-    runWithoutTenant("cron:approval-resume-sweeper", () => sweepLostResumes())
+    runWithoutTenant("cron:approval-resume-sweeper", async () => { await sweepLostResumes(); await sweepLostRejections(); })
       .catch((err) => logger.error({ err: (err as Error)?.name }, "Approval resume sweeper tick failed"))
       .finally(() => { running = false; });
   }, RESUME_SWEEP_INTERVAL_MS);
