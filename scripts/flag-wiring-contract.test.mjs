@@ -121,6 +121,7 @@ const API_FLAGS = [
   "TENANT_REPOS_ENABLED",
   "WATCH_APPROVALS",
   "WATCH_DECISIONS",
+  "WATCH_REPLY",
   "COMPUTER_TARGET",
   "ARTIFACT_REVIEW",
   "WORK_SESSIONS",
@@ -179,6 +180,7 @@ const WORKER_FLAGS = [
   "TEAM_APPROVAL_DEFAULTS",
   "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
+  "WATCH_REPLY",
   "COMPUTER_TARGET",
   "WORK_SESSIONS",
 ];

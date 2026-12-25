@@ -1,3 +1,4 @@
+import { REPLY_CATEGORY } from "../modules/approval/spoken-reply";
 import { bounded } from "../modules/device/bounded";
 /**
  * Expo Push API client — sends push notifications to the mobile
@@ -194,6 +195,7 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
         data: linkData, ...(payload.badge !== undefined ? { badge: payload.badge } : {}),
         priority: payload.data.kind === "approval" || payload.data.kind === "risk" ? "high" as const : "default" as const,
         ...(payload.data.kind === "approval" ? lockWake() : {}),
+        ...("question" in linkData ? { categoryId: REPLY_CATEGORY } : {}),
         channelId: payload.data.kind === "approval" ? "approvals" : payload.data.kind === "risk" ? "risks" : "default",
       }));
       attempt();

@@ -331,6 +331,7 @@ services:
       RUN_EXECUTION_HOST: ${RUN_EXECUTION_HOST:-false}
       WATCH_APPROVALS: ${WATCH_APPROVALS:-false}
       WATCH_DECISIONS: ${WATCH_DECISIONS:-false}
+      WATCH_REPLY: ${WATCH_REPLY:-false}
       # Values the switches above need (host .env only; empty = not configured). Each is read only
       # while its switch is on: RUN_LOOP_BUDGET, EXECUTOR_CONTRACT, TELEGRAM_CHANNEL and
       # SLACK_CUSTOMER_OAUTH. The API refuses to start with either of the last two on and incomplete.
@@ -605,6 +606,7 @@ services:
       PAIRED_PHONE_STOP: ${PAIRED_PHONE_STOP:-false}
       RUN_EXECUTION_HOST: ${RUN_EXECUTION_HOST:-false}
       WATCH_DECISIONS: ${WATCH_DECISIONS:-false}
+      WATCH_REPLY: ${WATCH_REPLY:-false}
       PAIRED_APPROVAL_OUTBOX: ${PAIRED_APPROVAL_OUTBOX:-false}
       PAIRING_PASSWORD_SESSIONS: ${PAIRING_PASSWORD_SESSIONS:-false}
       # Used only while EXECUTION_GRANTS is on; the worker then refuses to start without it.

@@ -34,6 +34,7 @@ import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
+import { replyAllowed } from "./spoken-reply";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
@@ -374,6 +375,8 @@ const decideSchema = z.object({
   // Optional operator note. For INPUT approvals (agent ask_user), an APPROVED
   // note is required for bounded questions. For SPEND it is audit-only.
   note: z.string().max(4000).optional(),
+  // EK4-05: the note was given on the question's notification. It may answer a question and approve nothing else.
+  reply: z.literal(true).optional(),
 });
 
 // EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
@@ -397,7 +400,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review, client } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client, reply } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -410,6 +413,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided");
     }
+    if (reply && !replyAllowed(approval, decision, note, reason, review, client)) throw new AppError(400, "Only a question can be answered here");
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)

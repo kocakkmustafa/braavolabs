@@ -223,6 +223,9 @@ pending. The API asks the database, so code and migration go out in any order.
 permission or an external control: those need the phone. The consumer of an execution grant accepts a
 Watch's yes only while that Watch key is live; the consumer of a click takes the phone's signature only.
 
+**Refusals.** One 404 for all, but `grants` and `decisions` answer 409 to the phone session that had
+received the request when it was decided before (`decidedBefore`), so the Watch can say so.
+
 **Audit.** The same receipt fields under the protocol `braavo.watch-decision-audit`, `deviceRef` for
 the Watch, in a chain of its own. In a CSV the first column says `braavo_v1_watch` or
 `braavo_v2_watch`. Phone receipts, their chain and their CSV rows are unchanged.
