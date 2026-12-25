@@ -104,6 +104,8 @@ export async function openKit(label: string) {
       const text = JSON.stringify(messages).replaceAll("\\", "");
       const turn = { lane, provider: config.provider, text, messages, world: w };
       if (w.scenario.refuses?.(turn)) { w.log.push(`refused ${lane}`); throw new Error(REFUSED); }
+      // No model answers at once. The cost of the answer before is written beside the work and is on record by then.
+      await new Promise((r) => setTimeout(r, 30));
       w.paid += 1;
       const mine = w.paid;
       w.log.push(`ask ${lane}`);

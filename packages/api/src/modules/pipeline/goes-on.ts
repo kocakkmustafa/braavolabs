@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
-import { inTurns } from "../agent/steer-text";
+import { steerText, timesInTurns } from "../agent/steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { askedInLastTurn, ownedWrite } from "../run/run-owner";
 import { buildApprovalPauseMarker, isFreshResumeClaim, readApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "./approval-resume";
@@ -12,8 +12,11 @@ export interface HandoffLeg { leftStepId: string | null; claimedAt: Date | null 
 export type LastAttempt =
   /** Nothing to go on from: the step starts at its prompt, or at the checkpoint of its handoff. `left`: the turns nobody goes on with. */
   | { kind: "none"; left?: unknown }
-  /** Another worker finished it after this one had read which steps are done. */
-  | { kind: "completed"; rowId: string; output: unknown; costUsd: number }
+  /**
+   * Another worker finished it after this one had read which steps are done. `alone`: that may have been a rerun of an attempt that had
+   * ended, which does not go on with the run, so this worker does.
+   */
+  | { kind: "completed"; rowId: string; output: unknown; costUsd: number; alone: boolean }
   /** This row is parked and goes on from its saved turns. */
   | { kind: "parked"; rowId: string }
   /** Another worker has the step. */
@@ -38,15 +41,23 @@ export function asksInTurns(messages: ReturnType<typeof readCheckpointMessages>)
   });
 }
 
-/** A step starts over: what a person wrote and stands in the turns that are left behind is open again, so that the new attempt is shown it. */
-export async function hearAgain(tenantId: string, runId: string, left: unknown): Promise<void> {
+/** A step starts over: what a person wrote and stands in the turns that are left behind is open again, so that the new attempt is shown it. `kept`: the turns it starts with. */
+export async function hearAgain(tenantId: string, runId: string, left: unknown, kept: { role: string; content: unknown }[] = []): Promise<void> {
   const messages = readCheckpointMessages(left);
   if (!messages) return;
   const own = { runId, run: ownRunStep(tenantId).run };
   const used = await prisma.steeringMessage.findMany({
     where: { ...own, consumedAt: { not: null } }, select: { id: true, kind: true, content: true, targetAgentId: true },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
-  const ids = used.filter((m) => inTurns(messages, m)).map((m) => m.id);
+  // The same words can have been written twice, for two steps: as many are opened as stand in these turns, the newest first.
+  const open = new Map<string, number>();
+  const ids = used.filter((m) => {
+    const text = steerText(m);
+    const times = open.get(text) ?? timesInTurns(messages, m) - timesInTurns(kept, m);
+    open.set(text, times - 1);
+    return times > 0;
+  }).map((m) => m.id);
   if (ids.length > 0) await prisma.steeringMessage.updateMany({ where: { ...own, id: { in: ids } }, data: { consumedAt: null } });
 }
 
@@ -78,7 +89,10 @@ export async function lastAttempt(input: {
     select: { id: true, status: true, reasoning: true, output: true, transcript: true, costUsd: true, startedAt: true, completedAt: true, createdAt: true },
   });
   if (!row) return { kind: "none" };
-  if (row.status === "COMPLETED") return { kind: "completed", rowId: row.id, output: row.output, costUsd: Number(row.costUsd ?? 0) };
+  if (row.status === "COMPLETED") {
+    const ended = await prisma.runStep.count({ where: { ...own, id: { notIn: [row.id, ...(left ? [left.id] : [])] }, status: { not: "COMPLETED" } } });
+    return { kind: "completed", rowId: row.id, output: row.output, costUsd: Number(row.costUsd ?? 0), alone: ended > 0 };
+  }
   const over: LastAttempt = { kind: "none", left: row.transcript };
 
   if (row.status === "FAILED") {

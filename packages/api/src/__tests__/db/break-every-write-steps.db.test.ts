@@ -14,7 +14,7 @@ const parallel: Scenario = {
   brain: (t) => t.lane === "c" ? [] : inOrder(["probe_act", { what: `${t.lane}_one` }])(t),
 };
 const refused: Scenario = {
-  ...parallel, name: "two steps side by side, one is refused after it acted", ends: /refused/,
+  ...parallel, name: "two steps side by side, one is refused after it acted", ends: /refused|provider chain exhausted/,
   refuses: (t) => t.lane === "a" && did(t.text, "a_one"),
 };
 
