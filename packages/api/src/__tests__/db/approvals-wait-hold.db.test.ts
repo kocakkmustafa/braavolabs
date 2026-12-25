@@ -123,6 +123,25 @@ vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn(async () => undef
     });
   });
 
+  it("a new try ends the offer to go on elsewhere, so a later yes to it starts nothing; switch off, the offer stays", async () => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+    for (const waits of [true, false]) {
+      vi.stubEnv("APPROVALS_WAIT", String(waits));
+      const failed = await run({ status: "FAILED", state: "FAILED" });
+      const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId: failed.id, stepIndex: 0, checkpoint: { messages: [], turn: 0 }, reason: "PROVIDER_FAILOVER", status: "OPEN",
+        fromProvider: "ANTHROPIC", fromModel: "m" } });
+      const offer = await db.approval.create({ data: { tenantId: seed.tenantId, runId: failed.id, type: "HANDOFF", status: "PENDING", description: "Go on elsewhere",
+        openEnded: waits, metadata: { handoffId: ledger.id, suggestedProvider: "OPENAI" } } });
+      expect((await post(`/runs/${failed.id}/retry`, {})).status).toBe(200);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: offer.id } })).status).toBe(waits ? "REJECTED" : "PENDING");
+      expect((await db.handoffLedger.findUniqueOrThrow({ where: { id: ledger.id } })).status).toBe(waits ? "CANCELLED" : "OPEN");
+      if (!waits) continue;
+      await db.run.update({ where: { id: failed.id }, data: { status: "FAILED", state: "FAILED" } });
+      expect((await post(`/approvals/${offer.id}/decide`, { decision: "APPROVED" })).status).toBe(409);
+      expect(await statusOf(failed.id)).toBe("FAILED");
+    }
+  });
+
   describe("the budget", () => {
     const LIMIT = 20;
     const limit = async (usd: number) => {
