@@ -13,7 +13,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { randomUUID } from "node:crypto";
-import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -345,14 +345,9 @@ d("PR-1b(b) hardening on a real Postgres", () => {
     it("gate asked with ANOTHER tenant's id for this run: the run cannot be moved and no approval survives", async () => {
       process.env.STEP_APPROVAL_GATE = "true";
       const runId = await seedRun(db, seed, "RUNNING");
-      if (hasRuntimeRoleDb) {
-        // restricted runtime role (aicos_app): row-level security refuses the approval row for a run of another tenant outright
-        // (the gate throws, nothing is written); the owner role cannot see that policy and takes the withdrawal path below
-        await expect(gate({ ...gateInput(runId, other) })).rejects.toThrow(/row-level security|42501/);
-      } else {
-        const g = await gate({ ...gateInput(runId, other) });
-        expect(g).toMatchObject({ proceed: false, reason: "gate_unavailable" });
-      }
+      // The run is looked for under that tenant first and is not found, so no card is even tried; the same answer in both database roles.
+      // The one caller (executor.ts) starts no step on `proceed: false`.
+      expect(await gate(gateInput(runId, other))).toMatchObject({ proceed: false, reason: "gate_unavailable" });
       expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("RUNNING");
       expect(await db.approval.count({ where: { runId } })).toBe(0);
     });
