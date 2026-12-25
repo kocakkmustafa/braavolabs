@@ -97,8 +97,8 @@ export async function sendYes<C extends OpenableCard, R>(
   } catch (err) {
     const { status, code } = statusOf(err);
     if (status !== 409) throw err;
-    // New servers only: still open, but the company's work is stopped or the program is gone. An older one reads as before.
-    if (first && !code && /can only be refused\.?$/.test(String((err as { message?: unknown }).message ?? ""))) return look({ ...first.next, onlyNo: "onlyNo" }, WORDS + "onlyNo");
+    // Still open, but the company's work is stopped or the program is gone. An older server says it too, there without an opening.
+    if (!code && /can only be refused\.?$/.test(String((err as { message?: unknown }).message ?? ""))) return look({ ...(first ? first.next : card), onlyNo: "onlyNo" }, WORDS + "onlyNo");
     const budget = budgetKey(err);
     if (budget) return look(first ? first.next : card, budget);
     if (!REOPEN.includes(code as string)) throw err;

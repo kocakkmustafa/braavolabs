@@ -147,10 +147,12 @@ describe("OTO-02: one tap", () => {
       expect(sent).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
-  it("work is stopped: only a no, from a server that opens cards; an older one reads as before", async () => {
+  it("work is stopped: only a no, also from a server that does not open cards", async () => {
     const stopped = () => vi.fn(async () => { throw Object.assign(new Error("Work of this company is stopped; this can only be refused"), { status: 409 }); });
     expect((await run(async () => answer(), stopped())).out).toMatchObject({ kind: "look", say: W + "onlyNo", card: { onlyNo: "onlyNo" } });
-    expect((await run(async () => { throw fail(404); }, stopped())).out.kind).toBe("threw");
+    expect((await run(async () => { throw fail(404); }, stopped())).out).toMatchObject({ kind: "look", say: W + "onlyNo", closed: false, card: { id: card.id, onlyNo: "onlyNo" } });
+    const decided = vi.fn(async () => { throw Object.assign(new Error("Approval already decided"), { status: 409 }); });
+    expect((await run(async () => { throw fail(404); }, decided)).out.kind).toBe("threw");
   });
 });
 
