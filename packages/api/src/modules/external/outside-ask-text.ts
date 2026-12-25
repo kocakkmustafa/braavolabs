@@ -14,8 +14,16 @@ const MAX_LABEL = 120;
 export type StoredAsk = { connectionId: string; request: string; program: string; platform: string; text: string; textHash: string };
 
 const written = (sign: string) => [...sign].map((c) => `⟦U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟧`).join("");
-// The one unseen sign that is left as it is: the colour mark right behind an emoji.
-const UNSEEN = /(?!(?<=\p{Extended_Pictographic})️)(?![\n ])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀]/gu;
+// The unseen signs of honest writing, each only where it does its work: the look of an emoji or a keycap, the joins of an
+// emoji of several, the break inside a Persian or Urdu word, the joins of the Indic scripts.
+const HONEST = [
+  "(?<=\\p{Extended_Pictographic})\\uFE0F",
+  "(?<=[0-9#*])\\uFE0F(?=\\u20E3)",
+  "(?<=\\p{Extended_Pictographic}[\\uFE0F\\p{Emoji_Modifier}]?)\\u200D(?=\\p{Extended_Pictographic})",
+  "(?<=\\p{Script=Arabic})\\u200C(?=\\p{Script=Arabic})",
+  "(?<=[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D])[\\u200C\\u200D](?=\\p{L})",
+].join("|");
+const UNSEEN = new RegExp(`(?!${HONEST})(?![\\n ])[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u2800]`, "gu");
 // Marks piled on one letter cover the lines around it.
 const PILED = /(?<=\p{M}{3})\p{M}+/gu;
 const visible = (text: string) => text.replace(UNSEEN, written).replace(PILED, written);

@@ -4,7 +4,7 @@
  * once, replaces it or takes it back. The guide for the program's side is docs/outside-approval-asks.md.
  */
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { API_BASE, api, type OutsideAskCompany } from "../../lib/api";
 import { Modal } from "../cost/CostConsentDialog";
 
@@ -15,27 +15,31 @@ type Change = { kind: "grant" | "revoke"; company: OutsideAskCompany };
 
 export function OutsideAsks({ token, connectionId }: { token: string; connectionId: string }) {
   const t = useTranslations("app.connections");
+  const surface = useTranslations("surface");
   const [state, setState] = useState<{ source: string; companies: OutsideAskCompany[] } | null>(null);
   const [asked, setAsked] = useState<Change | null>(null);
   const [shown, setShown] = useState<{ companyId: string; key: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"load" | "change" | null>(null);
+  // The session is renewed while the page is open; a key that is shown only once must not go away with it.
+  const session = useRef(token);
+  session.current = token;
 
   useEffect(() => {
     let here = true;
-    setState(null); setShown(null); setAsked(null); setFailed(false);
-    api.outsideAsks(token, connectionId).then((s) => { if (here) setState(s); }, () => { if (here) setFailed(true); });
+    setState(null); setShown(null); setAsked(null); setFailed(null);
+    api.outsideAsks(session.current, connectionId).then((s) => { if (here) setState(s); }, () => { if (here) setFailed("load"); });
     return () => { here = false; };
-  }, [token, connectionId]);
+  }, [connectionId]);
 
   async function change({ kind, company }: Change) {
     if (busy) return;
-    setAsked(null); setBusy(true); setFailed(false); setShown(null);
+    setAsked(null); setBusy(true); setFailed(null); setShown(null);
     try {
-      if (kind === "grant") setShown({ companyId: company.companyId, key: (await api.grantOutsideAsks(token, connectionId, company.companyId)).secret });
-      else await api.revokeOutsideAsks(token, connectionId, company.companyId);
+      if (kind === "grant") setShown({ companyId: company.companyId, key: (await api.grantOutsideAsks(session.current, connectionId, company.companyId)).secret });
+      else await api.revokeOutsideAsks(session.current, connectionId, company.companyId);
       setState((s) => s && { ...s, companies: s.companies.map((c) => (c.companyId === company.companyId ? { ...c, active: kind === "grant" } : c)) });
-    } catch { setFailed(true); }
+    } catch { setFailed("change"); }
     setBusy(false);
   }
 
@@ -72,7 +76,7 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
           </div>
         </div>
       ))}
-      {failed && <p role="alert" style={{ ...text, color: "var(--bv-status-failed)" }}>{t("asksFailed")}</p>}
+      {failed && <p role="alert" style={{ ...text, color: "var(--bv-status-failed)" }}>{failed === "load" ? surface("loadFailed") : t("asksFailed")}</p>}
       {asked && (
         <Modal title={t(asked.kind === "grant" ? "asksReplace" : "asksRevoke")} icon="key" testId="outside-asks-dialog" onClose={() => setAsked(null)}>
           <p style={{ ...text, fontWeight: 600 }}><bdi>{asked.company.name}</bdi></p>

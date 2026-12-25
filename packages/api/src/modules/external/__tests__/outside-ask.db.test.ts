@@ -86,6 +86,8 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     app.use(express.json());
     app.use("/api/external-connections", externalRouter);
     app.use("/api/approvals", approvalRouter);
+    app.use("/api/runs", (await import("../../run/router")).runRouter);
+    app.use("/api/governance", (await import("../../governance/router")).governanceRouter);
     app.use((_req, res) => { res.status(404).json({ error: "none" }); });
     app.use(errorHandler);
     await new Promise<void>((ready) => { server = app.listen(0, "127.0.0.1", ready); });
@@ -287,7 +289,10 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     for (let i = 0; i < 61; i++) statuses.push((await flow({ op: "answer", request: "x" })).status);
     expect(statuses.filter((s) => s === 429)).toHaveLength(1);
     counts.clear();
-    for (let i = 0; i < 120; i++) await flow({ op: "answer", request: "x" }, { sign: "0" });
+    const { PER_ADDRESS } = await import("../outside-ask-routes");
+    expect((await flow({ op: "answer", request: "x" }, { sign: "0" })).status).toBe(401);
+    const address = [...counts.keys()].find((k) => k.includes(":ip:"))!;
+    counts.set(address, PER_ADDRESS);
     expect((await flow({ op: "answer", request: "x" })).status).toBe(429);
   }, 60_000);
 
@@ -309,6 +314,53 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     const { request, card } = await asked();
     await db.approval.update({ where: { id: card.id }, data: { type: "SPEND" } });
     expect((await flow({ op: "answer", request })).status).toBe(404);
+  });
+
+  it("the run of an ask is never started, whatever became of the ask", async () => {
+    const { request, card } = await asked();
+    expect((await person("POST", `/api/runs/${card.runId}/pause`)).status).toBe(200);
+    expect((await flow({ op: "withdraw", request })).body.status).toBe("withdrawn");
+    expect((await db.run.findUniqueOrThrow({ where: { id: card.runId } })).status).toBe("CANCELLED");
+    for (const status of ["PAUSED", "FAILED"] as const) {
+      await db.run.update({ where: { id: card.runId }, data: { status, state: status } });
+      for (const [way, body] of [["resume", {}], ["retry", {}], ["handoff", {}], ["continue", { provider: "OPENAI" }]] as const) {
+        const r = await person("POST", `/api/runs/${card.runId}/${way}`, body);
+        expect([r.status, r.text.includes("outside program")], `${status} ${way}: ${r.text}`).toEqual([409, true]);
+      }
+    }
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it("a hard stop of the run is a no to the program", async () => {
+    const { request, card } = await asked();
+    const r = await person("POST", `/api/governance/hard-stop/${card.runId}`, {});
+    expect(r.status, r.text).toBe(200);
+    expect(await status(request)).toBe("refused");
+  });
+
+  it("while a Stop holds the company nothing new is asked and nobody says yes", async () => {
+    const { request, card } = await asked();
+    process.env.GOVERNANCE_SCOPE_STOP = "true";
+    try {
+      const stop = await person("POST", "/api/governance/scope-stop", { scope: "company", id: a.companyId });
+      expect(stop.status, stop.text).toBeLessThan(300);
+      expect(await status(request)).toBe("refused");
+      expect((await flow({ op: "ask", request: randomUUID(), text: "Now?" })).status).toBe(409);
+      expect((await flow({ op: "ask", request, text: "Send invoice 1042?" })).body.status).toBe("refused"); // a known one is only read
+      // One that slipped in beside the Stop.
+      await db.run.update({ where: { id: card.runId }, data: { status: "WAITING_APPROVAL", state: null, completedAt: null } });
+      await db.approval.update({ where: { id: card.id }, data: { status: "PENDING", decidedAt: null, decidedBy: null } });
+      expect((await decide(card.id, "APPROVED")).status).toBe(409);
+      expect(await status(request)).toBe("waiting");
+    } finally {
+      await person("POST", "/api/governance/scope-stop/release", { scope: "company", id: a.companyId });
+      delete process.env.GOVERNANCE_SCOPE_STOP;
+    }
+  });
+
+  it("only who may give the credential is shown its part", async () => {
+    expect((await person("GET", "/api/external-connections")).body[0]).toHaveProperty("asks", true);
+    expect((await person("GET", "/api/external-connections", undefined, `${a.tenantId} ${owner} MEMBER`)).body[0]).not.toHaveProperty("asks");
   });
 
   it("OFF: the addresses are not there, an open ask gets no yes, a no still works", async () => {

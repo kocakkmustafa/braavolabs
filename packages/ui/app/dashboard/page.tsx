@@ -34,6 +34,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
+import { approvalTitle, outsideAsk } from "../../lib/approvalReading";
 import { bidiIsolate, formatCurrency, formatNumber } from "../../i18n/locales";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -66,6 +67,8 @@ interface RunRow {
 interface ApprovalRow {
   id: string;
   type?: string;
+  /** OTO-02: an outside program asks, not an agent. */
+  outsideAsk?: unknown;
   description?: string;
   amountUsd?: number;
   createdAt?: string;
@@ -572,6 +575,7 @@ function ActivityFeed({
 }) {
   const stateLabel = useStateLabel();
   const relativeLocale = useRelativeLocale();
+  const all = useTranslations();
   const runtimeCopy = useRuntimeTranslations("runtime");
   const uiText = useLegacyTranslations("uiCopy");
   type ActivityItem = { text: string; time: string; icon: string; iconColor?: string };
@@ -592,9 +596,9 @@ function ActivityFeed({
 
     approvals.slice(0, 2).forEach((a) => {
       all.push({
-        text: runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
+        text: outsideAsk(a) ? approvalTitle(a, all) : runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
         time: timeAgo(a.createdAt, relativeLocale),
-        icon: "paid",
+        icon: outsideAsk(a) ? "approval" : "paid",
         iconColor: "var(--bv-status-running)",
       });
     });
@@ -609,7 +613,7 @@ function ActivityFeed({
     });
 
     return all.slice(0, 7);
-  }, [runs, approvals, risks, relativeLocale]);
+  }, [runs, approvals, risks, relativeLocale, all]);
 
   if (!loaded) {
     return (
@@ -744,7 +748,7 @@ function ApprovalsPanel({
               </span>
               <div style={{ minWidth: 0 }}>
                 <div className="bv-approval-title">
-                  {a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
+                  {outsideAsk(a) ? approvalTitle(a, t) : a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
                 </div>
                 <div className="bv-approval-meta">
                   {typeof a.amountUsd === "number" ? (

@@ -14,6 +14,8 @@ import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { computeActionHash, generateNonce, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
+import { checkScopeLatch } from "../governance/scope-stop";
+import { OUTSIDE_TRIGGER } from "../run/anchor-run";
 import { lockApproval } from "../run/lock";
 import { assertTransitioned, resumeToRunning } from "../run/resume";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
@@ -25,7 +27,6 @@ type Tx = Prisma.TransactionClient;
 
 export const outsideAsksEnabled = (): boolean => process.env.OUTSIDE_APPROVAL_ASKS === "true";
 
-export const OUTSIDE_TRIGGER = "outside";
 export const MAX_OPEN = 20;
 export const MAX_PER_HOUR = 60;
 export const MIN_SECONDS = 300;
@@ -104,12 +105,17 @@ async function container(tx: Tx, f: Flow, label: string): Promise<string> {
   return made.id;
 }
 
+/** False while a Stop holds the company or the workspace, or when that cannot be read. */
+export const mayAsk = async (tenantId: string, companyId: string): Promise<boolean> =>
+  (await checkScopeLatch({ pipeline: { pipelineType: "SEQUENTIAL", managerAgentId: null, steps: [] }, steps: [] }, tenantId, companyId)).allowed;
+
 export type Asked = { state: AskState; created: null | { approvalId: string; label: string } };
 
 /** Writes the ask, or finds the one this request already made. Call it bound to the tenant. */
 export async function ask(f: Flow, input: { request: string; text: string; expiresInSeconds?: number }): Promise<Asked> {
   const text = shownText(input.text);
   if (text === null) throw new AppError(400, "text is empty or too long to be shown whole");
+  const open = await mayAsk(f.tenantId, f.companyId);
   return tenantTx(async (tx) => {
     // One writer per connection from here on: the limits below count what is committed. The row is also read again.
     const held = await tx.externalConnection.updateMany({
@@ -124,6 +130,8 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
       if (known.ask.textHash !== textHash) throw new AppError(409, "This request was already asked with another text");
       return { state: stateOf(known.row, input.request, now), created: null };
     }
+    // An ask that slips in beside a new Stop gets no yes: the decision looks again (approval/router.ts).
+    if (!open) throw new AppError(409, "Work of this company is stopped");
     const mine = { tenantId: f.tenantId, type: OUTSIDE_ASK, metadata: { path: ["outsideAsk", "connectionId"], equals: f.connectionId } } as const;
     if (await tx.approval.count({ where: { ...mine, status: "PENDING", expiresAt: { gt: now } } }) >= MAX_OPEN) {
       throw new AppError(429, "Too many open asks for this connection");
@@ -184,8 +192,8 @@ export async function withdraw(f: Flow, request: string): Promise<AskState> {
       where: { id: row.id, tenantId: f.tenantId, status: "PENDING" }, data: { status: "REJECTED", decidedAt: now, metadata },
     });
     if (closed.count !== 1) throw new AppError(409, "The ask changed, try again");
-    // A run a person already stopped or paused is left as it is.
-    await transitionRun(tx, row.runId, "CANCELLED", { tenantId: f.tenantId, extra: { completedAt: now }, legacyUnchecked: true, onlyIfStatus: ["WAITING_APPROVAL"] });
+    // One a person paused ends too, nothing is left that it waits for. One that is over stays as it is.
+    await transitionRun(tx, row.runId, "CANCELLED", { tenantId: f.tenantId, extra: { completedAt: now }, legacyUnchecked: true, onlyIfStatus: ["WAITING_APPROVAL", "PAUSED"] });
     await tx.activityLog.create({ data: {
       tenantId: f.tenantId, actor: "system", action: "approval.withdrawn", resource: "approval", resourceId: row.id,
       details: { runId: row.runId, outside: true, connectionId: f.connectionId },

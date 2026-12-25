@@ -1071,10 +1071,10 @@
       "asksInactive": "İsteyemez",
       "asksCreate": "Anahtar oluştur",
       "asksReplace": "Yeni anahtar",
-      "asksRevoke": "Geri al",
+      "asksRevoke": "İptal et",
       "asksSecret": "Anahtar yalnız şimdi gösterilir. Otomasyonunun kimlik bilgisi deposunda sakla.",
       "asksReplaceAsk": "Şimdiki anahtar hemen geçersiz olur. Yenisini akışına yerleştir.",
-      "asksRevokeAsk": "Bu program artık onay isteyemez. Açık istekleri yalnız reddedilebilir.",
+      "asksRevokeAsk": "Bu program artık onay isteyemeyecek. Açık istekleri yalnız reddedilebilecek.",
       "asksFailed": "İşlemin olduğuna dair yanıt gelmedi. Son durumu görmek için sayfayı yeniden yükle.",
       "asksNone": "Onay istenecek şirket yok."
     },

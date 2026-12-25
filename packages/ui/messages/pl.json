@@ -1071,7 +1071,7 @@
       "asksInactive": "Nie może prosić",
       "asksCreate": "Utwórz klucz",
       "asksReplace": "Nowy klucz",
-      "asksRevoke": "Cofnij",
+      "asksRevoke": "Unieważnij",
       "asksSecret": "Klucz widać tylko teraz. Przechowuj go w magazynie poświadczeń swojej automatyzacji.",
       "asksReplaceAsk": "Obecny klucz od razu przestanie działać. Wstaw nowy do swojego przepływu.",
       "asksRevokeAsk": "Ten program nie będzie już mógł prosić. Jego otwarte prośby można będzie tylko odrzucić.",

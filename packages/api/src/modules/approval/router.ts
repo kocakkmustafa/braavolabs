@@ -30,7 +30,7 @@ import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
-import { completeOutsideAsk } from "../external/outside-ask";
+import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
 import { OUTSIDE_ASK, outsideAskOf, withOutsideAsk } from "../external/outside-ask-text";
 import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
@@ -452,6 +452,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
     if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
+    // OTO-02: while a Stop holds the company an outside program gets no yes. A Stop after this look closes the ask itself.
+    if (approval.type === OUTSIDE_ASK && decision === "APPROVED" && !await mayAsk(req.auth!.tenantId, approval.run.pipeline.companyId)) {
+      throw new AppError(409, "Work of this company is stopped; this can only be refused");
+    }
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag

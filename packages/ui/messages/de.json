@@ -1074,7 +1074,7 @@
       "asksRevoke": "Entziehen",
       "asksSecret": "Der Schlüssel wird nur jetzt angezeigt. Bewahre ihn im Zugangsdatenspeicher deiner Automation auf.",
       "asksReplaceAsk": "Der jetzige Schlüssel gilt sofort nicht mehr. Trage den neuen in deinen Ablauf ein.",
-      "asksRevokeAsk": "Dieses Programm kann nicht mehr fragen. Seine offenen Anfragen können nur noch abgelehnt werden.",
+      "asksRevokeAsk": "Dieses Programm wird nicht mehr fragen können. Seine offenen Anfragen lassen sich dann nur noch ablehnen.",
       "asksFailed": "Keine Bestätigung erhalten. Lade die Seite neu, um den Stand zu sehen.",
       "asksNone": "Kein Unternehmen, für das gefragt werden kann."
     },

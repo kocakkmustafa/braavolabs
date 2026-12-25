@@ -21,7 +21,8 @@ import { MAX_SECONDS, MIN_SECONDS, answer, ask, flowSecret, flowSlot, outsideAsk
 import { MAX_TEXT } from "./outside-ask-text";
 
 const WINDOW_MS = 5 * 60 * 1000;
-const PER_ADDRESS = 120;
+/** Before the signature is checked. High, because the customers of one automation service can share its address. */
+export const PER_ADDRESS = 600;
 const PER_CONNECTION = 60;
 const NO_CREDENTIAL = crypto.randomBytes(32).toString("hex");
 

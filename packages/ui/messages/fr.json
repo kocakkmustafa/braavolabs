@@ -1075,7 +1075,7 @@
       "asksSecret": "La clé n’est affichée que maintenant. Conservez-la dans le coffre d’identifiants de votre automatisation.",
       "asksReplaceAsk": "La clé actuelle cesse aussitôt de fonctionner. Placez la nouvelle dans votre flux.",
       "asksRevokeAsk": "Ce programme ne pourra plus demander. Ses demandes ouvertes ne pourront être que refusées.",
-      "asksFailed": "Aucune confirmation reçue. Recharge la page pour voir où en sont les choses.",
+      "asksFailed": "Aucune confirmation reçue. Rechargez la page pour voir où en sont les choses.",
       "asksNone": "Aucune entreprise pour laquelle demander."
     },
     "runsList": {

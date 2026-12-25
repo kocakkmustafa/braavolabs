@@ -15,6 +15,14 @@ describe("OTO-02 the words of an outside program", () => {
   it("leaves ordinary words, other scripts and emoji as they are", () => {
     for (const text of ["Çok güzel, 5 € için?", "مرحبا بالعالم", "日本語のテキスト", "हिन्दी में", "ok 👍 ❤️"]) expect(shownText(text)).toBe(text);
   });
+  it("leaves an unseen sign where honest writing needs it, and marks the same sign anywhere else", () => {
+    for (const text of ["\u{1F468}‍\u{1F469}‍\u{1F467}", "\u{1F469}\u{1F3FD}‍\u{1F4BB}", "❤️‍\u{1F525}", "1️⃣", "می‌روم", "क्‍ष", "क्‌ष"]) {
+      expect(shownText(text), JSON.stringify(text)).toBe(text);
+    }
+    for (const [text, sign] of [["a‍b", "200D"], ["\u{1F468}‍b", "200D"], ["a‌b", "200C"], ["م‌‌م", "200C"], ["क‍ष", "200D"], ["1️0", "FE0F"], ["\u{1F44D}️️", "FE0F"]]) {
+      expect(shownText(text!), sign).toContain(`⟦U+${sign}⟧`);
+    }
+  });
   it("marks what is piled on one letter", () => {
     expect(shownText("a" + "́".repeat(6))).toBe("a" + "́".repeat(3) + "⟦U+0301⟧".repeat(3));
   });

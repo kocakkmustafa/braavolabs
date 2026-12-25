@@ -17,13 +17,14 @@ Switch: `OUTSIDE_APPROVAL_ASKS`, default OFF. OFF: every address below answers 4
 - An own kind of approval, `OUTSIDE_ASK`, with its own label. It is never shown as a step of an agent.
 - That an outside program asks, which one (the name a person gave the connection, its platform), and its text as the program's own, unchecked words.
 - Signs that cannot be seen, that turn the reading direction or that only look like a space are written out as `⟦U+202E⟧`. Every line of the text carries a mark in front, so it cannot pass for a line of ours. It is plain text: no link in it can be opened.
-- A text of more than 1,000 characters is refused when it is sent, not cut. So an ask that exists can be shown whole. A client that still cannot show it whole offers no Approve.
+- A text of more than 1,000 characters or 40 lines, or of more than 2,000 once its unseen signs are written out, is refused when it is sent, not cut. The unseen signs that honest writing needs (inside an emoji, a Persian or an Indic word) stay as they are. So an ask that exists can be shown whole. A client that still cannot show it whole offers no Approve.
 - The push message says only that an outside program asks, and the name of the connection. The text is not in it.
 
 ### The decision
 - `POST /api/v1/approvals/:id/decide`, the same path, the same rights, seats, reviewers and signed proofs as every approval. There is no second one.
 - The approval carries the hash of what was asked: tenant, company, connection, request id, text. It is compared before a yes is written.
-- A yes ends the record of the ask. No job is queued, no agent starts, nothing is sent out. A no, a stop and the end of the time are what they are for every approval.
+- A yes ends the record of the ask. No job is queued, no agent starts, nothing is sent out. A no, a stop and the end of the time are what they are for every approval. The run that holds the ask cannot be started, resumed or handed over, also when the ask is over, and it counts in no run statistics.
+- While a Stop holds the company or the workspace nothing new is asked and nobody can say yes.
 
 ### The answer
 - The program asks for it with the same credential. There is no call from us to an address of the flow: none is stored and one in the body is not read, so no request can be led to an inner address.
@@ -58,7 +59,7 @@ Sign the exact bytes you send. The time may be 5 minutes off at most.
 { "op": "ask", "request": "invoice-1042", "text": "Send invoice 1042 over 310 EUR to Example Ltd?", "expiresInSeconds": 3600 }
 ```
 
-`request` is your own id of the step, 1 to 200 characters. Sending the same `request` with the same text again makes no second ask, it gives the state of the first. The same `request` with another text is refused (409).
+`text` is at most 1,000 characters and 40 lines. `request` is your own id of the step, 1 to 200 characters, only plain letters, digits, spaces and signs of ASCII. Sending the same `request` with the same text again makes no second ask, it gives the state of the first. The same `request` with another text is refused (409).
 
 Answer, 201 for a new ask and 200 for a known one:
 
@@ -89,11 +90,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 const sign = (credential, time, body) => createHmac("sha256", credential).update(`${time}.${body}`).digest("hex");
 
-export async function call(url, connection, credential, message) {
+// source: as the connection's page shows it, "flow:..."
+export async function call(url, source, credential, message) {
   const body = JSON.stringify(message);
   const time = String(Date.now());
   const res = await fetch(url, { method: "POST", body, headers: {
-    "Content-Type": "application/json", "X-Webhook-Source": `flow:${connection}`,
+    "Content-Type": "application/json", "X-Webhook-Source": source,
     "X-Webhook-Timestamp": time, "X-Webhook-Signature": sign(credential, time, body) } });
   const text = await res.text();
   if (!res.ok) throw new Error(`refused: ${res.status}`);
@@ -114,7 +116,11 @@ export async function call(url, connection, credential, message) {
 | 400 | The body is not one of the three forms, or the text is too long or empty |
 | 401 | Not signed, a wrong or withdrawn credential, a wrong time, a connection that is off, an unknown company. They are not told apart |
 | 404 | Unknown `request`, or the feature is off |
-| 409 | The same `request` with another text |
+| 409 | The same `request` with another text, or the work of the company is stopped |
 | 429 | Too many open asks, too many in this hour, or too many calls |
 
 In n8n: a Code node that signs, an HTTP Request node, a Wait node and an IF node on `status`. In Make and Zapier: the platform's own code step for the signature, then its HTTP step and a delay.
+
+## Going back
+
+Turn the switch off first. An older version of the server does not know the type `OUTSIDE_ASK`: before going back to one, let the open asks end and check that its lists of approvals can still be read, or stay on this version with the switch off.
