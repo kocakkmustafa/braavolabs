@@ -488,8 +488,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   const startedAt = new Date();
   // BRA-211: a FRESH start (PENDING) is a single-winner status claim: of two jobs for the same PENDING run only the one whose
   // PENDING->RUNNING write lands executes; the other re-reads RUNNING (or loses the CAS) and exits without side effects.
-  // Of several jobs of a run that is RUNNING (resume / redelivery) the step-row claim decides. A run a person stopped or paused since it
-  // was read stays that way: only the state this job read is written over.
+  // A run already RUNNING (resume / redelivery) may only still be RUNNING: one that ended or was paused since the read above
+  // is not started again. Between two such jobs the step-row claim decides.
   if (!(await writeLifecycle(runId, tenantId, "RUNNING", { startedAt }, { onlyIfStatus: [run.status] }))) return;
   if (isJobStateDualWriteEnabled()) {
     // Graph mode treats RUNNING→RUNNING as a noop (no write), but `timeoutMs`
