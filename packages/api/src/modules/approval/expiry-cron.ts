@@ -44,6 +44,7 @@ import { resumeAfterEscapeDenied } from "./escape-denied";
 import { endQuestions, isPermissionQuestion } from "./open-gate";
 import { grantClock } from "./grant-clock";
 import { sweepWaitingCards } from "./gone-sweep";
+import { remindOfWaiting } from "./reminder";
 import { mayWait } from "./open-ended";
 import { approvalsWait } from "./wait-switch";
 import { OUTSIDE_ASK } from "../external/outside-ask-text";
@@ -82,6 +83,11 @@ export async function runApprovalExpiry(): Promise<void> {
     }
     try {
       await runApprovalExpiryImpl();
+      // After the cards that are over were closed: nobody is reminded of those.
+      if (approvalsWait()) {
+        await remindOfWaiting().then((done) => { if (done.sent || done.failed) logger.info(done, "Reminded of waiting approvals"); })
+          .catch((err) => logger.error({ err }, "Reminding of waiting approvals failed"));
+      }
     } finally {
       // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes, after the work that matters.
       await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));

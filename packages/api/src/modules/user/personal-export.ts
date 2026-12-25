@@ -58,7 +58,7 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
     }) : [],
     prisma.notificationPref.findUnique({
       where: { userId },
-      select: { approvals: true, risks: true, runs: true, drafts: true },
+      select: { approvals: true, risks: true, runs: true, drafts: true, approvalReminders: true, timeZone: true },
     }),
     prisma.skillPublisher.findUnique({
       where: { userId },
@@ -106,7 +106,9 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
       id: d.id, platform: d.platform, deviceName: d.deviceName, osVersion: d.osVersion, locale: d.locale, lastSeenAt: d.lastSeenAt, createdAt: d.createdAt,
     })),
     notificationPreferences: prefs
-      ? { approvals: prefs.approvals, risks: prefs.risks, runs: prefs.runs, drafts: prefs.drafts }
+      ? { approvals: prefs.approvals, risks: prefs.risks, runs: prefs.runs, drafts: prefs.drafts,
+        // OTO-02: only written while approvals wait; shown when the person has something stored there.
+        ...(prefs.timeZone || prefs.approvalReminders === false ? { approvalReminders: prefs.approvalReminders, timeZone: prefs.timeZone } : {}) }
       : null,
     skillPublisher: publisher
       ? { handle: publisher.handle, verified: publisher.verified, official: publisher.official, status: publisher.status, strikes: publisher.strikes, createdAt: publisher.createdAt }

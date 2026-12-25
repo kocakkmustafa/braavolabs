@@ -4,6 +4,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma } from "../../lib/db";
+import { knownTimeZone } from "../approval/reminder";
+import { approvalsWait } from "../approval/wait-switch";
 import { cleanupPushSession } from "../../lib/pushCleanup";
 import { registerPushDevice, updatePushDeviceLocale, unregisterLegacyPushDevice, pushUpgradeRequired } from "../../lib/pushOwnership";
 import { NOTIFICATION_LOCALES, notificationLocaleFromHeader } from "../../lib/notificationLocale";
@@ -55,6 +57,10 @@ deviceRouter.delete("/push-token", async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+/** OTO-02 (APPROVALS_WAIT): the daily reminder of waiting approvals. Switch OFF: neither read, nor taken, nor shown. */
+const reminderPrefs = (row: { approvalReminders: boolean; timeZone: string | null }) =>
+  approvalsWait() ? { approvalReminders: row.approvalReminders, timeZone: row.timeZone } : {};
+
 deviceRouter.get("/notification-prefs", async (req, res, next) => {
   try {
     const userId = req.auth!.userId;
@@ -66,11 +72,13 @@ deviceRouter.get("/notification-prefs", async (req, res, next) => {
         runs: existing.runs,
         drafts: existing.drafts,
         suppressWhenDesktopActive: existing.suppressWhenDesktopActive,
+        ...reminderPrefs(existing),
       });
       return;
     }
     // Defaults match schema column defaults — see prisma/schema.prisma.
-    res.json({ approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false });
+    res.json({ approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false,
+      ...reminderPrefs({ approvalReminders: true, timeZone: null }) });
   } catch (err) {
     next(err);
   }
@@ -86,10 +94,15 @@ const prefsUpdateSchema = z
   })
   .partial();
 
+const reminderUpdateSchema = prefsUpdateSchema.extend({
+  approvalReminders: z.boolean().optional(),
+  timeZone: z.string().refine(knownTimeZone, "Unknown time zone").nullable().optional(),
+});
+
 deviceRouter.patch("/notification-prefs", async (req, res, next) => {
   try {
     const userId = req.auth!.userId;
-    const patch = prefsUpdateSchema.parse(req.body);
+    const patch = (approvalsWait() ? reminderUpdateSchema : prefsUpdateSchema).parse(req.body);
 
     const updated = await prisma.notificationPref.upsert({
       where: { userId },
@@ -104,6 +117,7 @@ deviceRouter.patch("/notification-prefs", async (req, res, next) => {
       runs: updated.runs,
       drafts: updated.drafts,
       suppressWhenDesktopActive: updated.suppressWhenDesktopActive,
+      ...reminderPrefs(updated),
     });
   } catch (err) {
     next(err);

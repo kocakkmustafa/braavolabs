@@ -45,6 +45,8 @@ export interface NotifyPayload {
   badge?: number;
   /** Platform-authored framing; user/model content remains the literal body. */
   localized?: NotificationDescriptor;
+  /** No sound, no wake of the lock screen, ordinary priority: a reminder, nothing new happened. */
+  quiet?: true;
 }
 
 type NotificationDevice = PushDevice & { checkActivity?: boolean };
@@ -195,12 +197,12 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
     if (!batch.length) continue;
     await deliver(batch, async (live, _tx, attempt) => {
       const messages = live.map(d => ({
-        to: d.pushToken, sound: "default" as const,
+        to: d.pushToken, ...(payload.quiet ? {} : { sound: "default" as const }),
         title: payload.localized ? notificationText(d.locale, payload.localized.title, payload.localized.parameters) : payload.title,
         body: payload.localized?.body ? notificationText(d.locale, payload.localized.body, payload.localized.parameters) : payload.body,
         data: linkData, ...(payload.badge !== undefined ? { badge: payload.badge } : {}),
-        priority: payload.data.kind === "approval" || payload.data.kind === "risk" ? "high" as const : "default" as const,
-        ...(payload.data.kind === "approval" ? lockWake() : {}),
+        priority: !payload.quiet && (payload.data.kind === "approval" || payload.data.kind === "risk") ? "high" as const : "default" as const,
+        ...(payload.data.kind === "approval" && !payload.quiet ? lockWake() : {}),
         ...("question" in linkData ? { categoryId: REPLY_CATEGORY } : {}),
         channelId: payload.data.kind === "approval" ? "approvals" : payload.data.kind === "risk" ? "risks" : "default",
       }));
