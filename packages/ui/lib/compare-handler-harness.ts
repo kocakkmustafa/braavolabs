@@ -41,13 +41,13 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
   const store = Object.assign((selector: any) => selector(state()), {getState: state});
   const current = (owner: any) => owner.revision === h.session.revision && owner.tenantId === h.session.tenantId;
   const api = {
+    getAIConfig: async (...args: any[]) => { h.calls.push(["ai", ...args]); return await h.aiConfig; },
     compareOptions: async (...args: any[]) => { h.calls.push(["options", ...args]); return parseCompareOptions(await (h.pendingOptions?.promise ?? h.options), args[1]); },
     startSelectedCompare: async (...args: any[]) => { h.calls.push(["post", args[0], JSON.parse(JSON.stringify(args[1])), args[2]]);
       const value = await (h.pendingStart?.promise ?? h.start);
       if (!value?.id || value.status !== "PENDING") throw new Error("Invalid compare start response"); return value; },
     compareSession: async (...args: any[]) => { h.calls.push(["poll", ...args]);
       return parseCompareSession(await (h.pendingPoll?.promise ?? h.result), args[1], args[2]); },
-    getAIConfig: async (...args: any[]) => { h.calls.push(["ai", ...args]); return await h.aiConfig; },
     getCompany: async (...args: any[]) => { h.calls.push(["company", ...args]); return await (h.pendingCompany?.promise ?? {id: h.companyId, name: "Synthetic", status: "ACTIVE", agents: [], pipelines: []}); },
   };
   const element = (type: any, props: any) => ({type, props: props ?? {}});
