@@ -1,4 +1,4 @@
-import { controlReview, REVIEW_WINDOW_MS, reviewFor, staleControls } from "../external/n8n-approval";
+import { controlReview, REVIEW_WINDOW_MS, staleControls } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
@@ -26,13 +26,11 @@ import { refuseDuringSignedStep } from "../run/steering";
 import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
-import { toPublicCompany } from "../company/redact";
-import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
+import { APPROVAL_LIST_SELECT } from "./list-select";
+import { presentApprovals } from "./present";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
-import { withApprovalDetails } from "./details";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
-import { OUTSIDE_ASK, outsideAskOf, TAKEN_BACK, takenBack, withOutsideAsk } from "../external/outside-ask-text";
-import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
+import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
@@ -40,11 +38,6 @@ import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-req
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
 import { rateLimit } from "../../middleware/rateLimit";
-import {
-  type ApprovalArtifact,
-  extractArtifactFromInput,
-  artifactFromDraft,
-} from "./artifact";
 
 export const approvalRouter = Router();
 approvalRouter.use(capturePairingHandle);
@@ -113,81 +106,6 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
   res.json({ approvalId });
 });
 
-const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
-
-/**
- * Feature D5: attach the reviewable draft/content artifact to each approval so
- * the queue card can show the actual work product (email subject+body, post
- * text) instead of a one-line description. Spend-only approvals (ad_spend) get
- * `artifact: null` and render exactly as before.
- *
- * Resolution order, cheapest first:
- *   1. The pending tool input (`metadata.input`) — the content the agent is
- *      asking to act on, already tenant-scoped via the approval lookup.
- *   2. The `drafts` table — if the run that owns this approval produced drafts,
- *      surface the most recent one (tenant-scoped through the run's company).
- *      Nothing ties that draft to the approval, so it carries `guessed: true`.
- */
-async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown }>(
-  approvals: T[],
-  tenantId: string,
-): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
-  // First pass: try the tool input — no extra query needed.
-  const enrolling = approvals.filter(isEnrollment);
-  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => (a.metadata as { input?: unknown }).input)) : [];
-  const out = approvals.map((a) => {
-    const meta =
-      a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
-        ? (a.metadata as Record<string, unknown>)
-        : {};
-    const card = isEnrollment(a) ? cards[enrolling.indexOf(a)] ?? null : null;
-    // A change after the decision says nothing about what the person decided on.
-    const artifact = isEnrollment(a) ? (card?.changed && a.status !== "PENDING" ? null : card) : extractArtifactFromInput(meta.input);
-    return { approval: a, artifact, runId: a.runId };
-  });
-
-  // Second pass: for approvals with no inline content, look up a draft created
-  // in the same run's company. Batched by company so N approvals = ≤1 query
-  // per distinct company, never one-per-approval.
-  // AJS-09: an approval of a stage is about this run's own work, so the newest draft of the company is never its content.
-  const isStage = (a: { metadata?: unknown }) => !!(a.metadata as { stage?: unknown } | null | undefined)?.stage;
-  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval) && !isStage(o.approval) && !outsideAskOf(o.approval.metadata)); // its mails are never some other draft
-  if (needsDraft.length > 0) {
-    const runIds = [...new Set(needsDraft.map((o) => o.runId))];
-    const runs = await prisma.run.findMany({
-      where: { id: { in: runIds }, pipeline: { company: { tenantId } } },
-      select: { id: true, pipeline: { select: { companyId: true } }, createdAt: true },
-    });
-    const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
-
-    // The lookup depends only on the company, so it runs once per distinct company
-    // (approvals of the same company share the answer); each query is its own
-    // RLS-bound transaction, so one per approval was an N+1 on the connection pool.
-    const draftByCompany = new Map<string, Promise<Parameters<typeof artifactFromDraft>[0] | null>>();
-    for (const o of needsDraft) {
-      const companyId = runToCompany.get(o.runId);
-      if (!companyId) continue;
-      // Most recent pending/approved draft for this company is the best guess at
-      // "the content this approval is about". Tenant isolation holds because the
-      // company was reached only through this tenant's run.
-      let pending = draftByCompany.get(companyId);
-      if (!pending) {
-        pending = prisma.draft.findFirst({
-          where: { companyId, company: { tenantId }, status: { in: ["PENDING", "APPROVED"] } },
-          orderBy: { createdAt: "desc" },
-          select: { type: true, title: true, channel: true, content: true },
-        });
-        draftByCompany.set(companyId, pending);
-      }
-      const draft = await pending;
-      const artifact = draft && artifactFromDraft(draft);
-      if (artifact) o.artifact = { ...artifact, guessed: true };
-    }
-  }
-
-  return out.map((o) => ({ ...o.approval, artifact: o.artifact }));
-}
-
 const APPROVAL_STATUSES = ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] as const;
 
 // GET /api/v1/approvals — list approvals for tenant.
@@ -231,19 +149,7 @@ approvalRouter.get("/", async (req, res, next) => {
     });
     const page = paged ? approvals.slice(0, limit) : capRows(res, approvals);
     const nextCursor = paged && approvals.length > limit ? encodeCursor(page[page.length - 1]) : null;
-    // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
-    const safe = page.map((ap) => ({
-      ...ap,
-      ...(ap.type === "EXTERNAL_CONTROL" && ap.status === "PENDING" && reviewFor(ap, req.auth!.userId)
-        ? { controlReview: reviewFor(ap, req.auth!.userId) } : {}),
-      ...(expiryView ? { status: "EXPIRED" as const } : {}),
-      run: ap.run && {
-        ...ap.run,
-        pipeline: ap.run.pipeline && { ...ap.run.pipeline, company: toPublicCompany(ap.run.pipeline.company) },
-      },
-    }));
-    // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(withOutsideAsk).map(projectApprovalRow);
+    const withArtifacts = await presentApprovals(page, req.auth!, { expired: expiryView });
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();

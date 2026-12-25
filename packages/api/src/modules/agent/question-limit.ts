@@ -1,4 +1,5 @@
 import { tenantTx } from "../../lib/db";
+import { waitingColumns } from "../approval/wait-switch";
 import { transitionRun } from "../run/transition";
 
 // SOH-05: a run is the lifetime of the budget, including resumes and retries.
@@ -36,6 +37,7 @@ export async function openBoundedQuestion(
     if (count >= MAX_QUESTIONS) throw new QuestionLimitReached();
     const approval = await tx.approval.create({
       data: {
+        ...waitingColumns(),
         tenantId, runId, type: "INPUT", status: "PENDING", description: question.slice(0, 2000),
         metadata: {
           toolName, question, questionAgentId: step.agentId,

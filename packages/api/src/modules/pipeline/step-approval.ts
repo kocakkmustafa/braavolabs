@@ -27,14 +27,15 @@ import { currentRunOwner } from "../run/owner-context";
 import { ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { transitionRun } from "../run/transition";
 import {
-  buildApprovalStamp,
   canonicalize,
   computeActionHash,
   consumeGrant,
   isExactActionApprovalEnabled,
+  waitingStamp,
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
+import { approvalsWait } from "../approval/wait-switch";
 import type { ReviewedAgent, Signed } from "./ordered-review";
 import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
@@ -132,6 +133,23 @@ export function buildStepAction(i: StepGateInput): ExactAction {
   };
 }
 
+/** What the card of a step says; also written anew when a waiting card is opened and its step changed (approval/step-card.ts). */
+export function stepCard(input: Pick<StepGateInput, "stepIndex" | "stepName" | "agentRole" | "config">) {
+  const c = (input.config ?? {}) as Record<string, unknown>;
+  return {
+    description: `Step needs your approval: ${input.stepName}`,
+    metadata: {
+      gate: "step",
+      stepIndex: input.stepIndex,
+      stepName: input.stepName,
+      agentRole: input.agentRole,
+      tool: typeof c.tool === "string" ? c.tool : null,
+      risk: typeof c.risk === "string" ? c.risk : null,
+      needsApproval: !isExplicitlyOff(c.needsApproval),
+    } as never,
+  };
+}
+
 /**
  * Adım çalışmadan ÖNCE çağrılır. Kapı kapalıysa ya da adım yüksek riskli değilse
  * `{proceed:true, gated:false}`. Aksi halde geçerli bir onay hakkı atomik tüketilirse
@@ -166,7 +184,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 
   // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
   const useWindow = isExactActionApprovalEnabled();
-  const grant = await ownedWrite(input.runId, (db) => consumeGrant(db, { tenantId: input.tenantId, runId: input.runId, actionHash }, !useWindow ? new Date() : currentRunOwner(input.runId) ? () => grantClockIn(db) : grantClock, { useWindow }));
+  const grant = await ownedWrite(input.runId, (db) => consumeGrant(db, { tenantId: input.tenantId, runId: input.runId, actionHash }, !useWindow && !approvalsWait() ? new Date() : currentRunOwner(input.runId) ? () => grantClockIn(db) : grantClock, { useWindow }));
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {
@@ -191,24 +209,14 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   if (existing) {
     approvalId = existing.id;
   } else {
-    const c = (input.config ?? {}) as Record<string, unknown>;
     const approval = await ownedWrite(input.runId, (db) => db.approval.create({
       data: {
         runId: input.runId,
         type: "SPEND",
-        description: `Step needs your approval: ${input.stepName}`,
         amountUsd: null as never,
-        metadata: {
-          gate: "step",
-          stepIndex: input.stepIndex,
-          stepName: input.stepName,
-          agentRole: input.agentRole,
-          tool: typeof c.tool === "string" ? c.tool : null,
-          risk: typeof c.risk === "string" ? c.risk : null,
-          needsApproval: !isExplicitlyOff(c.needsApproval),
-        } as never,
+        ...stepCard(input),
         status: "PENDING",
-        ...buildApprovalStamp(action),
+        ...waitingStamp(action),
       },
     }));
     approvalId = approval.id;

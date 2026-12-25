@@ -25,8 +25,9 @@ import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { notifyTenantUsers } from "../../services/push";
-import { buildApprovalStamp, canonicalize, computeActionHash, consumeGrant, isExactActionApprovalEnabled, type ExactAction } from "../approval/exact-action";
+import { canonicalize, computeActionHash, consumeGrant, isExactActionApprovalEnabled, waitingStamp, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
+import { approvalsWait } from "../approval/wait-switch";
 import { nonExecutableRun } from "../run/anchor-run";
 import { AppError } from "../../middleware/error";
 import { lockRun } from "../run/lock";
@@ -103,6 +104,45 @@ export function buildStageAction(i: {
   };
 }
 
+/** The stored plan of the run and the action an approval of this stage would be bound to now. No action: the stage is gone. Hold the run lock. */
+export async function stageActionNow(tx: Prisma.TransactionClient, tenantId: string, runId: string, firstIndex: number) {
+  const run = await tx.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId } } },
+    select: { status: true, input: true, planVersion: true,
+      pipeline: { select: { steps: true, company: { select: { agents: { orderBy: { id: "asc" } } } } } } },
+  });
+  if (!run) return null;
+  const stored = inRunnerOrder(Array.isArray(run.pipeline.steps) ? run.pipeline.steps : []);
+  const plan = milestonePlanSha256(stored.map((s) => s.def ?? null));
+  if (!stored[firstIndex]) return { status: run.status, stored, plan, action: null };
+  const earlier = await tx.runStep.findMany({
+    where: { runId, stepIndex: { lt: firstIndex }, status: "COMPLETED", run: { pipeline: { company: { tenantId } } } },
+    orderBy: [{ stepIndex: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: { stepIndex: true, output: true },
+  });
+  // Not run.retryCount: a recovery after a crash counts there too, and nobody is asked twice for that.
+  const attempt = await tx.activityLog.count({ where: { tenantId, resource: "run", resourceId: runId, action: "run.retry" } });
+  const action = buildStageAction({ tenantId, runId, attempt, planVersion: run.planVersion, runInput: run.input,
+    stored, firstIndex, earlier, agents: run.pipeline.company.agents as unknown as Agent[] });
+  return { status: run.status, stored, plan, action };
+}
+
+/** What the card of a stage says. */
+export function stageCard(stored: Stored, firstIndex: number) {
+  const order = stored[firstIndex]!.order;
+  const orders = [...new Set(stored.map((s) => s.order))];
+  const number = orders.indexOf(order) + 1;
+  const names = stored.filter((s) => s.order === order).map(nameOf);
+  const list = names.join(", ").slice(0, 300);
+  const title = number === 1 ? `Plan needs your approval before it starts: ${list}`
+    : number === orders.length ? `Delivery needs your approval: ${list}`
+    : `Stage ${number} needs your approval before it starts: ${list}`;
+  const first = stored[firstIndex]!.def;
+  return { number, names, title, metadata: { gate: "step", stepIndex: firstIndex, stepName: names[0],
+    agentRole: typeof first?.agentRole === "string" ? first.agentRole : null,
+    tool: null, risk: null, needsApproval: true, stage: { number, of: orders.length, steps: names } } as Prisma.InputJsonObject };
+}
+
 class CannotWait extends Error {}
 
 /** Called by the runner before a stage that needs it, after the milestones of the earlier stages were checked. */
@@ -119,25 +159,12 @@ export async function passStageApproval(i: {
   try {
     result = await runWithTenant(tenantId, () => tenantTx(async (tx): Promise<StageApprovalResult> => {
       await lockRun(tx, runId, tenantId);
-      const run = await tx.run.findFirst({
-        where: { id: runId, pipeline: { company: { tenantId } } },
-        select: { status: true, input: true, planVersion: true,
-          pipeline: { select: { steps: true, company: { select: { agents: { orderBy: { id: "asc" } } } } } } },
-      });
-      if (run?.status !== "RUNNING") return { kind: "stopped" };
-      const stored = inRunnerOrder(Array.isArray(run.pipeline.steps) ? run.pipeline.steps : []);
-      if (!stored[firstIndex] || milestonePlanSha256(stored.map((s) => s.def ?? null)) !== planned) {
+      const now = await stageActionNow(tx, tenantId, runId, firstIndex);
+      if (now?.status !== "RUNNING") return { kind: "stopped" };
+      const { stored, action } = now;
+      if (!action || now.plan !== planned) {
         return { kind: "refused", message: "This pipeline changed while the run was in progress; later stages stay closed. Start a new run instead." };
       }
-      const earlier = await tx.runStep.findMany({
-        where: { runId, stepIndex: { lt: firstIndex }, status: "COMPLETED", run: { pipeline: { company: { tenantId } } } },
-        orderBy: [{ stepIndex: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: { stepIndex: true, output: true },
-      });
-      // Not run.retryCount: a recovery after a crash counts there too, and nobody is asked twice for that.
-      const attempt = await tx.activityLog.count({ where: { tenantId, resource: "run", resourceId: runId, action: "run.retry" } });
-      const action = buildStageAction({ tenantId, runId, attempt, planVersion: run.planVersion, runInput: run.input,
-        stored, firstIndex, earlier, agents: run.pipeline.company.agents as unknown as Agent[] });
       return openOrAsk(tx, action, stored, firstIndex, (card) => { asked = card; });
     }, { isolationLevel: "ReadCommitted" }));
   } catch (err) {
@@ -162,31 +189,22 @@ async function openOrAsk(tx: Prisma.TransactionClient, action: ExactAction, stor
   });
   if (spent) return { kind: "open" };
 
-  const order = stored[firstIndex]!.order;
-  const orders = [...new Set(stored.map((s) => s.order))];
-  const number = orders.indexOf(order) + 1;
-  const names = stored.filter((s) => s.order === order).map(nameOf);
+  const { number, names, title, metadata } = stageCard(stored, firstIndex);
   const details = { gate: "step", runId, step: names[0], stepIndex: firstIndex, stage: number };
   // As in step-approval.ts: the 30-minute use window belongs to the exact-action switch.
   const useWindow = isExactActionApprovalEnabled();
-  const grant = await consumeGrant(tx, mine, useWindow ? () => grantClockIn(tx) : new Date(), { useWindow });
+  const grant = await consumeGrant(tx, mine, useWindow || approvalsWait() ? () => grantClockIn(tx) : new Date(), { useWindow });
   if (grant.ok) {
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.consumed", resource: "approval", resourceId: grant.approvalId, details } });
     return { kind: "open" };
   }
 
-  const list = names.join(", ").slice(0, 300);
-  const title = number === 1 ? `Plan needs your approval before it starts: ${list}`
-    : number === orders.length ? `Delivery needs your approval: ${list}`
-    : `Stage ${number} needs your approval before it starts: ${list}`;
   const open = await tx.approval.findFirst({ where: { ...mine, status: "PENDING" }, select: { id: true } });
   if (!open) {
-    const first = stored[firstIndex]!.def;
     const card = await tx.approval.create({ data: {
       runId, type: "SPEND", status: "PENDING", description: title,
-      metadata: { gate: "step", stepIndex: firstIndex, stepName: names[0], agentRole: typeof first?.agentRole === "string" ? first.agentRole : null,
-        tool: null, risk: null, needsApproval: true, stage: { number, of: orders.length, steps: names } } as Prisma.InputJsonObject,
-      ...buildApprovalStamp(action),
+      metadata,
+      ...waitingStamp(action),
     } });
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.requested", resource: "run_step", details: { ...details, approvalId: card.id } } });
     asked({ id: card.id, title });
