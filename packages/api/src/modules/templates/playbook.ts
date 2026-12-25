@@ -26,7 +26,9 @@
  *     and its agents' MCP bindings and preferences (playbook-pins.ts). Any change makes the
  *     replay refuse; capture again from a fresh approved run;
  *   - cap: the run's job budget (and legacy budgetUsd as maxUsd, the lower wins). When
- *     the run had no step limit, maxSteps is the observed step count. No approval or
+ *     the run had no step limit, maxSteps is the observed step count. A run without a
+ *     USD limit gives none: what a run happened to cost is not a limit anybody set, and
+ *     the plan's and the company's own limits hold for every replay. No approval or
  *     spend grant is carried: a replay asks for its own approvals.
  *
  * Replay (playbookReplayBudget, called by POST /pipelines/:id/run before the quota
@@ -137,7 +139,13 @@ export function readAnyPlaybookMarker(config: unknown): AnyMarker | null {
   const isImported = !!raw && typeof raw === "object" && Object.hasOwn(raw, "imported");
   const parsed = (isImported ? importedSchema : markerSchema).safeParse(raw);
   if (!parsed.success) throw refusal("playbook_damaged");
-  return parsed.data;
+  const marker: AnyMarker = parsed.data;
+  // An earlier capture wrote the source run's cost here. No person set it, so it is no limit.
+  if (!("imported" in marker) && marker.capSource.maxUsd === "observed") {
+    delete marker.cap.maxUsd;
+    delete marker.capSource.maxUsd;
+  }
+  return marker;
 }
 
 /** The marker of a playbook captured in this workspace; null for an ordinary pipeline and for an imported playbook, which has no source run here. */
@@ -185,8 +193,6 @@ export function inheritCap(args: {
   jobBudget: JobBudget | null;
   budgetUsd: number | null;
   observedSteps: number;
-  /** Settled cost of the source run. Becomes maxUsd when the run had no USD limit and spent something. */
-  observedUsd?: number;
 }): { cap: JobBudget; capSource: Partial<Record<CapKey, "inherited" | "observed">> } {
   const cap: Record<string, number> = {};
   const capSource: Partial<Record<CapKey, "inherited" | "observed">> = {};
@@ -200,11 +206,6 @@ export function inheritCap(args: {
     capSource.maxUsd = "inherited";
   }
   if (cap.maxSteps === undefined) { cap.maxSteps = args.observedSteps; capSource.maxSteps = "observed"; }
-  // No USD limit on the source: a replay may not spend more than the authorized run did. A run that spent nothing
-  // keeps no USD cap (a 0 limit stops before the first step); it ran on local or free models with pinned agents.
-  if (cap.maxUsd === undefined && args.observedUsd !== undefined && args.observedUsd > 0) {
-    cap.maxUsd = args.observedUsd; capSource.maxUsd = "observed";
-  }
   const parsed = JobBudgetSchema.parse({ ...cap, ...(args.jobBudget?.warnRatio !== undefined ? { warnRatio: args.jobBudget.warnRatio } : {}) });
   return { cap: parsed, capSource };
 }
@@ -401,7 +402,7 @@ export async function capturePlaybook(
     });
     if (existing) throw cannotCapture("already_saved");
 
-    const { cap, capSource } = inheritCap({ jobBudget: parsed.budget, budgetUsd, observedSteps: run.steps.length, observedUsd: usd });
+    const { cap, capSource } = inheritCap({ jobBudget: parsed.budget, budgetUsd, observedSteps: run.steps.length });
     const def = {
       steps: run.pipeline.steps, pipelineType: run.pipeline.pipelineType,
       managerAgentId: run.pipeline.managerAgentId, maxDelegationDepth: run.pipeline.maxDelegationDepth,
