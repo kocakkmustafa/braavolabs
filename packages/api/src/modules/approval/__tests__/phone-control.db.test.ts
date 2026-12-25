@@ -338,6 +338,47 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await open(late.id)).toBe(404);
       expect((await run(late.runId)).status).toBe("WAITING_APPROVAL");
 
+      // A control that waits (APPROVALS_WAIT), days old and without a date: with the switch OFF nobody can ask for it.
+      reset();
+      const old = await waiting();
+      await db.approval.update({ where: { id: old.id }, data: { expiresAt: null, openEnded: true, createdAt: new Date(Date.now() - 5 * 86_400_000) } });
+      expect(await open(old.id)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ expiresAt: null });
+      vi.stubEnv("APPROVALS_WAIT", "true");
+      // Not marked and lapsed: the switch alone gives it nothing.
+      expect(await open(late.id)).toBe(404);
+      // Asked at the same moment: one grant, and the control has its minutes from now.
+      const oldAnswers = await Promise.all([1, 2, 3].map(() => open(old.id)));
+      const oldGrants = [...new Set(oldAnswers.filter(a => typeof a === "string"))] as string[];
+      expect(oldGrants).toHaveLength(1);
+      const minutes = (await approval(old.id)).expiresAt!.getTime() - Date.now();
+      expect(minutes).toBeGreaterThan(4 * 60_000);
+      expect(minutes).toBeLessThanOrEqual(5 * 60_000 + 2_000);
+      // Signed, then the minutes pass: the signature is refused, the control still waits, and asking again gives a new grant.
+      const lapsedYes = await signed(oldGrants[0], "APPROVED");
+      const lapsedRun = (await approval(oldGrants[0])).runId;
+      const past = new Date(Date.now() - 1000);
+      await db.approval.update({ where: { id: old.id }, data: { expiresAt: past } });
+      await db.run.update({ where: { id: lapsedRun }, data: { deadline: past } });
+      expect(await decide(oldGrants[0], lapsedYes)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ status: "PENDING", decidedBy: null, openEnded: true });
+      await db.$executeRaw`UPDATE paired_approvals SET revoked_at = clock_timestamp() WHERE approval_id = ${oldGrants[0]}`;
+      const again = await open(old.id) as string;
+      expect(again).toMatch(/^p16_/);
+      expect(again).not.toBe(oldGrants[0]);
+      expect(await run(lapsedRun)).toMatchObject({ status: "CANCELLED", idempotencyKey: null });
+      // The control has fresh minutes now; the first signature is still worth nothing.
+      expect(await decide(oldGrants[0], lapsedYes)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ status: "PENDING" });
+      expect(calls).toEqual([]);
+      expect(await decide(again, await signed(again, "APPROVED"))).toBe(200);
+      expect(calls).toEqual([`${old.targetId}/deactivate`]);
+      expect(await approval(old.id)).toMatchObject({ status: "APPROVED", decidedBy: userId, consumedAt: expect.any(Date) });
+      expect((await run(old.runId)).status).toBe("RUNNING");
+      expect(await open(old.id)).toBe(404);
+      vi.stubEnv("APPROVALS_WAIT", "false");
+      reset();
+
       // Answered elsewhere in the meantime: that answer stands.
       const elsewhere = await waiting();
       const elsewhereGrant = await open(elsewhere.id) as string;
