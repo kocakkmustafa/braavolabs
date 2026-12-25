@@ -1007,6 +1007,17 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
   }
 }
 
+/** Chat messages an earlier leg took in and saved, for the answer this one gives. One that was answered is not answered again (chat-reply.ts). */
+async function steersInTurns(govContext: AgentGovContext, messages: ChatMessage[]): Promise<DrainedSteer[]> {
+  const heard = messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  if (!heard.includes("[Operator steering")) return [];
+  const used = await prisma.steeringMessage.findMany({
+    where: { runId: govContext.runId, run: { pipeline: { company: { tenantId: govContext.tenantId } } }, kind: "STEER", consumedAt: { not: null } },
+    orderBy: { createdAt: "asc" }, select: { kind: true, content: true },
+  }).catch(() => []);
+  return used.filter((m) => heard.includes(`]: ${m.content}`));
+}
+
 /** Inject steering guidance into the canonical transcript. Merges into a
  * trailing user message when present; otherwise appends a fresh user turn
  * (the per-provider projections keep role alternation valid — tool-result
@@ -1489,7 +1500,7 @@ async function runProviderAgentLoopInner(
   govContext?.sight?.begin();
   let sessionCallIdUsed = false;
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
-  const pendingReplySteers: DrainedSteer[] = [];
+  const pendingReplySteers: DrainedSteer[] = govContext && config.resumeMessages?.length ? await steersInTurns(govContext, config.resumeMessages) : [];
   for (let turn = 0; turn < effectiveMaxTurns && totalCost < budgetUsd; turn++) {
     // E3/T2 (§2.3a-2): turn-boundary interrupt check — same point as the
     // steering drain. PAUSED/CANCELLED run or an OPEN handoff ledger →
@@ -1797,23 +1808,6 @@ async function runProviderAgentLoopInner(
     });
     totalCost += costUsd;
 
-    // BRA-UX-API-05b: ONE ASSISTANT reply, only from the tool-free final turn's own text (no mid-run narration),
-    // bound to every steer accumulated so far. Tool turns / errors / PENDING_APPROVAL / over budget → no write
-    // (steers stay pending for a later tool-free turn). No new LLM call; failure is non-fatal.
-    if (
-      govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
-      !toolCallResults.some((tc) => tc.error)
-    ) {
-      try {
-        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
-        await recordAssistantReply(tenantTxDb, {
-          tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
-        });
-      } catch (err) {
-        logger.warn({ runId: govContext.runId, err }, "assistant chat reply failed (non-fatal)");
-      }
-    }
-
     // Append the assistant turn + tool results to the canonical transcript —
     // exactly as in E2: ONLY when the loop continues (the live array is what
     // the next turn projects from; a final-turn append would change its
@@ -1856,6 +1850,24 @@ async function runProviderAgentLoopInner(
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) saved = await save();
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
       if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
+    }
+
+    // BRA-UX-API-05b: ONE ASSISTANT reply, only from the tool-free final turn's own text (no mid-run narration),
+    // bound to every steer accumulated so far. Tool turns / errors / PENDING_APPROVAL / over budget → no write
+    // (steers stay pending for a later tool-free turn). No new LLM call; failure is non-fatal. After the save: a worker that
+    // lost the run leaves no answer behind, and one that goes away in between is followed by one that answers.
+    if (
+      govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
+      !toolCallResults.some((tc) => tc.error)
+    ) {
+      try {
+        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
+        await recordAssistantReply(tenantTxDb, {
+          tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
+        });
+      } catch (err) {
+        logger.warn({ runId: govContext.runId, err }, "assistant chat reply failed (non-fatal)");
+      }
     }
 
     if (govContext?.toolGuard?.paused) throw new HandoffInterrupt(govContext.runId,"PAUSED",null,totalCost);
