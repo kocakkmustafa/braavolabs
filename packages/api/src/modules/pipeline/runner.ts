@@ -451,7 +451,9 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
-  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  const stepDelivery: { workerId: string; redelivered: boolean; recoveryGeneration?: number } = {
+    workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`, redelivered: isRedelivered(job),
+  };
   const redelivered = isRedelivered(job) || currentRunOwner(runId)?.takenOver;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);

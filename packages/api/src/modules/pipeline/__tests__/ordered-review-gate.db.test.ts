@@ -8,7 +8,7 @@ import { signedApproval } from "@braavo/core";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 import { enrollPhoneKey, type Enrolled } from "./enroll-phone-key";
 
@@ -883,6 +883,59 @@ d("ordered review in a real sequential run", () => {
     expect((await ask()).status).toBe(201);
   }, 90_000);
 
+  /** GUV-03: a signed step of a running run, and two workers that took the run one after the other. */
+  async function signedAndTakenTwice() {
+    vi.stubEnv("RUN_SINGLE_OWNER", "true");
+    const { takeRun } = await import("../../run/run-owner");
+    const { runAsOwner } = await import("../../run/owner-context");
+    await setPlan([first]);
+    const runId = await start();
+    // Another undecided approval keeps the run waiting after the review closes.
+    const other = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
+    await decide(first, runId);
+    await db.approval.deleteMany({ where: { id: other.id, tenantId: seed.tenantId } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) };
+    const take = async () => {
+      await setRun(runId, { ownerUntil: new Date(Date.now() - 1_000) });
+      const got = await takeRun(seed.tenantId, runId);
+      if (got.kind !== "taken") throw new Error("not taken");
+      return () => runWithTenant(seed.tenantId, () => runAsOwner(got.owner, () => passOrderedReview(input)));
+    };
+    const late = await take();
+    return { runId, late, now: await take() };
+  }
+
+  it("a worker that lost the run spends no signature; the one that has it does", async () => {
+    try {
+      const { runId, late, now } = await signedAndTakenTwice();
+      await expect(late()).rejects.toMatchObject({ lost: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).not.toContain("consumedAt");
+      expect(await now()).toMatchObject({ proceed: true, gated: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).toContain("consumedAt");
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
+  it("a person decides an open question while its run's step is taken: both get their turn", async () => {
+    try {
+      const { runId, now } = await signedAndTakenTwice();
+      const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "m", reason: "MANUAL", status: "OPEN" } });
+      const card = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "HANDOFF", description: "x", status: "PENDING", metadata: { handoffId: ledger.id } } });
+      const waiting = async () => (await db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0].n;
+      let passing: Promise<unknown> = Promise.resolve();
+      // The order of every decision: the question first, then its run.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${card.id} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+        passing = now();
+        passing.catch(() => undefined);
+        await vi.waitFor(async () => expect(await waiting()).toBeGreaterThan(0), { timeout: 10_000, interval: 50 });
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+      }, { timeout: 30_000 });
+      expect(await passing).toMatchObject({ proceed: true });
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
   it("a signed step gets the results of what it asked itself, never those of something older", async () => {
     const { resultForAgent } = await import("../../run/steering");
     const { tenantTx } = await import("../../../lib/db");
@@ -1063,7 +1116,12 @@ d("ordered review in a real sequential run", () => {
     }
   }, 90_000);
 
-  it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
+  // With one owner per run (run-owner.md) "a job that meets a held run waits in the queue and uses up no attempt": it never comes to the
+  // step while the first job has the run, and ends once the run has. What the run did is the same in both states.
+  it.each([["alone", 1, "false"], ["in a parallel group", 0, "false"], ["alone", 1, "true"], ["in a parallel group", 0, "true"]] as const)("a second job of the run leaves a step finished by the first alone: %s (order %s, RUN_SINGLE_OWNER %s)", async (_name, order, single) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", single);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const state = async (id: string) => (await queue.runQueue.getJob(id))?.getState();
     await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
       { name: "report", agentRole: "writer", order: 2 }]);
     const runId = await start();
@@ -1071,13 +1129,17 @@ d("ordered review in a real sequential run", () => {
     during.publish = async () => {
       wait.maxMs = 20_000;
       other = await runWithTenant(seed.tenantId, () => runner.enqueueRun(runId, { jobId: `second-${runId}` }));
-      await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
+      await vi.waitFor(async () => expect(await state(other)).toBe(single === "true" ? "delayed" : "active"), { timeout: 10_000, interval: 50 });
       await new Promise(r => setTimeout(r, 1_000));
     };
-    // The run goes on until the second job has ended, so that job meets the finished step and not a finished run.
-    during.report = () => vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 15_000, interval: 50 });
+    // OFF: the run goes on until the second job has ended, so that job meets the finished step and not a finished run.
+    during.report = async () => {
+      if (single === "true") expect(await state(other)).not.toBe("completed");
+      else await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 15_000, interval: 50 });
+    };
     await decide(first, runId);
     await ended(runId, "COMPLETED");
+    await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 40_000, interval: 100 });
     expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
     expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);

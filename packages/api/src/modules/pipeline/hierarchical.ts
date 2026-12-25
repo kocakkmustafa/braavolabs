@@ -33,6 +33,7 @@
  * full fidelity.
  */
 
+import { ownsRunIn } from "../run/run-owner";
 import { Prisma, type Agent, type Pipeline } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import type { ChatMessage } from "../../services/ai-client";
@@ -41,7 +42,6 @@ import { readManagerCheckpoint } from "./manager-checkpoint";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { currentRunOwner } from "../run/owner-context";
-import { outsideActionSaved } from "../run/run-owner";
 
 export interface ManagerInvocation {
   pipeline: Pipeline & { manager?: Agent | null };
@@ -145,7 +145,7 @@ export async function recordManagerDispatch(opts: {
         AND p.manager_agent_id = ${managerId} AND p.pipeline_type = 'HIERARCHICAL'
       FOR UPDATE OF r
     `;
-    if (!run) return { kind: "lost" };
+    if (!run || !await ownsRunIn(tx, runId)) return { kind: "lost" };
     const scope = { runId, stepIndex: 0, name, run: { pipeline: { company: { tenantId } } } };
     // Separate statement after the lock wait. Never skip over a newer attempt
     // (or another manager) to find an older, apparently reusable checkpoint.
@@ -173,7 +173,7 @@ export async function recordManagerDispatch(opts: {
       if (row.agentId !== managerId) return { kind: "invalid" };
       const claimed = await tx.runStep.updateMany({
         where: { ...scope, id: row.id, status: row.status, agentId: managerId, startedAt: row.startedAt },
-        data: { status: "RUNNING", startedAt, completedAt: null, error: null, ...outsideActionSaved(runId),
+        data: { status: "RUNNING", startedAt, completedAt: null, error: null,
           input: { ...previous, ...delivery } },
       });
       if (claimed.count !== 1) return { kind: "lost" };

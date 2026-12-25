@@ -84,6 +84,9 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     });
   const mkApproval = (runId: string, status: "PENDING" | "APPROVED") =>
     db.approval.create({ data: { id: randomUUID(), runId, type: "SPEND", status, description: "gate", tenantId: seed.tenantId, metadata: { toolName: "paid_x", input: { q: "a" } }, ...(status === "APPROVED" ? { decidedAt: new Date() } : {}) } });
+  /** What the retry endpoint writes in the same transaction: a person started the run again. */
+  const retried = (runId: string) =>
+    db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "p", action: "run.retry", resource: "run", resourceId: runId } });
   const approve = (id: string) => db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
   /** One runner pass = one delivery of the run's job (the real `processRun`, through the captured BullMQ processor). */
   const pass = async (runId: string, job: { id?: string; attemptsMade?: number } = {}) => {
@@ -187,6 +190,7 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     expect(failed.status).toBe("FAILED");
     expect(Number(failed.costUsd)).toBeCloseTo(0.4, 6);
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING", error: null, completedAt: null } }); // the retry endpoint's effect on the run
+    await retried(runId);
     loopMock.mockImplementationOnce(async () => ok(0.1));
     await pass(runId);
     const run = await runRow(runId);
@@ -459,6 +463,7 @@ d("BRA-335 PR-3: the run total of a new pass starts from every step row of the r
     loopMock.mockImplementationOnce(async (p: LoopParams) => { p.govContext.onPaid?.(0.4); throw new Error("provider chain exhausted"); });
     await pass(runId);
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING", error: null, completedAt: null, costUsd: 0 } });
+    await retried(runId);
     loopMock.mockImplementationOnce(async () => ok(0.1));
     await pass(runId);
     expect(Number((await runRow(runId)).costUsd)).toBeCloseTo(0.5, 6);
