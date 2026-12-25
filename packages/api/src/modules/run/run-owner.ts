@@ -322,14 +322,14 @@ export async function rerunAsOwner<T>(tenantId: string, runId: string, fn: () =>
   return workAsOwner(owner, fn);
 }
 
-type Handler = (req: Request, res: Response, next: NextFunction) => Promise<void>;
+type Handler = (req: Request<{ id: string }>, res: Response, next: NextFunction) => Promise<void>;
 
 /** The step rerun route as owner of the step's run. A step of nobody or of another tenant goes on to the handler's own 404. */
 export const rerunOwned = (handler: Handler): Handler => async (req, res, next) => {
   if (!runSingleOwnerEnabled()) return handler(req, res, next);
   try {
     const { tenantId } = req.auth!;
-    const step = await prisma.runStep.findFirst({ where: { id: String(req.params.id), ...ownRunStep(tenantId) }, select: { runId: true } });
+    const step = await prisma.runStep.findFirst({ where: { id: req.params.id, ...ownRunStep(tenantId) }, select: { runId: true } });
     await (step ? rerunAsOwner(tenantId, step.runId, () => handler(req, res, next)) : handler(req, res, next));
   } catch (err) { next(err); }
 };
