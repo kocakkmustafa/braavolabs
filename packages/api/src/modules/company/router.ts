@@ -1,3 +1,4 @@
+import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import { assertSeat } from "../team-seats/gate";
 import { teamDefaults } from "./team-defaults";
 import { assertNotOwnReviewerInCompany } from "../pipeline/reviewer-choice";
@@ -716,9 +717,6 @@ const agentEffortField = {
   expected: z.object({ model: z.string().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional() }).strict().optional(),
 };
 
-/** agents.model of a row created without one (schema.prisma): what a derived cheap model starts from. */
-const NEW_AGENT_MODEL = "claude-sonnet-4-20250514";
-
 companyRouter.post("/:id/agents", async (req, res, next) => {
   try {
     const company = await prisma.company.findFirst({
@@ -744,6 +742,7 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
         role: data.role,
         systemPrompt: data.systemPrompt ?? "",
         tools: tools as any,
+        model: NEW_AGENT_MODEL,
         ...modeFields,
       },
     }));
@@ -826,6 +825,7 @@ async function persistComposedAgent(
       role: composed.role,
       systemPrompt: composed.systemPrompt,
       tools: accepted as any,
+      model: NEW_AGENT_MODEL,
     },
   }));
   await prisma.activityLog.create({

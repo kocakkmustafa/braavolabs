@@ -45,7 +45,10 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   "claude-opus": { inputPerM: 15, outputPerM: 75 },
   "claude-sonnet": { inputPerM: 3, outputPerM: 15 },
   "claude-haiku": { inputPerM: 1, outputPerM: 5 },
-  // ── OpenAI ──
+  // ── OpenAI ── (developers.openai.com pricing, 2026-12-25; prompts above 272K tokens cost more, see route-policy.ts)
+  "gpt-6-sol": { inputPerM: 2, outputPerM: 10 },
+  "gpt-6-luna": { inputPerM: 0.1, outputPerM: 0.5 },
+  // Models that are no longer offered (lib/retired-models.ts) keep their last price here and below: old runs need it.
   "gpt-4o-mini": { inputPerM: 0.15, outputPerM: 0.6 },
   // The only snapshot of the alias, which is what the API names in its answers (model page read 2026-12-23).
   "gpt-4o-mini-2024-07-18": { inputPerM: 0.15, outputPerM: 0.6 },
@@ -53,22 +56,41 @@ export const MODEL_PRICES: Record<string, ModelPrice> = {
   "gpt-4-turbo": { inputPerM: 10, outputPerM: 30 },
   o1: { inputPerM: 15, outputPerM: 60 },
   "o1-mini": { inputPerM: 1.1, outputPerM: 4.4 },
-  // ── Google Gemini ──
+  // ── Google Gemini ── (ai.google.dev pricing, 2026-12-25)
+  "gemini-3.5-flash-lite": { inputPerM: 0.3, outputPerM: 2.5 },
+  "gemini-helium": { inputPerM: 1.5, outputPerM: 7.5 },
+  "gemini-4-neon": { inputPerM: 3, outputPerM: 15 },
   "gemini-1.5-pro": { inputPerM: 1.25, outputPerM: 5 },
   "gemini-1.5-flash": { inputPerM: 0.075, outputPerM: 0.3 },
   "gemini-pro": { inputPerM: 1.25, outputPerM: 5 },
   "gemini-flash": { inputPerM: 0.075, outputPerM: 0.3 },
-  // ── Mistral ──
+  // ── Mistral ── (model cards on docs.mistral.ai, 2026-12-25)
+  "mistral-large-4-0": { inputPerM: 0.7, outputPerM: 2.1 },
+  "mistral-small-latest": { inputPerM: 0.15, outputPerM: 0.6 },
   "mistral-large": { inputPerM: 2, outputPerM: 6 },
   "mistral-medium": { inputPerM: 0.4, outputPerM: 2 },
   "mistral-small": { inputPerM: 0.1, outputPerM: 0.3 },
-  // ── Groq (Llama) ──
+  // ── Groq ── (console.groq.com/docs/models, 2026-12-25)
+  "openai/gpt-oss-120b": { inputPerM: 0.33, outputPerM: 0.71 },
+  "openai/gpt-oss-20b": { inputPerM: 0.17, outputPerM: 0.36 },
   "llama-3.3-70b": { inputPerM: 0.59, outputPerM: 0.79 },
   "llama-3.1-70b": { inputPerM: 0.59, outputPerM: 0.79 },
   "llama-3.1-8b": { inputPerM: 0.05, outputPerM: 0.08 },
   "llama-3.2-3b": { inputPerM: 0.05, outputPerM: 0.08 },
   "mixtral-8x7b": { inputPerM: 0.24, outputPerM: 0.24 },
-  // ── DeepSeek / Kimi / Qwen (rough public list) ──
+  // ── OpenRouter ── (model pages, 2026-12-25)
+  "openai/gpt-6-sol": { inputPerM: 2, outputPerM: 10 },
+  "openai/gpt-6-luna": { inputPerM: 0.1, outputPerM: 0.5 },
+  "anthropic/claude-sonnet-5.5": { inputPerM: 2, outputPerM: 10 },
+  "google/gemini-3.5-flash-lite": { inputPerM: 0.3, outputPerM: 2.5 },
+  // ── DeepSeek / Kimi / Qwen ── (own pricing pages, 2026-12-25; DeepSeek at its peak-hour rate, Qwen for Singapore)
+  "deepseek-flash": { inputPerM: 0.3, outputPerM: 1.2 },
+  "deepseek-v4-pro": { inputPerM: 1.32, outputPerM: 3.96 },
+  "kimi-k3.1-pro": { inputPerM: 2, outputPerM: 10 },
+  "kimi-k3": { inputPerM: 3, outputPerM: 15 },
+  "qwen4-max": { inputPerM: 1.5, outputPerM: 4.5 },
+  "qwen3.8-max": { inputPerM: 2, outputPerM: 6 },
+  "qwen3.8-flash": { inputPerM: 0.15, outputPerM: 0.47 },
   "deepseek-chat": { inputPerM: 0.27, outputPerM: 1.1 },
   "deepseek-reasoner": { inputPerM: 0.55, outputPerM: 2.19 },
   "moonshot-v1": { inputPerM: 1.2, outputPerM: 1.2 },

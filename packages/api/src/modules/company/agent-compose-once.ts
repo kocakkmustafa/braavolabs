@@ -1,3 +1,4 @@
+import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import { createHash, randomUUID } from "node:crypto";
 import type { Agent, Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
@@ -55,7 +56,7 @@ export async function createComposedAgentOnce(input: ComposeOnceInput): Promise<
       });
       if (claim.count === 0) return null;
       const { name, role, systemPrompt } = input.agent;
-      return tx.agent.create({ data: { id: agentId, companyId, name, role, systemPrompt, tools: accepted } });
+      return tx.agent.create({ data: { id: agentId, companyId, name, role, systemPrompt, tools: accepted, model: NEW_AGENT_MODEL } });
     });
   } catch (err) {
     // The first arrival may have taken the last free place: its repeat gets that agent, not "limit reached".

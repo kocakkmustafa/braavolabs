@@ -1,4 +1,5 @@
 "use client";
+import { AGENT_MODEL_NAMES, isRetiredModel } from "@/lib/model-lists";
 import { LocalizedUiError, useLocalizedFailure } from "../../../lib/localized-error";
 
 import { useTranslations as useIconTranslations } from "next-intl";
@@ -576,22 +577,7 @@ export default function CompanyDetailPage() {
                                 }}
                               />
                               <datalist id={`model-options-${a.id}`}>
-                                <option value="claude-opus-5-5" />
-                                <option value="claude-sonnet-5-5" />
-                                <option value="claude-haiku-5-5" />
-                                <option value="gpt-4o" />
-                                <option value="gpt-4o-mini" />
-                                <option value="o1-mini" />
-                                <option value="gemini-1.5-pro" />
-                                <option value="gemini-1.5-flash" />
-                                <option value="llama-3.3-70b-versatile" />
-                                <option value="mistral-large-latest" />
-                                <option value="deepseek-chat" />
-                                <option value="deepseek-reasoner" />
-                                <option value="moonshot-v1-128k" />
-                                <option value="qwen-max" />
-                                <option value="gemma3:4b" />
-                                <option value="gemma3:12b" />
+                                {AGENT_MODEL_NAMES.map((name) => <option key={name} value={name} />)}
                               </datalist>
                               <button
                                 onClick={() => handleSaveModel(a.id)}
@@ -619,6 +605,9 @@ export default function CompanyDetailPage() {
                                 {t("app.companyDetail.editLabel")}
                               </button>
                             </div>
+                          )}
+                          {isRetiredModel(editingAgentId === a.id ? modelDraft : a.model) && (
+                            <p role="status" style={{ fontSize: 12, color: "var(--bv-status-failed)", marginTop: 2 }}>{t("app.settings.aiModelRetired")}</p>
                           )}
                           {modelError && editingAgentId === a.id && (
                             <p style={{ fontSize: 10, color: "var(--bv-status-failed)", marginTop: 2 }}>{modelError}</p>

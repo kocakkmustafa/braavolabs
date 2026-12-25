@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parseCompareOptions, parseCompareSession } from "./compare";
+import * as modelLists from "./model-lists";
 
 export function deferred<T = any>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -65,6 +66,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (name.endsWith("/Toast")) return {useToast: () => ({toast() {}})};
       if (name.endsWith("/api")) return {api};
       if (name.endsWith("/store")) return {useAppStore: store, captureAuthSession: () => ({...h.session}), isAuthSessionCurrent: current};
+      if (name.endsWith("/model-lists")) return modelLists;
       if (name.endsWith("/compare")) return load(resolve(dirname(path), name + ".ts"));
       return {default: () => null};
     };

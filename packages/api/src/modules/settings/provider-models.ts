@@ -30,6 +30,7 @@ import { logger } from "../../lib/logger";
 import { decryptForTenant } from "../../lib/encryption";
 import { safeExternalFetch, type SafeExternalFetchOptions } from "../../lib/ssrf";
 import { env } from "../../config/env";
+import { isRetiredModel } from "../../lib/retired-models";
 import {
   PROVIDER_MODELS,
   PROVIDER_BASE_URLS,
@@ -289,11 +290,13 @@ export async function getProviderModels(
         ? { getApiKey: () => decryptForTenant(aiConfig.encryptedApiKey!, tenantId) }
         : {}),
     });
-    if (!live || live.length === 0) return staticResult;
+    // A provider lists a model until its last day; here it is not offered any more once its end is announced.
+    const models = live?.filter((m) => !isRetiredModel(provider, m)) ?? [];
+    if (models.length === 0) return staticResult;
 
     pruneCache(now);
-    cache.set(cacheKey, { models: live, expiresAt: now + MODEL_CACHE_TTL_MS });
-    return { provider, models: live, source: "live" };
+    cache.set(cacheKey, { models, expiresAt: now + MODEL_CACHE_TTL_MS });
+    return { provider, models, source: "live" };
   } catch (err) {
     logger.info(
       { tenantId, provider, reason: "provider_model_listing_unavailable" },

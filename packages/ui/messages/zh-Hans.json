@@ -333,6 +333,7 @@
       "aiModelsRefresh": "刷新模型",
       "aiModelsRefreshing": "正在刷新…",
       "aiModelsLive": "提供商的实时模型列表",
+      "aiModelRetired": "此模型已不再提供。请选择其他模型。",
       "aiModelsStatic": "内置目录（备用）",
       "aiUnknownError": "未知错误",
       "aiSaveFailed": "保存失败",

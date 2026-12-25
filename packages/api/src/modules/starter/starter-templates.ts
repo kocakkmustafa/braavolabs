@@ -4,7 +4,7 @@
  * immediately try with their 3 trial Groq runs.
  *
  * Why hand-written instead of AI-composed?
- *   The Trial Groq path runs on llama-3.3-70b-versatile. It's competent
+ *   The Trial Groq path runs on GROQ_TRIAL_MODEL. It's competent
  *   but more brittle than Claude on long-context reasoning, so we pre-
  *   tune the system prompts here (concise, single-responsibility, no
  *   nested tool chains) to maximize the probability that the user's

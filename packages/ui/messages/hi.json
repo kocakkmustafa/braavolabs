@@ -333,6 +333,7 @@
       "aiModelsRefresh": "मॉडल रीफ़्रेश करें",
       "aiModelsRefreshing": "रीफ़्रेश किया जा रहा है…",
       "aiModelsLive": "प्रदाता से मिली लाइव सूची",
+      "aiModelRetired": "यह मॉडल अब उपलब्ध नहीं है। कोई दूसरा चुनें।",
       "aiModelsStatic": "पहले से मौजूद कैटलॉग (वैकल्पिक सूची)",
       "aiUnknownError": "अज्ञात त्रुटि",
       "aiSaveFailed": "सहेजा नहीं जा सका",

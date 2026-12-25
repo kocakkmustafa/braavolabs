@@ -333,6 +333,7 @@
       "aiModelsRefresh": "Atualizar modelos",
       "aiModelsRefreshing": "Atualizando…",
       "aiModelsLive": "Lista atual do provedor",
+      "aiModelRetired": "Este modelo não é mais oferecido. Escolha outro.",
       "aiModelsStatic": "Catálogo integrado (alternativa)",
       "aiUnknownError": "Erro desconhecido",
       "aiSaveFailed": "Falha ao salvar",

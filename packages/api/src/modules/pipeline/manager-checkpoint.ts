@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatToolCall } from "../../services/ai-client";
+import type { ChatMessage, ChatToolCall, ReasoningCarry } from "../../services/ai-client";
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -42,7 +42,9 @@ export function readManagerCheckpoint(transcript: unknown): ChatMessage[] | null
       const { id, name, argumentsJson } = call;
       if (!nonBlank(id) || pending.has(id) || !nonBlank(name) || !nonBlank(argumentsJson)) return null;
       pending.add(id);
-      calls.push({ id, name, argumentsJson });
+      // Without it a reasoning model refuses the resumed request; a damaged one is left out.
+      const carry = record(call.carry) && nonBlank(call.carry.by) ? { carry: call.carry as unknown as ReasoningCarry } : {};
+      calls.push({ id, name, argumentsJson, ...carry });
     }
     messages.push({ role, content, toolCalls: calls });
   }

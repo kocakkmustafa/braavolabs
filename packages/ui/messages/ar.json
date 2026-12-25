@@ -333,6 +333,7 @@
       "aiModelsRefresh": "تحديث النماذج",
       "aiModelsRefreshing": "جارٍ التحديث…",
       "aiModelsLive": "قائمة مباشرة من الموفّر",
+      "aiModelRetired": "لم يعد هذا النموذج متاحًا. اختر نموذجًا آخر.",
       "aiModelsStatic": "كتالوج مدمج (احتياطي)",
       "aiUnknownError": "خطأ غير معروف",
       "aiSaveFailed": "فشل الحفظ",

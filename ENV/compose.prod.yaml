@@ -124,11 +124,11 @@ services:
       # LLM
       LLM_PROVIDER: ${LLM_PROVIDER:-api}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-20250514}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-5}
       # Trial LLM (Groq) — first N pipeline runs for new tenants are routed
       # through this holding-owned key, no BYOK required. Empty = trial off.
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-llama-3.3-70b-versatile}
+      GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-openai/gpt-oss-120b}
       # Pipeline export DRM — independent of JWT_SECRET so license tokens
       # can rotate without invalidating user sessions.
       LICENSE_JWT_SECRET: ${LICENSE_JWT_SECRET:-}
@@ -545,9 +545,9 @@ services:
       # LLM
       LLM_PROVIDER: ${LLM_PROVIDER:-api}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-4-20250514}
+      CLAUDE_MODEL: ${CLAUDE_MODEL:-claude-sonnet-5-5}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-llama-3.3-70b-versatile}
+      GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-openai/gpt-oss-120b}
       # Run-time feature flags read by the pipeline runner (same defaults as the api).
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}

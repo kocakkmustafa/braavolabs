@@ -333,6 +333,7 @@
       "aiModelsRefresh": "Perbarui model",
       "aiModelsRefreshing": "Memperbarui…",
       "aiModelsLive": "Daftar langsung dari penyedia",
+      "aiModelRetired": "Model ini tidak lagi ditawarkan. Pilih yang lain.",
       "aiModelsStatic": "Katalog bawaan (cadangan)",
       "aiUnknownError": "Kesalahan tidak dikenal",
       "aiSaveFailed": "Gagal menyimpan",

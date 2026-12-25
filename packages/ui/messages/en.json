@@ -333,6 +333,7 @@
       "aiModelsRefresh": "Refresh models",
       "aiModelsRefreshing": "Refreshing…",
       "aiModelsLive": "Live list from provider",
+      "aiModelRetired": "This model is no longer offered. Choose another.",
       "aiModelsStatic": "Built-in catalog (fallback)",
       "aiUnknownError": "Unknown error",
       "aiSaveFailed": "Failed to save",

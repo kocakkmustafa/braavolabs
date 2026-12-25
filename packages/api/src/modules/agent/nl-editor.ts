@@ -62,9 +62,9 @@ const MODEL_ALIASES: Record<string, string> = {
   "claude-5-opus": "claude-opus-5-5",
   "claude-3-opus": "claude-opus-5-5",
   "claude-4-opus": "claude-opus-4-8",
-  "gpt-4": "gpt-4",
-  "gpt-4o": "gpt-4o",
-  "gpt-3.5": "gpt-3.5-turbo",
+  "gpt-4": "gpt-6-sol",
+  "gpt-4o": "gpt-6-sol",
+  "gpt-3.5": "gpt-6-luna",
 };
 
 // ─── Known tool names ─────────────────────────────────────

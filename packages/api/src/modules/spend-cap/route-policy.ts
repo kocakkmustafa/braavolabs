@@ -78,9 +78,14 @@ export function assertNotPlatformRoute(route: SpendRoute): void {
  */
 export const WORST_CASE_FACTOR = 2n;
 /** Base-rate exceptions where a higher tier is more than the factor covers. */
-const TIER_OVERRIDES: Record<string, { inputPerM: number; outputPerM: number; aboveInputTokens: number }> = {
+const TIER_OVERRIDES: Record<string, { inputPerM: number; outputPerM: number; aboveInputTokens: number; withinFactor?: true }> = {
   // Haiku 5.5: $0.50 / $2.50 above 100K prompt tokens (table holds the base tier).
   "claude-haiku-5-5": { inputPerM: 0.5, outputPerM: 2.5, aboveInputTokens: 100_000 },
+  // GPT-6: 2x input and 1.5x output above 272K. The factor covers that for the hold; the settled cost needs the rate.
+  "gpt-6-sol": { inputPerM: 4, outputPerM: 15, aboveInputTokens: 272_000, withinFactor: true },
+  "gpt-6-luna": { inputPerM: 0.2, outputPerM: 0.75, aboveInputTokens: 272_000, withinFactor: true },
+  "openai/gpt-6-sol": { inputPerM: 4, outputPerM: 15, aboveInputTokens: 272_000, withinFactor: true },
+  "openai/gpt-6-luna": { inputPerM: 0.2, outputPerM: 0.75, aboveInputTokens: 272_000, withinFactor: true },
 };
 /** Per-message framing tokens and fixed overhead added to the byte bound. */
 const FRAME_TOKENS_PER_MESSAGE = 64;
@@ -146,7 +151,8 @@ export function listPrice(model: string): Scaled | null {
 function worstPrice(model: string): Scaled | null {
   const entry = priceEntry(model);
   if (!entry) return null;
-  const tier = Object.hasOwn(TIER_OVERRIDES, entry.key) ? TIER_OVERRIDES[entry.key] : null;
+  const listed = Object.hasOwn(TIER_OVERRIDES, entry.key) ? TIER_OVERRIDES[entry.key] : null;
+  const tier = listed?.withinFactor ? null : listed;
   const input = tier ? scale(tier.inputPerM) : entry.input;
   const output = tier ? scale(tier.outputPerM) : entry.output;
   if (!input || !output) return null;

@@ -23,7 +23,7 @@ export type ModelTier = "local" | "cheap" | "frontier";
  * of per-1k) a model is classified "frontier". Chosen so the flagship
  * reasoning models (claude-opus ≈240, o1 ≈195, gpt-4-turbo ≈100) land above
  * the line and the default agent workhorse models (claude-sonnet ≈48,
- * gpt-4o ≈32.5, gemini-1.5-pro ≈16, claude-haiku ≈12.8, …) land below it as
+ * gpt-6-sol ≈32, gemini-helium ≈24, claude-haiku ≈1.6, …) land below it as
  * "cheap". Single source of truth for this boundary — shared by
  * modules/billing/savings.service.ts (historical spend classification) and
  * the cascade wiring (modules/research/cascade.service.ts) so the

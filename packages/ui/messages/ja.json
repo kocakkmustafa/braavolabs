@@ -333,6 +333,7 @@
       "aiModelsRefresh": "モデルを更新",
       "aiModelsRefreshing": "更新中…",
       "aiModelsLive": "プロバイダーの最新一覧",
+      "aiModelRetired": "このモデルは提供が終了しました。別のモデルを選んでください。",
       "aiModelsStatic": "内蔵カタログ（代替）",
       "aiUnknownError": "不明なエラー",
       "aiSaveFailed": "保存できませんでした",

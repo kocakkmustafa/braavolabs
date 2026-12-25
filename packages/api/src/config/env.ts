@@ -202,7 +202,7 @@ const envShape = z.object({
   // Empty = trial system off (older tenants or self-hosted deployments
   // where the operator doesn't want to pay for LLM trials).
   GROQ_API_KEY: z.string().optional(),
-  GROQ_TRIAL_MODEL: z.string().default("llama-3.3-70b-versatile"),
+  GROQ_TRIAL_MODEL: z.string().default("openai/gpt-oss-120b"),
   CEREBRAS_API_KEY: z.string().optional(),
   ZHIPU_API_KEY: z.string().optional(),
   // ── Forge onboarding trial-credit cap (FAZ1-1C) ──
