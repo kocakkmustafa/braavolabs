@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ApiRequestError } from "./api";
-import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
+import { decisionErrorKind, actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
 import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "./inboxState";
@@ -62,6 +62,9 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     }
     for (const kind of ["takenBack", "stale", "controlRefused"] as const) { expect(refreshesLists(kind)).toBe(true); expect(decisionMessageKey(kind)).not.toBeNull(); }
     for (const kind of ["forbidden", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it
+    // The approval center has one place for every answer, above its list.
+    expect(readFileSync(new URL("../components/approvals/ApprovalCenter.tsx", import.meta.url), "utf8")).toContain('decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack")');
+    expect(decisionErrorKind({ status: 409, code: "APPROVAL_TAKEN_BACK" })).toBe("takenBack");
   });
   it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
     for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {
