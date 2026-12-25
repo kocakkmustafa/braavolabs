@@ -198,7 +198,7 @@ export default function RunDetailPage() {
             <div className="bv-page-head bv-rise" style={{ marginBottom: 28 }}>
               <div>
                 <div className="bv-micro" style={{ marginBottom: 8 }}>{t("app.runAudit.auditTrail")}</div>
-                <h1 ref={titleRef} tabIndex={-1} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
+                <h1 ref={titleRef} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
                   <span className="bv-grad-text">
                     {run.pipeline?.name ?? t("app.runAudit.pipelineFallback")}
                   </span>
@@ -237,7 +237,11 @@ export default function RunDetailPage() {
                     onResumed={async () => {
                       const fresh = await api.getRun(token, run.id);
                       setRun(fresh);
-                      if (!waitsForCheck(fresh)) titleRef.current?.focus(); // the button is gone: the keyboard stays in this part of the page
+                      if (waitsForCheck(fresh) || !titleRef.current) return;
+                      // The button is gone: the keyboard stays in this part of the page. The title takes focus only now,
+                      // so the page of a run that never waited is the page it was before.
+                      titleRef.current.tabIndex = -1;
+                      titleRef.current.focus();
                     }}
                   />
                 )}
