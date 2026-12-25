@@ -15,6 +15,7 @@ import { parseCodeSummary } from "../../lib/ux-code/summary";
 import CodeChangeCard, { type CodeState } from "./CodeChangeCard";
 import KaputPanel, { type KaputLoad } from "./KaputPanel";
 import { ReceiptPanel, money, type ReceiptState, type T } from "../inbox/InboxParts";
+import { dimmed } from "../start/styles";
 
 type Tab = "summary" | "output" | "kaput";
 const TABS: readonly Tab[] = ["summary", "output", "kaput"];
@@ -154,9 +155,9 @@ export default function JobModes({ run, token, t, locale, rtl, busy, message, on
       {message && <p role={message.kind === "error" ? "alert" : "status"} style={{ ...muted, color: message.kind === "error" ? "var(--color-error)" : muted.color }}>{message.text}</p>}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {actions.map((a) => a === "steer" ? (
-          <button key={a} type="button" style={btn} disabled={busy} aria-expanded={steerOpen} onClick={() => setSteerOpen((o) => !o)}>{t("app.inbox.action.steer")}</button>
+          <button key={a} type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} aria-expanded={steerOpen} onClick={() => setSteerOpen((o) => !o)}>{t("app.inbox.action.steer")}</button>
         ) : (
-          <button key={a} type="button" style={a === "resume" || a === "retry" ? btnPrimary : btn} disabled={busy} onClick={() => onAction(a)}>{t(`app.inbox.action.${a}`)}</button>
+          <button key={a} type="button" style={{ ...(a === "resume" || a === "retry" ? btnPrimary : btn), ...dimmed(busy) }} disabled={busy} onClick={() => onAction(a)}>{t(`app.inbox.action.${a}`)}</button>
         ))}
         {extraLinks}
       </div>
@@ -166,7 +167,7 @@ export default function JobModes({ run, token, t, locale, rtl, busy, message, on
           <label htmlFor="job-steer" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0 0 0 0)" }}>{t("app.inbox.steerLabel")}</label>
           <input id="job-steer" value={steerText} onChange={(e) => setSteerText(e.target.value)} maxLength={500} placeholder={t("app.inbox.steerPlaceholder")}
             style={{ flex: "1 1 200px", minHeight: 44, padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }} />
-          <button type="submit" style={btnPrimary} disabled={busy || !steerText.trim()}>{t("app.inbox.steerSend")}</button>
+          <button type="submit" style={{ ...btnPrimary, ...dimmed(busy || !steerText.trim()) }} disabled={busy || !steerText.trim()}>{t("app.inbox.steerSend")}</button>
         </form>
       )}
     </>

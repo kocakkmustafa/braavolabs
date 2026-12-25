@@ -68,12 +68,17 @@ describe("switch", () => {
 
 describe("card", () => {
   it("shows all that is signed, says what is cut or hidden, and has nothing to press", () => {
-    const html = card();
+    // The marks that keep each part's own reading direction do not change the words.
+    const html = card().replaceAll(/<\/?bdi>/g, "");
     for (const text of ["publish", "Acme", "Write &lt;b&gt;well&lt;/b&gt;", "send_note", "the facts", "facts", "OLLAMA · small · http://models.example.invalid", "CASCADE",
       "mcp_notes · https://mcp.example.invalid · Notes / sales · Sends a note", "note: what to send", "ANTHROPIC", "send_email · COMPLETED", "From: draft", sha, "Only the first 3 of 25000 characters", "Some values are hidden",
       "1 of 2 signed", "Bo", "Approved: at 2026-12-23", "Unknown person", "Not signed yet", "Ada", "Open until at 2026-12-24", "orderedApprovers", "maxTokens: 100"]) expect(html).toContain(text);
     expect(html).toContain("It is your turn to sign. Signing needs the key on your phone.");
     expect(html).not.toMatch(/<(button|form|input|a)\b/);
+  });
+  it("keeps the date of an earlier attempt in one piece beside a Latin tool name", () => {
+    for (const locale of ["en", "ar"]) expect(card({}, locale)).toContain("<bdi>send_email</bdi> · <bdi>COMPLETED</bdi> · <bdi>at 2026-12-23</bdi></li>");
+    expect(card({ earlierAttempts: [{ endedAt: null, tools: [{ name: "send_email", status: "RUNNING" }] }] })).toContain("<bdi>RUNNING</bdi></li>");
   });
   it("never invites to sign an outdated, foreign or ended review", () => {
     expect(card({ outdated: true })).toContain("can no longer be signed");

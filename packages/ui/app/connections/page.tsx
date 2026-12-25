@@ -18,8 +18,9 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  * brand names (n8n / Make / Zapier) and raw status enums stay untranslated.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
+import { returnFocus } from "../../components/cost/useCostConsent";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
@@ -166,8 +167,16 @@ export default function ConnectionsPage() {
     setCtlMsg((p) => ({ ...p, [id]: { ok: false, text } }));
   }
 
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!asked) returnFocus(opener.current);
+  }, [asked]);
+
   // `how` comes from the server: one request, or the question of the server first and then the answer to it.
   async function press(id: string, how: "direct" | "review", type: "TRIGGER" | ReviewedControl, targetId: string, name: string) {
+    // The buttons stay reachable while one is on its way, so the keyboard comes back to them after the question.
+    if (ctlBusy === id) return;
+    opener.current = document.activeElement as HTMLElement | null;
     if (how === "direct" || type === "TRIGGER") return control(id, type, targetId);
     if (!token) return;
     setCtlBusy(id);
@@ -369,7 +378,7 @@ export default function ConnectionsPage() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="bv-title truncate">{c.label}</span>
+                          <span dir="auto" className="bv-title min-w-0 [overflow-wrap:anywhere]">{c.label}</span>
                           <span className={`bv-pill ${pillCls}`}>{c.status}</span>
                         </div>
                         <div className="flex items-center gap-2 mt-0.5">
@@ -454,19 +463,19 @@ export default function ConnectionsPage() {
                               {workflows[c.id].map((w) => (
                                 <li
                                   key={w.id}
-                                  className="flex items-center gap-2 px-3 py-2 rounded-[10px]"
+                                  className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-[10px]"
                                   style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)" }}
                                 >
                                   <span className={`bv-dot ${w.active ? "bv-completed" : "bv-cancelled"}`} />
-                                  <span className="bv-body font-medium truncate text-on-surface flex-1">{w.name}</span>
+                                  <span dir="auto" className="bv-body font-medium text-on-surface flex-1 min-w-[10rem] [overflow-wrap:anywhere]">{w.name}</span>
                                   <span className="bv-pill bv-pill-muted">
                                     {w.active ? t("app.connections.activeTag") : t("app.connections.pausedTag")}
                                   </span>
                                   {c.controls?.TRIGGER && (
                                     <button
                                       onClick={() => press(c.id, c.controls.TRIGGER, "TRIGGER", w.id, w.name)}
-                                      disabled={ctlBusy === c.id}
-                                      className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
+                                      aria-disabled={ctlBusy === c.id}
+                                      className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                                       title={t("app.connections.trigger")}
                                      aria-label={t("app.connections.trigger")} type="button">
                                       <span className="material-symbols-outlined" style={{ fontSize: 14 }}>play_arrow</span>
@@ -476,8 +485,8 @@ export default function ConnectionsPage() {
                                     <button
                                       type="button"
                                       onClick={() => press(c.id, c.controls[w.active ? "PAUSE" : "RESUME"], w.active ? "PAUSE" : "RESUME", w.id, w.name)}
-                                      disabled={ctlBusy === c.id}
-                                      className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
+                                      aria-disabled={ctlBusy === c.id}
+                                      className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                                       title={w.active ? t("app.connections.pause") : t("app.connections.resume")}
                                       aria-label={w.active ? t("app.connections.pause") : t("app.connections.resume")}
                                     >
@@ -500,9 +509,10 @@ export default function ConnectionsPage() {
                               style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}
                             />
                             <button
-                              onClick={() => control(c.id, "TRIGGER", webhookUrl[c.id] ?? "")}
-                              disabled={!webhookUrl[c.id] || ctlBusy === c.id}
-                              className="bv-btn bv-btn-primary bv-btn-sm disabled:opacity-50"
+                              onClick={() => press(c.id, "direct", "TRIGGER", webhookUrl[c.id] ?? "", "")}
+                              disabled={!webhookUrl[c.id]}
+                              aria-disabled={ctlBusy === c.id}
+                              className="bv-btn bv-btn-primary bv-btn-sm disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                             >
                               <span className="material-symbols-outlined" style={{ fontSize: 14 }}>bolt</span>
                               {t("app.connections.triggerWebhook")}
@@ -513,6 +523,7 @@ export default function ConnectionsPage() {
                         )}
                         {ctlMsg[c.id] && (
                           <p
+                            role={ctlMsg[c.id].ok ? "status" : "alert"}
                             className="bv-caption mt-2"
                             style={{ color: ctlMsg[c.id].ok ? "var(--color-primary)" : "var(--bv-status-failed)" }}
                           >
@@ -531,11 +542,11 @@ export default function ConnectionsPage() {
                             {runs[c.id].map((r) => (
                               <li
                                 key={r.id}
-                                className="flex items-center gap-3 px-3 py-2 rounded-[10px]"
+                                className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 rounded-[10px]"
                                 style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,255,255,0.05)" }}
                               >
                                 <span className={`bv-dot ${RUN_DOT[r.status] ?? "bv-cancelled"}`} />
-                                <span className="bv-body font-medium truncate text-on-surface flex-1">{r.workflowName ?? r.externalId}</span>
+                                <span dir="auto" className="bv-body font-medium text-on-surface flex-1 min-w-[10rem] [overflow-wrap:anywhere]">{r.workflowName ?? r.externalId}</span>
                                 <span className="bv-pill bv-pill-muted">{r.status}</span>
                                 <span className="bv-mono text-outline">{r.startedAt ? timeAgo(r.startedAt, relativeLocale) : ""}</span>
                                 {(r.actions ?? []).map((type: "RETRY" | "STOP") => (
@@ -543,8 +554,8 @@ export default function ConnectionsPage() {
                                     key={type}
                                     type="button"
                                     onClick={() => press(c.id, "review", type, r.externalId, r.workflowName ?? r.externalId)}
-                                    disabled={ctlBusy === c.id}
-                                    className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon disabled:opacity-50"
+                                    aria-disabled={ctlBusy === c.id}
+                                    className="bv-btn bv-btn-ghost bv-btn-sm bv-btn-icon aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                                     title={t(`app.connections.${CONTROL_WORDS[type].verb}`)}
                                     aria-label={t(`app.connections.${CONTROL_WORDS[type].verb}`)}
                                   >

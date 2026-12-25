@@ -74,6 +74,7 @@ import { lockRunForSteering, refuseDuringSignedStep, refuseHandoffOfReviewedStep
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
+import { rerunOwned } from "./run-owner";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { assertSeat } from "../team-seats/gate";
 import { runSpendStop } from "../spend-cap/spend-stop";
@@ -256,7 +257,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-SEC-01: tenant check above used the raw row; strip company secrets from the response.
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
-    const steps = run.steps.map((s) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
+    const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => ({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
@@ -1441,7 +1442,7 @@ runRouter.post("/steps/:id/rollback", async (req, res, next) => {
 });
 
 // POST /api/v1/run-steps/:id/rerun — re-execute a failed/rolled-back step
-runRouter.post("/steps/:id/rerun", async (req, res, next) => {
+runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV-03: owns the run meanwhile
   try {
     const step = await prisma.runStep.findUnique({
       where: { id: req.params.id, ...ownRunStep(req.auth!.tenantId) }, // BRA-225: tenant in the read
@@ -1639,7 +1640,7 @@ runRouter.post("/steps/:id/rerun", async (req, res, next) => {
 
     res.json(result);
   } catch (err) { next(err); }
-});
+}));
 
 // ── BRA-P0-04c: iş makbuzu okuma ucu (dosyanın en sonu; 04b liste rotasıyla çakışmasın) ──
 // GET /api/v1/runs/:id/receipt — kiracı kapsamlı; en son makbuz (FAILED → yeniden dene → COMPLETED
