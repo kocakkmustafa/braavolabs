@@ -44,6 +44,7 @@ vi.mock("../../../lib/db", () => {
       findMany: vi.fn(async (a: any) => { h.findManyWheres.push(a.where); return h.rows.filter((r) => matches(r, a.where)); }),
       aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })),
     },
+    approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
     activityLog: { create: vi.fn(async () => ({})) },
   };
   return { prisma, tenantTx: async (fn: (tx: unknown) => unknown) => fn(prisma) };

@@ -261,13 +261,16 @@ export async function runsInScope(tenantId: string, scope: StopScope, companyId:
 }
 
 export type CancelOutcome = "stopped" | "ended";
-type ClosedApproval = { type: string; metadata: unknown };
+export type ClosedApproval = { type: string; metadata: unknown };
 
 /**
  * Close every approval of a run that ends by a stop, and an open HANDOFF ledger with it. Inside the transaction of the stop
  * and BEFORE the run is written (lock order approval -> run, rows by id). A stop that is refused afterwards rolls them back.
+ * `keep`: what a run that ended by itself leaves open (run/ended-cards.ts, which locks the rows first).
  */
-export async function closeOpenApprovals(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<Array<ClosedApproval & { id: string }>> {
+export async function closeOpenApprovals(
+  tx: Prisma.TransactionClient, tenantId: string, runId: string, keep?: (a: ClosedApproval) => boolean,
+): Promise<Array<ClosedApproval & { id: string }>> {
   const tenantScope = { pipeline: { company: { tenantId } } };
   const open = await tx.approval.findMany({
     where: { runId, status: "PENDING", run: tenantScope },
@@ -276,6 +279,7 @@ export async function closeOpenApprovals(tx: Prisma.TransactionClient, tenantId:
   });
   const closed: typeof open = [];
   for (const a of open) {
+    if (keep?.(a)) continue;
     const { count } = await tx.approval.updateMany({
       where: { id: a.id, status: "PENDING", run: tenantScope },
       data: { status: "REJECTED", decidedAt: new Date() },

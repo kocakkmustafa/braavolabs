@@ -356,8 +356,10 @@ describe("decide APPROVED (non-HANDOFF)", () => {
   it.each([
     [false, "CANCELLED", null],
     [false, "COMPLETED", null],
+    [false, "FAILED", null],
     [true, "CANCELLED", "CANCELLED"],
     [true, "COMPLETED", "COMPLETED"],
+    [true, "FAILED", "FAILED"],
   ] as const)("flag %s: APPROVED on an ended run (%s) → decision stands (200), run untouched, no enqueue", async (on, status, state) => {
     flag(on);
     setRun(status, state);
@@ -371,9 +373,9 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     expect(enqueueRunMock).not.toHaveBeenCalled();
   });
 
-  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED, FAILED)", async () => {
+  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED)", async () => {
     flag(false);
-    for (const st of ["WAITING_APPROVAL", "PAUSED", "FAILED"]) {
+    for (const st of ["WAITING_APPROVAL", "PAUSED"]) {
       vi.clearAllMocks();
       enqueueRunMock.mockResolvedValue(undefined);
       store.approvals = []; store.writes = [];
@@ -457,7 +459,7 @@ describe("decide — HANDOFF proposals (02c-3: do not fail a working run)", () =
     expect(store.row.status).toBe("RUNNING");
   });
 
-  it("REJECT on a RUNNING run: flag ON → run NOT failed (ledger still cancelled); flag OFF → legacy FAILED", async () => {
+  it("REJECT on a RUNNING run: run NOT failed, flag ON and OFF (ledger still cancelled)", async () => {
     flag(true);
     setRun("RUNNING", "RUNNING");
     const h = addApproval({ id: "h", type: "HANDOFF" }); serve(h, meta);
@@ -470,7 +472,7 @@ describe("decide — HANDOFF proposals (02c-3: do not fail a working run)", () =
     setRun("RUNNING");
     addApproval({ id: "h2", type: "HANDOFF" }); serve(store.approvals[1], meta);
     await decide("h2", "REJECTED");
-    expect(store.row.status).toBe("FAILED");
+    expect(store.row.status).toBe("RUNNING");
   });
 
   it("REJECT on a FAILED run (the normal case) stays FAILED, flag ON and OFF", async () => {

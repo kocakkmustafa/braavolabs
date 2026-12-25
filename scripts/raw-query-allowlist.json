@@ -730,5 +730,11 @@
     "kind": "executeRaw",
     "count": 3,
     "reason": "GUV-03 tenant transaction (runWithTenant + tenantTx) only. Take, renew and give back the owner time of one run by the database clock, joined to its company's tenant; the last two only for the caller's own number. Prisma cannot write the database clock and would touch updated_at. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/run/ended-cards.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. Row lock on the undecided approvals of one run, in id order, before the run is locked and ended (the lock order of every decision path), joined to its company's tenant; Prisma has no FOR UPDATE. Bound values only."
   }
 ]
