@@ -473,6 +473,72 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await told(stopped.runId)).toEqual([expect.stringContaining("was not run")]);
       expect((await run(stoppedAnchor)).status).toBe("CANCELLED");
       expect(calls).toEqual([]);
+
+      // APPROVALS_WAIT with RUN_BUDGET_SOURCE: the run gave its unused budget away while it waited and asks for it with the yes.
+      reset();
+      vi.stubEnv("APPROVALS_WAIT", "true");
+      vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+      await db.run.updateMany({ where: { tenantId, status: { in: ["RUNNING", "WAITING_APPROVAL"] } }, data: { status: "CANCELLED", completedAt: new Date() } });
+      await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "s", agentRole: "ops", order: 0 }], config: { monthlyBudgetUsd: 5 } } });
+      await db.activityLog.create({ data: { tenantId, actor: userId, action: "pipeline.budget.update", resource: "pipeline", resourceId: pipelineId,
+        details: { monthlyBudgetUsd: 5 } } });
+      const waitingWith = async () => {
+        const w = await waiting();
+        await db.approval.update({ where: { id: w.id }, data: { expiresAt: null, openEnded: true } });
+        await db.run.update({ where: { id: w.runId }, data: { budgetUsd: 4 } });
+        return w;
+      };
+      const other = await db.run.create({ data: { pipelineId, tenantId, workspaceId: companyId, status: "RUNNING", budgetUsd: 4 } });
+      const room = (free: boolean) => db.run.update({ where: { id: other.id }, data: free ? { status: "COMPLETED", completedAt: new Date() } : { status: "RUNNING", completedAt: null } });
+      const poor = await waitingWith();
+      const poorGrant = await open(poor.id) as string;
+      const poorYes = await signed(poorGrant, "APPROVED");
+      const noRoom = await request(`/approvals/${poorGrant}/paired/decide`, pair.handle, poorYes);
+      expect(noRoom.status).toBe(409);
+      expect(await noRoom.json()).toMatchObject({ code: "RUN_BUDGET_NO_ROOM" });
+      for (const id of [poor.id, poorGrant]) expect(await approval(id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(await mark(poor.id)).toBeUndefined();
+      expect((await run(poor.runId)).status).toBe("WAITING_APPROVAL");
+      expect(calls).toEqual([]);
+      // There is room: the same signature is taken.
+      await room(true);
+      expect(await decide(poorGrant, poorYes)).toBe(200);
+      expect(calls).toEqual([`${poor.targetId}/deactivate`]);
+      expect((await run(poor.runId)).status).toBe("RUNNING");
+      await db.run.update({ where: { id: poor.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
+
+      // The room goes between the signature and the start: the control waits again, for the answer itself and for the sweeper.
+      for (const how of ["settle", "sweep"]) {
+        reset();
+        const raced = await waitingWith();
+        const { action } = await commitOnly(await open(raced.id) as string);
+        await room(false);
+        await runWithTenant(tenantId, async () => how === "settle" ? settlePhoneControl(account, action, "APPROVED")
+          : void await sweepLostResumes({ tenantId, now: Date.now() + RESUME_GRACE_MS + 1000 }));
+        expect(await approval(raced.id), how).toMatchObject({ status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null, consumedAt: null });
+        expect((await mark(raced.id))?.resume).toBe("no_budget");
+        expect((await run(raced.runId)).status).toBe("WAITING_APPROVAL");
+        expect(calls).toEqual([]);
+        await room(true);
+        if (how === "settle") {
+          const next = await open(raced.id) as string;
+          expect(await decide(next, await signed(next, "APPROVED"))).toBe(200);
+          expect(calls).toEqual([`${raced.targetId}/deactivate`]);
+        }
+        await db.run.update({ where: { id: raced.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
+      }
+
+      // A job of the same run comes to its end between the signature and the order: the run is not over before the order was sent.
+      reset();
+      const ending = await waitingWith();
+      const { action: endingAction } = await commitOnly(await open(ending.id) as string);
+      const { writeLifecycle } = await import("../../run/write-lifecycle");
+      const end = () => runWithTenant(tenantId, () => writeLifecycle(ending.runId, tenantId, "COMPLETED", { completedAt: new Date() }, { onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"] }));
+      expect(await end()).toBe(false);
+      expect((await run(ending.runId)).status).toBe("WAITING_APPROVAL");
+      await runWithTenant(tenantId, () => settlePhoneControl(account, endingAction, "APPROVED"));
+      expect(calls).toEqual([`${ending.targetId}/deactivate`]);
+      expect(await end()).toBe(true);
     } finally {
       server.close();
       await db.approval.deleteMany({ where: { tenantId } });

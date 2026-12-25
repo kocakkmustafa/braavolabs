@@ -31,6 +31,7 @@ import { lockApproval, lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
 import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { transitionRun } from "./transition";
 
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
@@ -131,6 +132,12 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
         result.resumed++;
       });
     } catch (err) {
+      // OTO-02: signed on the phone, not sent yet and no budget for the run: the control is asked again (phone-control.ts).
+      if (isBudgetRefusal(err) && (details as { channel?: unknown } | null)?.channel === "phone" &&
+          await runWithTenant(tenantId, async () => (await import("../approval/phone-control")).reopenControl(tenantId, approvalId, runId)).catch(() => false)) {
+        result.closed++;
+        continue;
+      }
       result.failed++;
       logger.warn({ runId, err: (err as Error)?.name }, "Approval resume sweeper: run could not be continued, next tick tries again");
       if (err instanceof QueueTimeoutError) break; // the queue is silent: do not wait for it once per run

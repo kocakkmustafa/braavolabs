@@ -412,6 +412,10 @@ export async function admitWaitingRun(tx: Tx, at: { tenantId: string; runId: str
   }
 }
 
+/** The two refusals of a run that would go on: the card stays open, nothing was sent. */
+export const isBudgetRefusal = (err: unknown): err is AppError =>
+  err instanceof AppError && (err.code === RUN_BUDGET_NO_ROOM || err.code === RUN_BUDGET_UNREADABLE);
+
 type Limit = { level: Level; id: string; limit: bigint };
 
 /** The monthly limits that count for this pipeline's steps, and for `moreAgents`. One that cannot be read or proven throws. */

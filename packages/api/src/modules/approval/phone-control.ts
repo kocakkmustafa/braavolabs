@@ -24,6 +24,7 @@ import { takePairingHandle } from "../device-pairing/handle";
 import { matchesN8n, REVIEW_WINDOW_MS, reviewFor } from "../external/n8n-approval";
 import { boundTarget, companyScope } from "../external/webhook";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { closeExpiredAnchors, closeGrantAnchor } from "../run/execution-grant-request";
 import { executionAnchorPrefix, nonExecutableRun } from "../run/anchor-run";
 import type { JobState } from "../run/job-state";
@@ -231,6 +232,41 @@ export async function recordPhoneControl(tx: Tx, actor: Actor, phoneApprovalId: 
     details: { runId, amountUsd: null, channel: "phone", phoneApprovalId, [verdict === "APPROVED" ? "resume" : "cancel"]: RESUME_OPEN } } });
 }
 
+/**
+ * OTO-02 (APPROVALS_WAIT with RUN_BUDGET_SOURCE): asked before the signature is recorded, in a transaction of its own that is always
+ * taken back: the role of the signature reads no budget. Throws the two budget refusals; anything else is for the decision itself to say.
+ */
+export async function requireRunBudget(tenantId: string, action: ExactAction): Promise<void> {
+  if (!approvalsWait() || process.env.RUN_BUDGET_SOURCE !== "true") return;
+  const { approvalId, runId } = phoneControlInput.parse(action.input);
+  const { driveApprovedRun } = await import("./router");
+  const tried = new Error("tried");
+  await tenantTx(async tx => {
+    await lockApproval(tx, approvalId, tenantId);
+    await driveApprovedRun(tx, approvalId, runId, tenantId);
+    throw tried;
+  }).catch(err => { if (isBudgetRefusal(err)) throw err; });
+}
+
+/**
+ * The room went to another run between the look above and the start of this one. Nothing was sent, so the control waits again as before
+ * the signature; the signature itself stays in the record and is spent. False: sent, or no longer waiting.
+ */
+export async function reopenControl(tenantId: string, approvalId: string, runId: string): Promise<boolean> {
+  return tenantTx(async tx => {
+    await lockApproval(tx, approvalId, tenantId);
+    await lockRun(tx, runId, tenantId);
+    const { count } = await tx.approval.updateMany({ where: { id: approvalId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "APPROVED",
+      consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
+    data: { status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null } });
+    if (!count) return false;
+    await closeResume(tx, approvalId, tenantId, "no_budget");
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.reopened", resource: "approval", resourceId: approvalId,
+      details: { runId, reason: "no_budget" } } });
+    return true;
+  });
+}
+
 /** After the commit of the signature: the run goes on (or is cancelled), the order is sent once, the job is queued. */
 export async function settlePhoneControl(actor: Actor, action: ExactAction, verdict: "APPROVED" | "REJECTED"): Promise<void> {
   const input: Input = phoneControlInput.parse(action.input);
@@ -268,7 +304,10 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
   });
   const work = (async () => {
     try {
-      const moved = await move().catch(move);
+      const moved = await move().catch(move).catch(async err => {
+        if (!isBudgetRefusal(err) || !await reopenControl(tenantId, input.approvalId, input.runId)) throw err;
+        return null;
+      });
       if (!moved) return;
       const { row, from, enqueue, role } = moved;
       await sendApprovedControl({ approval: row, actor: { ...actor, role }, companyId: row.run.pipeline.companyId,

@@ -203,6 +203,10 @@ export async function commitPairedDecision(tx: Tx, actor: Scope, approvalId: str
     nonce, expiresAtMs: b.expiresAt.getTime(), decision };
   const verified = await signedApproval.verifySignature(envelope, expected, key, (await grantClockIn(tx)).getTime());
   if (!verified) return false;
+  // OTO-02: a yes for which the run has no budget is not taken: it throws, nothing is signed off and the control stays open.
+  if (review.action.toolName === "external_control.n8n.v1" && decision === "APPROVED") {
+    await (await import("../modules/approval/phone-control")).requireRunBudget(b.tenantId, review.action);
+  }
   // A host end observed during verification must survive marker expiry.
   if (await hostGone(tx, b)) return false;
   const [result] = await tx.$queryRaw<{ committed: boolean }[]>`

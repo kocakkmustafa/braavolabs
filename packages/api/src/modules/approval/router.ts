@@ -1,4 +1,5 @@
 import { controlReview, REVIEW_WINDOW_MS, staleControls } from "../external/n8n-approval";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
@@ -90,9 +91,11 @@ approvalRouter.post("/paired/receipt", async (req, res) => {
 
 // Never send signed decisions through the legacy parser or resume a run here.
 for (const operation of ["review", "decide"] as const) {
-  approvalRouter.post("/:id/paired/" + operation, requirePermission("approval:decide"), async (req, res) => {
+  approvalRouter.post("/:id/paired/" + operation, requirePermission("approval:decide"), async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
-    const result = await phoneDecision(req, operation).catch(() => null);
+    let budget: unknown;
+    const result = await phoneDecision(req, operation).catch(err => { if (isBudgetRefusal(err)) budget = err; return null; });
+    if (budget) return next(budget);
     if (!result) return void res.status(404).json({ error: "Not found" });
     if ("error" in result) return void res.status(426).json(result);
     res.json(result);
