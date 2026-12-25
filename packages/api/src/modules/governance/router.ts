@@ -16,8 +16,9 @@ import { getGovernanceConfig, getRiskSummary } from "./engine";
 import { DEFAULT_GOVERNANCE_CONFIG, RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
 import { z } from "zod";
 import { EVALUATION_SUITE_PREFIX } from "../bench/bench-run-status";
-import { engageScopeStop, readActiveLatches, releaseScopeStop, resolveScope, scopeStopEnabled, type StopScope } from "./scope-stop";
-import { OUTSIDE_ASK } from "../external/outside-ask-text";
+import { closeOpenApprovals, engageScopeStop, readActiveLatches, releaseScopeStop, resolveScope, scopeStopEnabled, type StopScope } from "./scope-stop";
+import { endQuestions } from "../approval/open-gate";
+import { publishRunEvent } from "../../lib/runEvents";
 
 export const governanceRouter = Router();
 governanceRouter.use(authMiddleware);
@@ -68,12 +69,10 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
 
     // transitionRun first (compare-and-set); the audit row is written in the
     // same transaction only when the CAS won, so a lost race leaves no log.
-    await tenantTx(async (tx) => {
-      // OTO-02: the ask of an outside program ends with its run; the program then reads a no. Approval first, then run.
-      await tx.approval.updateMany({
-        where: { runId: run.id, tenantId: req.auth!.tenantId, type: OUTSIDE_ASK, status: "PENDING" },
-        data: { status: "REJECTED", decidedAt: new Date() },
-      });
+    const ended = await tenantTx(async (tx) => {
+      // A stopped run stays stopped: every approval it waits for ends with it, as in /runs/:id/stop (OTO-02: an outside
+      // program then reads a no). Approvals first, then the run.
+      const closed = await closeOpenApprovals(tx, req.auth!.tenantId, run.id);
       const o = await transitionRun(tx, run.id, "FAILED", {
         tenantId: req.auth!.tenantId,
         extra: {
@@ -81,7 +80,7 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
           completedAt: new Date(),
         },
         legacyUnchecked: true,
-        // A run that ended while this waited keeps its own end; the ask closed above then rolls back with it.
+        // A run that ended while this waited keeps its own end; what was closed above then rolls back with it.
         onlyIfStatus: ["RUNNING", "PAUSED", "WAITING_APPROVAL"],
       });
       if (!o.ok) {
@@ -99,7 +98,23 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
           details: { reason: req.body.reason ?? "Manual hard stop" },
         },
       });
+      for (const a of closed) {
+        await tx.activityLog.create({
+          data: {
+            tenantId: req.auth!.tenantId,
+            actor: req.auth!.userId,
+            action: "approval.closed_by_stop",
+            resource: "approval",
+            resourceId: a.id,
+            details: { runId: run.id, closedBy: "system:hard_stop" },
+          },
+        });
+      }
+      return closed;
     });
+    // Who follows the run live learns its end here: the runner writes nothing over it. Never throws, and the answer does not wait for it.
+    void publishRunEvent(run.id, { type: "RUN_FAILED", error: "Hard stop", costUsd: Number(run.costUsd ?? 0) });
+    await endQuestions(req.auth!.tenantId, ended);
 
     res.json({ success: true, status: "FAILED", stopType: "hard_stop" });
   } catch (err) { next(err); }
