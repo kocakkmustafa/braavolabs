@@ -55,10 +55,21 @@ export async function endWithCards(tx: Tx, runId: string, to: End, opts: Transit
       if (parked && !parked.ok) return parked;
       return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
     }
+    // Signed on the phone a moment ago, and its order is not sent yet: whoever sends it also continues the run (approval/phone-control.ts).
+    if (live?.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) {
+      return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
+    }
   }
   const o = await transitionRun(tx, runId, to, opts);
   if (o.ok && !o.noop) await closeCardsOf(tx, tenantId, runId, to);
   return o;
+}
+
+async function signedAndNotSent(tx: Tx, tenantId: string, runId: string): Promise<boolean> {
+  const signed = await tx.approval.findMany({ where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: null,
+    run: { pipeline: { company: { tenantId } } } }, select: { id: true } });
+  return signed.length > 0 && await tx.activityLog.count({ where: { tenantId, resource: "approval", resourceId: { in: signed.map(a => a.id) },
+    AND: [{ details: { path: ["resume"], equals: "open" } }, { details: { path: ["channel"], equals: "phone" } }] } }) > 0;
 }
 
 /** A run that is refused before its first step: one guarded write of its end (`count` 0: it was not there any more). */
