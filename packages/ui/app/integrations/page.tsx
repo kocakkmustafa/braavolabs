@@ -67,7 +67,7 @@ export default function IntegrationsPage() {
           <p className="bv-title text-on-surface">{uiText("m519d2f226020")}</p>
           <p className="bv-caption mt-0.5">{uiText("m56994963473b")}</p>
         </div>
-        <Link href="/integrations/import" className="bv-btn bv-btn-ghost bv-btn-sm flex-none" style={{ minHeight: 44, textDecoration: "none" }}>{uiText("m48f6463ee542")}<span className="material-symbols-outlined" style={{ fontSize: 14 }}>arrow_forward</span>
+        <Link href="/integrations/import" className="bv-btn bv-btn-ghost bv-btn-sm flex-none" style={{ minHeight: 44, textDecoration: "none" }}>{uiText("m48f6463ee542")}<span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>arrow_forward</span>
         </Link>
       </div>
 

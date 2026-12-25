@@ -211,7 +211,7 @@ export default function AbTestStudioPage() {
             href="/ab-tests"
             className="bv-btn bv-btn-ghost bv-btn-sm self-start"
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>
             {t("app.abTests.backToList")}
           </Link>
         </div>
@@ -237,7 +237,7 @@ export default function AbTestStudioPage() {
             <Link href="/ab-tests" className="hover:text-[var(--color-on-surface-variant)] transition-colors">
               {t("app.abTests.backToList")}
             </Link>
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>chevron_right</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>chevron_right</span>
             <span className="text-[var(--color-on-surface-variant)]">{test.name}</span>
           </nav>
 

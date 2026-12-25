@@ -20,6 +20,7 @@ import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
+import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
 
 interface RunStep {
@@ -203,6 +204,16 @@ export default function RunDetailPage() {
   const answering = useRef(false);
   const askedId = useRef<string | null>(null);
   const firstAsked = useRef<string | null>(null);
+  const answerField = useRef<HTMLInputElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const answered = useRef(false);
+  // The answered question leaves the page with the focus: go on at the next one, or at the title.
+  useEffect(() => {
+    if (answerBusy) { answered.current = true; return; }
+    if (!answered.current) return;
+    answered.current = false;
+    if (document.activeElement === document.body) (answerField.current ?? title.current)?.focus();
+  }, [answerBusy]);
   async function handleAnswer(approvalId: string, decision: "APPROVED" | "REJECTED" = "APPROVED") {
     const answer = (answers[approvalId] ?? "").trim();
     if (!token || !run || answering.current || (decision === "APPROVED" && !answer)) return;
@@ -260,7 +271,7 @@ export default function RunDetailPage() {
   const statusPillCls = STATUS_PILL[run.status] ?? "bv-pill bv-pill-muted";
 
   return (
-    <div className="bv-dash animate-fade-in" style={{ paddingBottom: isLive ? 110 : 0 }}>
+    <div className="bv-dash animate-fade-in" style={{ padding: `28px clamp(16px, 4vw, 32px) ${isLive ? 130 : 28}px` }}>
       {/* ── Page head ───────────────────────────────────────── */}
       <div className="bv-page-head mb-6">
         <div>
@@ -270,7 +281,7 @@ export default function RunDetailPage() {
             <span className="bv-divider-dot" />
             {run.pipeline.name}
           </p>
-          <h1 className="bv-headline">{t("app.runDetail.title")}</h1>
+          <h1 ref={title} tabIndex={-1} className="bv-headline">{t("app.runDetail.title")}</h1>
           <div className="flex items-center gap-2 mt-2">
             <BrandMotion
               state={runMotion(run.status, run.approvals?.some((approval) => approval.status === "PENDING"))}
@@ -394,14 +405,15 @@ export default function RunDetailPage() {
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
                 {wholeQuestion(asked)}
               </p>
-              <div className="flex gap-3">
+              <div className="flex flex-wrap gap-3">
                 <input
                   key={asked.id}
+                  ref={answerField}
                   value={answers[asked.id] ?? ""}
                   onChange={(e) => { const id = asked.id, text = e.target.value; setAnswers((all) => ({ ...all, [id]: text })); }}
                   onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) handleAnswer(asked.id); }}
                   placeholder={t("app.runDetail.answerPlaceholder")}
-                  className="flex-1 rounded-xl px-4 py-3 text-sm outline-none"
+                  className="flex-[1_1_220px] min-w-0 rounded-xl px-4 py-3 text-sm outline-none"
                   style={{
                     background: "var(--color-surface-container-low)",
                     border: "1px solid rgba(96,165,250,0.25)",
@@ -722,9 +734,7 @@ export default function RunDetailPage() {
 
             {/* Utility actions */}
             <div className="flex flex-col gap-2 mt-4">
-              <button className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
-                <span className="material-symbols-outlined" style={{ fontSize: 14 }}>timeline</span>{uiText("mf09738cc6fac")}</button>
-              <button className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
+              <button type="button" onClick={() => saveRunTrail(run)} className="bv-btn bv-btn-ghost bv-btn-sm w-full justify-center">
                 <span className="material-symbols-outlined" style={{ fontSize: 14 }}>download</span>{uiText("md63109311e5c")}</button>
             </div>
           </div>
@@ -747,11 +757,11 @@ export default function RunDetailPage() {
               display: "flex",
               gap: 12,
               alignItems: "flex-end",
-              background: "linear-gradient(135deg,#171b24,#0d0f15)",
-              border: "1px solid rgba(58,65,80,0.7)",
+              background: "var(--color-surface-container-low)",
+              border: "1px solid var(--color-outline-variant)",
               borderRadius: 16,
               padding: 12,
-              boxShadow: "0 24px 60px -20px rgba(0,0,0,0.9)",
+              boxShadow: "0 24px 60px -20px rgba(0,0,0,0.5)",
               position: "relative",
             }}
           >
@@ -764,7 +774,7 @@ export default function RunDetailPage() {
                 left: 40,
                 background: "var(--color-background)",
                 padding: "0 8px",
-                color: "var(--color-secondary-fixed-dim)",
+                color: "var(--color-on-surface-variant)",
               }}
             >{uiText("mc341c520640c")}</span>
             <textarea

@@ -385,7 +385,7 @@ export default function RunsPage() {
                   disabled={offset === 0}
                   onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
                 >
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>
+                  <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>
                     arrow_back
                   </span>
                   <span>{t("app.runsList.previous")}</span>
@@ -397,7 +397,7 @@ export default function RunsPage() {
                   onClick={() => setOffset(offset + PAGE_SIZE)}
                 >
                   <span>{t("app.runsList.next")}</span>
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>
+                  <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>
                     arrow_forward
                   </span>
                 </button>

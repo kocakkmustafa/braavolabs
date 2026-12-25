@@ -61,7 +61,7 @@ export default function PrivacyPage() {
 
         <div className="flex items-center gap-3 bv-privacy-nav-actions">
           <a href="/" className="bv-btn bv-btn-ghost bv-btn-sm no-underline">
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>
             {t("static.common.back")}
           </a>
           <a href="https://app.braavolabs.com" className="bv-btn bv-btn-primary bv-btn-sm no-underline bv-legal-cta">

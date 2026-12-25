@@ -503,7 +503,7 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
         {/* Breadcrumb */}
         <div className="flex items-center gap-1.5 mb-4">
           <a href="/companies" className="bv-micro hover:text-on-surface transition-colors" style={{ color: "var(--color-outline)" }}>{uiText("m4180d6eb1e87")}</a>
-          <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-outline)" }}>chevron_right</span>
+          <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14, color: "var(--color-outline)" }}>chevron_right</span>
           <span className="bv-micro" style={{ color: "var(--color-on-surface-variant)" }}>{uiText("mf854b0d01bb8")}</span>
         </div>
 
@@ -764,7 +764,7 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
                   ) : (
                     <>
                       {t("app.companyNew.continueBtn")}
-                      <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+                      <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
                     </>
                   )}
                 </button>
@@ -1153,7 +1153,7 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
             className="bv-btn bv-btn-primary bv-sheen"
           >
             {t("app.companyNew.goToCompanies")}
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
           </button>
         </div>
       )}

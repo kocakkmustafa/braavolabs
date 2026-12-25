@@ -96,7 +96,7 @@ export function OrderedReviewList() {
 }
 
 export function OrderedReviewPage({ runId }: { runId: string }) {
-  const t = useTranslations("app.orderedReviews"), tc = useTranslations("app.approvals");
+  const t = useTranslations("app.orderedReviews"), tc = useTranslations("app.approvals"), modes = useTranslations("app.jobs.kaput.modes");
   const { dateTime: time, number } = useDisplayFormats();
   const read = useCallback<Fetch<ReviewView>>((token, signal) => api.orderedReview(token, runId, signal), [runId]);
   const { load, retry } = useReviewData(read);
@@ -106,7 +106,7 @@ export function OrderedReviewPage({ runId }: { runId: string }) {
         <h1 className="bv-headline text-on-surface">{t("title")}</h1>
         <Link href={`/runs/${encodeURIComponent(runId)}`} style={{ color: "var(--color-primary)", fontSize: 13, fontWeight: 600 }}>{t("openRun")}</Link>
       </header>
-      {load.status === "ready" ? <ReviewBody review={load.data} t={t} format={{ time, number }} /> : <Waiting status={load.status} retry={retry} t={t} tc={tc} />}
+      {load.status === "ready" ? <ReviewBody review={load.data} t={t} format={{ time, number }} modeName={mode => ["DIRECT", "CASCADE", "COMPARE"].includes(mode) ? modes(mode) : null} /> : <Waiting status={load.status} retry={retry} t={t} tc={tc} />}
     </div>
   );
 }

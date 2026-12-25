@@ -341,7 +341,7 @@ export default async function DocsArticlePage({
             className="bv-mono inline-flex items-center gap-2 mb-6"
             style={{ fontSize: 12, color: "var(--color-primary)", textDecoration: "none", letterSpacing: "0.08em" }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>arrow_back</span>{uiText("m0c14fdc4a1c6")}</Link>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>arrow_back</span>{uiText("m0c14fdc4a1c6")}</Link>
 
           <div className="flex items-center gap-3 mb-4 flex-wrap">
             <span className={DOC_PILL[doc.category]}>{docCategoryLabel(doc.category, contentCopy)}</span>

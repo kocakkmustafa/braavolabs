@@ -57,6 +57,18 @@ export default function DraftsPage() {
   // The version of the draft whose whole content was opened (`lib/draftReading.ts`).
   const [openedVersion, setOpenedVersion] = useState<string | null>(null);
   const decisionInFlight = useRef(false);
+  const shown = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+
+  function openDraft(id: string) {
+    sounds.click();
+    setSelectedDraft(id);
+    // One column: the draft stands below the whole list, so the page goes there.
+    if (window.matchMedia?.("(max-width: 1000px)").matches) requestAnimationFrame(() => {
+      shown.current?.scrollIntoView({ block: "start" });
+      shown.current?.focus({ preventScroll: true });
+    });
+  }
 
   useEffect(() => {
     // Also when the person signs out: nothing of the account before stays for the next one.
@@ -169,7 +181,9 @@ export default function DraftsPage() {
   const preview = !reading ? null : opened ? reading.text : previewDraftContent(activeDraft.content);
 
   return (
-    <div className="animate-fade-in" style={{ padding: "28px 32px", maxWidth: 1200, margin: "0 auto" }}>
+    <div className="animate-fade-in" style={{ padding: "28px clamp(16px, 4vw, 32px)", maxWidth: 1200, margin: "0 auto" }}>
+      {/* On a narrow page the draft stands below the list. */}
+      <style>{`@media (max-width: 1000px) { .draft-split { grid-template-columns: minmax(0, 1fr) !important; } .draft-shown { position: relative !important; top: auto !important; } }`}</style>
       {/* Page head */}
       <div className="bv-page-head" style={{ marginBottom: 24 }}>
         <div>
@@ -180,7 +194,7 @@ export default function DraftsPage() {
         </div>
         <div className="bv-page-head-actions">
           {/* Company filter */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             <label htmlFor="company-filter" className="bv-caption" style={{ whiteSpace: "nowrap" }}>
               {t("app.drafts.filterLabel")}
             </label>
@@ -189,7 +203,7 @@ export default function DraftsPage() {
               value={selectedCompany}
               onChange={(e) => { sounds.click(); setSelectedCompany(e.target.value); }}
               className="bv-btn bv-btn-ghost bv-btn-sm"
-              style={{ cursor: "pointer", paddingInlineStart: 10, paddingInlineEnd: 10 }}
+              style={{ cursor: "pointer", paddingInlineStart: 10, paddingInlineEnd: 10, maxWidth: "100%" }}
             >
               {companies.length === 0 && (
                 <option value="" disabled style={{ background: "var(--color-background)" }}>{t("app.drafts.noCompanies")}</option>
@@ -230,7 +244,7 @@ export default function DraftsPage() {
 
       {loading ? (
         /* Skeleton */
-        <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 20, alignItems: "start" }}>
+        <div className="draft-split" style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 20, alignItems: "start" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {[1, 2, 3].map((i) => (
               <div key={i} className="animate-shimmer bv-glass" style={{ height: 96 }} />
@@ -262,6 +276,7 @@ export default function DraftsPage() {
       ) : (
         /* Two-column split: list ← → preview */
         <div
+          className="draft-split"
           style={{
             display: "grid",
             gridTemplateColumns: "340px 1fr",
@@ -276,7 +291,7 @@ export default function DraftsPage() {
               return (
                 <button
                   key={d.id}
-                  onClick={() => { sounds.click(); setSelectedDraft(d.id); }}
+                  onClick={() => openDraft(d.id)}
                   className="bv-glass"
                   style={{
                     display: "block",
@@ -342,8 +357,10 @@ export default function DraftsPage() {
 
           {/* Right: preview panel — sticky */}
           <div
-            className="bv-glass"
-            style={{ position: "sticky", top: 84, borderRadius: 16, overflow: "hidden" }}
+            ref={shown}
+            tabIndex={-1}
+            className="bv-glass draft-shown"
+            style={{ position: "sticky", top: 84, scrollMarginTop: 84, borderRadius: 16, overflow: "hidden", minWidth: 0 }}
           >
             {activeDraft ? (
               <>
@@ -378,6 +395,8 @@ export default function DraftsPage() {
 
                 {/* Content body */}
                 <div
+                  ref={content}
+                  tabIndex={-1}
                   style={{
                     padding: "18px 22px",
                     fontSize: 14,
@@ -385,6 +404,7 @@ export default function DraftsPage() {
                     color: "var(--color-on-surface)",
                     maxHeight: "46vh",
                     overflow: "auto",
+                    outlineOffset: -2, // inside: outside it lay over the date below
                     whiteSpace: "pre-wrap",
                   }}
                 >
@@ -396,7 +416,7 @@ export default function DraftsPage() {
                 </div>
                 {reading && !opened && (
                   <div style={{ padding: "0 22px 12px" }}>
-                    <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => setOpenedVersion(reading.version)}>{t("app.drafts.showAll")}</button>
+                    <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => { setOpenedVersion(reading.version); content.current?.focus({ preventScroll: true }); }}>{t("app.drafts.showAll")}</button>
                   </div>
                 )}
 
@@ -404,7 +424,7 @@ export default function DraftsPage() {
                 <div
                   className="bv-mono"
                   style={{
-                    padding: "0 22px 12px",
+                    padding: "4px 22px 12px",
                     color: "var(--color-outline)",
                     fontSize: 11,
                   }}

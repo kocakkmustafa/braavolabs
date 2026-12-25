@@ -109,7 +109,7 @@ export default function StatusPage() {
             href="/"
             className="bv-btn bv-btn-ghost bv-btn-sm flex items-center gap-1.5 no-underline"
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 15 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>arrow_back</span>
             {t("static.common.back")}
           </a>
         </div>
