@@ -864,9 +864,11 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       db.steeringMessage.create({ data: { runId: a.runId, kind: "STEER", content: "type my words", createdBy, consumedAt } });
     await say(account.userId, new Date());
     await say(randomUUID(), new Date(Date.now() - 3_600_000)); // read by an earlier step
-    const waiting = await say(randomUUID(), null); // nobody read it yet
     expect(await writeProposal(a, actions.type as Proposed, 1)).toMatchObject({ click: false });
     await db.run.updateMany({ where: { id: (await proposals(a.runId))[0].id }, data: { status: "CANCELLED", completedAt: new Date() } });
+    // Open: the turn that asks may be the one that took it in; it is marked as used only when that turn is saved.
+    const waiting = await say(randomUUID(), null);
+    expect(await writeProposal(a, actions.type as Proposed, 2)).toBe("steered");
     await db.steeringMessage.update({ where: { id: waiting.id }, data: { consumedAt: new Date() } });
     expect(await writeProposal(a, actions.type as Proposed, 2)).toBe("steered");
     await db.steeringMessage.update({ where: { id: waiting.id }, data: { createdBy: null } });

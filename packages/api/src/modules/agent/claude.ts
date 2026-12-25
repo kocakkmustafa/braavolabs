@@ -401,6 +401,25 @@ function parseToolArgs(argumentsJson: string): unknown {
   }
 }
 
+/** What a turn has done so far, readable when it is cut in the middle: `begun` calls reached the executor, `done` ones have a result. */
+interface TurnProgress { begun: Set<number>; done: Map<number, AgentTurnResult["toolCalls"][number]> }
+
+const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
+  role: "tool" as const,
+  toolCallId: tc.id,
+  content: tc.error ? JSON.stringify({ error: tc.error }) : JSON.stringify(tc.output ?? {}),
+}));
+
+/** Every call of a cut turn with a result, so that the turn can be saved and the next leg does not repeat what ran. */
+function cutTurnResults(calls: ChatToolCall[], progress: TurnProgress): AgentTurnResult["toolCalls"] {
+  return calls.map((call, i) => progress.done.get(i) ?? {
+    id: call.id, name: call.name, input: parseToolArgs(call.argumentsJson), output: null, durationMs: 0,
+    error: !progress.begun.has(i) ? "The run was stopped in the middle of this turn; this call was not started"
+      : call.name === "delegate" ? "The run was stopped before this delegation ended; ask for the same task again to continue it"
+        : "The run was stopped before this call ended; its result is not known",
+  });
+}
+
 /**
  * Execute the tool calls of one turn — provider-agnostic (E2/T4).
  *
@@ -417,11 +436,12 @@ async function executeToolCalls(
   // SEC-BRA-06c: the model may call ONLY the tools it was offered (both paths since BRA-111);
   // on the ungoverned path secondary *Id fields are also validated against tenantId.
   ungoverned?: { allowedNames: ReadonlySet<string>; tenantId?: string; companyId?: string },
+  progress?: TurnProgress,
 ): Promise<AgentTurnResult["toolCalls"]> {
   // BRA-111 P1: a hierarchical WORKER executes its calls one at a time, so a call queued behind
   // a gated one observes the shared approval stop even after a fast decision.
   const parallelism = govContext?.toolGuard || govContext?.hierarchical === "worker" ? 1 : TOOL_PARALLELISM;
-  return mapWithConcurrency(toolCalls, parallelism, async (call,index) => {
+  const execute = async (call: ChatToolCall, index: number): Promise<AgentTurnResult["toolCalls"][number]> => {
     const input = parseToolArgs(call.argumentsJson);
 
     // SEC-BRA-06c / BRA-111: the model may call ONLY the tools it was offered — on the governed
@@ -460,6 +480,7 @@ async function executeToolCalls(
           error: `Deferred: an approval paused this turn; "${call.name}" was not started`,
         };
       }
+      progress?.begun.add(index);
       const result: ToolExecResult = await executeTool(call.name, input, {
         ...govContext,
         ...(govContext.toolGuard ? {toolOrdinal:JSON.stringify(["turn",turnOrdinal,index])} : {}),
@@ -566,6 +587,11 @@ async function executeToolCalls(
         error,
       };
     }
+  };
+  return mapWithConcurrency(toolCalls, parallelism, async (call, index) => {
+    const result = await execute(call, index);
+    progress?.done.set(index, result);
+    return result;
   }, !!govContext?.assertResumeClaim);
 }
 
@@ -722,17 +748,27 @@ async function persistTurnCheckpoint(
   govContext: AgentGovContext,
   checkpoint: TranscriptCheckpoint,
   finalContent?: string,
+  /** The messages these turns used for the first time: used from the same moment on in which the turns are on record. */
+  messages?: TakenMessages,
 ): Promise<boolean> {
   const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
-    const { count } = await prisma.runStep.updateMany({
+    const write = {
       where: {
         id: govContext.runStepId, ...ownRunStep(govContext.tenantId),
         ...(govContext.claimStartedAt ? { status: "RUNNING" as const, startedAt: govContext.claimStartedAt } : {}),
       },
       data: { transcript: live as any, ...outsideActionSaved(govContext.runId) },
-    });
+    };
+    const ids = messages?.open() ?? [];
+    const { count } = ids.length === 0 ? await prisma.runStep.updateMany(write)
+      : await runWithTenant(govContext.tenantId, () => tenantTx(async (tx) => {
+        const step = await tx.runStep.updateMany(write);
+        if (step.count === 1) await tx.steeringMessage.updateMany(useMessages(govContext, ids));
+        return step;
+      }));
+    if (count === 1) messages?.used(ids);
     if (count === 0) {
       logger.warn(
         { runId: govContext.runId, runStepId: govContext.runStepId },
@@ -873,25 +909,60 @@ async function checkTurnBoundaryInterrupt(
   throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null, checkpoint.costSoFarUsd);
 }
 
+const useMessages = (gov: AgentGovContext, ids: string[]) => ({
+  where: { id: { in: ids }, runId: gov.runId, run: { pipeline: { company: { tenantId: gov.tenantId } } }, consumedAt: null },
+  data: { consumedAt: new Date() },
+});
+
+/** Messages a loop of this process has taken in and not yet saved, by run (and owner): its parallel loops do not take them a second time. */
+const takenByRun = new Map<string, Set<string>>();
+
+/**
+ * The steering messages and answers one loop took in. A message counts as used (`consumedAt`) only together with the saved turn that used
+ * it; a loop that ends without that save gives it back, so whoever goes on hears it.
+ */
+class TakenMessages {
+  private readonly ids = new Set<string>();
+  private readonly key: string;
+  constructor(private readonly gov: AgentGovContext) {
+    this.key = `${gov.runId}:${currentRunOwner(gov.runId)?.fence ?? ""}`;
+  }
+  /** Without a wait between reading and taking, so two loops never take the same one. */
+  take<T extends { id: string }>(found: T[]): T[] {
+    const taken = takenByRun.get(this.key) ?? new Set<string>();
+    const mine = found.filter((m) => !taken.has(m.id));
+    if (mine.length > 0) takenByRun.set(this.key, taken);
+    for (const m of mine) { taken.add(m.id); this.ids.add(m.id); }
+    return mine;
+  }
+  open(): string[] { return [...this.ids]; }
+  used(ids: string[]): void { for (const id of ids) this.giveBack(id); }
+  release(): void { for (const id of this.open()) this.giveBack(id); }
+  private giveBack(id: string): void {
+    this.ids.delete(id);
+    const taken = takenByRun.get(this.key);
+    taken?.delete(id);
+    if (taken?.size === 0) takenByRun.delete(this.key);
+  }
+}
+
 /**
  * Mid-run steering (Phase 1 HITL — the v2 moat), extracted loop-independent
- * (E2/T4): drains any operator STEER/INPUT messages queued against this run
+ * (E2/T4): takes in any operator STEER/INPUT messages queued against this run
  * and returns them as a guidance string for the caller to inject into its
  * canonical transcript. Publishes STEERING_APPLIED run events. No-op
- * (returns null) outside a governed run.
+ * (returns null) outside a governed run. They stay open until the turn that
+ * uses them is saved (TakenMessages).
  */
-async function drainSteeringText(govContext?: AgentGovContext, drained?: DrainedSteer[]): Promise<string | null> {
-  if (!govContext) return null;
+async function drainSteeringText(govContext?: AgentGovContext, drained?: DrainedSteer[], taken?: TakenMessages): Promise<string | null> {
+  if (!govContext || !taken) return null;
   try {
-    const pending = await prisma.steeringMessage.findMany({
-      where: { runId: govContext.runId, kind: { in: ["STEER", "INPUT"] }, consumedAt: null },
+    const found = await prisma.steeringMessage.findMany({
+      where: { runId: govContext.runId, run: { pipeline: { company: { tenantId: govContext.tenantId } } }, kind: { in: ["STEER", "INPUT"] }, consumedAt: null },
       orderBy: { createdAt: "asc" },
     });
+    const pending = taken.take(found);
     if (pending.length === 0) return null;
-    await prisma.steeringMessage.updateMany({
-      where: { id: { in: pending.map((m) => m.id) } },
-      data: { consumedAt: new Date() },
-    });
     if (drained) for (const m of pending) drained.push({ kind: m.kind, content: m.content });
     const text = pending
       .map((m) =>
@@ -1134,11 +1205,13 @@ export async function runProviderAgentLoop(
   // with a cost ledger (the hierarchical runner) can record it. HandoffInterrupt already carries its own.
   const ledger = { usd: 0 };
   const observation = observeServerLoop(config.govContext);
+  const taken = config.govContext ? new TakenMessages(config.govContext) : undefined;
   try {
-    return await runProviderAgentLoopInner(config, aiConfig, failover, ledger, observation);
+    return await runProviderAgentLoopInner(config, aiConfig, failover, ledger, observation, taken);
   } catch (err) {
     throw withCostSoFar(err, ledger.usd);
   } finally {
+    taken?.release();
     observation?.close();
   }
 }
@@ -1185,6 +1258,7 @@ async function runProviderAgentLoopInner(
   failover: ProviderFailoverOptions | undefined,
   ledger: { usd: number },
   observation: ReturnType<typeof observeServerLoop>,
+  taken: TakenMessages | undefined,
 ): Promise<AgentLoopResult> {
   const {
     systemPrompt,
@@ -1365,8 +1439,10 @@ async function runProviderAgentLoopInner(
   }
   const turnBase = govContext && capped && !offlineLocal && config.resumeMessages?.length
     ? await resumedTurnBase(govContext) : 0;
+  // While a turn is under way: the messages before the steering it took in, which only its answer uses.
+  let beforeSteering: ChatMessage[] | null = null;
   const buildCheckpoint = (): TranscriptCheckpoint =>
-    serializeCheckpoint(messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash);
+    serializeCheckpoint(beforeSteering ?? messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash);
 
   // A stop may land during steering, backoff, capability negotiation or
   // provider failover. Check at each dispatch as well as before the drain.
@@ -1401,8 +1477,11 @@ async function runProviderAgentLoopInner(
 
     // Mid-run steering (v2 moat) — now on EVERY provider path, not just
     // Anthropic (E2/T4 parity).
-    const steering = await drainSteeringText(govContext, pendingReplySteers);
-    if (steering) injectSteering(messages, steering);
+    const steering = await drainSteeringText(govContext, pendingReplySteers, taken);
+    if (steering) {
+      beforeSteering = [...messages.slice(0, -1), ...messages.slice(-1).map((m) => ({ ...m }))];
+      injectSteering(messages, steering);
+    }
     observation?.turn();
 
     /** One turn against the ACTIVE provider, with the ToolsUnsupported →
@@ -1655,12 +1734,27 @@ async function runProviderAgentLoopInner(
     if (toolsForbidden && requestedCalls.length > 0) {
       throw new Error("Tool calls are not allowed for this request");
     }
+    beforeSteering = null; // answered: the turn has used them
+    const progress: TurnProgress = { begun: new Set(), done: new Map() };
     const toolCallResults = await executeToolCalls(
       requestedCalls, turnBase + turn,
       toolGov,
       extraTools,
       { allowedNames: new Set(effectiveToolNames), tenantId: toolTenant, companyId: config.companyId },
-    );
+      progress,
+    ).catch(async (err) => {
+      // Stopped in the middle (global stop, cancelled run) while this worker still has the step: what ran is saved with its result, or
+      // the next leg would ask for it again. A guarded tool loop keeps its own journal of what ran.
+      if (govContext && !govContext.toolGuard && progress.begun.size > 0 &&
+          (err instanceof HandoffInterrupt || (err instanceof ResumeClaimError && !err.lost))) {
+        await persistTurnCheckpoint(govContext, serializeCheckpoint([
+          ...messages,
+          { role: "assistant", content: result.content, toolCalls: requestedCalls },
+          ...toToolMessages(cutTurnResults(requestedCalls, progress)),
+        ], turnBase + turns.length + 1, toolUseMode, totalCost + costUsd, systemPromptHash), undefined, taken);
+      }
+      throw err;
+    });
 
     turns.push({
       content: result.content,
@@ -1697,13 +1791,7 @@ async function runProviderAgentLoopInner(
     // the next turn projects from; a final-turn append would change its
     // observable shape).
     const continuing = totalCost < budgetUsd && requestedCalls.length > 0;
-    const toolMessages: ChatMessage[] = toolCallResults.map((tc) => ({
-      role: "tool" as const,
-      toolCallId: tc.id,
-      content: tc.error
-        ? JSON.stringify({ error: tc.error })
-        : JSON.stringify(tc.output ?? {}),
-    }));
+    const toolMessages = toToolMessages(toolCallResults);
     if (continuing) {
       messages.push({ role: "assistant", content: result.content, toolCalls: requestedCalls });
       messages.push(...toolMessages);
@@ -1733,6 +1821,7 @@ async function runProviderAgentLoopInner(
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
         !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
+        taken,
       );
       let saved = await save();
       // GUV-03: with a run owner a turn that acted must be on record before anything goes on; else a resume could repeat it.
