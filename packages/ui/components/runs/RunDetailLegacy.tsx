@@ -30,9 +30,10 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
+import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
-import { wholeQuestion } from "../../lib/approvalReading";
+import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
 import { useTranslations } from "next-intl";
 
@@ -77,6 +78,7 @@ export default function RunDetailPage() {
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const stepRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const titleRef = useRef<HTMLHeadingElement>(null);
   // AI failure explanation (D2)
   const [explain, setExplain] = useState<{ explanation: string; suggestedFix: string; model?: string } | null>(null);
   const [explainLoading, setExplainLoading] = useState(false);
@@ -196,7 +198,7 @@ export default function RunDetailPage() {
             <div className="bv-page-head bv-rise" style={{ marginBottom: 28 }}>
               <div>
                 <div className="bv-micro" style={{ marginBottom: 8 }}>{t("app.runAudit.auditTrail")}</div>
-                <h1 className="bv-display" style={{ margin: 0, fontSize: 26 }}>
+                <h1 ref={titleRef} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
                   <span className="bv-grad-text">
                     {run.pipeline?.name ?? t("app.runAudit.pipelineFallback")}
                   </span>
@@ -228,6 +230,21 @@ export default function RunDetailPage() {
                 <RunPlace run={run} detail />
                 <RunCostConsentLine value={run.costConsent} />
                 <WaitingForLine value={run.waitingFor} />
+                {waitsForCheck(run) && (
+                  <ResumeWaiting
+                    runId={run.id}
+                    token={token}
+                    onResumed={async () => {
+                      const fresh = await api.getRun(token, run.id);
+                      setRun(fresh);
+                      if (waitsForCheck(fresh) || !titleRef.current) return;
+                      // The button is gone: the keyboard stays in this part of the page. The title takes focus only now,
+                      // so the page of a run that never waited is the page it was before.
+                      titleRef.current.tabIndex = -1;
+                      titleRef.current.focus();
+                    }}
+                  />
+                )}
               </div>
 
               <div className="bv-page-head-actions">
@@ -445,7 +462,7 @@ export default function RunDetailPage() {
                           </span>
                           <div style={{ minWidth: 0 }}>
                             <div className="bv-approval-title">
-                              {wholeQuestion(a) ?? a.type ?? t("app.runAudit.approvalFallback")}
+                              {(outsideAsk(a) ? approvalTitle(a, t) : wholeQuestion(a)) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
                             <div className="bv-approval-meta bv-mono">{a.status}</div>
                           </div>

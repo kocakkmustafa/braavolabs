@@ -133,7 +133,11 @@
         "valuesHidden": "Not shown here are the values of these fields:",
         "valuesUnnamed": "Further input values that are not shown here: {n}",
         "changed": "The contact or the email sequence has changed since the agent asked, so the emails are not shown and this cannot be approved. You can still reject it; the agent can then ask again.",
-        "cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text."
+        "cut": "This text is longer than what is shown here, so it cannot be approved here. You can still reject it and ask for a shorter text.",
+        "outsideTitle": "An outside program asks: {program}",
+        "outsideBy": "This is not a step of an agent. It comes from the outside program {program} ({platform}).",
+        "outsideText": "Its own words, not checked",
+        "outsideEffect": "Nothing happens here. The program reads your answer and goes on by itself."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "The platform did not accept this. Nothing was changed.",
       "makePause": "Make also stops this scenario if it is running now.",
       "makeResume": "Make may run this scenario right away.",
-      "makeRetry": "Make repeats it with the latest version of the scenario."
+      "makeRetry": "Make repeats it with the latest version of the scenario.",
+      "asksTitle": "Approval asks",
+      "asksBody": "This program can ask people of a company for an approval and read the answer. It needs a key for that.",
+      "asksAddress": "Address",
+      "asksSource": "Source",
+      "asksActive": "Can ask",
+      "asksInactive": "Cannot ask",
+      "asksCreate": "Create a key",
+      "asksReplace": "New key",
+      "asksRevoke": "Take back",
+      "asksSecret": "The key is shown only now. Keep it in the credential store of your automation.",
+      "asksReplaceAsk": "The present key stops working at once. Put the new one into your flow.",
+      "asksRevokeAsk": "This program will no longer be able to ask. Its open asks can then only be refused.",
+      "asksFailed": "No answer that it worked. Load the page again to see where it stands.",
+      "asksNone": "No company to ask for."
     },
     "runsList": {
       "activity": "Activity",
@@ -1343,7 +1361,7 @@
       "confirmRestore": "Restore the steps to this version? Your current steps are saved as a new revision first.",
       "latest": "Latest",
       "versionN": "Version {n}",
-      "stepCount": "{n} steps",
+      "stepCount": "{n, plural, one {# step} other {# steps}}",
       "restoreFailed": "This version could not be restored. Try again.",
       "restoreFrozen": "This pipeline is a playbook. Its steps are frozen, so no earlier version can be restored.",
       "restoreGone": "This version is no longer available. Close this window and open the history again.",
@@ -1638,6 +1656,7 @@
         "INPUT": "Question",
         "HANDOFF": "Handoff",
         "EXTERNAL_CONTROL": "External control",
+        "OUTSIDE_ASK": "Outside ask",
         "other": "Approval"
       },
       "open": "Review approval: {title}",
@@ -3093,7 +3112,6 @@
     "m73f2d28a8195": "Select a step in the canvas to configure it.",
     "me279e93feaa2": "Close",
     "md076a8cff280": "Pipelines",
-    "m33a8b197a5dc": "steps",
     "m6c64bc8fd052": "AI Builder",
     "m7b2727efa311": "Close",
     "m527dc6c48fc1": "Forge your",

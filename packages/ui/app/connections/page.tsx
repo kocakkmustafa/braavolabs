@@ -20,6 +20,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useRef, useState } from "react";
 import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
+import { OutsideAsks } from "../../components/connections/OutsideAsks";
 import { returnFocus } from "../../components/cost/useCostConsent";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -171,12 +172,20 @@ export default function ConnectionsPage() {
   useEffect(() => {
     if (!asked) returnFocus(opener.current);
   }, [asked]);
+  // After a stop or a repeat its button can go away with the next list: the keyboard moves to what is said about it.
+  const openedOn = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openedOn.current || opener.current?.isConnected || document.activeElement !== document.body) return;
+    document.getElementById(`control-said-${openedOn.current}`)?.focus();
+    openedOn.current = null;
+  }, [runs, workflows]);
 
   // `how` comes from the server: one request, or the question of the server first and then the answer to it.
   async function press(id: string, how: "direct" | "review", type: "TRIGGER" | ReviewedControl, targetId: string, name: string) {
     // The buttons stay reachable while one is on its way, so the keyboard comes back to them after the question.
     if (ctlBusy === id) return;
     opener.current = document.activeElement as HTMLElement | null;
+    openedOn.current = id;
     if (how === "direct" || type === "TRIGGER") return control(id, type, targetId);
     if (!token) return;
     setCtlBusy(id);
@@ -523,6 +532,8 @@ export default function ConnectionsPage() {
                         )}
                         {ctlMsg[c.id] && (
                           <p
+                            id={`control-said-${c.id}`}
+                            tabIndex={-1}
                             role={ctlMsg[c.id].ok ? "status" : "alert"}
                             className="bv-caption mt-2"
                             style={{ color: ctlMsg[c.id].ok ? "var(--color-primary)" : "var(--bv-status-failed)" }}
@@ -531,6 +542,7 @@ export default function ConnectionsPage() {
                           </p>
                         )}
                       </div>
+                      {c.asks && token && <OutsideAsks token={token} connectionId={c.id} />}
                       <div className="bv-divider" />
                       <div className="px-5 py-4">
                         {!runs[c.id] ? (

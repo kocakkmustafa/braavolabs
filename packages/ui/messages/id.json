@@ -133,7 +133,11 @@
         "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
         "valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",
         "changed": "Kontak atau rangkaian email telah berubah sejak agen bertanya, jadi emailnya tidak ditampilkan dan permintaan ini tidak dapat disetujui. Anda tetap dapat menolaknya; agen dapat bertanya lagi.",
-        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek."
+        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek.",
+        "outsideTitle": "Program luar bertanya: {program}",
+        "outsideBy": "Ini bukan langkah agen. Ini berasal dari program luar {program} ({platform}).",
+        "outsideText": "Kata-katanya sendiri, tidak diperiksa",
+        "outsideEffect": "Tidak ada yang terjadi di sini. Program membaca jawaban Anda dan melanjutkan sendiri."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "Platform tidak menerima ini. Tidak ada yang berubah.",
       "makePause": "Make juga menghentikan skenario ini jika sedang berjalan sekarang.",
       "makeResume": "Make mungkin langsung menjalankan skenario ini.",
-      "makeRetry": "Make mengulanginya dengan versi terbaru skenario."
+      "makeRetry": "Make mengulanginya dengan versi terbaru skenario.",
+      "asksTitle": "Permintaan persetujuan",
+      "asksBody": "Program ini dapat meminta persetujuan dari orang-orang di sebuah perusahaan dan membaca jawabannya. Untuk itu diperlukan kunci.",
+      "asksAddress": "Alamat",
+      "asksSource": "Sumber",
+      "asksActive": "Dapat meminta",
+      "asksInactive": "Tidak dapat meminta",
+      "asksCreate": "Buat kunci",
+      "asksReplace": "Kunci baru",
+      "asksRevoke": "Cabut",
+      "asksSecret": "Kunci hanya ditampilkan sekarang. Simpan di penyimpanan kredensial otomatisasi Anda.",
+      "asksReplaceAsk": "Kunci saat ini langsung berhenti berfungsi. Pasang kunci baru di alur Anda.",
+      "asksRevokeAsk": "Program ini tidak akan dapat meminta lagi. Permintaannya yang terbuka nanti hanya dapat ditolak.",
+      "asksFailed": "Tidak ada konfirmasi yang diterima. Muat ulang halaman untuk melihat keadaannya.",
+      "asksNone": "Tidak ada perusahaan untuk dimintai persetujuan."
     },
     "runsList": {
       "activity": "Aktivitas",
@@ -1343,7 +1361,7 @@
       "confirmRestore": "Pulihkan langkah ke versi ini? Langkah saat ini akan disimpan sebagai revisi baru terlebih dahulu.",
       "latest": "Terbaru",
       "versionN": "Versi {n}",
-      "stepCount": "{n} langkah",
+      "stepCount": "{n, plural, other {# langkah}}",
       "restoreFailed": "Versi ini tidak dapat dipulihkan. Coba lagi.",
       "restoreFrozen": "Pipeline ini adalah playbook. Langkah-langkahnya dibekukan, jadi versi sebelumnya tidak dapat dipulihkan.",
       "restoreGone": "Versi ini tidak tersedia lagi. Tutup jendela ini dan buka riwayat lagi.",
@@ -1638,6 +1656,7 @@
         "INPUT": "Pertanyaan",
         "HANDOFF": "Serah terima",
         "EXTERNAL_CONTROL": "Kontrol eksternal",
+        "OUTSIDE_ASK": "Permintaan luar",
         "other": "Persetujuan"
       },
       "open": "Tinjau persetujuan: {title}",
@@ -3093,7 +3112,6 @@
     "m73f2d28a8195": "Pilih langkah di kanvas untuk mengonfigurasinya.",
     "me279e93feaa2": "Tutup",
     "md076a8cff280": "Pipeline",
-    "m33a8b197a5dc": "langkah",
     "m6c64bc8fd052": "Pembuat AI",
     "m7b2727efa311": "Tutup",
     "m527dc6c48fc1": "Tempa",

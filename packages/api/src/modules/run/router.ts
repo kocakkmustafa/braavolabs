@@ -61,7 +61,7 @@ import { loadCodeSummaryCalls, loadEvidencePack } from "./load-evidence-pack";
 import { env } from "../../config/env";
 import { toPublicCompany } from "../company/redact";
 import { publicPipeline } from "../pipeline/public-pipeline";
-import { notAnchorRun, publicRun } from "./anchor-run";
+import { OUTSIDE_TRIGGER, notAnchorRun, publicRun } from "./anchor-run";
 import { INBOX_BUCKETS, jobBucket, type InboxBucket, type RunEvent } from "@ai-company-os/core";
 import { bucketWhere, isInboxBucket, jobStaleAfterMs } from "./job-bucket-query";
 import { loadRunActivity } from "./activity";
@@ -521,6 +521,11 @@ runRouter.post("/:id/stop", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+/** OTO-02: the run of an outside program's ask has nothing to execute, also after the ask is over. */
+function refuseOutside(run: { trigger: string }): void {
+  if (run.trigger === OUTSIDE_TRIGGER) throw new AppError(409, "This run holds the question of an outside program; there is nothing to start");
+}
+
 // POST /api/v1/runs/:id/pause
 runRouter.post("/:id/pause", async (req, res, next) => {
   try {
@@ -531,6 +536,7 @@ runRouter.post("/:id/pause", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Run not found");
     }
+    refuseOutside(run); // paused, it could never take a yes again
 
     // Off: unconditional status write as before. On: a finished run
     // (COMPLETED/FAILED/CANCELLED) is refused with 409 (ADR-0001 table).
@@ -566,6 +572,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Run not found");
     }
+    refuseOutside(run);
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (run.status !== "PAUSED" && run.status !== "WAITING_APPROVAL") {
       throw new AppError(400, "Run is not paused or waiting on approval");
@@ -644,6 +651,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       },
     });
     if (!run || run.pipeline.company.tenantId !== tenantId) throw new AppError(404, "Run not found");
+    refuseOutside(run);
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!isJobStateDualWriteEnabled()) throw retryCodes(409, "retry_disabled");
     await assertSeat(tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
@@ -770,6 +778,7 @@ runRouter.post("/:id/handoff", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    refuseOutside(run);
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
     if (!["RUNNING", "PAUSED", "WAITING_APPROVAL", "FAILED"].includes(run.status)) {
       throw new AppError(400, "Run is not in a handoff-able state (already finished or cancelled).");
@@ -875,6 +884,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
       where: { id: req.params.id as string, pipeline: { company: { tenantId: req.auth!.tenantId } } },
     });
     if (!run) throw new AppError(404, "Run not found");
+    refuseOutside(run);
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     if (notTheirComputer(run, req.auth!.userId)) throw new AppError(409, "Only its owner can start a run for a computer again.", undefined, "RUN_HAS_COMPUTER");
 

@@ -133,7 +133,11 @@
         "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
         "valuesUnnamed": "Weitere Eingabewerte, die hier nicht angezeigt werden: {n}",
         "changed": "Der Kontakt oder die E-Mail-Sequenz hat sich geändert, seit der Agent gefragt hat. Deshalb werden die E-Mails nicht gezeigt und eine Genehmigung ist nicht möglich. Ablehnen ist weiterhin möglich; danach kann der Agent erneut fragen.",
-        "cut": "Dieser Text ist länger als hier angezeigt und kann deshalb hier nicht genehmigt werden. Ablehnen ist weiterhin möglich; danach kannst du einen kürzeren Text anfordern."
+        "cut": "Dieser Text ist länger als hier angezeigt und kann deshalb hier nicht genehmigt werden. Ablehnen ist weiterhin möglich; danach kannst du einen kürzeren Text anfordern.",
+        "outsideTitle": "Ein Programm von außen fragt: {program}",
+        "outsideBy": "Das ist kein Schritt eines Agenten. Es kommt vom externen Programm {program} ({platform}).",
+        "outsideText": "Seine eigenen Worte, nicht geprüft",
+        "outsideEffect": "Hier passiert nichts. Das Programm liest deine Antwort und macht selbst weiter."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "Die Plattform hat das nicht angenommen. Es wurde nichts geändert.",
       "makePause": "Make stoppt dieses Szenario auch, wenn es gerade läuft.",
       "makeResume": "Make kann dieses Szenario sofort ausführen.",
-      "makeRetry": "Make wiederholt es mit der neuesten Version des Szenarios."
+      "makeRetry": "Make wiederholt es mit der neuesten Version des Szenarios.",
+      "asksTitle": "Freigabeanfragen",
+      "asksBody": "Dieses Programm kann Personen eines Unternehmens um eine Freigabe bitten und die Antwort lesen. Dafür braucht es einen Schlüssel.",
+      "asksAddress": "Adresse",
+      "asksSource": "Quelle",
+      "asksActive": "Darf fragen",
+      "asksInactive": "Darf nicht fragen",
+      "asksCreate": "Schlüssel erstellen",
+      "asksReplace": "Neuer Schlüssel",
+      "asksRevoke": "Entziehen",
+      "asksSecret": "Der Schlüssel wird nur jetzt angezeigt. Bewahre ihn im Zugangsdatenspeicher deiner Automation auf.",
+      "asksReplaceAsk": "Der jetzige Schlüssel gilt sofort nicht mehr. Trage den neuen in deinen Ablauf ein.",
+      "asksRevokeAsk": "Dieses Programm wird nicht mehr fragen können. Seine offenen Anfragen lassen sich dann nur noch ablehnen.",
+      "asksFailed": "Keine Bestätigung erhalten. Lade die Seite neu, um den Stand zu sehen.",
+      "asksNone": "Kein Unternehmen, für das gefragt werden kann."
     },
     "runsList": {
       "activity": "Aktivität",
@@ -1343,7 +1361,7 @@
       "confirmRestore": "Schritte auf diese Version zurücksetzen? Deine aktuellen Schritte werden zuerst als neue Version gespeichert.",
       "latest": "Aktuellste",
       "versionN": "Version {n}",
-      "stepCount": "{n} Schritte",
+      "stepCount": "{n, plural, one {# Schritt} other {# Schritte}}",
       "restoreFailed": "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut.",
       "restoreFrozen": "Diese Pipeline ist ein Playbook. Ihre Schritte sind eingefroren, deshalb lässt sich keine frühere Version wiederherstellen.",
       "restoreGone": "Diese Version ist nicht mehr verfügbar. Schließe dieses Fenster und öffne den Verlauf erneut.",
@@ -1638,6 +1656,7 @@
         "INPUT": "Frage",
         "HANDOFF": "Übergabe",
         "EXTERNAL_CONTROL": "Externe Steuerung",
+        "OUTSIDE_ASK": "Anfrage von außen",
         "other": "Freigabe"
       },
       "open": "Freigabe prüfen: {title}",
@@ -3093,7 +3112,6 @@
     "m73f2d28a8195": "Wähle einen Schritt auf der Arbeitsfläche, um ihn zu konfigurieren.",
     "me279e93feaa2": "Schließen",
     "md076a8cff280": "Pipelines",
-    "m33a8b197a5dc": "Schritte",
     "m6c64bc8fd052": "KI-Builder",
     "m7b2727efa311": "Schließen",
     "m527dc6c48fc1": "Schmiede deinen",

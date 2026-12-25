@@ -133,7 +133,11 @@
         "valuesHidden": "Les valeurs de ces champs ne sont pas affichées ici :",
         "valuesUnnamed": "Autres valeurs d’entrée non affichées ici : {n}",
         "changed": "Le contact ou la séquence d’e-mails a changé depuis la demande de l’agent ; les e-mails ne sont donc pas affichés et la demande ne peut pas être approuvée. Vous pouvez toujours la refuser ; l’agent pourra redemander.",
-        "cut": "Ce texte est plus long que ce qui est affiché ici ; il ne peut donc pas être approuvé ici. Vous pouvez toujours le refuser et demander un texte plus court."
+        "cut": "Ce texte est plus long que ce qui est affiché ici ; il ne peut donc pas être approuvé ici. Vous pouvez toujours le refuser et demander un texte plus court.",
+        "outsideTitle": "Un programme externe demande : {program}",
+        "outsideBy": "Ce n’est pas une étape d’un agent. Cela vient du programme externe {program} ({platform}).",
+        "outsideText": "Ses propres mots, non vérifiés",
+        "outsideEffect": "Rien ne se passe ici. Le programme lit votre réponse et continue de lui-même."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "La plateforme a refusé. Rien n’a été modifié.",
       "makePause": "Make arrête aussi ce scénario s’il est en cours d’exécution.",
       "makeResume": "Make peut exécuter ce scénario immédiatement.",
-      "makeRetry": "Make la relance avec la dernière version du scénario."
+      "makeRetry": "Make la relance avec la dernière version du scénario.",
+      "asksTitle": "Demandes d’approbation",
+      "asksBody": "Ce programme peut demander une approbation aux personnes d’une entreprise et lire la réponse. Il lui faut une clé.",
+      "asksAddress": "Adresse",
+      "asksSource": "Source",
+      "asksActive": "Peut demander",
+      "asksInactive": "Ne peut pas demander",
+      "asksCreate": "Créer une clé",
+      "asksReplace": "Nouvelle clé",
+      "asksRevoke": "Retirer",
+      "asksSecret": "La clé n’est affichée que maintenant. Conservez-la dans le coffre d’identifiants de votre automatisation.",
+      "asksReplaceAsk": "La clé actuelle cesse aussitôt de fonctionner. Placez la nouvelle dans votre flux.",
+      "asksRevokeAsk": "Ce programme ne pourra plus demander. Ses demandes ouvertes ne pourront être que refusées.",
+      "asksFailed": "Aucune confirmation reçue. Rechargez la page pour voir où en sont les choses.",
+      "asksNone": "Aucune entreprise pour laquelle demander."
     },
     "runsList": {
       "activity": "Activité",
@@ -1343,7 +1361,7 @@
       "confirmRestore": "Restaurer les étapes à cette version ? Vos étapes actuelles sont d'abord enregistrées comme nouvelle révision.",
       "latest": "La plus récente",
       "versionN": "Version {n}",
-      "stepCount": "{n} étapes",
+      "stepCount": "{n, plural, one {# étape} other {# étapes}}",
       "restoreFailed": "Cette version n’a pas pu être restaurée. Réessayez.",
       "restoreFrozen": "Ce pipeline est un playbook. Ses étapes sont figées, aucune version antérieure ne peut donc être restaurée.",
       "restoreGone": "Cette version n’est plus disponible. Fermez cette fenêtre et rouvrez l’historique.",
@@ -1638,6 +1656,7 @@
         "INPUT": "Question",
         "HANDOFF": "Transfert",
         "EXTERNAL_CONTROL": "Contrôle externe",
+        "OUTSIDE_ASK": "Demande externe",
         "other": "Approbation"
       },
       "open": "Examiner l'approbation : {title}",
@@ -3093,7 +3112,6 @@
     "m73f2d28a8195": "Sélectionnez une étape sur le canevas pour la configurer.",
     "me279e93feaa2": "Fermer",
     "md076a8cff280": "Pipelines",
-    "m33a8b197a5dc": "étapes",
     "m6c64bc8fd052": "Créateur IA",
     "m7b2727efa311": "Fermer",
     "m527dc6c48fc1": "Créez votre",

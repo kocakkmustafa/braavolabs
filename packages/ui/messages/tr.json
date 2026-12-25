@@ -133,7 +133,11 @@
         "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
         "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",
         "changed": "Ajan sorduktan sonra kişi ya da e-posta dizisi değişti; bu yüzden e-postalar gösterilmiyor ve bu istek onaylanamaz. Yine de reddedebilirsin; ajan sonra yeniden sorabilir.",
-        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin."
+        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin.",
+        "outsideTitle": "Dış bir program soruyor: {program}",
+        "outsideBy": "Bu, bir ajanın adımı değil. {program} ({platform}) adlı dış programdan geliyor.",
+        "outsideText": "Kendi sözleri, denetlenmedi",
+        "outsideEffect": "Burada bir şey olmaz. Program yanıtını okur ve kendi başına devam eder."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "Platform bunu kabul etmedi. Hiçbir şey değişmedi.",
       "makePause": "Senaryo şu anda çalışıyorsa Make onu da durdurur.",
       "makeResume": "Make bu senaryoyu hemen çalıştırabilir.",
-      "makeRetry": "Make bunu senaryonun en son sürümüyle yineler."
+      "makeRetry": "Make bunu senaryonun en son sürümüyle yineler.",
+      "asksTitle": "Onay istekleri",
+      "asksBody": "Bu program bir şirketin kişilerinden onay isteyebilir ve yanıtı okuyabilir. Bunun için bir anahtar gerekir.",
+      "asksAddress": "Adres",
+      "asksSource": "Kaynak",
+      "asksActive": "İsteyebilir",
+      "asksInactive": "İsteyemez",
+      "asksCreate": "Anahtar oluştur",
+      "asksReplace": "Yeni anahtar",
+      "asksRevoke": "İptal et",
+      "asksSecret": "Anahtar yalnız şimdi gösterilir. Otomasyonunun kimlik bilgisi deposunda sakla.",
+      "asksReplaceAsk": "Şimdiki anahtar hemen geçersiz olur. Yenisini akışına yerleştir.",
+      "asksRevokeAsk": "Bu program artık onay isteyemeyecek. Açık istekleri yalnız reddedilebilecek.",
+      "asksFailed": "İşlemin olduğuna dair yanıt gelmedi. Son durumu görmek için sayfayı yeniden yükle.",
+      "asksNone": "Onay istenecek şirket yok."
     },
     "runsList": {
       "activity": "Etkinlik",
@@ -1343,7 +1361,7 @@
       "confirmRestore": "Adımlar bu sürüme geri yüklensin mi? Mevcut adımların önce yeni bir sürüm olarak kaydedilir.",
       "latest": "En son",
       "versionN": "Sürüm {n}",
-      "stepCount": "{n} adım",
+      "stepCount": "{n, plural, other {# adım}}",
       "restoreFailed": "Bu sürüm geri yüklenemedi. Tekrar dene.",
       "restoreFrozen": "Bu pipeline bir playbook. Adımları dondurulmuş, bu yüzden önceki bir sürüm geri yüklenemez.",
       "restoreGone": "Bu sürüm artık yok. Bu pencereyi kapatıp geçmişi yeniden aç.",
@@ -1638,6 +1656,7 @@
         "INPUT": "Soru",
         "HANDOFF": "El değiştirme",
         "EXTERNAL_CONTROL": "Dış kontrol",
+        "OUTSIDE_ASK": "Dış istek",
         "other": "Onay"
       },
       "open": "Onayı incele: {title}",
@@ -3093,7 +3112,6 @@
     "m73f2d28a8195": "Yapılandırmak için tuvalde bir adım seçin.",
     "me279e93feaa2": "Kapat",
     "md076a8cff280": "Pipeline'lar",
-    "m33a8b197a5dc": "adım",
     "m6c64bc8fd052": "Yapay zekâ oluşturucu",
     "m7b2727efa311": "Kapat",
     "m527dc6c48fc1": "Çalışma alanınızı",
