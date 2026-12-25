@@ -16,6 +16,7 @@
  */
 import { transitionRun, currentJobState, isJobStateDualWriteEnabled, type RunTransitionClient } from "./transition";
 import { decideCrashRecovery } from "./job-state";
+import { ownerWhere } from "./owner-context";
 
 export type CrashRecoveryOutcome =
   | { action: "none" }
@@ -58,7 +59,7 @@ export async function recoverCrashedRun(
   }
 
   const res = await tx.run.updateMany({
-    where: { id: runId, status: row.status, state: row.state ?? null, retryCount: retries },
+    where: { id: runId, status: row.status, state: row.state ?? null, retryCount: retries, ...ownerWhere(runId) },
     data: { status: "RUNNING", state: "RESUMING", retryCount: { increment: 1 } },
   });
   return res.count === 1 ? { action: "resumed", retryCount: retries + 1 } : { action: "lost" };

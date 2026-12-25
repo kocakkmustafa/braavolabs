@@ -763,6 +763,11 @@ model Run {
   memberPayerProvider  AIProvider? @map("member_payer_provider")
   // KOD-02: the only computer that may take this run, fixed at insert. NULL = any allowed place.
   targetComputerId     String?   @map("target_computer_id") @db.Uuid
+  // GUV-03 (modules/run/run-owner.ts, RUN_SINGLE_OWNER): the number of the last worker that took the
+  // run (0 = never taken), until when it owns it (NULL = free) and how often the sweep queued it again.
+  ownerFence           Int       @default(0) @map("owner_fence")
+  ownerUntil           DateTime? @map("owner_until") @db.Timestamptz(3)
+  ownerSweeps          Int       @default(0) @map("owner_sweeps")
 
   chatMessages JobMessage[]
   loopReceipts RunLoopReceipt[]
@@ -859,6 +864,9 @@ model RunStep {
   startedAt   DateTime?     @map("started_at")
   completedAt DateTime?     @map("completed_at")
   createdAt   DateTime      @default(now()) @map("created_at")
+  // GUV-03: an action with an outside effect began in the turn that is not saved yet.
+  // Cleared together with the saved turn. Never repeated by itself when its worker is gone.
+  outsideActionAt DateTime? @map("outside_action_at") @db.Timestamptz(3)
 
   run       Run        @relation(fields: [runId], references: [id], onDelete: Cascade)
   agent     Agent?     @relation(fields: [agentId], references: [id])

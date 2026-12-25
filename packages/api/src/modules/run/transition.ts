@@ -51,6 +51,7 @@ import {
   type ResultStatus,
 } from "./job-state";
 import { isReceiptOutcome, writeReceipt, type ReceiptClient } from "./receipt";
+import { ownerWhere } from "./owner-context";
 import { logger } from "../../lib/logger";
 
 /** Only the literal string "true" enables dual write; anything else (or unset) is off. */
@@ -105,6 +106,10 @@ export const RESERVED_RUN_COLUMNS = [
   "memberPayerUserId",
   "memberPayerProvider",
   "targetComputerId",
+  // GUV-03: written only by run-owner.ts and its sweep.
+  "ownerFence",
+  "ownerUntil",
+  "ownerSweeps",
 ] as const;
 type ReservedRunColumn = (typeof RESERVED_RUN_COLUMNS)[number];
 
@@ -187,7 +192,7 @@ export async function transitionRun(
   }
 
   // Scalar-only CAS (see header): tenant was verified by the read above.
-  const where: Prisma.RunWhereInput = { id: runId, status: row.status };
+  const where: Prisma.RunWhereInput = { id: runId, status: row.status, ...ownerWhere(runId) };
   if (dual) where.state = row.state ?? null;
 
   const data: Prisma.RunUpdateManyMutationInput = {

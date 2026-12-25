@@ -31,6 +31,8 @@ import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { currentRunOwner, ownerWhere } from "../run/owner-context";
+import { runSingleOwnerEnabled, saveRunCost, takeRun, workAsOwner } from "../run/run-owner";
 import { ownRunStep } from "../run/own-run-step";
 import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
@@ -141,8 +143,11 @@ interface RunJobData {
   // skip the assertion and rely on the existing per-row tenant scope.
   tenantId?: string;
   // One pickup only. Persist counters, never the processor's lock token.
-  managerDelay?: { jobId: string; nextStart: number; failed: number; stalled: number };
+  managerDelay?: Delay;
+  // GUV-03: one pickup only as well; `crashed` = this delivery followed a crash before it had to wait.
+  ownerDelay?: Delay & { crashed: boolean; waits?: number };
 }
+type Delay = { jobId: string; nextStart: number; failed: number; stalled: number };
 
 async function deferBusyManager(job: Job<RunJobData>, token?: string): Promise<never> {
   if (!token || !job.id) throw new Error("A busy manager requires a job id and lock token");
@@ -161,8 +166,29 @@ async function deferBusyManager(job: Job<RunJobData>, token?: string): Promise<n
   throw new DelayedError();
 }
 
-function isManagerDelay(job: Job<RunJobData>): boolean {
-  const delay = job.data.managerDelay;
+/** GUV-03: another worker has the run. The job waits for it without using up an attempt. */
+async function deferToOwner(job: Job<RunJobData>, token: string | undefined, waitMs: number): Promise<never> {
+  if (!token || !job.id) throw new Error("A run held by another worker requires a job id and lock token");
+  const next = { jobId: job.id, nextStart: job.attemptsStarted + 1, failed: job.attemptsMade, stalled: job.stalledCounter };
+  const waits = isDelay(job, job.data.ownerDelay) ? (job.data.ownerDelay!.waits ?? 0) + 1 : 0;
+  await job.updateData({
+    ...job.data, ownerDelay: { ...next, crashed: isRedelivered(job), waits }, ...(isManagerDelay(job) ? { managerDelay: next } : {}),
+  });
+  await job.moveToDelayed(Date.now() + Math.min(Math.max(waitMs, OWNER_WAIT.minMs), OWNER_WAIT.minMs * 2 ** Math.min(waits, 10), OWNER_WAIT.maxMs), token);
+  throw new DelayedError();
+}
+
+/** Mutable so tests can shorten it. The owner often gives the run back at once, so the first waits are short; each one doubles. */
+export const OWNER_WAIT = { minMs: 1_000, maxMs: 30_000 };
+
+function isRedelivered(job: Job<RunJobData>): boolean {
+  if (isDelay(job, job.data.ownerDelay)) return job.data.ownerDelay!.crashed;
+  return (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+}
+
+const isManagerDelay = (job: Job<RunJobData>): boolean => isDelay(job, job.data.managerDelay);
+
+function isDelay(job: Job<RunJobData>, delay: Delay | undefined): boolean {
   return !!delay && !!job.id && delay.jobId === job.id && job.attemptsStarted > 1 &&
     delay.nextStart === job.attemptsStarted && delay.failed === job.attemptsMade && delay.stalled === job.stalledCounter;
 }
@@ -225,6 +251,26 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
 
 async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
+  if (!runSingleOwnerEnabled() || nonExecutableRun(runId)) return executeRun(job, token);
+  // GUV-03: only the owner of a run works on it. Everything below reads the run after the take.
+  const found = await prisma.run.findUnique({ where: { id: runId }, select: { pipeline: { select: { company: { select: { tenantId: true } } } } } });
+  const tenantId = found?.pipeline.company.tenantId;
+  if (!tenantId || (enqueuedTenantId && enqueuedTenantId !== tenantId)) return executeRun(job, token, true);
+  const taken = await takeRun(tenantId, runId);
+  if (taken.kind === "held") return deferToOwner(job, token, taken.waitMs);
+  if (taken.kind === "idle") return executeRun(job, token, true);
+  if (taken.kind === "ended") {
+    logger.warn({ runId }, "Pipeline runner: the last worker stopped inside an outside action, run ended");
+    await publishRunEvent(runId, { type: "RUN_FAILED", error: taken.error, costUsd: taken.costUsd });
+    runFailedCounter.add(1, { runId });
+    return;
+  }
+  return workAsOwner(taken.owner, () => executeRun(job, token));
+}
+
+/** `refuseOnly` (GUV-03): the run could not be taken, so nothing may start, whatever its state is by now. */
+async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = false): Promise<void> {
+  const { runId, tenantId: enqueuedTenantId } = job.data;
   // Review-only tasks cannot be executed by resume, retry or redelivery.
   if (nonExecutableRun(runId)) return;
   const runStartTime = Date.now();
@@ -270,7 +316,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   // NOT a run-level lock. Two jobs for the SAME PENDING run are separated by the single-winner PENDING->RUNNING claim below;
   // a duplicate for a RUNNING run (indistinguishable from a legit resume job) passes here and is decided by the step claim.
   // The sweeper's fixed jobId `run-<id>` (BullMQ dedupe) + live-job scan remain the first line.
-  if (run.status !== "PENDING" && run.status !== "RUNNING") {
+  if (refuseOnly || (run.status !== "PENDING" && run.status !== "RUNNING")) {
     if (run.status === "PAUSED" && process.env.RUN_TOOL_LOOP === "true") {
       const { deliverToolNotice } = await import("../governance/tool-notice");
       await deliverToolNotice(tenantId,runId);
@@ -284,7 +330,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const playbookRefusal = await playbookRunGate(run, tenantId);
   if (playbookRefusal) {
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
     });
     if (failed.count) {
@@ -301,7 +347,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   if (costRefusal) {
     const error = `${costRefusal}: The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.`;
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
@@ -319,7 +365,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   if (digestRefusal) {
     const { error, reason } = digestRefusal;
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
@@ -335,7 +381,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   if (targetRunRefused(run)) {
     const error = "This run was started for a computer, and its workflow is no longer a computer task. Nothing was run.";
     const failed = await prisma.run.updateMany({
-      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, pipeline: { company: { tenantId } } },
+      where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
@@ -384,7 +430,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
 
   // The intentional delay continues the same run leg. Do not charge a crash,
   // reset the timeout, or emit another RUN_STARTED while waiting for the park.
-  if (run.status === "RUNNING" && isHierarchicalPipeline(run.pipeline) && isManagerDelay(job)) {
+  if (run.status === "RUNNING" && isHierarchicalPipeline(run.pipeline) && isManagerDelay(job) && !currentRunOwner(runId)?.takenOver) {
     return dispatchManager();
   }
 
@@ -404,8 +450,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
   const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
-  const redelivered =
-    (job.attemptsMade ?? 0) > 0 || (job.attemptsStarted ?? 1) > 1 || ((job as { stalledCounter?: number }).stalledCounter ?? 0) > 0;
+  const redelivered = isRedelivered(job) || currentRunOwner(runId)?.takenOver;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
     const maxRetries = !parsedBudget.ok ? 0 : (parsedBudget.budget?.maxRetries ?? Number.MAX_SAFE_INTEGER);
@@ -447,7 +492,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
     // Graph mode treats RUNNING→RUNNING as a noop (no write), but `timeoutMs`
     // is a per-leg bound measured from started_at (ADR-0002): refresh it on
     // every pickup exactly as the flag-off path does. Not a lifecycle column.
-    await prisma.run.updateMany({ where: { id: runId, status: "RUNNING" }, data: { startedAt } });
+    await prisma.run.updateMany({ where: { id: runId, status: "RUNNING", ...ownerWhere(runId) }, data: { startedAt } });
   }
 
   await publishRunEvent(runId, {
@@ -859,7 +904,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       // teyit #391 r3 (Codex P2): a job that stands down carries nothing — its cost seed predates what the carrier added, so
       // writing it would overwrite the carrier's run cost with a stale value.
       if (lostOwnership) return;
-      if (!standDownLate) await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (!standDownLate && !(await saveRunCost(runId, totalCost))) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): exit exactly like the order-group boundary check —
@@ -920,7 +965,7 @@ async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
       }
       totalCost += addLeg(result);
 
-      await prisma.run.update({ where: { id: runId }, data: { costUsd: totalCost } });
+      if (!(await saveRunCost(runId, totalCost))) return;
       await beatRun(runId, tenantId); // BRA-P0-04d: adım sonu
 
       // E3/T2 (§2.3a-2): turn-boundary interrupt — the step is back at

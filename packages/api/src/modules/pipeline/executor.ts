@@ -53,6 +53,9 @@ import {
 import { runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
+import { currentRunOwner } from "../run/owner-context";
+import { ownRunStep } from "../run/own-run-step";
+import { CUT_OFF, outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -62,6 +65,9 @@ import type { ComputerOutcome } from "../run/executor-worker";
  * of executeStep; null on every normal (non-handoff) step.
  */
 interface StepTakeover {
+  /** The row the handoff interrupted; the leg after it has a row of its own. */
+  leftStepId: string | null;
+  claimedAt: Date | null;
   ledgerId: string;
   aiConfig: AIClientConfig;
   resumeMessages: ChatMessage[];
@@ -127,7 +133,40 @@ async function resolveStepTakeover(
         ]
       : [];
 
-  return { ledgerId: ledger.id, aiConfig, resumeMessages };
+  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages };
+}
+
+/**
+ * GUV-03: a handoff leg always starts at the checkpoint of the handoff. One that was cut off after a turn of its own would do that turn
+ * again, so it ends here instead.
+ */
+async function failCutTakeover(runId: string, stepIndex: number, tenantId: string, takeover: StepTakeover): Promise<StepExecutionResult | null> {
+  const error = "The worker stopped after the handoff of this step, and the step cannot go on from there. " +
+    "Nothing was repeated. Check what it had already done, then start the run again.";
+  const row = await prisma.runStep.findFirst({
+    where: {
+      runId, stepIndex, status: "PENDING", reasoning: CUT_OFF, transcript: { not: Prisma.DbNull },
+      // A minute of room: the two times come from two machines.
+      ...(takeover.claimedAt ? { createdAt: { gte: new Date(takeover.claimedAt.getTime() - 60_000) } } : {}),
+      ...(takeover.leftStepId ? { id: { not: takeover.leftStepId } } : {}), ...ownRunStep(tenantId),
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
+  });
+  if (!row) return null;
+  const { count } = await ownedWrite(runId, async (db) => {
+    const closed = await db.runStep.updateMany({
+      where: { id: row.id, status: "PENDING", ...ownRunStep(tenantId) }, data: { status: "FAILED", reasoning: error, error, completedAt: new Date() },
+    });
+    if (closed.count) {
+      await db.handoffLedger.updateMany({ where: { id: takeover.ledgerId, runId, status: "CLAIMED" }, data: { status: "FAILED", completedAt: new Date() } });
+    }
+    return closed;
+  }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return { count: 0 }; throw err; });
+  if (count !== 1) {
+    return { stepId: row.id, status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
+  await publishRunEvent(runId, { type: "STEP_FAILED", stepId: row.id, error });
+  return { stepId: row.id, status: "FAILED", reasoning: error, output: null, costUsd: 0, toolCallIds: [] };
 }
 
 /**
@@ -305,10 +344,10 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   let claimedAt = takeoverAt ?? new Date();
   if (!takenOver) {
     claimedAt = new Date();
-    const claimed = await prisma.runStep.updateMany({
-      where: { id: row.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
-    });
+    const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
+      where: { id: row!.id, status: "PENDING", ...tenantScope },
+      data: { status: "RUNNING", ...outsideActionSaved(runId), startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+    }));
     if (claimed.count !== 1) return { kind: "lost" };
   }
   const approvals = await prisma.approval.findMany({
@@ -518,7 +557,10 @@ export async function executeStep(
     ...(hasOrderedReview(stepDef) ? {
       received: { input, memory: readMemory(stepDef, sharedMemory), companyName: run.pipeline.company.name, memberInput: isMemberInput(run, input) },
       companyConfig: run.pipeline.company.config, delivery } : {}),
-  });
+  }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
+  if (!gate) {
+    return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
   // The finished row's own output and cost (its tool calls were counted by the worker that finished it): the runner restores it
   // when THIS job carries the run (a parallel group whose finisher exits on a parked sibling), or stands down (`lateCompleted`).
   const finishedElsewhere = (stepId: string, output: unknown, costUsd: number) => ({
@@ -563,8 +605,15 @@ export async function executeStep(
   const exactOn = isExactActionApprovalEnabled();
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
   const toolGuard = process.env.RUN_TOOL_LOOP === "true" ? {agentId:agent.id,paused:false} : undefined;
-  if ((exactOn || toolGuard) && !takeover) {
-    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 });
+  // GUV-03: the owner of a run also goes on with a step whose worker stopped.
+  const runOwner = currentRunOwner(runId);
+  if (runOwner && takeover) {
+    const cut = await failCutTakeover(runId, stepIndex, run.pipeline.company.tenantId, takeover);
+    if (cut) return cut;
+  }
+  if ((exactOn || toolGuard || runOwner) && !takeover) {
+    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 })
+      .catch((err): PausedStepClaim => { if (err instanceof ResumeClaimError && err.lost) return { kind: "lost" }; throw err; });
     if (claim.kind === "lost" || claim.kind === "waiting") {
       return {
         stepId: "", status: "INTERRUPTED", output: null, costUsd: 0, toolCallIds: [],
@@ -615,7 +664,7 @@ export async function executeStep(
     ? await prisma.runStep.findUniqueOrThrow({
         where: { id: resumed.rowId, run: { pipeline: { company: { tenantId: run.pipeline.company.tenantId } } } },
       })
-    : await prisma.runStep.create({
+    : await ownedWrite(runId, (db) => db.runStep.create({
         data: {
           runId,
           agentId: agent.id,
@@ -626,7 +675,10 @@ export async function executeStep(
           input: input as any,
           startedAt: new Date(),
         },
-      });
+      })).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
+  if (!runStep) {
+    return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
   // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
@@ -693,7 +745,8 @@ export async function executeStep(
   // BRA-316: the original delivery may still be alive after losing its queue lock.
   // Only approval resumes reuse a running row. Check the original CAS key before
   // new work. This cannot revoke a request already sent or lock across network I/O.
-  const claimGuard = resumed ? createResumeGuard(async () =>
+  // GUV-03: with an owner every step is checked, and the check first makes sure of the run itself.
+  const claimGuard = resumed || runOwner ? createResumeGuard(async () => await stillOwnsRun(runId) &&
     !!(await prisma.runStep.findFirst({ where: { ...owned, runId, agentId: agent.id }, select: { id: true } })),
   ) : undefined;
   // ONY-05 (GOVERNANCE_SCOPE_STOP, or a closed account): the global Stop and the agent locks at the same places, so work in

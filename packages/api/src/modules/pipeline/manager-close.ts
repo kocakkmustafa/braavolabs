@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { ownRunStep } from "../run/own-run-step";
+import { ownsRunIn } from "../run/run-owner";
 
 export type ManagerOutcome =
   | { kind: "park"; checkpoint?: Prisma.InputJsonValue }
@@ -32,6 +33,7 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
   const { id, runId, managerId, tenantId, startedAt, outcome, costUsd } = args;
   try {
     return await tenantTx(async (tx) => {
+      if (!await ownsRunIn(tx, runId)) throw new ClaimReplaced(); // GUV-03
       const landed = outcome.kind !== "park" && !args.observedStop &&
         await writeLifecycle(runId, tenantId, outcome.kind === "failure" ? "FAILED" : "COMPLETED", {
           ...(outcome.kind === "failure" ? { error: outcome.error } : { output: { text: outcome.text } }),
