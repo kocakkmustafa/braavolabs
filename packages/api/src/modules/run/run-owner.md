@@ -1,6 +1,7 @@
 # One owner per run (`RUN_SINGLE_OWNER`, default `false`)
 
-With the switch on, exactly one worker works on a run at a time. Off, nothing below happens and no column is written.
+With the switch on, exactly one worker works on a run at a time. Off, no run is
+owned, nothing is swept and no owner column is written; what holds with the switch off as well says so.
 
 ## How
 
@@ -8,11 +9,12 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
   owner renews every 20 s and before it starts new work; it gives the run back (`owner_until = NULL`) however its work ends.
 - A job that meets a held run waits in the queue (1 s, doubling to 30 s) and uses up no attempt.
 - Taking a run whose last owner disappeared first parks its `RUNNING` steps in the same transaction. Step writes require
-  `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late changes nothing.
+  `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late
+  changes nothing of the run or its steps. What it had already sent outside is not called back.
 - A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
-- A worker can be gone after it asked a person and before it wrote that the run waits: the run is `RUNNING` with an open question. It is left
-  alone until the answer. Then the answer's own job or the sweep takes it up, and the same action uses that approval once. A no ends the run. A
+- A question to a person and the run that waits for it are written in one transaction (`open-card.ts`, with the switch off as well). A run that
+  is `RUNNING` with an open question can only come from an older version. It is left alone until the answer. Then the answer's own job or the sweep takes it up, and the same action uses that approval once. A no from a person ends the run. A
   question nobody answered in time is asked again. A worker that comes back late takes no question back. When the queue starts such a run
   again before the answer, a tool that is not paid can ask a second time: two cards for one action, each of them allows it once.
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
@@ -21,8 +23,9 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
 ## Outside actions
 
 Directly before a tool runs that may leave a trace, `run_steps.outside_action_at` is set; saving the turn with its results clears it in
-the same write. If the next owner finds it set, nobody knows whether the action happened: the run ends as `FAILED` with a plain text
-and the action is not repeated. In a manager run the manager's row carries the mark as well until the manager's own turn is saved, because
+the same write. A turn that is cut in the middle is saved too (with the switch off as well); the mark then stays while a call has no known result. If the next owner finds it set on any step that did not end well (cut off, stopped or failed), nobody knows whether the
+action happened: the run ends as `FAILED` with a plain text and the action is not repeated, also after a global stop and a resume. The marks are
+cleared with that text: a person who then starts the run again knows what may happen twice. In a manager run the manager's row carries the mark as well until the manager's own turn is saved, because
 a manager that is asked again may word the task differently. When the note itself cannot be written, the turn ends and nothing is run. A handoff leg that was cut off after a turn of its own ends too: it could only
 start at the checkpoint of the handoff again. A turn that called tools and could not be saved ends the step. New built-in tools count as leaving a trace unless they are in `NO_TRACE`.
 
@@ -31,7 +34,7 @@ start at the checkpoint of the handoff again. A turn that called tools and could
 A model answer that was paid for but never arrived cannot be recognised; that turn is asked again, once per takeover.
 
 What a run has paid is written while it works, for a manager run the manager's and its delegates' turns together, with the switch off as
-well. Every limit that reads the run's cost sees it. At most the turn under way is missing, and the last paid turn of a worker that lost the run.
+well. The limits that read the run's cost see it at their next check. At most the turn under way is missing, and the last paid turn of a worker that lost the run.
 
 ## Sweep
 
