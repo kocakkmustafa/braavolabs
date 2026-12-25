@@ -1343,7 +1343,7 @@
       "confirmRestore": "¿Restaurar los pasos a esta versión? Tus pasos actuales se guardan primero como una nueva revisión.",
       "latest": "Más reciente",
       "versionN": "Versión {n}",
-      "stepCount": "{n} pasos",
+      "stepCount": "{n, plural, one {# paso} other {# pasos}}",
       "restoreFailed": "No se ha podido restaurar esta versión. Inténtalo de nuevo.",
       "restoreFrozen": "Este pipeline es un playbook. Sus pasos están congelados, así que no se puede restaurar ninguna versión anterior.",
       "restoreGone": "Esta versión ya no está disponible. Cierra esta ventana y vuelve a abrir el historial.",
