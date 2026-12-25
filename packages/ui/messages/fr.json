@@ -156,7 +156,9 @@
         "connection_changed": "La connexion ou ses droits ont changé depuis la demande. Seul un non est possible maintenant.",
         "asks_off": "Les demandes de programmes externes sont désactivées. Seul un non est possible maintenant.",
         "not_yours": "Seule la personne à qui la demande est adressée peut dire oui. Un non est possible.",
-        "onlyNo": "Seul un non est possible maintenant."
+        "onlyNo": "Seul un non est possible maintenant.",
+        "reminder": "Rappel quotidien",
+        "reminderDesc": "Une notification silencieuse par jour tant que quelque chose attend votre décision."
       }
     },
     "companies": {

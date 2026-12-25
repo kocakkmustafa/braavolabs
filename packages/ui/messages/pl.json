@@ -156,7 +156,9 @@
         "connection_changed": "Połączenie lub jego uprawnienia zmieniły się od czasu pytania. Teraz możliwa jest tylko odmowa.",
         "asks_off": "Prośby programów zewnętrznych są wyłączone. Teraz możliwa jest tylko odmowa.",
         "not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
-        "onlyNo": "Teraz możliwa jest tylko odmowa."
+        "onlyNo": "Teraz możliwa jest tylko odmowa.",
+        "reminder": "Codzienne przypomnienie",
+        "reminderDesc": "Jedno ciche powiadomienie dziennie, dopóki coś czeka na Twoją decyzję."
       }
     },
     "companies": {

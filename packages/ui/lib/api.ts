@@ -436,13 +436,14 @@ export const api = {
 
   // Notification preferences (user-level; shared with the mobile app)
   getNotificationPrefs: (token: string) =>
-    apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>(
+    // OTO-02: `approvalReminders` is there only while the server has the daily reminder.
+    apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean; approvalReminders?: boolean }>(
       "/devices/notification-prefs",
       { token }
     ),
   updateNotificationPrefs: (
     token: string,
-    data: Partial<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>
+    data: Partial<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean; approvalReminders: boolean }>
   ) =>
     apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>(
       "/devices/notification-prefs",

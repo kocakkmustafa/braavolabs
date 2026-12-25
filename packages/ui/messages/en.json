@@ -156,7 +156,9 @@
         "connection_changed": "The connection or its rights have changed since this was asked. Only a no is possible now.",
         "asks_off": "Requests from outside programs are switched off. Only a no is possible now.",
         "not_yours": "Only the person this was asked for can say yes. A no is possible.",
-        "onlyNo": "Only a no is possible now."
+        "onlyNo": "Only a no is possible now.",
+        "reminder": "Daily reminder",
+        "reminderDesc": "One quiet notification a day while something waits for your decision."
       }
     },
     "companies": {

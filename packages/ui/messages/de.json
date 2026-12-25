@@ -156,7 +156,9 @@
         "connection_changed": "Die Verbindung oder ihre Rechte haben sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
         "asks_off": "Anfragen von fremden Programmen sind ausgeschaltet. Jetzt ist nur noch ein Nein möglich.",
         "not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
-        "onlyNo": "Jetzt ist nur noch ein Nein möglich."
+        "onlyNo": "Jetzt ist nur noch ein Nein möglich.",
+        "reminder": "Tägliche Erinnerung",
+        "reminderDesc": "Eine stille Mitteilung am Tag, solange etwas auf eine Entscheidung wartet."
       }
     },
     "companies": {
