@@ -16,6 +16,7 @@ const enqueue = vi.hoisted(() => vi.fn());
 vi.mock("../../pipeline/runner", async original => ({ ...await original<typeof import("../../pipeline/runner")>(), enqueueRun: enqueue }));
 
 bindEnvToTestDb();
+const BOT = "7003";
 
 // OTO-02 (BRA-508), the whole path with every switch ON: a phone enrolled through the pairing routes asks for a waiting
 // n8n control, reviews and signs it, and a loopback n8n gets the order once. Real authority, pairing role, runtime role.
@@ -49,6 +50,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
     app.use("/device-pairing/v1", pairingRouter(protocol, (action) => db.$transaction(action)));
     app.use("/approvals", approvalRouter);
     app.use("/runs", (await import("../../run/router")).runRouter);
+    app.use("/telegram", (await import("../../telegram/router")).telegramRouter({ botId: BOT, secret: randomUUID() }));
     app.use(errorHandler);
     const clientIp = `2001:db8::${tenantId.slice(0, 8).replace(/(.{4})/, "$1:")}`;
     const server = app.listen(0, "127.0.0.1");
@@ -253,6 +255,76 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await approval(refused.id)).toMatchObject({ status: "REJECTED", decidedBy: userId, consumedAt: null });
       expect((await run(refused.runId)).status).toBe("CANCELLED");
       expect(await mark(refused.id)).not.toHaveProperty("resume");
+
+      // AJS-10: the same decision asked for from the linked Telegram chat. `ask` stores what the webhook stores for a yes or a no.
+      const chatId = String(5_000_000 + Math.floor(Math.random() * 1_000_000_000));
+      const link = await db.telegramLink.create({ data: { ...account, botId: BOT, chatId, senderId: chatId,
+        phoneSessionId: pair.phoneScope.sessionId, verifiedAt: new Date(Date.now() - 1000), expiresAt: new Date(Date.now() + 600_000) } });
+      const ask = async (approvalId: string, operation: "APPROVED" | "REJECTED") => {
+        const updateId = randomUUID();
+        await db.telegramUpdate.create({ data: { tenantId, botId: BOT, updateId, linkId: link.id, chatType: "private",
+          issuedAt: new Date(), message: operation, operation, companyId, approvalId } });
+        return updateId;
+      };
+      const message = (updateId: string) => db.telegramUpdate.findUniqueOrThrow({
+        where: { tenantId_botId_updateId: { tenantId, botId: BOT, updateId } }, select: { consumedAt: true, outcome: true } });
+      const chatDecide = async (updateId: string, body: object) =>
+        (await request("/telegram/decide", pair.handle, { ...body, updateId })).status;
+
+      // A yes: only the phone's signature counts, then the order goes out once and the run continues.
+      reset();
+      const chat = await waiting();
+      const chatGrant = await open(chat.id) as string;
+      const chatYes = await signed(chatGrant, "APPROVED");
+      const asked = await ask(chatGrant, "APPROVED");
+      // While something else holds the message, the decision cannot begin: it answers "try again" instead of a refusal, and the message stays usable.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT 1 FROM telegram_updates WHERE tenant_id = ${tenantId} AND update_id = ${asked} FOR UPDATE`;
+        expect(await chatDecide(asked, chatYes)).toBe(503);
+      }, { timeout: 30_000 });
+      expect(await message(asked)).toEqual({ consumedAt: null, outcome: null });
+      expect(await approval(chat.id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(await approval(chatGrant)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(calls).toEqual([]);
+      // The same signed answer again is taken.
+      expect(await chatDecide(asked, chatYes)).toBe(200);
+      expect(calls).toEqual([`${chat.targetId}/deactivate`]);
+      expect(await approval(chat.id)).toMatchObject({ status: "APPROVED", decidedBy: userId, consumedAt: expect.any(Date) });
+      expect(await run(chat.runId)).toMatchObject({ status: "RUNNING" });
+      expect(enqueue.mock.calls).toEqual([[chat.runId, { jobId: "approval-" + chat.id }]]);
+      expect(await mark(chat.id)).toMatchObject({ channel: "phone", phoneApprovalId: chatGrant, resume: "queued" });
+      expect(await message(asked)).toEqual({ consumedAt: expect.any(Date), outcome: "approved" });
+      // Once more, here and on the ordinary way: nothing.
+      expect(await chatDecide(asked, chatYes)).toBe(404);
+      expect(await decide(chatGrant, chatYes)).toBe(404);
+      expect(calls).toHaveLength(1);
+
+      // A no: the run is cancelled, nothing is sent.
+      reset();
+      const chatNo = await waiting();
+      const chatNoGrant = await open(chatNo.id) as string;
+      const no = await signed(chatNoGrant, "REJECTED");
+      expect(await chatDecide(await ask(chatNoGrant, "REJECTED"), no)).toBe(200);
+      expect(await approval(chatNo.id)).toMatchObject({ status: "REJECTED", decidedBy: userId, consumedAt: null });
+      expect((await run(chatNo.runId)).status).toBe("CANCELLED");
+
+      // A wrong signature is a refusal: it closes the message, and nobody is told to try again.
+      const forged = await waiting();
+      const forgedGrant = await open(forged.id) as string;
+      const forgedYes = await signed(forgedGrant, "APPROVED");
+      const forgedAsk = await ask(forgedGrant, "APPROVED");
+      expect(await chatDecide(forgedAsk, { ...forgedYes, envelope: { ...forgedYes.envelope, signature: await pair.sign("other") } })).toBe(404);
+      expect(await message(forgedAsk)).toEqual({ consumedAt: expect.any(Date), outcome: "refused" });
+      expect(await approval(forged.id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      // An unlinked chat: refused although the message was never used, and it stays unused.
+      const unlinkedAsk = await ask(forgedGrant, "APPROVED");
+      await db.telegramLink.update({ where: { id: link.id }, data: { revokedAt: new Date() } });
+      expect(await chatDecide(unlinkedAsk, forgedYes)).toBe(404);
+      expect(await message(unlinkedAsk)).toEqual({ consumedAt: null, outcome: null });
+      expect(await approval(forged.id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect((await request(`/approvals/${forged.id}/decide`, "", { decision: "REJECTED" })).status).toBe(200);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
 
       // Signed, but the control lapsed before it arrived: the signature is not kept either.
       const late = await waiting();
