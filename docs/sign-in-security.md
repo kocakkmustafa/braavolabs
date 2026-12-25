@@ -122,7 +122,8 @@ not count: a new `token_version` and nothing else. The events below that must co
 - **Known limits:** switching on leaves other open sessions alone. Who knows the password of an account without a
   second step can switch it on with an own app; the owner gets the mail and turns to support. The same holds for a
   person who registered with a foreign address when its owner then opened the link in the verification mail. With
-  sessions in cookies a reload of the page renews the session, so the ten minutes after a recovery code end early.
+  sessions in cookies a reload of the page renews the session, so the ten minutes after a recovery code end early, and
+  codes that are not saved yet stay on the page when another browser tab signs in another person of the same workspace.
 
 ## Nobody is locked out
 

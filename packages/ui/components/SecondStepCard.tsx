@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { qrPath } from "../lib/qr";
 import { secondStepApi, secondStepErrorKey, type SecondStepState } from "../lib/second-step";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore, type AuthSessionSnapshot } from "../lib/store";
+import { ApiRequestError } from "../lib/api";
 import { CodeField } from "./SecondStepForm";
 
 export type SecondStepView =
@@ -164,7 +165,18 @@ export function SecondStepPanel({ state, view, busy, error, onView, onSend }: {
 
 /** Codes that nobody has confirmed as saved, in memory only: another tab of the settings must not lose them. */
 let unsaved: { session: AuthSessionSnapshot; codes: string[] } | null = null;
-const unsavedCodes = () => (unsaved && isAuthSessionCurrent(unsaved.session) ? unsaved.codes : null);
+/** The card on the page, for codes that arrive after another one asked for them. */
+let arrived: (() => void) | null = null;
+const askBeforeLeaving = (event: BeforeUnloadEvent) => event.preventDefault();
+function keep(codes: typeof unsaved) {
+  unsaved = codes;
+  if (codes) window.addEventListener("beforeunload", askBeforeLeaving);
+  else window.removeEventListener("beforeunload", askBeforeLeaving);
+}
+function unsavedCodes(): string[] | null {
+  if (unsaved && !isAuthSessionCurrent(unsaved.session)) keep(null);
+  return unsaved?.codes ?? null;
+}
 
 /** Nothing while the server does not offer it. */
 export default function SecondStepCard({ token }: { token: string }) {
@@ -190,15 +202,18 @@ export default function SecondStepCard({ token }: { token: string }) {
   }, [token]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (view.at !== "codes") return;
-    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", ask);
-    return () => window.removeEventListener("beforeunload", ask);
-  }, [view.at]);
+    const show = () => {
+      const codes = unsavedCodes();
+      if (codes) setView({ at: "codes", codes });
+      void load();
+    };
+    arrived = show;
+    return () => { if (arrived === show) arrived = null; };
+  }, [load]);
   if (!state) return null;
 
   function show(next: SecondStepView) {
-    if (next.at === "idle") unsaved = null;
+    if (next.at === "idle") keep(null);
     setError(null);
     setView(next);
   }
@@ -223,8 +238,8 @@ export default function SecondStepCard({ token }: { token: string }) {
     const session = captureAuthSession();
     try {
       const after = await next(value);
-      if (after.at === "codes") unsaved = { session, codes: after.codes };
-      if (!here.current) return;
+      if (after.at === "codes") keep({ session, codes: after.codes });
+      if (!here.current) return arrived?.();
       show(after);
       // What the answer says is true at once, also when the state cannot be read now.
       if (view.at === "key" || view.at === "renew") setState((old) => old && { ...old, on: true, recoveryCodesLeft: after.at === "codes" ? after.codes.length : 0, codeNeeded: true });
@@ -236,7 +251,8 @@ export default function SecondStepCard({ token }: { token: string }) {
       // There is no recovery code to use yet.
       if (key === "tooMany" && !state?.on) key = "unavailable";
       // These end the view: the person starts again from what is true now. A lost answer may have switched it on.
-      const lost = view.at === "key" && (key === "changed" || key === "failed" || key === "unavailable");
+      const unclear = !(err instanceof ApiRequestError && err.status < 500);
+      const lost = (view.at === "key" && (unclear || key === "changed")) || (view.at === "renew" && unclear);
       // Ten minutes after a recovery code a code is needed again: the field comes back.
       const now = lost || key === "changed" || key === "setupExpired" || (key === "wrong" && !state?.codeNeeded) ? await load() : null;
       if (!here.current) return;

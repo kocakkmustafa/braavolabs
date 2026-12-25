@@ -228,21 +228,50 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
   });
 }
 
-test("a lost answer to the first code says that the recovery codes were not shown", async ({ page }) => {
+for (const renew of [false, true]) test(`a lost answer with the ${renew ? "new" : "first"} recovery codes says that they were not shown`, async ({ page }) => {
   const copy = auth("en").secondStep;
-  let on = false;
+  let on = renew;
   await open(page, "/settings", "en", ({ path }) => {
     if (path === "/auth/security") return { status: 200, body: { signOutEverywhere: false, secondStep: { on, recoveryCodesLeft: on ? 10 : 0, password: false, codeNeeded: on } } };
     if (path === "/auth/second-step/setup") return { status: 200, body: { key: "ABCDEFGH", link: "otpauth://totp/Braavolabs:e2e" } };
-    if (path === "/auth/second-step/confirm") { on = true; return { status: 502, body: {} }; }
+    if (path === "/auth/second-step/confirm" || path === "/auth/second-step/recovery-codes") { on = true; return { status: 502, body: {} }; }
   }, LIVE);
   const card = page.getByTestId("second-step-settings");
-  await card.getByRole("button", { name: copy.turnOn, exact: true }).press("Enter");
-  await expect(card.getByLabel(copy.firstCode)).toBeFocused();
+  await card.getByRole("button", { name: renew ? copy.renew : copy.turnOn, exact: true }).press("Enter");
+  await expect(card.getByLabel(renew ? copy.codeLabel : copy.firstCode)).toBeFocused();
   await page.keyboard.type(GOOD);
   await page.keyboard.press("Enter");
   await expect(card.getByRole("alert")).toHaveText(copy.codesUnseen);
   await expect(card.getByRole("button", { name: copy.renew, exact: true })).toBeVisible();
+});
+
+test("codes that arrive after a look at another tab are shown", async ({ page }) => {
+  const copy = auth("en").secondStep;
+  const paper = [randomUUID(), randomUUID()];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await open(page, "/settings", "en", ({ path }) => {
+    if (path === "/auth/security") return { status: 200, body: { signOutEverywhere: false, secondStep: { on: true, recoveryCodesLeft: 5, password: true, codeNeeded: true } } };
+    if (path === "/auth/second-step/recovery-codes") return { status: 200, body: { recoveryCodes: paper } };
+  }, LIVE);
+  await page.route((url) => url.pathname.endsWith("/second-step/recovery-codes"), async (route) => {
+    if (route.request().method() === "POST") await held;
+    return route.fallback();
+  });
+  const card = page.getByTestId("second-step-settings");
+  await card.getByRole("button", { name: copy.renew, exact: true }).press("Enter");
+  await expect(card.getByLabel(copy.codeLabel)).toBeFocused();
+  await page.keyboard.type(GOOD);
+  const asked = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/recovery-codes"));
+  await page.keyboard.press("Enter");
+  await asked;
+  const tabs = page.getByTestId("settings-nav").getByRole("button");
+  await tabs.nth(1).press("Enter");
+  await expect(card).toHaveCount(0);
+  await tabs.nth(0).press("Enter");
+  await expect(card.getByRole("button", { name: copy.renew, exact: true })).toBeVisible();
+  release();
+  await expect(card.getByTestId("recovery-codes").getByRole("listitem")).toHaveText(paper);
 });
 
 test("ten minutes after a recovery code the field for a code comes back", async ({ page }) => {
