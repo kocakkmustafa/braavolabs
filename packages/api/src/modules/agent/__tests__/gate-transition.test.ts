@@ -19,6 +19,7 @@ const notify = vi.hoisted(() => vi.fn());
 const publish = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn((await import("../../../lib/db")).prisma), // a card and its run in one unit
   prisma: {
     approval: { create: (...a: unknown[]) => approvalCreate(...a), deleteMany: (...a: unknown[]) => approvalDeleteMany(...a) },
     run: {
@@ -41,6 +42,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
     toolCall: { create: (...a: unknown[]) => toolCallCreate(...a) },
     company: { findFirst: vi.fn() },
+    $queryRaw: async () => (store.row.status === "WAITING_APPROVAL" ? [{ id: "run-1" }] : []), // the lock on a run that waits already
   },
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -103,14 +105,14 @@ describe("tool gate → WAITING_APPROVAL via transitionRun", () => {
     expect(store.row).toEqual({ status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
   });
 
-  it.each([false, true])("flag %s: race — run cancelled between read and write → FAILED result, approval withdrawn, NO activity/push/event", async (on) => {
+  it.each([false, true])("flag %s: race — run cancelled between read and write → FAILED result, no approval made, NO activity/push/event", async (on) => {
     flag(on);
     store.row = { status: "RUNNING", state: on ? "RUNNING" : null };
     store.beforeWrite = () => { store.row.status = "CANCELLED"; if (on) store.row.state = "CANCELLED"; };
     const t = tool();
     const res = await executeTool(t.name, {}, ctx(t));
     expect(res.status).toBe("FAILED");
-    expect(approvalDeleteMany).toHaveBeenCalledWith({ where: { id: "appr-1", tenantId: "tenant-a", status: "PENDING" } });
+    expect(approvalCreate).not.toHaveBeenCalled();
     expect(store.row.status).toBe("CANCELLED");
     expect(activityLogCreate).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
@@ -118,14 +120,14 @@ describe("tool gate → WAITING_APPROVAL via transitionRun", () => {
     expect(t.handler).not.toHaveBeenCalled();
   });
 
-  it("flag ON: a finished run (COMPLETED) refuses the edge → FAILED result, approval withdrawn, run untouched", async () => {
+  it("flag ON: a finished run (COMPLETED) refuses the edge → FAILED result, no approval made, run untouched", async () => {
     flag(true);
     store.row = { status: "COMPLETED", state: "COMPLETED" };
     const t = tool();
     const res = await executeTool(t.name, {}, ctx(t));
     expect(res.status).toBe("FAILED");
     expect(store.writes).toHaveLength(0);
-    expect(approvalDeleteMany).toHaveBeenCalledTimes(1);
+    expect(approvalCreate).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
   });
 

@@ -48,7 +48,8 @@ vi.mock("../../../lib/db", () => {
     tenantTx: (fn: (tx: unknown) => unknown, opts?: unknown) => {
       txOptions(opts);
       const approval = { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), findFirst: (...a: unknown[]) => approvalFindFirst(...a), create: (...a: unknown[]) => approvalCreate(...a) };
-      return transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog, approval });
+      return transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog, approval,
+        run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) } });
     },
   };
 });
@@ -134,7 +135,7 @@ describe("P1 flag off: nothing new reads, writes or logs", () => {
     const r = await executeTool("paid_x", input, ctx);
     expect(r.status).toBe("PENDING_APPROVAL");
     expect(estimate).not.toHaveBeenCalled();
-    expect(transaction).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1); // the card and the run that waits for it, nothing else
     expect(activityLogFindMany).not.toHaveBeenCalled();
     expect(txExec).not.toHaveBeenCalled();
     expect(approvalFindMany).not.toHaveBeenCalled();

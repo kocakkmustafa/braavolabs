@@ -52,7 +52,8 @@ vi.mock("../../../lib/db", () => {
       $executeRaw: (...a: unknown[]) => txExec(...a),
       $queryRaw: (...a: unknown[]) => txQuery(...a),
     },
-    tenantTx: (fn: (tx: unknown) => unknown) => transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog, approval }),
+    tenantTx: (fn: (tx: unknown) => unknown) => transaction(fn, { $executeRaw: txExec, $queryRaw: txQuery, activityLog, approval,
+      run: { findFirst: (...a: unknown[]) => runFindFirst(...a), updateMany: async () => ({ count: 1 }) } }),
   };
 });
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
