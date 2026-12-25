@@ -64,7 +64,7 @@ import {
 } from "../approval/exact-action";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
-import { lostRunRefusal, noteOutsideAction, ownedWrite } from "../run/run-owner";
+import { lostRunRefusal, noteOutsideAction, ownedWrite, stillOwnsRun } from "../run/run-owner";
 
 export interface ToolExecResult {
   output: unknown;
@@ -346,6 +346,8 @@ async function enterWaitingApproval(runId: string, tenantId: string, approvalId:
   // a waiting run accepts the card, a stopped one still withdraws it.
   if (again && !o.ok && o.reason === "lost_race") o = await enter();
   if (o.ok) return true;
+  // GUV-03: a worker that lost the run leaves the question: a person may be answering it for the next owner.
+  if (!await stillOwnsRun(runId).catch(() => false)) return false;
   logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
   await prisma.approval
     .deleteMany({ where: { id: approvalId, tenantId, status: "PENDING" } })

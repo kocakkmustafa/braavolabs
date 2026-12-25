@@ -13,7 +13,8 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
 - A worker can be gone after it asked a person and before it wrote that the run waits: the run is `RUNNING` with an open question. It is left
   alone until the answer. Then the answer's own job or the sweep takes it up, and the same action uses that approval once. A no ends the run. A
-  question nobody answered in time is asked again.
+  question nobody answered in time is asked again. A worker that comes back late takes no question back. When the queue starts such a run
+  again before the answer, a tool that is not paid can ask a second time: two cards for one action, each of them allows it once.
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
   and once `409 RERUN_UNKNOWN` after a rerun that was cut off inside an outside action.
 

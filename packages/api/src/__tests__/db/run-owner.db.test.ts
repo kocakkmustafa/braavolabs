@@ -689,7 +689,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
 
     it("nobody answers in time after the worker is gone: the question is asked again, the action is not run", async () => {
       const { runId, card } = await goneWhileAsking("tool");
-      await db.approval.update({ where: { id: card.id, tenantId: seed.tenantId }, data: { status: "REJECTED", decidedBy: "system:expiry", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: card.id, tenantId: seed.tenantId }, data: { status: "REJECTED", decidedAt: new Date() } });
       await age(runId);
       expect(await sweep()).toEqual({ requeued: 1, ended: 0 });
       await waitFor(async () => (await readRun(runId)).status === "WAITING_APPROVAL", "asked again");
