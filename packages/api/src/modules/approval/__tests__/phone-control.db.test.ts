@@ -277,7 +277,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const chatGrant = await open(chat.id) as string;
       const chatYes = await signed(chatGrant, "APPROVED");
       const asked = await ask(chatGrant, "APPROVED");
-      // While something else holds the message, the decision fails instead of being refused: "try again", and nothing is decided.
+      // While something else holds the message, the decision cannot begin: it answers "try again" instead of a refusal, and the message stays usable.
       await db.$transaction(async tx => {
         await tx.$queryRaw`SELECT 1 FROM telegram_updates WHERE tenant_id = ${tenantId} AND update_id = ${asked} FOR UPDATE`;
         expect(await chatDecide(asked, chatYes)).toBe(503);
