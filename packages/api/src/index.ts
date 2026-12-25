@@ -21,6 +21,7 @@ import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { generationCallerGate } from "./modules/media/generation-caller";
 import { logger } from "./lib/logger";
+import { logSwitchOrder } from "./lib/switch-order";
 import { prisma } from "./lib/db";
 import { assertRlsSwitchesAgree } from "./lib/rls-switches";
 import { redis } from "./lib/redis";
@@ -421,6 +422,7 @@ if (authority && process.env.PAIRING_PASSWORD_SESSIONS === "true") {
 let stopKnowledgeSelectionSweep: (() => void) | undefined;
 const server = app.listen(env.API_PORT, env.API_HOST, () => {
   logger.info(`Braavolabs API running on ${env.API_HOST}:${env.API_PORT}`);
+  logSwitchOrder();
 
   // Initialize pipeline runner (BullMQ worker)
   initPipelineRunner(startupSchedulePolicy());
