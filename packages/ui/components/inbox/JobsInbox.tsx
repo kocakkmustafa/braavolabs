@@ -134,7 +134,9 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
       setNotice(t("app.inbox.claimFailed", { run: title ?? a.runId }));
     }
     const key = decisionMessageKey(res.kind);
-    if (key) setApprovalErrors((m) => ({ ...m, [a.id]: t(key) }));
+    // The list drops the card right after such an answer: its message stands above the list, not in the card.
+    if (key && refreshesLists(res.kind)) setNotice(t(key));
+    else if (key) setApprovalErrors((m) => ({ ...m, [a.id]: t(key) }));
     if (refreshesLists(res.kind)) { void loadGroups(null, true, a.id); void loadRuns(tabRef.current, null, true); }
     approvalLock.current.release(a.id);
     setBusyApprovals(approvalLock.current.snapshot());

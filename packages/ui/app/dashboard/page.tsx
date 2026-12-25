@@ -707,7 +707,7 @@ function ApprovalsPanel({
 
   return (
     <section className={`bv-glass bv-panel ${approvals.length > 0 ? "bv-pulse-glow" : ""}`}>
-      <header className="bv-panel-head">
+      <header className="bv-panel-head" style={{ flexWrap: "wrap" }}>
         <div>
           <h2 className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className="material-symbols-outlined" style={{ fontSize: 18 }} aria-hidden>approval</span>
@@ -756,7 +756,7 @@ function ApprovalsPanel({
                       {displayFormat.usd(a.amountUsd)}
                     </span>
                   ) : (
-                    a.type ?? "—"
+                    outsideAsk(a) ? t("app.approvalCenter.type.OUTSIDE_ASK") : a.type ?? "—"
                   )}
                   {a.createdAt && <> · {timeAgo(a.createdAt, relativeLocale)}</>}
                 </div>

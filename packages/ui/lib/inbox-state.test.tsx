@@ -55,6 +55,14 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     expect(decisionMessageKey(r.kind)).toBe("app.inbox.takenBack");
     expect(refreshesLists(r.kind)).toBe(true);
   });
+  it("an answer whose card leaves the list is told above the list, in both inboxes", () => {
+    for (const page of ["InboxLegacy", "JobsInbox"]) {
+      const source = readFileSync(new URL(`../components/inbox/${page}.tsx`, import.meta.url), "utf8");
+      expect(source, page).toMatch(/if \(key && refreshesLists\(res\.kind\)\) setNotice\(t\(key\)\);\s+else if \(key\) setApprovalErrors\(/);
+    }
+    for (const kind of ["takenBack", "stale", "controlRefused"] as const) { expect(refreshesLists(kind)).toBe(true); expect(decisionMessageKey(kind)).not.toBeNull(); }
+    for (const kind of ["forbidden", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it
+  });
   it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
     for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {
       const source = readFileSync(new URL(`../components/${page}.tsx`, import.meta.url), "utf8");
