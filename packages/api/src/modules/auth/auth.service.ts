@@ -20,6 +20,7 @@ import { isPushSessionId } from "../../lib/pushCleanup";
 import { logger } from "../../lib/logger";
 import { endSessionsData, sameSessionVersion, signOutEverywhereEnabled } from "../../lib/session-version";
 import { accountClosedError, refuseSessionOfClosedAccount, type ClosedAccountPass } from "../../lib/account-closure-pass";
+import { askSecondStep, secondStepEnabled, secondStepRequired, type StepPassed } from "../../lib/second-step";
 import { bindGoogleAuthClient } from "../../lib/egress-guard";
 import { relaySealedEnvelopeEnabled } from "../relay/sealed";
 import { applySignupReferral } from "./referral-signup";
@@ -73,20 +74,26 @@ function refreshKey(userId: string, jti: string): string {
 
 export async function issueTokenPair(
   payload: AuthPayload,
-  options?: { pushSessionId: string | null },
+  options: { pushSessionId?: string | null; secondStep?: StepPassed | "renewal" } = {},
 ): Promise<{ token: string; refreshToken: string }> {
+  // Every way in ends here, so none goes around the second step. Before the closure: its pass is given only to the owner.
+  if (!options.secondStep) await askSecondStep(payload);
   // Every sign-in and refresh passes here: a closed account gets no session.
   await refuseSessionOfClosedAccount(payload);
   // New authenticated login creates a SID; refresh explicitly preserves or
   // omits it. A legacy/retired refresh must never mint fresh push authority.
   // The number was read together with the credential, so a sign-in that raced a sign-out or a reset carries the
   // old one and is refused. A caller that forgets it gets a session that a raised number refuses.
-  const { pushSessionId: _ignored, tokenVersion, ...identity } = payload;
+  const { pushSessionId: _ignored, tokenVersion, signedInAt: _then, byRecoveryCode: _how, ...identity } = payload;
   const version = signOutEverywhereEnabled() ? { tv: tokenVersion ?? 0 } : {};
-  const sid = options === undefined ? crypto.randomUUID() : options.pushSessionId;
+  // When and how the person came in. A renewed session is no fresh proof, so it does not carry these on.
+  const proof = secondStepEnabled() && options.secondStep !== "renewal"
+    ? { sat: Math.floor(Date.now() / 1000), ...(options.secondStep === "recovery" ? { rec: true } : {}) } : {};
+  const isNew = options.pushSessionId === undefined;
+  const sid = isNew ? crypto.randomUUID() : options.pushSessionId;
   const jti = crypto.randomBytes(16).toString("hex");
   const sign = (enabled: boolean) => {
-    const claims = { ...identity, ...version, ...(enabled && sid ? { pushSessionId: sid } : {}) };
+    const claims = { ...identity, ...version, ...proof, ...(enabled && sid ? { pushSessionId: sid } : {}) };
     return { token: signToken(claims), refreshToken: signRefreshToken({ ...claims, jti }) };
   };
   let tokens = sign(Boolean(sid));
@@ -100,7 +107,7 @@ export async function issueTokenPair(
       const access = jwt.decode(tokens.token) as { exp: number };
       const refresh = jwt.decode(tokens.refreshToken) as { exp: number };
       const expiresAt = new Date(Math.max(access.exp, refresh.exp) * 1000);
-      const active = options === undefined
+      const active = isNew
         ? await createPushSession(payload, sid, expiresAt)
         : await renewPushSession(payload, sid, expiresAt);
       if (!active) tokens = sign(false);
@@ -188,6 +195,7 @@ export async function refreshTokens(
 
   const tokens = await issueTokenPair(payload, {
     pushSessionId: isPushSessionId(decoded.pushSessionId) ? decoded.pushSessionId : null,
+    secondStep: "renewal",
   });
   return {
     token: tokens.token,
@@ -264,6 +272,7 @@ export async function redeemOAuthExchange(code: string): Promise<OAuthTokenBundl
     throw new AppError(500, "OAuth exchange payload was corrupted");
   }
   if ("closedAccountToken" in bundle) throw accountClosedError(bundle.closedAccountToken);
+  if ("secondStepHandle" in bundle) throw secondStepRequired(bundle.secondStepHandle);
   return bundle;
 }
 
@@ -602,6 +611,12 @@ export async function login(
     throw new AppError(401, "Invalid email or password");
   }
 
+  // The password was right: also when the second step is asked next.
+  try {
+    await redis.del(failKey);
+    await redis.del(lockKey);
+  } catch { /* Redis failure — skip */ }
+
   await prisma.activityLog.create({
     data: {
       tenantId: user!.tenantId,
@@ -618,11 +633,6 @@ export async function login(
     role: user!.role,
     tokenVersion: user!.tokenVersion,
   });
-
-  try {
-    await redis.del(failKey);
-    await redis.del(lockKey);
-  } catch { /* Redis failure — skip */ }
 
   return {
     token,
