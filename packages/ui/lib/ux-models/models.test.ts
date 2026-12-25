@@ -110,7 +110,7 @@ describe("i18n: app.models 15 dilde aynı anahtar kümesi, boş değer yok", () 
     for (const f of files) {
       const m = JSON.parse(readFileSync(join(dir, f), "utf8")).app.models;
       for (const k of ["live", "runCount", "costSince", "updatedAt"]) {
-        const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort().join();
+        const ph = (s: string) => [...new Set([...s.matchAll(/\{(\w+)[,}]/g)].map((m) => m[1]))].sort().join();
         expect(ph(m[k]), `${f}:${k}`).toBe(ph(en[k]));
       }
     }

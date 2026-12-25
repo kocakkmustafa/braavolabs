@@ -20,11 +20,12 @@ import {
   approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsView, initialApprovalsLoad, startApprovalsLoad,
   type ApprovalsLoad,
 } from "../../lib/approvalsState";
+import { approvalTitle } from "../../lib/approvalReading";
 import { isDangerous, parseAmount, toolName, type CenterApproval } from "../../lib/ux-approvals/approval";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
 import ApprovalSheet from "./ApprovalSheet";
 
-const TYPES = ["SPEND", "INPUT", "HANDOFF", "EXTERNAL_CONTROL"] as const;
+const TYPES = ["SPEND", "INPUT", "HANDOFF", "EXTERNAL_CONTROL", "OUTSIDE_ASK"] as const;
 const muted: React.CSSProperties = { color: "var(--color-on-surface-variant)", fontSize: 13 };
 const chip: React.CSSProperties = {
   fontSize: 12, padding: "2px 8px", borderRadius: 999, background: "var(--color-surface-container-high)", color: "var(--color-on-surface-variant)",
@@ -94,7 +95,7 @@ export default function ApprovalCenter() {
         const status = (err as { status?: number } | null)?.status;
         if (status === 409 || status === 403) {
           setError({ id, text: controlRefused(card, err) ? t("app.inbox.controlRefused")
-            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
+            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
           loadApprovals();
         } else setError({ id, text: describeFailure(err) });
         throw err;
@@ -151,7 +152,7 @@ export default function ApprovalCenter() {
       </p>
 
       {error && error.id !== selected?.id && (
-        <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", borderWidth: 1, borderStyle: "solid", borderColor: "rgba(255,77,77,0.22)", color: "#FF8A8A" }}>
+        <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", borderWidth: 1, borderStyle: "solid", borderColor: "rgba(255,77,77,0.22)", color: "var(--bv-status-failed)" }}>
           {error.text}
         </div>
       )}
@@ -169,7 +170,7 @@ export default function ApprovalCenter() {
             return (
               <li key={a.id}>
                 <button
-                  type="button" data-testid={`approval-row-${a.id}`} aria-label={cn("open", { title: a.description })} aria-haspopup="dialog"
+                  type="button" data-testid={`approval-row-${a.id}`} aria-label={cn("open", { title: approvalTitle(a, t) })} aria-haspopup="dialog"
                   onClick={(e) => { trigger.current = e.currentTarget; setError((x) => (x && x.id !== a.id ? null : x)); setSelectedId(a.id); }}
                   style={{
                     display: "grid", gap: 6, width: "100%", textAlign: "start", cursor: "pointer", padding: 16, borderRadius: 14, minHeight: 44,
@@ -180,9 +181,9 @@ export default function ApprovalCenter() {
                   <span style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                     <span style={chip}>{typeLabel(a.type)}</span>
                     {tool && <span style={{ ...chip, fontFamily: "var(--font-mono, monospace)" }}>{tool}</span>}
-                    {danger && <span style={{ ...chip, background: "rgba(255,77,77,0.12)", color: "#FF8A8A" }}>{cn("danger.tag")}</span>}
+                    {danger && <span style={{ ...chip, background: "rgba(255,77,77,0.12)", color: "var(--bv-status-failed)" }}>{cn("danger.tag")}</span>}
                   </span>
-                  <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{a.description}</span>
+                  <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{approvalTitle(a, t)}</span>
                   <span style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline", ...muted }}>
                     {parseAmount(a.amountUsd) !== null && <span className="bv-numeric" style={{ fontSize: 18, color: "var(--bv-status-running)" }}>{displayFormat.usd(parseAmount(a.amountUsd) as number)}</span>}
                     {a.run?.pipeline?.company?.name && <span>{a.run.pipeline.company.name}</span>}

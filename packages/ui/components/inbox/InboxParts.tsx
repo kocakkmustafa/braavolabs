@@ -1,13 +1,13 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { InboxBucket, JobReceipt } from "@ai-company-os/core";
 import {
   allowedActions, nextTabIndex, receiptVerified,
   type InboxApproval, type InboxApprovalGroup, type InboxRun, type RunAction,
 } from "../../lib/inbox";
 import { needsStopReason } from "../../lib/inboxActions";
-import { contentCut, ownContent } from "../../lib/approvalReading";
+import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "../approvals/ApprovalReading";
 import RunPlace from "../RunPlace";
 import { dimmed } from "../start/styles";
@@ -130,10 +130,10 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   return (
     <li style={{ borderTop: "1px solid var(--color-surface-container-high)", paddingTop: 10 }}>
       <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>
-        {a.description || a.metadata?.toolName || a.type || t("app.inbox.approvalUntitled")}
+        {approvalTitle(a, t) || a.metadata?.toolName || a.type || t("app.inbox.approvalUntitled")}
       </p>
       <p style={muted}>
-        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).join(" · ")}
+        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}
       </p>
       {risk && <p data-testid="job-risk" style={{ ...muted, fontWeight: 600 }}>{risk}</p>}
       {content && <ArtifactView artifact={content} t={t} />}

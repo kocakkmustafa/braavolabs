@@ -11,7 +11,7 @@ import {
   type CenterApproval,
 } from "../../lib/ux-approvals/approval";
 import { needsStopReason } from "../../lib/inboxActions";
-import { contentCut, ownContent } from "../../lib/approvalReading";
+import { approvalTitle, contentCut, outsideAsk, ownContent } from "../../lib/approvalReading";
 import { dimmed } from "../start/styles";
 import ApprovalReading from "./ApprovalReading";
 
@@ -31,7 +31,7 @@ const field: React.CSSProperties = {
   background: "var(--color-surface-container-lowest, var(--color-background))", color: "var(--color-on-surface)",
   borderWidth: 1, borderStyle: "solid", borderColor: "var(--color-outline-variant)",
 };
-const RISK_COLOR = { low: "var(--color-on-surface-variant)", medium: "var(--bv-status-running)", high: "#FF6B6B" } as const;
+const RISK_COLOR = { low: "var(--color-on-surface-variant)", medium: "var(--bv-status-running)", high: "var(--bv-status-failed)" } as const;
 
 export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when, busy, error, onDecide, onClose }: {
   approval: CenterApproval; t: T; legacyT: LegacyT; locale: string; usd: (n: number) => string; when: string | null;
@@ -53,6 +53,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   // Nobody approves what is not here as a whole: no yes, no field that would lead to one. Reject stays.
   const cut = contentCut(approval);
   const content = ownContent(approval.artifact);
+  const title = approvalTitle(approval, t);
   const ok = !cut && canApprove(dangerous, typed, phrase, locale) && (!isInput || answer.trim() !== "") && (!stopReason || reason.trim() !== "");
   const tool = toolName(approval);
   const amount = parseAmount(approval.amountUsd);
@@ -87,7 +88,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   };
 
   const rows: Array<[string, React.ReactNode]> = [
-    [cn("field.what"), <span key="w">{approval.description}</span>],
+    [cn("field.what"), <span key="w">{outsideAsk(approval) ? t("app.approvals.reading.outsideEffect") : approval.description}</span>],
     [cn("field.tool"), tool ?? unknown],
     [cn("field.permissions"), lines(details.permissions, unknown)],
     [cn("field.data"), lines(details.dataTransfer, unknown)],
@@ -103,7 +104,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
       <div data-testid="approval-backdrop" aria-hidden="true" onClick={onClose} className="fixed inset-0 z-[110]" style={{ background: "rgba(0,0,0,0.45)" }} />
       <div
         ref={root} role="dialog" aria-modal="true" data-testid="approval-sheet"
-        aria-label={cn("sheetLabel", { title: approval.description })} onKeyDown={onKeyDown}
+        aria-label={cn("sheetLabel", { title })} onKeyDown={onKeyDown}
         className="ac-sheet fixed z-[111] inset-x-0 bottom-0 overflow-auto p-4 lg:top-0 lg:bottom-0 lg:start-auto lg:end-0 lg:w-[440px]"
         style={{
           background: "var(--color-surface-container)", color: "var(--color-on-surface)",
@@ -111,7 +112,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-          <h2 ref={heading} tabIndex={-1} style={{ margin: 0, fontSize: 17, fontWeight: 700, overflowWrap: "anywhere" }}>{approval.description}</h2>
+          <h2 ref={heading} tabIndex={-1} style={{ margin: 0, fontSize: 17, fontWeight: 700, overflowWrap: "anywhere" }}>{title}</h2>
           <button type="button" style={btn} onClick={onClose} aria-label={cn("close")}>✕</button>
         </div>
 
@@ -170,7 +171,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           </div>
         )}
 
-        {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "#FF8A8A" }}>{error}</p>}
+        {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "var(--bv-status-failed)" }}>{error}</p>}
 
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button type="button" data-testid="approval-reject" disabled={busy} style={{ ...btn, flex: "1 1 120px", ...dimmed(busy) }} onClick={() => onDecide(approval.id, "REJECTED", undefined)}>

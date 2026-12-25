@@ -11,6 +11,8 @@ export interface ReadableApproval {
   additionalText?: unknown;
   /** The question itself is longer than what the server sends. */
   descriptionCut?: unknown;
+  /** OTO-02: who asks and what, when it is a program outside and no agent. */
+  outsideAsk?: unknown;
 }
 type Artifact = NonNullable<ReadableApproval["artifact"]>;
 
@@ -47,6 +49,8 @@ export function contentCut(a: ReadableApproval): boolean {
   if (a.descriptionCut) return true;
   // What an escape would reach is not here at all: a stored target that the server could not read.
   if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
+  // An outside program that asks without its name or its words: nobody knows what the yes would be to.
+  if (a.type === "OUTSIDE_ASK" && !outsideAsk(a)) return true;
   if (cutBehind(a.additionalText, 2_000) || (typeof a.additionalText === "string" && a.additionalText.length === 200)) return true;
   const own = ownContent(a.artifact);
   return !!own && (!!own.cut || !!own.changed || (!own.shows && (cutBehind(own.body, 8_000) || cutBehind(own.title, 300))));
@@ -64,4 +68,25 @@ export function wholeQuestion(a: { description?: string | null; metadata?: unkno
   const question = isObj(a.metadata) ? a.metadata.question : null;
   const start = a.description ?? "";
   return typeof question === "string" && question.length > start.length && question.startsWith(start) ? question : a.description ?? undefined;
+}
+
+/** Platform names are not translated. */
+const PLATFORMS: Record<string, string> = { N8N: "n8n", MAKE: "Make", ZAPIER: "Zapier", GENERIC: "REST" };
+
+/** The program took its ask back: nobody decided it, whatever the row's status says. */
+export const askTakenBack = (a: ReadableApproval): boolean =>
+  a.type === "OUTSIDE_ASK" && isObj(a.outsideAsk) && a.outsideAsk.withdrawn === true;
+
+/** OTO-02: the outside program that asks, and its own words. Null for every approval of an agent. */
+export function outsideAsk(a: ReadableApproval): { program: string; platform: string; text: string } | null {
+  if (a.type !== "OUTSIDE_ASK" || !isObj(a.outsideAsk)) return null;
+  const { program, platform, text } = a.outsideAsk;
+  if (typeof program !== "string" || !program || typeof platform !== "string" || typeof text !== "string" || !text) return null;
+  return { program, platform: PLATFORMS[platform] ?? platform, text };
+}
+
+/** The title of an approval. The words of an outside program are never the title: they stand below, marked as its own. */
+export function approvalTitle(a: ReadableApproval & { description?: string | null }, t: (key: string, values?: Record<string, string>) => string): string {
+  const outside = outsideAsk(a);
+  return outside ? t("app.approvals.reading.outsideTitle", { program: outside.program }) : a.description ?? "";
 }

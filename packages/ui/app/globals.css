@@ -1389,11 +1389,16 @@ html.light .bv-approval-item { background: rgba(15,23,42,0.02); }
   .bv-runs-row > :nth-child(2),
   .bv-runs-row > :nth-child(5) { display: none; }
 }
+/* No sidebar below this width: the steer box takes the whole line. */
+@media (max-width: 1023px) {
+  .bv-run-steer { inset-inline: 0 !important; padding-inline: 16px !important; }
+}
 @container bv-dash (max-width: 600px) {
   .bv-metrics    { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .bv-metric     { padding: 14px; }
   .bv-page-head  { flex-direction: column; align-items: stretch; }
-  .bv-page-head-actions { justify-content: space-between; }
+  .bv-page-head-actions { justify-content: space-between; flex-wrap: wrap; }
+  .bv-page-head-actions > * { min-width: 0; max-width: 100%; }
   .bv-display    { font-size: 24px !important; }
   .bv-runs-row {
     grid-template-columns: 1fr auto;
@@ -1502,6 +1507,9 @@ h1, h2, h3, p, label { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: no-preference) {
   .job-mode-in { animation: job-mode-in 180ms ease-out; }
 }
+
+/* An arrow that means "back" or "on" points the other way in a right-to-left language. `scale` leaves an inline transform alone. */
+[dir="rtl"] .bv-dir { scale: -1 1; }
 
 /* BRA-UX-05i: onay sheet'i. Mobilde alt sheet, masaüstünde yan panel; açılış hareketi hareket azaltma tercihinde yok. */
 .ac-sheet { max-height: 92dvh; border-radius: 16px 16px 0 0; }

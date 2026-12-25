@@ -12,6 +12,10 @@ import { runWithTenant } from "../../lib/tenant-context";
 import { enrollmentInput } from "../../modules/device-pairing/contract";
 import { fingerprint, possessionInput } from "../../modules/device-pairing/delegation-contract";
 
+// The ordinary run that is started here gets no job: the queue is shared with the other files, and a worker of theirs would take it.
+const enqueue = vi.hoisted(() => vi.fn());
+vi.mock("../../modules/pipeline/runner", async original => ({ ...await original<typeof import("../../modules/pipeline/runner")>(), enqueueRun: enqueue }));
+
 bindEnvToTestDb();
 
 it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-scoped executor and retires the enrolled pair", async () => {
@@ -279,10 +283,27 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("boots a dedicated tenant-s
     messages.splice(0);
     vi.stubEnv("RUN_COST_CONSENT", "false");
     expect((await start(undefined, consented)).status).toBe(409); // switch off: an unknown field, as before
+    // ENT-06: with a project limit as the source of budgets an ordinary run gets one, a paired review calls no tool and gets none.
+    const { config } = await db.pipeline.findUniqueOrThrow({ where: { id: pipelineId }, select: { config: true } });
+    await db.pipeline.update({ where: { id: pipelineId }, data: { config: { monthlyBudgetUsd: 10 } } });
+    await db.activityLog.create({ data: { tenantId, actor: userId, action: "pipeline.budget.update", resource: "pipeline",
+      resourceId: pipelineId, details: { monthlyBudgetUsd: 10 } } });
+    vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+    const plainRun = await request("/pipelines/" + pipelineId + "/run", "", {});
+    expect(plainRun.status).toBe(201);
+    const plainRunId = (await plainRun.json() as { id: string }).id;
+    const budgetOf = async (id: string) => (await db.run.findUniqueOrThrow({ where: { id }, select: { budgetUsd: true } })).budgetUsd;
+    expect(Number(await budgetOf(plainRunId))).toBe(10);
+    expect(enqueue.mock.calls.map(([id]) => id)).toEqual([plainRunId]);
+    await db.run.update({ where: { id: plainRunId }, data: { status: "CANCELLED", completedAt: new Date() } });
     const started = await start();
     expect(started.status).toBe(201);
     const task = await started.json() as { approvalId: string; runId: string; reviewOnly: boolean };
     expect(task.reviewOnly).toBe(true);
+    expect(await budgetOf(task.runId)).toBeNull();
+    expect(await db.activityLog.count({ where: { tenantId, action: "run.budget", resourceId: task.runId } })).toBe(0);
+    vi.stubEnv("RUN_BUDGET_SOURCE", "false");
+    await db.pipeline.update({ where: { id: pipelineId }, data: { config: config ?? {} } });
     const snapshot = (await review(task.approvalId))!;
     expect(snapshot.action).toMatchObject({ runId: task.runId, toolName: "pipeline.step.review.v1",
       input: { gate: "step", name: "verify", stepIndex: 0, agentRole: "reviewer" } });

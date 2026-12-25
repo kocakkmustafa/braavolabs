@@ -33,13 +33,15 @@ export type DecisionResult =
   | { kind: "controlRefused" } // 409: this control's approval was not accepted; nobody decided it
   | { kind: "claimFailed" }   // karar KAYDEDİLDİ ama devir alınamadı: koşu FAILED kalabilir
   | { kind: "forbidden" }     // approval:decide yok (403)
+  | { kind: "takenBack" }     // 409: the outside program withdrew its ask; nobody decided it
   | { kind: "stale" }         // 404/409: başkası karar verdi / değişti → liste yenilenmeli
   | { kind: "error" };
 
 /** Karar hatasını sınıflar (403 yetki, 404/409 bayat, diğer genel). Paylaşımlı: inbox ve onay sayfaları. */
-export function decisionErrorKind(err: unknown): "forbidden" | "stale" | "error" {
+export function decisionErrorKind(err: unknown): "forbidden" | "takenBack" | "stale" | "error" {
   const { status, code } = (err ?? {}) as { status?: unknown; code?: unknown };
   if (status === 409 && code === "RUN_NOT_READY") return "error"; // not saved, nobody decided: send it again
+  if (status === 409 && code === "APPROVAL_TAKEN_BACK") return "takenBack";
   if (status === 403) return "forbidden";
   if (status === 404 || status === 409) return "stale";
   return "error";
@@ -59,6 +61,7 @@ export async function decideResult(
 export function decisionMessageKey(k: DecisionResult["kind"]): string | null {
   switch (k) {
     case "forbidden": return "app.inbox.approvalForbidden";
+    case "takenBack": return "app.inbox.takenBack";
     case "stale": return "app.inbox.approvalConflict";
     case "controlRefused": return "app.inbox.controlRefused";
     case "error": return "app.inbox.approvalFailed";
@@ -67,7 +70,7 @@ export function decisionMessageKey(k: DecisionResult["kind"]): string | null {
 }
 
 /** Karar sonrası listeler yenilenmeli mi? (403/genel hatada kart olduğu gibi kalır.) */
-export const refreshesLists = (k: DecisionResult["kind"]) => k === "ok" || k === "claimFailed" || k === "stale" || k === "controlRefused";
+export const refreshesLists = (k: DecisionResult["kind"]) => k === "ok" || k === "claimFailed" || k === "stale" || k === "takenBack" || k === "controlRefused";
 
 /** Makbuz: yalnız sunucunun `receipt_not_found` 404'ü "makbuz yok"; koşu bulunamadı vb. hata. */
 export function receiptFailureKind(err: unknown): "none" | "error" {

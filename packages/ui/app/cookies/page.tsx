@@ -86,7 +86,7 @@ export default function CookiesPage() {
             className="flex items-center gap-1.5 no-underline text-sm transition-colors"
             style={{ color: "var(--color-on-surface-variant)" }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>
             {t("static.common.back")}
           </a>
           <a

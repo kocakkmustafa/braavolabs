@@ -21,7 +21,7 @@ import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, appr
 import { controlRefused, decisionErrorKind, decisionMessageKey, needsStopReason, refreshesLists, reviewToSend } from "../../lib/inboxActions";
 import BrandMotion from "../BrandMotion";
 import { approvalMotion } from "../../lib/brandMotion";
-import { contentCut, ownContent } from "../../lib/approvalReading";
+import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "./ApprovalReading";
 
 export default function ApprovalsLegacy() {
@@ -123,7 +123,7 @@ export default function ApprovalsLegacy() {
           style={{
             background: "rgba(255,77,77,0.08)",
             border: "1px solid rgba(255,77,77,0.22)",
-            color: "#FF8A8A",
+            color: "var(--bv-status-failed)",
           }}
         >
           <span className="material-symbols-outlined" style={{ fontSize: 18, color: "#FF4D4D" }}>
@@ -171,7 +171,7 @@ export default function ApprovalsLegacy() {
                 className="bv-title mb-1"
                 style={{ fontSize: 17 }}
               >
-                {a.description}
+                {approvalTitle(a, t)}
               </p>
 
               {/* Details row: amount + run link */}
@@ -244,11 +244,11 @@ export default function ApprovalsLegacy() {
               <div className="bv-divider mb-4" />
 
               {/* Actions */}
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {!contentCut(a) && <button
                   onClick={() => { noteRef.current = a.type === "INPUT" || needsStopReason(a) ? (answers[a.id] ?? "").trim() : undefined; return decide(a.id, "APPROVED"); }}
                   disabled={loading || ((a.type === "INPUT" || needsStopReason(a)) && !(answers[a.id] ?? "").trim())}
-                  className="bv-btn bv-btn-primary bv-btn-sm"
+                  className="bv-btn bv-btn-primary bv-btn-sm whitespace-nowrap"
                 >
                   <span className="material-symbols-outlined" style={{ fontSize: 15 }}>
                     check
@@ -263,7 +263,7 @@ export default function ApprovalsLegacy() {
                 <button
                   onClick={() => { noteRef.current = undefined; return decide(a.id, "REJECTED"); }}
                   disabled={loading}
-                  className="bv-btn bv-btn-danger bv-btn-sm"
+                  className="bv-btn bv-btn-danger bv-btn-sm whitespace-nowrap"
                 >
                   <span className="material-symbols-outlined" style={{ fontSize: 15 }}>
                     close

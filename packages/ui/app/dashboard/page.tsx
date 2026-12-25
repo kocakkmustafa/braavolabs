@@ -34,6 +34,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
+import { approvalTitle, outsideAsk } from "../../lib/approvalReading";
 import { bidiIsolate, formatCurrency, formatNumber } from "../../i18n/locales";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -66,6 +67,8 @@ interface RunRow {
 interface ApprovalRow {
   id: string;
   type?: string;
+  /** OTO-02: an outside program asks, not an agent. */
+  outsideAsk?: unknown;
   description?: string;
   amountUsd?: number;
   createdAt?: string;
@@ -420,12 +423,13 @@ function RecentRunsPanel(props: {
   const displayFormat = useDisplayFormats();
   const relativeLocale = useRelativeLocale();
   const uiText = useLegacyTranslations("uiCopy");
+  const stateLabel = useStateLabel();
   const { runs, loaded, filter, setFilter, counts } = props;
   const t = useTranslations();
 
   return (
     <section className="bv-glass bv-panel">
-      <header className="bv-panel-head">
+      <header className="bv-panel-head" style={{ flexWrap: "wrap" }}>
         <div>
           <h2 className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className={`bv-dot bv-running bv-ping`} aria-hidden />
@@ -441,20 +445,14 @@ function RecentRunsPanel(props: {
       </header>
 
       <div className="bv-fpills">
-        {([
-          ["all", "All"],
-          ["running", "Running"],
-          ["completed", "Completed"],
-          ["pending", "Pending"],
-          ["failed", "Failed"],
-        ] as const).map(([id, label]) => (
+        {(["all", "running", "completed", "pending", "failed"] as const).map((id) => (
           <button
             key={id}
             type="button"
             className={`bv-fpill ${filter === id ? "active" : ""}`}
             onClick={() => setFilter(id)}
           >
-            <span>{label}</span>
+            <span>{id === "all" ? t("app.runsList.filterAll") : stateLabel(id)}</span>
             <span className="bv-fpill-count">{counts[id]}</span>
           </button>
         ))}
@@ -572,6 +570,7 @@ function ActivityFeed({
 }) {
   const stateLabel = useStateLabel();
   const relativeLocale = useRelativeLocale();
+  const words = useTranslations();
   const runtimeCopy = useRuntimeTranslations("runtime");
   const uiText = useLegacyTranslations("uiCopy");
   type ActivityItem = { text: string; time: string; icon: string; iconColor?: string };
@@ -592,9 +591,9 @@ function ActivityFeed({
 
     approvals.slice(0, 2).forEach((a) => {
       all.push({
-        text: runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
+        text: outsideAsk(a) ? approvalTitle(a, words) : runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
         time: timeAgo(a.createdAt, relativeLocale),
-        icon: "paid",
+        icon: outsideAsk(a) ? "approval" : "paid",
         iconColor: "var(--bv-status-running)",
       });
     });
@@ -609,7 +608,7 @@ function ActivityFeed({
     });
 
     return all.slice(0, 7);
-  }, [runs, approvals, risks, relativeLocale]);
+  }, [runs, approvals, risks, relativeLocale, words]);
 
   if (!loaded) {
     return (
@@ -703,7 +702,7 @@ function ApprovalsPanel({
 
   return (
     <section className={`bv-glass bv-panel ${approvals.length > 0 ? "bv-pulse-glow" : ""}`}>
-      <header className="bv-panel-head">
+      <header className="bv-panel-head" style={{ flexWrap: "wrap" }}>
         <div>
           <h2 className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className="material-symbols-outlined" style={{ fontSize: 18 }} aria-hidden>approval</span>
@@ -713,7 +712,7 @@ function ApprovalsPanel({
         </div>
         {approvals.length > 0 && (
           <span className="bv-pill bv-pill-amber">
-            {approvals.length}{" "}{uiText("mc9b9115552be")}</span>
+            {t("app.approvalCenter.live", { count: approvals.length })}</span>
         )}
       </header>
 
@@ -744,7 +743,7 @@ function ApprovalsPanel({
               </span>
               <div style={{ minWidth: 0 }}>
                 <div className="bv-approval-title">
-                  {a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
+                  {outsideAsk(a) ? approvalTitle(a, t) : a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
                 </div>
                 <div className="bv-approval-meta">
                   {typeof a.amountUsd === "number" ? (
@@ -752,7 +751,7 @@ function ApprovalsPanel({
                       {displayFormat.usd(a.amountUsd)}
                     </span>
                   ) : (
-                    a.type ?? "—"
+                    outsideAsk(a) ? t("app.approvalCenter.type.OUTSIDE_ASK") : a.type ?? "—"
                   )}
                   {a.createdAt && <> · {timeAgo(a.createdAt, relativeLocale)}</>}
                 </div>
@@ -771,7 +770,7 @@ function ApprovalsPanel({
       {approvals.length > list.length && (
         <Link href="/approvals" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ marginTop: 4 }}>
           <span>{t("app.dashboard.viewAll")}</span>
-          <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+          <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
         </Link>
       )}
     </section>
@@ -840,7 +839,7 @@ function RiskPanel({ risks, loaded }: { risks: RiskEvent[]; loaded: boolean }) {
 
       <Link href="/risks" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ width: "100%", marginTop: 4 }}>
         <span>{t("app.dashboard.openRiskInbox")}</span>
-        <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+        <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
       </Link>
     </section>
   );

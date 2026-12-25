@@ -30,6 +30,8 @@ import { toPublicCompany } from "../company/redact";
 import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
+import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
+import { OUTSIDE_ASK, outsideAskOf, TAKEN_BACK, takenBack, withOutsideAsk } from "../external/outside-ask-text";
 import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
@@ -149,7 +151,7 @@ async function attachArtifacts<T extends { id: string; runId: string; status: st
   // per distinct company, never one-per-approval.
   // AJS-09: an approval of a stage is about this run's own work, so the newest draft of the company is never its content.
   const isStage = (a: { metadata?: unknown }) => !!(a.metadata as { stage?: unknown } | null | undefined)?.stage;
-  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval) && !isStage(o.approval)); // its mails are never some other draft
+  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval) && !isStage(o.approval) && !outsideAskOf(o.approval.metadata)); // its mails are never some other draft
   if (needsDraft.length > 0) {
     const runIds = [...new Set(needsDraft.map((o) => o.runId))];
     const runs = await prisma.run.findMany({
@@ -241,7 +243,7 @@ approvalRouter.get("/", async (req, res, next) => {
       },
     }));
     // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(projectApprovalRow);
+    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(withOutsideAsk).map(projectApprovalRow);
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();
@@ -408,7 +410,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       throw new AppError(404, "Approval not found");
     }
     if (approval.status !== "PENDING") {
-      throw new AppError(409, "Approval already decided");
+      throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
@@ -450,6 +452,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
     if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
+    // OTO-02: while a Stop holds the company an outside program gets no yes. A Stop after this look closes the ask itself.
+    if (approval.type === OUTSIDE_ASK && decision === "APPROVED" && !await mayAsk(req.auth!.tenantId, approval.run.pipeline.companyId)) {
+      throw new AppError(409, "Work of this company is stopped; this can only be refused");
+    }
     const result = await tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
@@ -563,6 +569,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         }
       } else if (siteQuestion) {
         // Neither answer starts or cancels the run (ONY-06 d); the question never held it (open-gate.ts).
+      } else if (approval.type === OUTSIDE_ASK && decision === "APPROVED") {
+        // OTO-02: a yes to an outside program ends the record of its ask. No job, no agent; a no goes the way of every no.
+        await completeOutsideAsk(tx, approval, tenantId, companyId);
       } else if (decision === "APPROVED") {
         ({ enqueue, from } = await driveApprovedRun(tx, approval.id, approval.runId, tenantId));
         // The parallel approval that resumed the run also queues its job (after its own control was sent): a second n8n
@@ -633,11 +642,13 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // decided_by NULL (it is a FK to users), so those must not be reported as "another admin" (BRA-227 PR-1b(b), -5).
       let closedBySystem = false;
       let expired = false;
+      let back = false;
       try {
         const now = await prisma.approval.findFirst({
           where: { id: approval.id, run: { pipeline: { company: memberCompany(req.auth!) } } },
-          select: { decidedBy: true, status: true },
+          select: { decidedBy: true, status: true, type: true, metadata: true },
         });
+        back = !!now && takenBack(now);
         // The database suppresses late claims even between hourly sweeps.
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
@@ -646,7 +657,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
-        : "Approval was just decided by another admin");
+        : "Approval was just decided by another admin", undefined, back ? TAKEN_BACK : undefined);
     }
 
     // Refused here: the copy that waits on the phone must not be answered any more.
