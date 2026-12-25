@@ -30,6 +30,7 @@ export const RETIRED_MODELS: Partial<Record<AIProviderType, readonly string[]>> 
 /**
  * Chat models of the same pages that were never offered here, but can stand in a saved setting or in a provider's live
  * list. Names without their date: `isRetiredModel` also compares without it.
+ * A name that has a price of another provider does not belong here: it would be sent at that price.
  */
 export const ENDED_MODELS: Partial<Record<AIProviderType, readonly string[]>> = {
   OPENAI: [
@@ -68,7 +69,7 @@ export const ENDED_MODELS: Partial<Record<AIProviderType, readonly string[]>> = 
     "qwen3-coder-plus", "qwen3-coder-flash", "qwen3.5-plus", "qwen3.5-flash", "qwq-plus",
   ],
   CEREBRAS: [
-    "zai-glm-4.7", "zai-glm-4.6", "gemma-4-31b", "llama3.1-8b", "llama-3.3-70b", "qwen-3-32b",
+    "zai-glm-4.7", "zai-glm-4.6", "gemma-4-31b", "llama3.1-8b", "qwen-3-32b",
     "qwen-3-235b-a22b-instruct-2507",
   ],
 };

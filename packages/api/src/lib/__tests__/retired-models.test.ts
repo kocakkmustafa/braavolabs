@@ -9,6 +9,7 @@ import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, PROVIDER_DEFAULT_MODELS
 import { REAL_RUN_DEFAULT_MODELS, REAL_RUN_PRICES } from "../../modules/bench/real-run/pricing";
 import { listPrice, settledMicros, worstCaseMicros } from "../../modules/spend-cap/route-policy";
 import { priceForModel } from "../modelPricing";
+import { listPrice } from "../../modules/spend-cap/route-policy";
 import { ENDED_MODELS, isRetiredModel, NEW_AGENT_MODEL, refusesTheModel, RETIRED_MODELS } from "../retired-models";
 
 const cloud = (Object.keys(PROVIDER_MODELS) as AIProviderType[]).filter((p) => !LOCAL_PROVIDERS.has(p));
@@ -67,6 +68,10 @@ describe("offered and retired models", () => {
       ["GOOGLE", "gemini-2.5-flash-lite"], ["GROQ", "gpt-4o"], ["constructor", "name"]]) {
       expect([m, isRetiredModel(p, m), web.isRetiredModel(m, p)]).toEqual([m, false, false]);
     }
+  });
+
+  it("a name that was never offered here has no price, because the listed one is another provider's", () => {
+    for (const m of Object.values(ENDED_MODELS).flat()) expect([m, listPrice(m)]).toEqual([m, null]);
   });
 
   it("an ended name stays with its provider and is not swapped", () => {
