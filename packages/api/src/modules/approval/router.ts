@@ -36,6 +36,7 @@ import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
+import { replyAllowed } from "./spoken-reply";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
@@ -280,22 +281,12 @@ export async function readRunState(client: RunTransitionClient, runId: string, t
 }
 
 /**
- * BRA-P0-02c-3: HANDOFF reject / failed-claim → run FAILED. Off: the legacy
- * unconditional-status write (CAS only). On: a run that is RUNNING/RESUMING is
- * working (e.g. an operator /continue took over) and must NOT be failed by a
- * stale decide — returns null (nothing written). Illegal edges (COMPLETED …)
- * are left alone by the callers; a lost race is theirs to surface.
+ * BRA-P0-02c-3: HANDOFF reject / failed-claim: the run stays FAILED. A run that went on in the meantime (retry, /continue, an
+ * approval it waits for now) is not ended by an old offer: nothing is written then, in both modes of the state machine. A lost
+ * race is the caller's to surface.
  */
-async function failRunAfterHandoffDecision(
-  client: RunTransitionClient,
-  runId: string,
-  tenantId: string,
-): Promise<TransitionOutcome | null> {
-  if (isJobStateDualWriteEnabled()) {
-    const cur = await readRunState(client, runId, tenantId);
-    if (cur === "RUNNING" || cur === "RESUMING") return null;
-  }
-  return transitionRun(client, runId, "FAILED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true });
+function failRunAfterHandoffDecision(client: RunTransitionClient, runId: string, tenantId: string): Promise<TransitionOutcome> {
+  return transitionRun(client, runId, "FAILED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true, onlyIfStatus: ["FAILED"] });
 }
 
 /**
@@ -319,8 +310,8 @@ export async function driveApprovedRun(
     // BRA-227 PR-1a: the legacy write below is unchecked (transitionRun skips the graph while the flag is off), so
     // an approval decided on a run that already ENDED (/stop, completed) used to move it back to RUNNING and
     // enqueue it: a cancelled run came back to life. A finished run is never started by a decision; the decision
-    // itself stands (same as the flag-ON path, where decideResume refuses it). Every other state keeps the legacy
-    // behaviour (A/B, PAUSED, FAILED, already RUNNING) unchanged.
+    // itself stands (same as the flag-ON path, where decideResume refuses it). A run that FAILED has ended too: its approvals
+    // end with it (run/ended-cards.ts). Every other state keeps the legacy behaviour (A/B, PAUSED, already RUNNING) unchanged.
     // teyit #391 r3 Y-1 (mixed flags, EXACT on + DUAL_WRITE off): without this, EVERY decision of a parallel group enqueues a job and
     // two such jobs take each other's rows as "lost": the run stays RUNNING with no carrier. With EXACT on only the LAST decision
     // starts a job (run lock + other-gate check, as in the flag-on path below). EXACT off (live): none of this runs.
@@ -335,7 +326,7 @@ export async function driveApprovedRun(
     }
     const cur = await readRunState(tx, runId, tenantId);
     if (!cur) throw new AppError(404, "Run not found");
-    if (isTerminal(cur)) return { enqueue: false, from: cur };
+    if (isTerminal(cur) || cur === "FAILED") return { enqueue: false, from: cur };
     const r = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: false });
     return { enqueue: true, from: r.from };
   }
@@ -376,6 +367,8 @@ const decideSchema = z.object({
   // Optional operator note. For INPUT approvals (agent ask_user), an APPROVED
   // note is required for bounded questions. For SPEND it is audit-only.
   note: z.string().max(4000).optional(),
+  // EK4-05: the note was given on the question's notification. It may answer a question and approve nothing else.
+  reply: z.literal(true).optional(),
 });
 
 // EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
@@ -399,7 +392,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review, client } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client, reply } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -412,6 +405,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
+    if (reply && !replyAllowed(approval, decision, note, reason, review, client)) throw new AppError(400, "Only a question can be answered here");
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)
@@ -550,7 +544,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       if (approval.type === "HANDOFF") {
         if (decision === "REJECTED") {
           const o = await failRunAfterHandoffDecision(tx, approval.runId, tenantId);
-          if (o && !(!o.ok && o.reason === "illegal_transition")) {
+          if (o.ok || o.reason !== "illegal_transition") {
             assertTransitioned(o, { status: 409, message: "Run cannot be failed from its current state" });
           }
         }

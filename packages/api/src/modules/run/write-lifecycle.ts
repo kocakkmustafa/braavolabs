@@ -1,8 +1,11 @@
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { transitionRun, isJobStateDualWriteEnabled } from "./transition";
 import type { JobState } from "./job-state";
+import { endWithCards } from "./ended-cards";
 import { beatRun, forgetBeat } from "./heartbeat";
+
+type Tx = import("@prisma/client").Prisma.TransactionClient;
 
 /**
  * BRA-P0-02c-4/-5: the graph and hierarchical runners' lifecycle writer. Shared (02c-5). Every RUNNING/FAILED/
@@ -17,7 +20,8 @@ import { beatRun, forgetBeat } from "./heartbeat";
  * re-read ONCE so the right edge is chosen for the fresh state. A paused
  * (PAUSED/NEEDS_APPROVAL) run has no edge to COMPLETED, so it stays as the
  * operator left it: the finished steps are persisted and /resume re-enters the
- * runner, which restores them and finalizes (ADR-0001 (a)).
+ * runner, which restores them and finalizes (ADR-0001 (a)). An approval that is still open holds a good end in both modes
+ * (`endWithCards`, which also closes the approvals of a run that failed, in the same transaction).
  */
 export async function writeLifecycle(
   runId: string,
@@ -29,7 +33,10 @@ export async function writeLifecycle(
 ): Promise<boolean> {
   const dual = isJobStateDualWriteEnabled();
   for (let attempt = 0; attempt < (dual ? 2 : 1); attempt++) {
-    const o = await transitionRun(guard?.tx ?? prisma, runId, to, { tenantId, extra, legacyUnchecked: true, ...(guard?.onlyIfStatus ? { onlyIfStatus: guard.onlyIfStatus } : {}) });
+    const opts = { tenantId, extra, legacyUnchecked: true, ...(guard?.onlyIfStatus ? { onlyIfStatus: guard.onlyIfStatus } : {}) };
+    const o = to === "FAILED" || to === "COMPLETED"
+      ? await (guard?.tx ? endWithCards(guard.tx as Tx, runId, to, opts) : tenantTx((tx) => endWithCards(tx, runId, to, opts)))
+      : await transitionRun(guard?.tx ?? prisma, runId, to, opts);
     if (o.ok) {
       // BRA-P0-04d: alımda taze kalp atışı (kısıtsız); terminal/duraklatmada hafızayı boşalt.
       if (to === "RUNNING") await beatRun(runId, tenantId, { force: true });

@@ -33,7 +33,7 @@ import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../
 type Tab = "overview" | "pipelines" | "agents" | "runs" | "contacts" | "memory" | "compare";
 type CompanyScope = {
   revision: number; tenantId: string | null; companyId: string; active: boolean;
-  modelRequest?: object; autonomyRequest?: object; composerRequest?: object;
+  modelRequest?: object; autonomyRequest?: object; composerRequest?: object; pauseRequest?: object;
   /** The draft whose Create had no clear answer: it may be saved already, so it is never sent a second time. */
   unsureDraft?: DraftResult;
 };
@@ -44,10 +44,11 @@ type ActionState = {
   composerDraft: DraftResult | null;
   composerResult: { name: string; droppedTools: string[]; provider: string | null; model: string | null } | null;
   savingAutonomyId: string | null;
+  togglingPause: boolean;
 };
 const blankActions = (scope: CompanyScope): ActionState => ({
   scope, modelSaving: false, modelError: null, composerLoading: false,
-  composerError: null, composerDraft: null, composerResult: null, savingAutonomyId: null,
+  composerError: null, composerDraft: null, composerResult: null, savingAutonomyId: null, togglingPause: false,
 });
 
 export default function CompanyDetailPage() {
@@ -104,7 +105,7 @@ export default function CompanyDetailPage() {
   // choices and runs state are separate from this callback/toast boundary.
   const [storedActions, setStoredActions] = useState(() => blankActions(scope));
   const actions = storedActions.scope === scope ? storedActions : blankActions(scope);
-  const { composerLoading, composerError, composerDraft, composerResult, modelSaving, modelError, savingAutonomyId } = actions;
+  const { composerLoading, composerError, composerDraft, composerResult, modelSaving, modelError, savingAutonomyId, togglingPause } = actions;
   function changeActions(update: (previous: ActionState) => ActionState) {
     if (!ownsScope()) return;
     setStoredActions(previous => ownsScope() ? update(previous.scope === scope ? previous : blankActions(scope)) : previous);
@@ -172,6 +173,32 @@ export default function CompanyDetailPage() {
     }
   };
 
+  const handleTogglePause = async () => {
+    const accessToken = useAppStore.getState().token;
+    if (!accessToken || !company || !ownsScope() || scope.pauseRequest) return;
+    const request = {};
+    scope.pauseRequest = request;
+    const ownsRequest = () => ownsScope() && scope.pauseRequest === request;
+    const active = company.status === "ACTIVE";
+    changeActions(previous => ({ ...previous, togglingPause: true }));
+    try {
+      const saved = active ? await api.pauseCompany(accessToken, company.id) : await api.resumeCompany(accessToken, company.id);
+      if (!ownsRequest()) return;
+      setCompany((c: any) => c ? { ...c, status: saved?.status ?? (active ? "PAUSED" : "ACTIVE") } : c);
+    } catch (e: any) {
+      if (!ownsRequest() || e instanceof SessionChangedError) return;
+      toast(describeFailure(e, t("app.companies.actionFailed")), "error");
+      // The change may have been saved, or made elsewhere: the page shows what the server holds.
+      const held = await api.getCompany(useAppStore.getState().token!, company.id).catch(() => null);
+      if (ownsRequest() && held?.status) setCompany((c: any) => c ? { ...c, status: held.status } : c);
+    } finally {
+      if (ownsRequest()) {
+        scope.pauseRequest = undefined;
+        changeActions(previous => ({ ...previous, togglingPause: false }));
+      }
+    }
+  };
+
   const handleSetAutonomy = async (
     agentId: string,
     autonomy: "SUPERVISED" | "BALANCED" | "AUTONOMOUS",
@@ -182,8 +209,8 @@ export default function CompanyDetailPage() {
     scope.autonomyRequest = request;
     const ownsRequest = () => ownsScope() && scope.autonomyRequest === request;
     changeActions(previous => ({ ...previous, savingAutonomyId: agentId }));
-    // Optimistic: reflect the choice immediately, roll back on failure.
-    const prev = company;
+    // Optimistic: reflect the choice immediately, roll back this choice alone on failure.
+    const before = company.agents?.find((a: any) => a.id === agentId)?.autonomy;
     setCompany((c: any) =>
       c
         ? { ...c, agents: c.agents?.map((a: any) => (a.id === agentId ? { ...a, autonomy } : a)) }
@@ -195,7 +222,7 @@ export default function CompanyDetailPage() {
       toast(t("app.autonomy.saved", { level: t(`app.autonomy.level.${autonomy}`) }), "success");
     } catch (e: any) {
       if (!ownsRequest() || e instanceof SessionChangedError) return;
-      setCompany(prev); // roll back
+      setCompany((c: any) => c ? { ...c, agents: c.agents?.map((a: any) => (a.id === agentId ? { ...a, autonomy: before } : a)) } : c);
       toast(e?.message ?? t("app.autonomy.saveFailed"), "error");
     } finally {
       if (ownsRequest()) {
@@ -397,13 +424,15 @@ export default function CompanyDetailPage() {
 
         <div className="bv-page-head-actions">
           <Link href="/companies" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ textDecoration: "none" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>arrow_back</span>
             {t("app.companyDetail.back")}
           </Link>
-          <button className="bv-btn bv-btn-ghost bv-btn-sm">
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>pause</span>{uiText("m33b2dcf5a00e")}</button>
-          <button className="bv-btn bv-btn-ghost bv-btn-sm">
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>archive</span>{uiText("m4aff80e9ddd2")}</button>
+          {(company.status === "ACTIVE" || company.status === "PAUSED") && (
+            <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={handleTogglePause} aria-disabled={togglingPause} aria-busy={togglingPause} style={{ opacity: togglingPause ? 0.6 : 1 }}>
+              <span aria-hidden="true" className="material-symbols-outlined" style={{ fontSize: 14 }}>{company.status === "ACTIVE" ? "pause" : "play_arrow"}</span>
+              {t(company.status === "ACTIVE" ? "app.companies.pause" : "app.companies.resume")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -424,7 +453,7 @@ export default function CompanyDetailPage() {
       )}
 
       {/* ── Tabs ── */}
-      <div style={{ display: "flex", gap: 4, borderBottom: "1px solid var(--color-outline-variant)", marginBottom: 28 }}>
+      <div style={{ display: "flex", gap: 4, padding: "4px 4px 0", overflowX: "auto", overflowY: "hidden", borderBottom: "1px solid var(--color-outline-variant)", marginBottom: 28 }}>
         {tabs.map((tabItem) => {
           const active = tab === tabItem.key;
           return (
@@ -432,12 +461,13 @@ export default function CompanyDetailPage() {
               key={tabItem.key}
               onClick={() => setTab(tabItem.key)}
               style={{
+                flexShrink: 0,
+                whiteSpace: "nowrap",
                 padding: "12px 18px",
                 fontSize: 14,
                 fontWeight: 500,
                 border: "none",
                 borderBottom: active ? "2px solid #3B82F6" : "2px solid transparent",
-                marginBottom: -1,
                 background: "transparent",
                 color: active ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
                 cursor: "pointer",
@@ -744,7 +774,7 @@ export default function CompanyDetailPage() {
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <span className="bv-caption">{formatDisplayDateTime(r.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}</span>
-                  <span className="material-symbols-outlined" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
+                  <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
                 </div>
               </Link>
             );

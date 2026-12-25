@@ -25,17 +25,9 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
   // The session is renewed while the page is open; a key that is shown only once must not go away with it.
   const session = useRef(token);
   session.current = token;
-
-  // The keyboard goes back to the button that asked. After a change that button can be gone or switched off: then to what is said here.
+  const part = useRef<HTMLElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  // The button itself, not the focused element: Safari does not focus a button that is clicked.
-  const open = (next: Change, from: HTMLElement) => { opener.current = from; setAsked(next); };
-  useEffect(() => {
-    if (asked || busy || !opener.current) return;
-    returnFocus(opener.current.isConnected ? opener.current : heading.current);
-    opener.current = null;
-  }, [asked, busy]);
+  const answer = useRef<string | null>(null);
 
   useEffect(() => {
     let here = true;
@@ -44,25 +36,44 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
     return () => { here = false; };
   }, [connectionId]);
 
+  // Closed without a yes: back to the button that asked.
+  useEffect(() => {
+    if (!asked && !answer.current) returnFocus(opener.current);
+  }, [asked]);
+  // The pressed button was closed meanwhile: the keyboard goes to what came of it, unless the person has moved on.
+  useEffect(() => {
+    if (busy || !answer.current) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || part.current?.contains(at)) part.current?.querySelector<HTMLElement>(answer.current)?.focus();
+    answer.current = null;
+  }, [busy]);
+
+  // The button itself, not the focused element: Safari does not focus a button that is clicked.
+  function ask(next: Change, from: HTMLElement) {
+    opener.current = from;
+    setAsked(next);
+  }
+
   async function change({ kind, company }: Change) {
     if (busy) return;
+    answer.current = kind === "grant" ? "[data-testid=outside-asks-shown]" : `[data-testid=${JSON.stringify(`outside-asks-${company.companyId}`)}] p`;
     setAsked(null); setBusy(true); setFailed(null); setShown(null);
     try {
       if (kind === "grant") setShown({ companyId: company.companyId, key: (await api.grantOutsideAsks(session.current, connectionId, company.companyId)).secret });
       else await api.revokeOutsideAsks(session.current, connectionId, company.companyId);
       setState((s) => s && { ...s, companies: s.companies.map((c) => (c.companyId === company.companyId ? { ...c, active: kind === "grant" } : c)) });
-    } catch { setFailed("change"); }
+    } catch { setFailed("change"); answer.current = "[role=alert]"; }
     setBusy(false);
   }
 
   return (
-    <section data-testid="outside-asks" className="px-5 py-4" style={{ display: "grid", gap: 10 }}>
-      <h3 ref={heading} tabIndex={-1} style={{ ...text, fontWeight: 600 }}>{t("asksTitle")}</h3>
+    <section ref={part} data-testid="outside-asks" className="px-5 py-4" style={{ display: "grid", gap: 10 }}>
+      <h3 style={{ ...text, fontWeight: 600 }}>{t("asksTitle")}</h3>
       <p style={{ ...text, fontSize: 13, color: "var(--color-on-surface-variant)" }}>{t("asksBody")}</p>
       {state?.companies.length === 0 && <p style={text}>{t("asksNone")}</p>}
       {state?.companies.map((company) => (
         <div key={company.companyId} data-testid={`outside-asks-${company.companyId}`} style={{ display: "grid", gap: 6 }}>
-          <p style={text}><bdi style={{ fontWeight: 600 }}>{company.name}</bdi> · {t(company.active ? "asksActive" : "asksInactive")}</p>
+          <p tabIndex={-1} style={text}><bdi style={{ fontWeight: 600 }}>{company.name}</bdi> · {t(company.active ? "asksActive" : "asksInactive")}</p>
           {company.active && (
             <>
               <p style={text}>{t("asksAddress")}: <bdi dir="ltr" style={mono}>{new URL(API_BASE).origin}{company.path}</bdi></p>
@@ -70,25 +81,25 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
             </>
           )}
           {shown?.companyId === company.companyId && (
-            <div role="status" style={{ display: "grid", gap: 4 }}>
+            <div role="status" tabIndex={-1} data-testid="outside-asks-shown" style={{ display: "grid", gap: 4 }}>
               <p style={{ ...text, fontWeight: 600 }}>{t("asksSecret")}</p>
               <code dir="ltr" data-testid="outside-asks-key" style={mono}>{shown.key}</code>
             </div>
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="bv-btn bv-btn-ghost disabled:opacity-50" style={button}
-              onClick={(e) => { const next = { kind: "grant", company } as const; if (company.active) open(next, e.currentTarget); else void change(next); }}>
+              onClick={(e) => { const next = { kind: "grant", company } as const; if (company.active) ask(next, e.currentTarget); else void change(next); }}>
               {t(company.active ? "asksReplace" : "asksCreate")}
             </button>
             {company.active && (
-              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={(e) => open({ kind: "revoke", company }, e.currentTarget)}>
+              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={(e) => ask({ kind: "revoke", company }, e.currentTarget)}>
                 {t("asksRevoke")}
               </button>
             )}
           </div>
         </div>
       ))}
-      {failed && <p role="alert" style={{ ...text, color: "var(--bv-status-failed)" }}>{failed === "load" ? surface("loadFailed") : t("asksFailed")}</p>}
+      {failed && <p role="alert" tabIndex={-1} style={{ ...text, color: "var(--bv-status-failed)" }}>{failed === "load" ? surface("loadFailed") : t("asksFailed")}</p>}
       {asked && (
         <Modal title={t(asked.kind === "grant" ? "asksReplace" : "asksRevoke")} icon="key" testId="outside-asks-dialog" onClose={() => setAsked(null)}>
           <p style={{ ...text, fontWeight: 600 }}><bdi>{asked.company.name}</bdi></p>

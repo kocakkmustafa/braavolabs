@@ -8,6 +8,7 @@ import CommandPalette from "../components/CommandPalette";
 import NotificationBell from "../components/NotificationBell";
 import OnboardingChecklist from "../components/OnboardingChecklist";
 import Breadcrumb from "../components/Breadcrumb";
+import PageSlot from "../components/PageSlot";
 import PresenceBar from "../components/PresenceBar";
 import WaitingCountProvider from "../components/inbox/WaitingCountProvider";
 
@@ -54,7 +55,7 @@ export default function AuthLayout({
   }, [mobileOpen]);
 
   if (!hydrated) {
-    return <div className="min-h-screen" style={{ background: "var(--color-background)" }}><main id={ownsMain(pathname) ? undefined : "main-content"} tabIndex={-1}>{children}</main></div>;
+    return <div className="min-h-screen" style={{ background: "var(--color-background)" }}><main id={ownsMain(pathname) ? undefined : "main-content"} tabIndex={-1}><PageSlot>{children}</PageSlot></main></div>;
   }
 
   const isFullWidth = FULL_WIDTH_PATHS.includes(pathname);
@@ -138,7 +139,7 @@ export default function AuthLayout({
         )}
         <div className={!isFullWidth ? "pt-14 lg:pt-0" : ""}>
           {!isFullWidth && <Breadcrumb />}
-          {children}
+          <PageSlot>{children}</PageSlot>
         </div>
       </main>
     </div>

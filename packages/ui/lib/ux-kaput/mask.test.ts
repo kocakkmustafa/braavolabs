@@ -69,7 +69,7 @@ describe("i18n: app.jobs.kaput.* yer tutucu eşitliği (15 dil)", () => {
   const flat = (o: Record<string, unknown>, pre = ""): Record<string, string> =>
     Object.entries(o).reduce<Record<string, string>>((a, [k, v]) => (typeof v === "string" ? { ...a, [pre + k]: v } : { ...a, ...flat(v as Record<string, unknown>, `${pre}${k}.`) }), {});
   const load = (l: string) => flat(JSON.parse(readFileSync(join(dir, `${l}.json`), "utf8")).app.jobs.kaput);
-  const ph = (s: string) => (s.match(/\{[a-zA-Z]+\}/g) ?? []).sort().join(",");
+  const ph = (s: string) => [...new Set([...s.matchAll(/\{([a-zA-Z]+)[,}]/g)].map((m) => m[1]))].sort().join(",");
   const en = load("en");
   it("anahtar kümesi ve {yer tutucu}lar tüm dillerde en ile aynı", () => {
     expect(Object.keys(en).length).toBeGreaterThan(25);

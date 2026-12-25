@@ -150,7 +150,7 @@ export default function DocsIndexPage() {
                     <div
                       className="bv-mono flex items-center gap-1 mt-4 group-hover:text-primary transition-colors"
                       style={{ color: "var(--color-outline)", fontSize: 12 }}
-                    >{uiText("md4293b1a891b")}<span className="material-symbols-outlined" style={{ fontSize: 14 }}>
+                    >{uiText("md4293b1a891b")}<span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>
                         arrow_forward
                       </span>
                     </div>

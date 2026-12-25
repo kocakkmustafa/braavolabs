@@ -248,11 +248,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await three.consume()).toBeNull();
       await three.finish();
 
-      // 4. The phone first: its decision stands, the Watch's live grant is worth nothing.
+      // 4. The phone first: its decision stands, the Watch's live grant is worth nothing, and the phone is told why.
       const four = await effect();
       const g4 = await grantFor(four.approvalId);
       expect(await byPhone(four.approvalId, "APPROVED")).toBe(true);
-      await json(post("/watch/decisions", phone.handle, await envelope(g4, "REJECTED")), 404);
+      await json(post("/watch/decisions", phone.handle, await envelope(g4, "REJECTED")), 409);
       expect(await four.status()).toEqual({ status: "APPROVED", decidedChannel: "phone", decidedClientId: binding.deviceId });
       expect(await four.consume()).toBeInstanceOf(Date);
       await four.finish();
