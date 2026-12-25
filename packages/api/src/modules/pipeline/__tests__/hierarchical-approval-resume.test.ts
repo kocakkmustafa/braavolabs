@@ -413,13 +413,13 @@ describe("review findings pinned", () => {
   });
 
   it("a fast decision cannot release later calls in the opening worker turn", async () => {
-    const update = m.run.updateMany.getMockImplementation()!;
-    m.run.updateMany.mockImplementation(async (args) => {
-      const result = await update(args);
+    const create = m.approvalCreate.getMockImplementation()!;
+    m.approvalCreate.mockImplementation(async (args) => {
+      const row = await create(args);
       // Before executeTool returns its first PENDING_APPROVAL, the decision has
       // restored RUNNING and enqueued another delivery to continue the task.
-      if (args.data.status === "WAITING_APPROVAL" && approvals.length === 1) decide("APPROVED");
-      return result;
+      if (approvals.length === 1) decide("APPROVED");
+      return row;
     });
     await attempt((n) => {
       if (n === 1) return delegate();
