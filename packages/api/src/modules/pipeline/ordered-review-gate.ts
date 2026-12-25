@@ -5,6 +5,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
 import { DEFAULT_GRANT_TTL_MS, hasOpenApproval, isExactActionApprovalEnabled } from "../approval/exact-action";
+import { grantClockIn } from "../approval/grant-clock";
 import { endQuestions } from "../approval/open-gate";
 import { ResumeClaimError } from "../agent/resume-claim";
 import { ownsRunIn } from "../run/run-owner";
@@ -14,6 +15,7 @@ import { consumeOrderedReview, continueOrderedReview, deny, type Executing, isOr
   loadReviewContent, lockReviewScope, OrderedReviewUnavailable, planHash, planSteps, recordOrderedReview, requesterOf,
   requireIssuedInputs, reviewHash, sameStep, type ReviewScope, type Signed } from "./ordered-review";
 import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
+import { giveTime, givenDeadlines, reviewWaits } from "./ordered-review-time";
 import { hasOrderedReview } from "./ordered-review-signer";
 import type { StepGateInput, StepGateResult } from "./step-approval";
 
@@ -107,10 +109,12 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
   // and the signatures would be lost; a signed step never runs on another provider anyway.
   if (run.status === "RUNNING") closed = await closeOpenWork(tx, tenantId, runId, "ordered-review:step", "handoff");
   let restart: string | null = null;
+  let late = false;
   if (row?.closed) {
     // Spent, rejected or lapsed, or signed while another approval holds the run: only a running run can spend it.
     if (run.status !== "RUNNING") return { kind: "stopped", status: run.status };
-    if (!isSpent(row.decisions)) {
+    late = await signedTooLongAgo(tx, tenantId, { runId, stepIndex, deadline: run.deadline }, row);
+    if (!isSpent(row.decisions) && !late) {
       const signed = await consumeOrderedReview(tx, tenantId, scope, executing).catch(async err => {
         // Another job of this run spent it while this one waited for the lock: that job has the step, nothing is wrong with the run.
         if (!(err instanceof OrderedReviewUnavailable)) throw err;
@@ -128,10 +132,10 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
     const done = rows.filter(r => r.status === "COMPLETED").at(-1);
     if (done) return { kind: "completed", stepId: done.id, output: done.output, costUsd: safeCost(done.costUsd), closed };
     const next = spentStep(rows, row.decisions, delivery?.recoveryGeneration !== undefined);
-    if (next === "elsewhere") return { kind: "elsewhere", closed };
-    if (next === "continue") return { kind: "consumed", resumeOnly: true, signed: await continueOrderedReview(tx, tenantId, scope, executing), closed };
+    if (!late && next === "elsewhere") return { kind: "elsewhere", closed };
+    if (!late && next === "continue") return { kind: "consumed", resumeOnly: true, signed: await continueOrderedReview(tx, tenantId, scope, executing), closed };
     // Every other step before it has completed and none after it began: what is still undecided was asked by the cut attempt.
-    closed = [...closed, ...await closeOpenWork(tx, tenantId, runId, "ordered-review:attempt-cut")];
+    if (!late) closed = [...closed, ...await closeOpenWork(tx, tenantId, runId, "ordered-review:attempt-cut")];
     restart = JSON.stringify(rows);
     scope = (await currentReviewScope(tx, tenantId, runId, stepIndex, agent.id, true)).scope;
   }
@@ -152,8 +156,10 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
     const rows = await ownRows(tx, tenantId, runId, stepIndex);
     const same = await tx.orderedStepReview.count({ where: { tenantId, runId, stepIndex, challenge: row!.challenge, closed: true } });
     if (same !== 1 || JSON.stringify(rows) !== restart) throw new AttemptMoved();
-    await endCutAttempt(tx, tenantId, runId, stepIndex, scope.attempt);
+    if (late) await setLateSignaturesAside(tx, tenantId, runId, stepIndex, scope.attempt, row!);
+    else await endCutAttempt(tx, tenantId, runId, stepIndex, scope.attempt);
   } else if (row) {
+    await giveTime(tx, tenantId, runId, stepIndex, "parked");
     // An open review survives a pause or a plain resume; one that can no longer be signed is refused.
     const { inputs, memberships } = await lockReviewScope(tx, tenantId, scope, "waiting");
     if (row.actionHash !== scope.actionHash || row.planVersion !== scope.planVersion ||
@@ -164,13 +170,33 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
   const { orderedApprovers } = z.object({ orderedApprovers: z.array(z.string()).min(1) }).parse(config);
   // Reviews are signed against the run deadline. A run without one gets a day
   // for this review, given back when the review is spent.
-  const issuedDeadline = run.deadline ? null : new Date(Date.now() + DEFAULT_GRANT_TTL_MS);
+  const issuedDeadline = run.deadline && !late ? null : new Date(Date.now() + DEFAULT_GRANT_TTL_MS);
   if (issuedDeadline) {
-    await tx.run.updateMany({ where: { id: runId, tenantId, deadline: null }, data: { deadline: issuedDeadline } });
+    await tx.run.updateMany({ where: { id: runId, tenantId, deadline: run.deadline }, data: { deadline: issuedDeadline } });
   }
   await recordOrderedReview(tx, { tenantId, userId: owner }, { ...scope, kind: "select", reviewers: orderedApprovers },
     { issuedBy: "runner", issuedDeadline: issuedDeadline?.toISOString() ?? null });
   return { kind: "waiting", notify: orderedApprovers[0], closed };
+}
+
+/**
+ * APPROVALS_WAIT: every reviewer signed, but another approval held the run for longer than a signature counts. The run is
+ * not lost for it: the step is not started, its reviewers are asked again.
+ */
+async function signedTooLongAgo(tx: Tx, tenantId: string, place: { runId: string; stepIndex: number; deadline: Date | null },
+  row: { decisions: unknown; position: number; memberships: string[] }): Promise<boolean> {
+  const answers = Array.isArray(row.decisions) ? row.decisions as Array<{ decision?: unknown }> : [];
+  if (isSpent(answers) || answers.length !== row.memberships.length - 1 || answers.some(d => d?.decision !== "APPROVED")) return false;
+  return await reviewWaits(tx, tenantId, place) && place.deadline! <= await grantClockIn(tx);
+}
+
+/** Takes the signatures of `signedTooLongAgo` out of use. They were given for this step only, so no other approval is touched. */
+async function setLateSignaturesAside(tx: Tx, tenantId: string, runId: string, stepIndex: number, next: number, row: { challenge: string; decisions: Prisma.JsonValue }) {
+  const { count } = await tx.orderedStepReview.updateMany({ where: { tenantId, runId, stepIndex, challenge: row.challenge, closed: true },
+    data: { decisions: [...(row.decisions as Prisma.InputJsonArray), { consumedAt: new Date().toISOString(), late: true }] } });
+  if (count !== 1) deny();
+  await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId, action: "orderedReview.askedAgain",
+    details: { stepIndex, nextAttempt: next } } });
 }
 
 /** Ends the rows of an attempt that was cut (a crash, a stop in the middle) and takes back every approval it did not use. */
@@ -193,14 +219,7 @@ async function setAsideQueuedSteering(tx: Tx, tenantId: string, runId: string, s
 }
 
 async function releaseIssuedDeadline(tx: Tx, tenantId: string, runId: string, stepIndex: number, deadline: Date | null) {
-  if (!deadline) return;
-  const issued = await tx.activityLog.findMany({
-    where: { tenantId, resource: "run", resourceId: runId, action: "orderedReview.selected" }, select: { details: true } });
-  const ours = issued.some(({ details }) => {
-    const d = details as { stepIndex?: unknown; issuedDeadline?: unknown } | null;
-    return d?.stepIndex === stepIndex && d.issuedDeadline === deadline.toISOString();
-  });
-  if (ours) await tx.run.updateMany({ where: { id: runId, tenantId, deadline }, data: { deadline: null } });
+  if (deadline && (await givenDeadlines(tx, tenantId, [runId]))({ runId, stepIndex, deadline })) await tx.run.updateMany({ where: { id: runId, tenantId, deadline }, data: { deadline: null } });
 }
 
 /**
@@ -249,7 +268,8 @@ const LAPSED_PAGE = 200;
  * Hourly, from the approval expiry cron: a run that still waits, or was paused, at a review after its deadline is
  * cancelled and the review closed, like an expired approval; what else the run asked for is closed with it. That
  * includes a fully signed review whose run was never started; one held by another approval is left to that
- * approval. The step never starts. Returns how many.
+ * approval. The step never starts. Returns how many. With APPROVALS_WAIT a review that nobody has decided stays open,
+ * unless the run has a deadline of its own or its company is archived.
  */
 export async function closeLapsedReviews(now: Date): Promise<number> {
   if (!isOrderedReviewGateEnabled() || !isJobStateDualWriteEnabled()) return 0;
@@ -282,6 +302,10 @@ async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: n
   const key = { tenantId, runId, stepIndex };
   const row = await tx.orderedStepReview.findFirst({ where: key, select: { closed: true, challenge: true, decisions: true } });
   if (!row || isSpent(row.decisions) || (row.closed && await hasOpenApproval(tx, runId, tenantId))) return null;
+  if (!row.closed) {
+    const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { deadline: true, pipeline: { select: { company: { select: { status: true } } } } } });
+    if (run && run.pipeline.company.status !== "ARCHIVED" && await reviewWaits(tx, tenantId, { runId, stepIndex, deadline: run.deadline })) return null;
+  }
   // Its siblings first: nothing of a cancelled run may still wait for an answer.
   const siblings = await closeOpenWork(tx, tenantId, runId, "ordered-review:lapsed");
   // Then the run row, before the review as in a decision. A signature can no longer land: it needs a live deadline.

@@ -330,6 +330,31 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     expect((await call("pending", {}, p, p.phone.handle)).body.review.approvalId).toBe(approvalId);
   });
 
+  it("counts a draft that is published again once a day, up to a ceiling (APPROVALS_WAIT)", async () => {
+    const p = await paired(await person());
+    const { dailyDrafts, dailyPublishings } = await import("../artifact-review-mount");
+    const known = draft("The same plan");
+    expect((await publish(p, known)).status).toBe(200);
+    const { runId } = await run(p, known);
+    const again = () => ({ ...known, revision: randomUUID() as string });
+    const seedDrafts = (count: number, same: boolean) => db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.artifactDraft.createMany({ data: Array.from({ length: count }, () => ({ ...proofless(randomUUID()), ...(same ? { digest: known.digest, draftSessionId: cliSession } : {}),
+        tenantId: p.tenantId, userId: p.userId, runId, sessionId: p.owner.id })) })]);
+    await seedDrafts(dailyDrafts, true);
+    expect(await publish(p, again())).toEqual(denied); // the switch is OFF: as it was
+    vi.stubEnv("APPROVALS_WAIT", "true");
+    try {
+      expect((await publish(p, again())).status).toBe(200);
+      expect((await publish(p, draft("Another plan"))).status).toBe(200);
+      await seedDrafts(dailyDrafts - 2, false);
+      // The day's drafts are used up: a new one is refused, one of them may come again.
+      expect(await publish(p, draft("One more plan"))).toEqual(denied);
+      expect((await publish(p, again())).status).toBe(200);
+      await seedDrafts(dailyPublishings, true);
+      expect(await publish(p, again())).toEqual(denied);
+    } finally { vi.stubEnv("APPROVALS_WAIT", "false"); }
+  });
+
   it("does not exist while the switch is off", async () => {
     const p = await paired(await person());
     vi.stubEnv("ARTIFACT_REVIEW", "false");

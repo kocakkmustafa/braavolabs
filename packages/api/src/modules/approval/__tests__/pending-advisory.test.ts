@@ -184,6 +184,7 @@ describe("pendingBindingIn, MCP ask card", () => {
   afterEach(() => { vi.unstubAllEnvs(); });
 
   it("reads a card that waits for a person: no end, the same binding every time; without the mark a card needs its date", async () => {
+    verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "require-approval" });
     const waits = fakeTx({ end: { expiresAt: null, openEnded: true } });
     const first = await call(waits);
     expect(first!.snapshot.expiresAtMs).toBeGreaterThan(Date.now());

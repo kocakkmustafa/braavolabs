@@ -48,6 +48,12 @@ Reviews are signed against the run deadline. A run without one gets 24 hours whe
 removed when the review is spent. Activity actions: `orderedReview.selected`, `.APPROVED`, `.REJECTED`, `.consumed`,
 `.expired`, `.attemptCut`, `.steeringSetAside`, `.resultSetAside`.
 
+With the switch `APPROVALS_WAIT` (default OFF) a review of a run without a deadline of its own waits until its reviewers
+decide. `expiresAt` in the list and in `/view` is then `null`. Whoever's turn it is gets a time to sign with each reading,
+half an hour (`.timeGiven`); a signature that comes later is refused (409) and the review still waits. When every reviewer
+has signed but another approval holds the run for more than a day, the step is not started: its reviewers are asked again
+(`.askedAgain`). A run with its own deadline, and one of an archived company, ends as before.
+
 ## What the signatures cover
 
 `actionHash` is a SHA-256 (`ordered-review.v3`) of:

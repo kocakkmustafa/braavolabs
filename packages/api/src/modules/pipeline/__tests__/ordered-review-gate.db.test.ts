@@ -553,6 +553,113 @@ d("ordered review in a real sequential run", () => {
     expect(ran).toEqual(["draft", "draft", "draft", "draft"]);
   }, 90_000);
 
+  it("waits until its reviewers decide, days if need be, and every reading can be signed for half an hour (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    try {
+      const over = (runId: string) => setRun(runId, { deadline: new Date(Date.now() - 1000) });
+      // The hours that pass: the time that was given lies back, and so does what the log says of it.
+      const later = async (runId: string, hours = 120) => {
+        const { deadline } = await run(runId);
+        const back = new Date(deadline!.getTime() - hours * 3600_000);
+        await setRun(runId, { deadline: back });
+        for (const row of await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: { in: ["orderedReview.selected", "orderedReview.timeGiven"] } } })) {
+          if ((row.details as { issuedDeadline?: string }).issuedDeadline !== deadline!.toISOString()) continue;
+          await db.activityLog.update({ where: { id: row.id }, data: { details: { ...row.details as object, issuedDeadline: back.toISOString() } } });
+        }
+      };
+      const runId = await start(), own = await start();
+      await later(runId);
+      await over(own); // a deadline somebody set for the run itself still ends it
+      await runApprovalExpiry();
+      expect((await run(own)).status).toBe("CANCELLED");
+      expect((await run(runId)).status).toBe("WAITING_APPROVAL");
+      expect(await review(runId)).toMatchObject({ closed: false });
+      expect((await http(second, "")).body.items.find((i: { runId: string }) => i.runId === runId)).toMatchObject({ expiresAt: null });
+      expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "waiting", outdated: false, expiresAt: null });
+
+      // Somebody whose turn it is not gets no reading and changes nothing.
+      const before = (await run(runId)).deadline;
+      expect((await read(second, runId)).status).toBe(404);
+      expect((await run(runId)).deadline).toEqual(before);
+      const early = await sign(first, runId);
+      const until = (await read(first, runId)).body.expiresAt;
+      expect(until).toBe(early.envelope.payload.expiresAt ?? until);
+      expect(Date.parse(until) - Date.now()).toBeGreaterThan(25 * 60_000);
+      expect(Date.parse(until) - Date.now()).toBeLessThanOrEqual(30 * 60_000 + 2_000);
+      // Signed too late: refused, the review still waits, the next reading can be signed.
+      await later(runId, 1);
+      expect((await http(first, `/${runId}/decide`, early)).status).toBe(409);
+      expect((await decide(first, runId)).res).toMatchObject({ status: 200, body: { closed: false } });
+      await later(runId);
+      await runApprovalExpiry();
+      // A plain resume waits again for the second signature.
+      await resume(runId);
+      expect((await run(runId)).status).toBe("WAITING_APPROVAL");
+      expect(await review(runId)).toMatchObject({ closed: false, position: 1 });
+      expect(ran).toEqual(["draft", "draft"]);
+      expect((await decide(second, runId)).res).toMatchObject({ status: 200, body: { closed: true, resumed: true } });
+      await ended(runId, "COMPLETED");
+      expect(ran).toEqual(["draft", "draft", "publish", "report"]);
+      expect((await run(runId)).deadline).toBeNull();
+
+      // All signed, but another approval held the run for days: the old signatures start nothing, they are asked for again.
+      await setPlan([first]);
+      ran = [];
+      const held = await start();
+      const hold = await db.approval.create({ data: { runId: held, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING", openEnded: true } });
+      expect((await decide(first, held)).res).toMatchObject({ status: 200, body: { closed: true, resumed: false } });
+      expect((await run(held)).deadline!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+      await later(held);
+      await runApprovalExpiry();
+      expect((await run(held)).status).toBe("WAITING_APPROVAL");
+      await db.approval.update({ where: { id: hold.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await resume(held);
+      expect((await run(held)).status).toBe("WAITING_APPROVAL");
+      expect(await review(held)).toMatchObject({ closed: false, position: 0, decisions: [] });
+      expect(ran).toEqual(["draft"]);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: hold.id } })).consumedAt).toBeNull();
+      expect((await read(first, held)).body).toMatchObject({ attempt: 2 });
+      await decide(first, held);
+      await ended(held, "COMPLETED");
+      expect(ran).toEqual(["draft", "publish", "report"]);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: held, action: "orderedReview.askedAgain" } })).toBe(1);
+
+      // An archived company waits for nobody.
+      const gone = await start();
+      await later(gone);
+      await db.company.updateMany({ where: { id: seed.companyId, tenantId: seed.tenantId }, data: { status: "ARCHIVED" } });
+      await runApprovalExpiry();
+      await db.company.updateMany({ where: { id: seed.companyId, tenantId: seed.tenantId }, data: { status: "ACTIVE" } });
+      expect((await run(gone)).status).toBe("CANCELLED");
+      await setPlan();
+    } finally { delete process.env.APPROVALS_WAIT; }
+  }, 120_000);
+
+  it("a group of reviewed steps waits at each one, and a spent one is not asked for again (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    try {
+      await steps([
+        { name: "draft", agentRole: "writer", order: 0 },
+        { name: "mail", agentRole: "writer", order: 1, config: reviewed([first]) },
+        { name: "post", agentRole: "writer", order: 1, config: reviewed([second]) },
+      ]);
+      const runId = await start();
+      await decide(first, runId);
+      await vi.waitFor(async () => expect((await run(runId)).resumeCursor).toBe(2), { timeout: 30_000, interval: 100 });
+      await ended(runId, "WAITING_APPROVAL");
+      const { deadline } = await run(runId);
+      await setRun(runId, { deadline: new Date(deadline!.getTime() - 5 * 24 * 3600_000) });
+      const asked = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.selected" } });
+      const last = asked.find(a => (a.details as { stepIndex: number }).stepIndex === 2)!;
+      await db.activityLog.update({ where: { id: last.id }, data: { details: { ...last.details as object, issuedDeadline: new Date(deadline!.getTime() - 5 * 24 * 3600_000).toISOString() } } });
+      await runApprovalExpiry();
+      expect((await decide(second, runId)).res).toMatchObject({ status: 200, body: { closed: true, resumed: true } });
+      await ended(runId, "COMPLETED");
+      expect(ran).toEqual(["draft", "mail", "post"]);
+      expect(await logged(runId, "orderedReview.selected")).toBe(2);
+    } finally { delete process.env.APPROVALS_WAIT; }
+  }, 90_000);
+
   it("never runs a plan with ordered signatures under a manager, with the flag ON or OFF", async () => {
     const manager = await writer();
     const pipeline = (data: object) => db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data });
