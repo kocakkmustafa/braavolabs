@@ -48,6 +48,8 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
   const [message, setMessage] = useState<{ runId: string; kind: "ok" | "error"; text: string } | null>(null);
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  /** What became of an ask whose card has left the list: until the next decision or until it is dismissed. */
+  const [gone, setGone] = useState<{ run: string; text: string } | null>(null);
   const tabRef = useRef<InboxBucket>(tab);
   tabRef.current = tab; // eylem sürerken sekme değişirse yenileme güncel kovaya gitsin (bayat kapanış yok)
   const runsSeq = useRef(0);
@@ -128,14 +130,13 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
+    setGone(null);
     const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
-    if (res.kind === "claimFailed") {
-      const title = groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null;
-      setNotice(t("app.inbox.claimFailed", { run: title ?? a.runId }));
-    }
+    const run = (groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null) ?? a.runId;
+    if (res.kind === "claimFailed") setNotice(t("app.inbox.claimFailed", { run }));
     const key = decisionMessageKey(res.kind);
     // The list drops the card right after such an answer: its message stands above the list, not in the card.
-    if (key && refreshesLists(res.kind)) setNotice(t(key));
+    if (key && refreshesLists(res.kind)) setGone({ run, text: t(key) });
     else if (key) setApprovalErrors((m) => ({ ...m, [a.id]: t(key) }));
     if (refreshesLists(res.kind)) { void loadGroups(null, true, a.id); void loadRuns(tabRef.current, null, true); }
     approvalLock.current.release(a.id);
@@ -175,6 +176,12 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
         <div role="alert" style={{ ...card, marginBottom: 12, borderColor: "var(--color-error)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
           <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{notice}</p>
           <button type="button" onClick={() => setNotice(null)} style={{ ...btn, minHeight: 32, padding: "4px 10px" }}>{t("app.inbox.dismiss")}</button>
+        </div>
+      )}
+      {gone && (
+        <div role="alert" style={{ ...card, marginBottom: 12, borderColor: "var(--color-error)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
+          <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}><bdi>{gone.run}</bdi>: {gone.text}</p>
+          <button type="button" onClick={() => setGone(null)} style={{ ...btn, minHeight: 32, padding: "4px 10px" }}>{t("app.inbox.dismiss")}</button>
         </div>
       )}
       {message && !open && <p role={message.kind === "error" ? "alert" : "status"} style={{ ...muted, marginBottom: 8, color: message.kind === "error" ? "var(--color-error)" : muted.color }}>{message.text}</p>}

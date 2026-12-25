@@ -58,7 +58,10 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
   it("an answer whose card leaves the list is told above the list, in both inboxes", () => {
     for (const page of ["InboxLegacy", "JobsInbox"]) {
       const source = readFileSync(new URL(`../components/inbox/${page}.tsx`, import.meta.url), "utf8");
-      expect(source, page).toMatch(/if \(key && refreshesLists\(res\.kind\)\) setNotice\(t\(key\)\);\s+else if \(key\) setApprovalErrors\(/);
+      expect(source, page).toMatch(/if \(key && refreshesLists\(res\.kind\)\) setGone\(\{ run, text: t\(key\) \}\);\s+else if \(key\) setApprovalErrors\(/);
+      expect(source, page).toMatch(/setApprovalErrors\(.*\n    setGone\(null\);\n    const res = await decideResult/); // an old answer does not stand beside the next one
+      expect(source, page).toContain("<bdi>{gone.run}</bdi>: {gone.text}</p>"); // and it names its run
+      expect(source.match(/setNotice\(/g), page).toHaveLength(2); // the lasting warning is never written over
     }
     for (const kind of ["takenBack", "stale", "controlRefused"] as const) { expect(refreshesLists(kind)).toBe(true); expect(decisionMessageKey(kind)).not.toBeNull(); }
     for (const kind of ["forbidden", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it

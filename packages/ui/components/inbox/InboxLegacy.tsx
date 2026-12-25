@@ -38,6 +38,8 @@ export default function InboxLegacy() {
   const [receipts, setReceipts] = useState<Record<string, ReceiptState>>({});
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<string | null>(null);
+  /** What became of an ask whose card has left the list: until the next decision or until it is dismissed. */
+  const [gone, setGone] = useState<{ run: string; text: string } | null>(null);
   const runsSeq = useRef(0);
   const groupsSeq = useRef(0);
   const runLock = useRef(createRowLock());
@@ -120,15 +122,14 @@ export default function InboxLegacy() {
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
+    setGone(null);
     const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
-    if (res.kind === "claimFailed") {
-      // Karar kaydedildi ama devir alınamadı: kullanıcı "onaylandı" sanmasın (kalıcı uyarı).
-      const title = groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null;
-      setNotice(t("app.inbox.claimFailed", { run: title ?? a.runId }));
-    }
+    const run = (groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null) ?? a.runId;
+    // Karar kaydedildi ama devir alınamadı: kullanıcı "onaylandı" sanmasın (kalıcı uyarı).
+    if (res.kind === "claimFailed") setNotice(t("app.inbox.claimFailed", { run }));
     const key = decisionMessageKey(res.kind);
     // The list drops the card right after such an answer: its message stands above the list, not in the card.
-    if (key && refreshesLists(res.kind)) setNotice(t(key));
+    if (key && refreshesLists(res.kind)) setGone({ run, text: t(key) });
     else if (key) setApprovalErrors((m) => ({ ...m, [a.id]: t(key) }));
     if (refreshesLists(res.kind)) { void loadGroups(null, true, a.id); void loadRuns(tab, null, true); restoreFocus(); }
     lockApproval(a.id, false);
@@ -161,6 +162,12 @@ export default function InboxLegacy() {
         <div role="alert" style={{ marginBottom: 12, padding: 12, borderRadius: 12, border: "1px solid var(--color-error)", background: "var(--color-surface-container)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
           <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}>{notice}</p>
           <button type="button" onClick={() => setNotice(null)} style={{ minHeight: 32, padding: "4px 10px", borderRadius: 8, cursor: "pointer", background: "var(--color-surface-container-high)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }}>{t("app.inbox.dismiss")}</button>
+        </div>
+      )}
+      {gone && (
+        <div role="alert" style={{ marginBottom: 12, padding: 12, borderRadius: 12, border: "1px solid var(--color-error)", background: "var(--color-surface-container)", display: "flex", gap: 12, alignItems: "flex-start", justifyContent: "space-between" }}>
+          <p style={{ color: "var(--color-on-surface)", overflowWrap: "anywhere" }}><bdi>{gone.run}</bdi>: {gone.text}</p>
+          <button type="button" onClick={() => setGone(null)} style={{ minHeight: 32, padding: "4px 10px", borderRadius: 8, cursor: "pointer", background: "var(--color-surface-container-high)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }}>{t("app.inbox.dismiss")}</button>
         </div>
       )}
       <BucketTabs tabs={INBOX_TABS} active={tab} onChange={(b) => { setTab(b); setSteerOpen(null); }} t={t} rtl={rtl} />
