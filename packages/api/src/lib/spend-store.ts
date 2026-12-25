@@ -51,6 +51,9 @@ function micros(value: unknown) {
   return BigInt(Math.round(amount * 1e6));
 }
 
+/** Runs at work write their cost as they pay. A cost that lands between the authority's reading and the check looks uncovered: read again. */
+const COVERAGE_READS = 3;
+
 const monthly = ["company", "project", "agent"] as const;
 type Identity = Pick<Admission, "companyId" | "projectId" | "agentId">;
 
@@ -148,6 +151,7 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   // Existing Run and RunStep amounts may overlap posted provider calls.
   // They are coverage checks, never extra line items. Refuse an incomplete
   // outside ledger instead of treating an unaccounted legacy row as free.
+  // `uncovered`: only then can a second reading say more.
   const balances = {} as Record<Scope, Balances[Scope]>;
   for (const scope of scopes) {
     const base = a.outside[scope];
@@ -170,12 +174,12 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
     const covered = base.spent + (posted._sum.actual ?? 0n);
     if (scope !== "agent") {
       const summary = await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } });
-      if ((micros(summary._sum.costUsd) ?? 0n) > covered) return { balances: null };
+      if ((micros(summary._sum.costUsd) ?? 0n) > covered) return { balances: null, uncovered: true };
     }
     const steps = await tx.runStep.aggregate({
       where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
     });
-    if ((micros(steps._sum.costUsd) ?? 0n) > covered) return { balances: null };
+    if ((micros(steps._sum.costUsd) ?? 0n) > covered) return { balances: null, uncovered: true };
     const limit = limits[scope];
     balances[scope] = {
       limit: limit === null || (base.limit !== null && base.limit < limit) ? base.limit : limit,
@@ -201,8 +205,12 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
         const previous = prior(row);
         const at = fence.observedAt;
         const start = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
-        const admission = action === "reserve" && !fence.halted ? await authority.admit(tx, call, new Date(start)) : null;
-        const view = admission && targetRun && admission.runId === targetRun ? await snapshot(tx, tenantId, admission, start) : null;
+        const admit = async () => {
+          const admission = action === "reserve" && !fence.halted ? await authority.admit(tx, call, new Date(start)) : null;
+          return { admission, view: admission && targetRun && admission.runId === targetRun ? await snapshot(tx, tenantId, admission, start) : null };
+        };
+        let { admission, view } = await admit();
+        for (let n = 1; n < COVERAGE_READS && view?.uncovered; n++) ({ admission, view } = await admit());
         const authorized = action === "resolve" ? !!row && row.binding === binding : !!view;
         const { write, result } = transition({ authorized, prior: previous, balances: view?.balances ?? null,
           maximum: admission?.maximum ?? null });
