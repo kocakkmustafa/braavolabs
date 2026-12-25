@@ -83,11 +83,6 @@ export async function runApprovalExpiry(): Promise<void> {
     }
     try {
       await runApprovalExpiryImpl();
-      // After the cards that are over were closed: nobody is reminded of those.
-      if (approvalsWait()) {
-        await remindOfWaiting().then((done) => { if (done.sent || done.failed) logger.info(done, "Reminded of waiting approvals"); })
-          .catch((err) => logger.error({ err }, "Reminding of waiting approvals failed"));
-      }
     } finally {
       // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes, after the work that matters.
       await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
@@ -96,6 +91,15 @@ export async function runApprovalExpiry(): Promise<void> {
 }
 
 async function runApprovalExpiryImpl(): Promise<void> {
+  await closeOverdue();
+  // After the cards that are over were closed: nobody is reminded of those.
+  if (approvalsWait()) {
+    await remindOfWaiting().then((done) => { if (done.sent || done.failed) logger.info(done, "Reminded of waiting approvals"); })
+      .catch((err) => logger.error({ err }, "Reminding of waiting approvals failed"));
+  }
+}
+
+async function closeOverdue(): Promise<void> {
   const now = await grantClock();
   if (!Number.isFinite(now.getTime())) throw new Error("Approval timing unavailable");
   const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);

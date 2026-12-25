@@ -32,12 +32,10 @@ import { scanLiveRunIds } from "./pending-sweeper";
 import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
 import { isBudgetRefusal } from "../spend-cap/run-budget";
-import { batchOf, RESUME_SWEEP_BATCH, RESUME_SWEEP_INTERVAL_MS } from "./sweep-batch";
+import { batchOf, RESUME_MAX_AGE_MS, RESUME_SWEEP_INTERVAL_MS } from "./sweep-batch";
 import { transitionRun } from "./transition";
 
-export { RESUME_SWEEP_BATCH, RESUME_SWEEP_INTERVAL_MS };
-
-export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
+export { RESUME_MAX_AGE_MS };
 /** Longer than a control and the queueing after it can take. */
 export const RESUME_GRACE_MS = 2 * 60_000;
 /** Reading the list of live jobs may take longer than one add. */

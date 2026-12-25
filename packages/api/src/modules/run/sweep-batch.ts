@@ -1,5 +1,7 @@
 export const RESUME_SWEEP_INTERVAL_MS = 60_000;
 export const RESUME_SWEEP_BATCH = 50;
+/** A decision older than this is not continued by the sweeper any more. */
+export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
 
 /**
  * What one tick looks at, from a list with the newest first: half of it always the newest, so that marks that keep failing cannot

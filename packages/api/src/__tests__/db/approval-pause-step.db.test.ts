@@ -262,6 +262,12 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
         const [other] = await asks();
         await db.approval.delete({ where: { id: other!.id } });
       }
+      // So is a new try of the run.
+      const retry = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "x", action: "run.retry", resource: "run", resourceId: runId } });
+      await goOn();
+      expect(await gated(runId)).toMatchObject({ status: "INTERRUPTED", reasoning: "Step is waiting for approval" });
+      await db.approval.deleteMany({ where: { runId, status: "PENDING" } });
+      await db.activityLog.delete({ where: { id: retry.id } });
       await goOn();
       loopMock.mockResolvedValueOnce({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
       expect((await gated(runId)).status).toBe("COMPLETED");

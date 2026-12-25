@@ -112,8 +112,11 @@ async function freshMinutes(tx: Tx, { tenantId }: Actor, controlId: string, runI
   await lockRun(tx, runId, tenantId);
   const now = await grantClockIn(tx);
   const until = new Date(now.getTime() + REVIEW_WINDOW_MS);
-  const open = await tx.approval.updateMany({ where: { id: controlId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "PENDING",
-    consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } }, data: { expiresAt: until } });
+  const open = await tx.approval.updateMany({
+    where: { id: controlId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "PENDING",
+      consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
+    data: { expiresAt: until },
+  });
   if (open.count !== 1) return null;
   const old = { tenantId, idempotencyKey: anchorKey(controlId), id: { startsWith: executionAnchorPrefix } };
   await tx.run.updateMany({ where: { ...old, status: "WAITING_APPROVAL", completedAt: null, deadline: { lte: now } },
@@ -256,9 +259,11 @@ export async function reopenControl(tenantId: string, approvalId: string, runId:
   return tenantTx(async tx => {
     await lockApproval(tx, approvalId, tenantId);
     await lockRun(tx, runId, tenantId);
-    const { count } = await tx.approval.updateMany({ where: { id: approvalId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "APPROVED",
-      consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
-    data: { status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null } });
+    const { count } = await tx.approval.updateMany({
+      where: { id: approvalId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "APPROVED",
+        consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
+      data: { status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null },
+    });
     if (!count) return false;
     await closeResume(tx, approvalId, tenantId, "no_budget");
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.reopened", resource: "approval", resourceId: approvalId,

@@ -218,6 +218,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
         ...stepCard(input),
         status: "PENDING",
         ...waitingStamp(action),
+        tenantId: input.tenantId,
       },
     });
     return { id, existing: false };
@@ -252,11 +253,13 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 /**
  * OTO-02: the step had its yes, began, and was parked by a question of its own. It goes on from there with the same yes: asked again
  * for the step, a person who is slow would be asked in turns without end (the answer inside is over before the step is approved).
+ * A new try of the run is not that: it asks again, as for a stage.
  */
 async function parkedAfterYes({ tenantId, runId, stepIndex }: StepGateInput, actionHash: string): Promise<boolean> {
   const spent = await prisma.approval.findFirst({
-    where: { runId, tenantId, actionHash, status: "APPROVED", consumedAt: { not: null }, openEnded: true }, select: { id: true } });
-  if (!spent) return false;
+    where: { runId, tenantId, actionHash, status: "APPROVED", consumedAt: { not: null }, openEnded: true },
+    orderBy: [{ consumedAt: "desc" }, { id: "desc" }], select: { consumedAt: true } });
+  if (!spent || await prisma.activityLog.count({ where: { tenantId, resource: "run", resourceId: runId, action: "run.retry", createdAt: { gte: spent.consumedAt! } } }) > 0) return false;
   const last = await prisma.runStep.findFirst({ where: { runId, stepIndex, run: { pipeline: { company: { tenantId } } } },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { status: true, output: true, transcript: true } });
   return last?.status === "PENDING" && !!readApprovalPauseMarker(last.output) && !!readCheckpointMessages(last.transcript);

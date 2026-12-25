@@ -650,7 +650,9 @@ async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runI
   if (!approvalsWait()) return;
   const mine = { runId, type: "HANDOFF" as const, status: "PENDING" as const, run: { pipeline: { company: { tenantId } } } };
   for (const { id, metadata } of await tx.approval.findMany({ where: mine, select: { id: true, metadata: true }, orderBy: { id: "asc" } })) {
-    const { count } = await tx.approval.updateMany({ where: { ...mine, id }, data: { status: "REJECTED", decidedAt: new Date() } });
+    const { count } = await tx.approval.updateMany({
+      where: { ...mine, id }, data: { status: "REJECTED", decidedAt: new Date() },
+    });
     const handoffId = (metadata as { handoffId?: unknown } | null)?.handoffId;
     if (count !== 1) continue;
     if (typeof handoffId === "string") await tx.handoffLedger.updateMany({ where: { id: handoffId, tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });

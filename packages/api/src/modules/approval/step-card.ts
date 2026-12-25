@@ -1,6 +1,7 @@
 /** The step or stage behind a waiting card, read again from the stored plan: what the runner would ask about now (open-ended.ts). */
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import type { prisma } from "../../lib/db";
 import { isMilestoneEvidenceGateEnabled, inRunnerOrder, pinnedPlanIn } from "../pipeline/milestone-evidence";
 import { stageActionNow, stageCard } from "../pipeline/stage-approval";
 import { reviewedAgent, type ReviewedAgent } from "../pipeline/ordered-review";
@@ -15,7 +16,7 @@ export type StepNow = { gone?: true; planChanged?: true; action?: ExactAction; c
  * The agent that would do the step of each waiting card, as one value (prompt, tools, model). The runner binds a stage to its agents
  * but not a single step, so only the opening of the card can notice that another agent stands behind it. One query for all cards.
  */
-export async function stepAgentsNow(tx: Pick<Prisma.TransactionClient, "agent">, tenantId: string,
+export async function stepAgentsNow(tx: Prisma.TransactionClient | typeof prisma, tenantId: string,
   rows: ReadonlyArray<{ id: string; status: string; openEnded: boolean; metadata: unknown; run: { pipeline: { company: { id: string } } } }>): Promise<Map<string, string>> {
   const asks = rows.flatMap((r) => {
     const m = (r.metadata ?? {}) as { gate?: unknown; stage?: unknown; agentRole?: unknown };

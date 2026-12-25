@@ -259,8 +259,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
 
       // AJS-10: the same decision asked for from the linked Telegram chat. `ask` stores what the webhook stores for a yes or a no.
       const chatId = String(5_000_000 + Math.floor(Math.random() * 1_000_000_000));
-      const link = await db.telegramLink.create({ data: { ...account, botId: BOT, chatId, senderId: chatId,
+      const linkChat = () => db.telegramLink.create({ data: { ...account, botId: BOT, chatId, senderId: chatId,
         phoneSessionId: pair.phoneScope.sessionId, verifiedAt: new Date(Date.now() - 1000), expiresAt: new Date(Date.now() + 600_000) } });
+      let link = await linkChat();
       const ask = async (approvalId: string, operation: "APPROVED" | "REJECTED") => {
         const updateId = randomUUID();
         await db.telegramUpdate.create({ data: { tenantId, botId: BOT, updateId, linkId: link.id, chatType: "private",
@@ -500,9 +501,17 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await mark(poor.id)).toBeUndefined();
       expect((await run(poor.runId)).status).toBe("WAITING_APPROVAL");
       expect(calls).toEqual([]);
+      // Asked for in the chat: told the same, and the message stays open.
+      link = await linkChat(); // unlinked further up
+      const poorAsk = await ask(poorGrant, "APPROVED");
+      const noRoomChat = await request("/telegram/decide", pair.handle, { ...poorYes, updateId: poorAsk });
+      expect(noRoomChat.status).toBe(409);
+      expect(await noRoomChat.json()).toMatchObject({ code: "RUN_BUDGET_NO_ROOM" });
+      expect(await message(poorAsk)).toEqual({ consumedAt: null, outcome: null });
+      for (const id of [poor.id, poorGrant]) expect(await approval(id)).toMatchObject({ status: "PENDING", decidedBy: null });
       // There is room: the same signature is taken.
       await room(true);
-      expect(await decide(poorGrant, poorYes)).toBe(200);
+      expect(await chatDecide(poorAsk, poorYes)).toBe(200);
       expect(calls).toEqual([`${poor.targetId}/deactivate`]);
       expect((await run(poor.runId)).status).toBe("RUNNING");
       await db.run.update({ where: { id: poor.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
@@ -536,6 +545,13 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const end = () => runWithTenant(tenantId, () => writeLifecycle(ending.runId, tenantId, "COMPLETED", { completedAt: new Date() }, { onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"] }));
       expect(await end()).toBe(false);
       expect((await run(ending.runId)).status).toBe("WAITING_APPROVAL");
+      // An order that nobody sends any more (a day later) does not hold the run.
+      const signedAt = (await db.approval.findUniqueOrThrow({ where: { id: ending.id } })).decidedAt!;
+      const { status, state } = await db.run.findUniqueOrThrow({ where: { id: ending.runId } });
+      await db.approval.update({ where: { id: ending.id }, data: { decidedAt: new Date(Date.now() - 25 * 60 * 60_000) } });
+      expect(await end()).toBe(true);
+      await db.approval.update({ where: { id: ending.id }, data: { decidedAt: signedAt } });
+      await db.run.update({ where: { id: ending.runId }, data: { status, state, completedAt: null } });
       await runWithTenant(tenantId, () => settlePhoneControl(account, endingAction, "APPROVED"));
       expect(calls).toEqual([`${ending.targetId}/deactivate`]);
       expect(await end()).toBe(true);
