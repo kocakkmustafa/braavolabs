@@ -151,7 +151,7 @@ export async function reservedProviderCall(
   const bound = request.bound === undefined ? undefined : Object.freeze({ ...request.bound });
   // The size bound behind the worst-case price is part of the request identity.
   const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, payload,
-    ...(bound ? [[bound.inputBytes, bound.messageCount, bound.maxOutputTokens]] : [])]);
+    ...(bound ? [[bound.inputBytes, bound.messageCount, bound.maxOutputTokens, ...(bound.imageTokens === undefined ? [] : [bound.imageTokens])]] : [])]);
   const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId,
     ...(bound ? { bound } : {}) });
   let permit: Permit | undefined;

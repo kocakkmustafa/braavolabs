@@ -914,6 +914,8 @@
       "computer": "Computer",
       "choose": "Computer auswählen",
       "gone": "Ein Computer, der nicht mehr verbunden ist",
+      "look": "Der Agent darf diese Apps auch ansehen",
+      "lookNote": "Nur eine App, die auf Ihrem Computer als Test geöffnet ist, und nur ihr Fenster. Sie werden zuerst am Computer gefragt. Die Bilder gehen über unseren Server an die Firma, die das Modell des Schritts betreibt (derzeit nur Anthropic). Passwortfelder und bekannte Schlüsselformen werden geschwärzt; Namen, Nachrichten und andere private Texte werden nicht erkannt. Ist dies an, muss der Agent vor jeder Aktion hinsehen.",
       "save": "Speichern",
       "remove": "Entfernen",
       "saved": "Gespeichert.",

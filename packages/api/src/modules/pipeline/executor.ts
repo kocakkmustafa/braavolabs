@@ -865,6 +865,7 @@ export async function executeStep(
       if (offers.length > 0 || process.env.COMPUTER_ACTIONS === "true") throw err;
       logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (non-fatal)");
     });
+    let sight: import("../agent/sight").Sight | undefined;
     if (mayAsk && run.ownerUserId) {
       const { computerActionFor, computerActionsEnabled, computerActionTool } = await import("../run/computer-proposal");
       const { permittedScope, stepDefinition } = await import("../run/computer-scope");
@@ -889,9 +890,16 @@ export async function executeStep(
           // Without this record a resume could not tell what the step began with.
           if (!resumed) await prisma.activityLog.create({ data: { ...line, action: "computer_action.offered", details: { ...details, definition } } })
             .catch((err) => logger.warn({ runId, stepIndex, err }, "computer action: activity log failed (a resume of this step will have no tool)"));
-          extraTools = new Map(extraTools).set(computerActionTool, computerActionFor({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+          const asker = { tenantId: stepTenantId, companyId: run.pipeline.company.id,
             pipelineId: run.pipelineId, userId: run.ownerUserId, runId: run.id, stepId: runStep.id, stepIndex, stepName: stepDef.name,
-            attempt: claimStartedAt, agentId: agent.id, definition }, found.scope));
+            attempt: claimStartedAt, agentId: agent.id, definition };
+          // docs/computer-look.md: the owner also lets it see the app. Without COMPUTER_LOOK no scope says so.
+          const looks = found.scope.look ? await import("../run/computer-picture") : null;
+          sight = looks?.sightFor(asker);
+          const { Turns } = await import("../run/computer-turns");
+          const turns = new Turns(sight);
+          extraTools = new Map(extraTools).set(computerActionTool, computerActionFor(asker, found.scope, undefined, turns));
+          for (const tool of looks?.computerSightTools(asker, found.scope, turns) ?? []) extraTools.set(tool.name, tool);
         } else {
           await prisma.activityLog.create({ data: { ...line, action: found.changed ? "computer_action.step_changed" : "computer_action.not_offered",
             details: { ...details, message: refused } } }).catch((err) => {
@@ -991,7 +999,7 @@ export async function executeStep(
         toolNames: requireToolNames(toolNames),
         maxTokens: agent.maxTokens,
         ...agentEffort(agent.reasoningEffort),
-        maxTurns: 10,
+        maxTurns: sight ? 30 : 10,
         budgetUsd: remaining / 1_000_000,
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
@@ -1012,6 +1020,7 @@ export async function executeStep(
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
+          ...(sight ? { sight } : {}),
           // Only where the next pass can continue the parked step: started over, it could repeat what it already did.
           ...(scopeStop && exactOn && !takeover ? { scopeStopped: async (turns: number) => {
             parkedTurns = turns;
