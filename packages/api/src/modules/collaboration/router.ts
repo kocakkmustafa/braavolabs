@@ -1,5 +1,6 @@
 import { runWithTenant } from "../../lib/tenant-context";
 import { isAccountClosed } from "../../lib/account-closure";
+import { sessionEnded } from "../../lib/session-version";
 import { memberCompany } from "../../lib/company-scope";
 import { randomUUID } from "node:crypto";
 import { controlState, transact, type Registry } from "./registry";
@@ -275,9 +276,10 @@ setInterval(() => {
 }, 500).unref();
 
 collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
-  const { tenantId, userId } = req.auth!;
+  const session = req.auth!;
+  const { tenantId, userId } = session;
   const roomId = req.params.roomId as string;
-  await authorizeRoom(req.auth!, roomId);
+  await authorizeRoom(session, roomId);
   const initial = await transact(tenantId, value => value);
   if (res.destroyed) return;
   const open = sseCountByUser.get(userId) ?? 0;
@@ -309,6 +311,7 @@ collaborationRouter.get("/rooms/:roomId/events", route(async (req, res) => {
       await runWithTenant(tenantId, async () => {
         await authorizeRoom({ tenantId, userId }, roomId);
         if (await isAccountClosed(tenantId, userId)) throw new Error("Account closed");
+        if (await sessionEnded(session)) throw new Error("Signed out");
       });
       if (released) return;
       const state = r.state;

@@ -9,7 +9,7 @@ vi.mock("../../lib/logger", () => ({ logger: { warn: vi.fn(), error: vi.fn() } }
 vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("./auth.service", () => ({
-  revokeAllRefreshTokens: vi.fn(), userIdFromRefreshToken: vi.fn(),
+  revokeAllRefreshTokens: vi.fn(), sessionFromRefreshToken: vi.fn(),
   register: vi.fn(), login: vi.fn(), getGoogleAuthUrl: vi.fn(), googleCallback: vi.fn(),
   getGitHubAuthUrl: vi.fn(), githubCallback: webCallback, requestPasswordReset: vi.fn(),
   resetPassword: vi.fn(), refreshTokens: vi.fn(), stashOAuthExchange: vi.fn(), redeemOAuthExchange: vi.fn(),
