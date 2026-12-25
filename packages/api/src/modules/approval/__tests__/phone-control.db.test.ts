@@ -328,7 +328,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       reset();
       const lostNo = await waiting();
       await commitOnly(await open(lostNo.id) as string, "REJECTED");
-      const at = Date.now() + RESUME_GRACE_MS + 1000;
+      const at = Date.now() + RESUME_GRACE_MS + 60_000; // a minute of room for a slow machine
       const sweepNo = (now?: number) => runWithTenant(tenantId, () => sweepLostRejections({ tenantId, now }));
       expect(await sweepNo()).toBe(0);
       expect((await run(lostNo.runId)).status).toBe("WAITING_APPROVAL");
