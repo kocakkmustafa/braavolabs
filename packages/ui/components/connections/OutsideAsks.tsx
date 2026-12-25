@@ -29,7 +29,8 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
   // The keyboard goes back to the button that asked. After a change that button can be gone or switched off: then to what is said here.
   const opener = useRef<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const open = (next: Change) => { opener.current = document.activeElement as HTMLElement | null; setAsked(next); };
+  // The button itself, not the focused element: Safari does not focus a button that is clicked.
+  const open = (next: Change, from: HTMLElement) => { opener.current = from; setAsked(next); };
   useEffect(() => {
     if (asked || busy || !opener.current) return;
     returnFocus(opener.current.isConnected ? opener.current : heading.current);
@@ -76,11 +77,11 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
           )}
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="bv-btn bv-btn-ghost disabled:opacity-50" style={button}
-              onClick={() => { const next = { kind: "grant", company } as const; if (company.active) open(next); else void change(next); }}>
+              onClick={(e) => { const next = { kind: "grant", company } as const; if (company.active) open(next, e.currentTarget); else void change(next); }}>
               {t(company.active ? "asksReplace" : "asksCreate")}
             </button>
             {company.active && (
-              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={() => open({ kind: "revoke", company })}>
+              <button type="button" disabled={busy} className="bv-btn bv-btn-danger disabled:opacity-50" style={button} onClick={(e) => open({ kind: "revoke", company }, e.currentTarget)}>
                 {t("asksRevoke")}
               </button>
             )}

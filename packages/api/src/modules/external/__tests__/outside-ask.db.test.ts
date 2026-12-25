@@ -319,7 +319,10 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
 
   it("the run of an ask is never started, whatever became of the ask", async () => {
     const { request, card } = await asked();
-    expect((await person("POST", `/api/runs/${card.runId}/pause`)).status).toBe(200);
+    // Nor paused: a paused run takes no yes and has no way back.
+    const pause = await person("POST", `/api/runs/${card.runId}/pause`);
+    expect([pause.status, pause.text.includes("outside program")]).toEqual([409, true]);
+    expect((await db.run.findUniqueOrThrow({ where: { id: card.runId } })).status).toBe("WAITING_APPROVAL");
     expect((await flow({ op: "withdraw", request })).body.status).toBe("withdrawn");
     expect((await db.run.findUniqueOrThrow({ where: { id: card.runId } })).status).toBe("CANCELLED");
     for (const status of ["PAUSED", "FAILED"] as const) {

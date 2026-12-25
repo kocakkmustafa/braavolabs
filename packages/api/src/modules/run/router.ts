@@ -536,6 +536,7 @@ runRouter.post("/:id/pause", async (req, res, next) => {
     if (!run || run.pipeline.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Run not found");
     }
+    refuseOutside(run); // paused, it could never take a yes again
 
     // Off: unconditional status write as before. On: a finished run
     // (COMPLETED/FAILED/CANCELLED) is refused with 409 (ADR-0001 table).
