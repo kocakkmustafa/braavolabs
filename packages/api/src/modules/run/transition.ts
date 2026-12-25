@@ -78,6 +78,8 @@ export interface RunTransitionClient {
   activityLog?: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     create(args: any): PromiseLike<any>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    findFirst?(args: any): PromiseLike<any>;
   };
 }
 
@@ -180,6 +182,12 @@ export async function transitionRun(
   // Review snapshots never become executable, even via retry or
   // legacy unchecked resume. Stop and expiry must still be possible.
   if (nonExecutableRun(runId) && (to === "RESUMING" || to === "RUNNING")) {
+    return { ok: false, reason: "illegal_transition", from, to };
+  }
+  // A run that a person stopped hard is never started again, whoever asks (a yes, resume, takeover, retry). Its record decides.
+  if (to === "RESUMING" && await tx.activityLog?.findFirst?.({
+    where: { tenantId: opts.tenantId, resourceId: runId, action: "governance.hard_stop" }, select: { id: true },
+  })) {
     return { ok: false, reason: "illegal_transition", from, to };
   }
   if (opts.onlyIfStatus && !opts.onlyIfStatus.includes(row.status)) {

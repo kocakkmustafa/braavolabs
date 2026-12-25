@@ -350,7 +350,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
       const over = await stoppedDuring(1);
       expect(wire.calls).toBe(1);
-      expect(over).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ status: "PENDING" }] });
+      expect(over).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ status: "FAILED", error: "The run was stopped." }] });
       expect(await closing(over.id)).toBe(0);
     }, LONG);
 
@@ -385,11 +385,55 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
 
     it("H4 a person can still repeat a step of a run that was stopped hard", async () => {
       const over = await stoppedDuring(1);
-      const old = await db.runStep.update({ where: { id: over.steps[0].id }, data: { status: "FAILED", error: "old", startedAt: new Date(), completedAt: new Date() } });
       wire.during = undefined;
-      expect(await call("POST", `/runs/steps/${old.id}/rerun`, {})).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(await call("POST", `/runs/steps/${over.steps[0].id}/rerun`, {})).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
       expect(wire.calls).toBe(3);
       expect(await run(over.id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
+    }, LONG);
+
+    it.each(["false", "true"])("H5 nothing starts the run again: not a card made after the stop, resume, continue or retry (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+      const id = await seedRun(db, seed, "RUNNING", "RUNNING");
+      expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
+      const { runQueue } = await import("../../lib/queue");
+      const jobs = await runQueue.getJobCounts();
+      const late = await db.approval.create({ data: { tenantId: seed.tenantId, runId: id, type: "SPEND", status: "PENDING", description: "d" } });
+      await call("POST", `/approvals/${late.id}/decide`, { decision: "APPROVED" });
+      expect((await run(id)).status).toBe("FAILED");
+      await db.approval.deleteMany({ where: { id: late.id } });
+      expect((await call("POST", `/runs/${id}/retry`, {})).status).toBe(409);
+      await call("POST", `/runs/${id}/pause`, {}); // with the state graph off a finished run can still be paused
+      expect((await call("POST", `/runs/${id}/resume`, {})).status).toBeGreaterThanOrEqual(400);
+      expect((await run(id)).status).not.toBe("RUNNING");
+      expect(await runQueue.getJobCounts()).toEqual(jobs);
+    }, LONG);
+
+    it("H6 a run that failed in another way beside a step at work still gets its last write", async () => {
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => {
+        await gate.promise;
+        if (wire.calls === 2) await db.run.update({ where: { id }, data: { status: "FAILED" } });
+      };
+      id = await startRun();
+      gate.resolve();
+      expect(await until(async () => { const r = await run(id); return r.status === "COMPLETED" && r; }, "the last write")).toMatchObject({ error: null });
+    }, LONG);
+
+    it("H7 a run stopped during the last answer stays CANCELLED", async () => {
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => {
+        await gate.promise;
+        if (wire.calls === 2) expect((await call("POST", `/runs/${id}/stop`, {})).status).toBe(200);
+      };
+      id = await startRun();
+      gate.resolve();
+      await until(async () => (await run(id)).steps[0]?.status === "COMPLETED", "the end of the step");
+      const { runQueue } = await import("../../lib/queue");
+      await until(async () => (await runQueue.getActiveCount()) === 0, "the end of the job");
+      expect((await run(id)).status).toBe("CANCELLED");
+      expect(await closing(id)).toBe(0);
     }, LONG);
   });
 
