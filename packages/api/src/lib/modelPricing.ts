@@ -212,10 +212,12 @@ function round6(n: number): number {
   return Math.round(n * 1_000_000) / 1_000_000;
 }
 
-// Only exact public catalog identifiers are safe to expose. Pricing's fuzzy
+// Only public catalog identifiers, exact or dated, are safe to expose. Pricing's fuzzy
 // matching would also accept arbitrary suffixes from a provider or proxy.
 export function reportedModel(value: unknown): string | undefined {
-  return typeof value === "string" && Object.prototype.hasOwnProperty.call(MODEL_PRICES, value) ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  // Claude also answers with the dated form of a catalog name ("claude-sonnet-4-20250514"), as route-policy.ts prices it.
+  return Object.prototype.hasOwnProperty.call(MODEL_PRICES, value.replace(/^(claude-.+)-20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/, "$1")) ? value : undefined;
 }
 
 /** The provider named an answering model that is neither the requested one nor in the catalog. Its name is not passed on. */
