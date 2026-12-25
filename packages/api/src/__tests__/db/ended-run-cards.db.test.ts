@@ -254,6 +254,16 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("the open approvals of a run that
     expect((await db.handoffLedger.findUniqueOrThrow({ where: { id: ledger.id } })).status).toBe("OPEN");
   }, LONG);
 
+  it.each(BOTH)("C4 c an old offer does not end a run that went on; its own approval still counts (JOB_STATE_DUAL_WRITE=%s)", async dual => {
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+    const id = await seedRun(db, seed, "WAITING_APPROVAL");
+    const { offer } = await handoff(id);
+    const own = await card(id);
+    expect((await call("POST", `/approvals/${offer.id}/decide`, { decision: "REJECTED" })).status).toBe(200);
+    expect((await run(id)).status).toBe("WAITING_APPROVAL");
+    expect(await statusOf(own.id)).toBe("PENDING");
+  }, LONG);
+
   it("C4 b a run that ends well has nothing left to go on with: the offer ends too, the site question stays and does not hold it", async () => {
     const id = await seedRun(db, seed, "RUNNING");
     const { ledger, offer } = await handoff(id);
@@ -321,6 +331,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("the open approvals of a run that
       expect(await run(held.id)).toMatchObject({ status: "WAITING_APPROVAL",
         steps: [{ status: "PENDING", transcript: { managerResult: { kind: "answer", text: "all done" } } }] });
       expect(await statusOf(held.open)).toBe("PENDING");
+      const { getBufferedRunEvents } = await import("../../lib/runEvents");
+      expect((await getBufferedRunEvents(held.id)).at(-1)).toMatchObject({ type: "RUN_STATUS", status: "WAITING_APPROVAL" });
     }, LONG);
 
     it("a crash with no retry left", async () => {

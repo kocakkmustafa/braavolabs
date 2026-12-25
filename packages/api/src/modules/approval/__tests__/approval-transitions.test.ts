@@ -459,7 +459,7 @@ describe("decide — HANDOFF proposals (02c-3: do not fail a working run)", () =
     expect(store.row.status).toBe("RUNNING");
   });
 
-  it("REJECT on a RUNNING run: flag ON → run NOT failed (ledger still cancelled); flag OFF → legacy FAILED", async () => {
+  it("REJECT on a RUNNING run: run NOT failed, flag ON and OFF (ledger still cancelled)", async () => {
     flag(true);
     setRun("RUNNING", "RUNNING");
     const h = addApproval({ id: "h", type: "HANDOFF" }); serve(h, meta);
@@ -472,7 +472,7 @@ describe("decide — HANDOFF proposals (02c-3: do not fail a working run)", () =
     setRun("RUNNING");
     addApproval({ id: "h2", type: "HANDOFF" }); serve(store.approvals[1], meta);
     await decide("h2", "REJECTED");
-    expect(store.row.status).toBe("FAILED");
+    expect(store.row.status).toBe("RUNNING");
   });
 
   it("REJECT on a FAILED run (the normal case) stays FAILED, flag ON and OFF", async () => {

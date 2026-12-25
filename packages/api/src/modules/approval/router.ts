@@ -280,22 +280,12 @@ export async function readRunState(client: RunTransitionClient, runId: string, t
 }
 
 /**
- * BRA-P0-02c-3: HANDOFF reject / failed-claim → run FAILED. Off: the legacy
- * unconditional-status write (CAS only). On: a run that is RUNNING/RESUMING is
- * working (e.g. an operator /continue took over) and must NOT be failed by a
- * stale decide — returns null (nothing written). Illegal edges (COMPLETED …)
- * are left alone by the callers; a lost race is theirs to surface.
+ * BRA-P0-02c-3: HANDOFF reject / failed-claim: the run stays FAILED. A run that went on in the meantime (retry, /continue, an
+ * approval it waits for now) is not ended by an old offer: nothing is written then, in both modes of the state machine. A lost
+ * race is the caller's to surface.
  */
-async function failRunAfterHandoffDecision(
-  client: RunTransitionClient,
-  runId: string,
-  tenantId: string,
-): Promise<TransitionOutcome | null> {
-  if (isJobStateDualWriteEnabled()) {
-    const cur = await readRunState(client, runId, tenantId);
-    if (cur === "RUNNING" || cur === "RESUMING") return null;
-  }
-  return transitionRun(client, runId, "FAILED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true });
+function failRunAfterHandoffDecision(client: RunTransitionClient, runId: string, tenantId: string): Promise<TransitionOutcome> {
+  return transitionRun(client, runId, "FAILED", { tenantId, extra: { completedAt: new Date() }, legacyUnchecked: true, onlyIfStatus: ["FAILED"] });
 }
 
 /**
@@ -550,7 +540,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       if (approval.type === "HANDOFF") {
         if (decision === "REJECTED") {
           const o = await failRunAfterHandoffDecision(tx, approval.runId, tenantId);
-          if (o && !(!o.ok && o.reason === "illegal_transition")) {
+          if (o.ok || o.reason !== "illegal_transition") {
             assertTransitioned(o, { status: 409, message: "Run cannot be failed from its current state" });
           }
         }

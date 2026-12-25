@@ -302,6 +302,7 @@ it("audit failure rolls back the winning decision and run before dispatch", asyn
 it("HANDOFF rejection retains FAILED/cancel-ledger behavior and records the audit reason", async () => {
   database.approval.type = "HANDOFF";
   database.approval.metadata.handoffId = "synthetic-handoff";
+  database.run.status = "FAILED";
   expect((await decide({ decision: "REJECTED", reason: "decline takeover" })).status).toBe(200);
   expect(database.run.status).toBe("FAILED");
   expect(database.logs[0].details.reason).toBe("decline takeover");

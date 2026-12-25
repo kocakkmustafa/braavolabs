@@ -217,7 +217,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
         await settled(runId);
       }
     }
-    // An approval that restarts a stopped run is such an act too (legacy state writes); a takeover approval as well.
+    // An approval that restarts a paused run is such an act too (legacy state writes); a takeover approval as well.
     const approve = async (runId: string, type: "SPEND" | "HANDOFF", metadata: object) => {
       const a = await db.approval.create({ data: { tenantId, runId, type, description: "synthetic", status: "PENDING", metadata } });
       const r = await call(admin, "POST", `/approvals/${a.id}/decide`, { decision: "APPROVED" });
@@ -228,7 +228,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-03: whole path with the switches o
     const taken = await seeded("FAILED");
     await approve(taken, "HANDOFF", { handoffId: (await handoff(taken)).id, suggestedProvider: "DEEPSEEK", suggestedModel: "deepseek-chat" });
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
-    try { await approve(await seeded("FAILED"), "SPEND", {}); } finally { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); }
+    try { await approve(await seeded("PAUSED"), "SPEND", {}); } finally { vi.stubEnv("JOB_STATE_DUAL_WRITE", "true"); }
     // An ordinary approval of a waiting run: the owner's accepts the steps it goes on with, another person's changes nothing.
     // Deciding needs the admin role, so here the owner who decides is the admin.
     for (const owner of [alice, admin]) {
