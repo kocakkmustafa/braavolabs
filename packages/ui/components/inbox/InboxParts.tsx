@@ -10,6 +10,7 @@ import { needsStopReason } from "../../lib/inboxActions";
 import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "../approvals/ApprovalReading";
 import RunPlace from "../RunPlace";
+import { dimmed } from "../start/styles";
 import { canApprove, decisionNote, isDangerous, type CenterApproval } from "../../lib/ux-approvals/approval";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
@@ -123,6 +124,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   const isInput = a.type === "INPUT";
   const stopReason = needsStopReason(a);
   const expires = when(a.expiresAt, locale);
+  const notReady = busy || (isInput && !note.trim()) || (stopReason && !reason.trim()) || !confirmed;
   const cut = contentCut(a);
   const content = ownContent(a.artifact);
   return (
@@ -165,10 +167,10 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         </div>
       )}
       <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-        {!cut && <button type="button" style={btnPrimary} disabled={busy || (isInput && !note.trim()) || (stopReason && !reason.trim()) || !confirmed} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated || stopReason ? decisionNote(reason) : undefined); }}>
+        {!cut && <button type="button" style={{ ...btnPrimary, ...dimmed(notReady) }} disabled={notReady} onClick={() => { if (confirmed) onDecide(a, "APPROVED", isInput ? note.trim() : gated || stopReason ? decisionNote(reason) : undefined); }}>
           {busy ? t("app.inbox.deciding") : t("app.inbox.approve")}
         </button>}
-        <button type="button" style={btn} disabled={busy} onClick={() => onDecide(a, "REJECTED")}>{t("app.inbox.reject")}</button>
+        <button type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} onClick={() => onDecide(a, "REJECTED")}>{t("app.inbox.reject")}</button>
       </div>
       {error && <p role="alert" style={{ ...muted, color: "var(--color-error)", marginTop: 6 }}>{error}</p>}
     </li>
@@ -266,9 +268,9 @@ export function RunRow({ run, t, locale, busy, message, receipt, steerOpen, onAc
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
         {actions.map((a) => a === "steer" ? (
-          <button key={a} type="button" style={btn} disabled={busy} aria-expanded={steerOpen} onClick={onSteerToggle}>{t("app.inbox.action.steer")}</button>
+          <button key={a} type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} aria-expanded={steerOpen} onClick={onSteerToggle}>{t("app.inbox.action.steer")}</button>
         ) : (
-          <button key={a} type="button" style={a === "resume" || a === "retry" ? btnPrimary : btn} disabled={busy} onClick={() => onAction(a)}>{t(`app.inbox.action.${a}`)}</button>
+          <button key={a} type="button" style={{ ...(a === "resume" || a === "retry" ? btnPrimary : btn), ...dimmed(busy) }} disabled={busy} onClick={() => onAction(a)}>{t(`app.inbox.action.${a}`)}</button>
         ))}
         <button type="button" style={btn} aria-expanded={receipt !== null} onClick={onReceiptToggle}>
           {receipt ? t("app.inbox.receipt.hide") : t("app.inbox.action.receipt")}
@@ -281,7 +283,7 @@ export function RunRow({ run, t, locale, busy, message, receipt, steerOpen, onAc
           <input id={`steer-${run.id}`} value={steerText} onChange={(e) => setSteerText(e.target.value)} maxLength={500}
             placeholder={t("app.inbox.steerPlaceholder")}
             style={{ flex: "1 1 200px", minHeight: 36, padding: "6px 10px", borderRadius: 10, fontSize: 16, background: "var(--color-surface)", color: "var(--color-on-surface)", border: "1px solid var(--color-surface-container-highest)" }} />
-          <button type="submit" style={btnPrimary} disabled={busy || !steerText.trim()}>{t("app.inbox.steerSend")}</button>
+          <button type="submit" style={{ ...btnPrimary, ...dimmed(busy || !steerText.trim()) }} disabled={busy || !steerText.trim()}>{t("app.inbox.steerSend")}</button>
         </form>
       )}
       {message && <p role={message.kind === "error" ? "alert" : "status"} style={{ ...muted, marginTop: 8, color: message.kind === "error" ? "var(--color-error)" : muted.color }}>{message.text}</p>}

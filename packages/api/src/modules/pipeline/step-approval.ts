@@ -23,6 +23,8 @@ import { createHash } from "node:crypto";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { notifyTenantUsers } from "../../services/push";
+import { currentRunOwner } from "../run/owner-context";
+import { ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { transitionRun } from "../run/transition";
 import {
   buildApprovalStamp,
@@ -32,7 +34,7 @@ import {
   isExactActionApprovalEnabled,
   type ExactAction,
 } from "../approval/exact-action";
-import { grantClock } from "../approval/grant-clock";
+import { grantClock, grantClockIn } from "../approval/grant-clock";
 import type { ReviewedAgent, Signed } from "./ordered-review";
 import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
@@ -164,7 +166,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 
   // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
   const useWindow = isExactActionApprovalEnabled();
-  const grant = await consumeGrant(prisma, { tenantId: input.tenantId, runId: input.runId, actionHash }, useWindow ? grantClock : new Date(), { useWindow });
+  const grant = await ownedWrite(input.runId, (db) => consumeGrant(db, { tenantId: input.tenantId, runId: input.runId, actionHash }, !useWindow ? new Date() : currentRunOwner(input.runId) ? () => grantClockIn(db) : grantClock, { useWindow }));
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {
@@ -190,7 +192,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     approvalId = existing.id;
   } else {
     const c = (input.config ?? {}) as Record<string, unknown>;
-    const approval = await prisma.approval.create({
+    const approval = await ownedWrite(input.runId, (db) => db.approval.create({
       data: {
         runId: input.runId,
         type: "SPEND",
@@ -208,7 +210,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
         status: "PENDING",
         ...buildApprovalStamp(action),
       },
-    });
+    }));
     approvalId = approval.id;
   }
 
@@ -222,11 +224,12 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   if (!waiting) {
     // Kardeş (paralel) adım koşuyu zaten WAITING_APPROVAL'a almış olabilir.
     const cur = await prisma.run.findUnique({ where: { id: input.runId, pipeline: { company: { tenantId: input.tenantId } } }, select: { status: true } });
-    waiting = cur?.status === "WAITING_APPROVAL";
+    waiting = cur?.status === "WAITING_APPROVAL" && await stillOwnsRun(input.runId);
   }
   if (!waiting) {
     logger.warn({ runId: input.runId, approvalId, reason: o.ok ? null : o.reason }, "Step gate: run could not enter WAITING_APPROVAL — approval withdrawn");
-    if (!existing) {
+    // A worker that lost the run leaves the card: the new owner may already wait for its answer.
+    if (!existing && await stillOwnsRun(input.runId).catch(() => false)) {
       await prisma.approval
         .deleteMany({ where: { id: approvalId, tenantId: input.tenantId, status: "PENDING" } }) // the row was just created here with this tenantId
         .catch((err) => logger.warn({ approvalId, err }, "Step gate: withdrawing approval failed"));

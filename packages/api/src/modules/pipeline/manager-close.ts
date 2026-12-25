@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { ownRunStep } from "../run/own-run-step";
+import { ownsRunIn } from "../run/run-owner";
 
 export type ManagerOutcome =
   | { kind: "park"; checkpoint?: Prisma.InputJsonValue }
@@ -32,13 +33,10 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
   const { id, runId, managerId, tenantId, startedAt, outcome, costUsd } = args;
   try {
     return await tenantTx(async (tx) => {
-      const landed = outcome.kind !== "park" && !args.observedStop &&
-        await writeLifecycle(runId, tenantId, outcome.kind === "failure" ? "FAILED" : "COMPLETED", {
-          ...(outcome.kind === "failure" ? { error: outcome.error } : { output: { text: outcome.text } }),
-          costUsd, completedAt: new Date(),
-        }, { onlyIfStatus: ["RUNNING"], tx });
-
-      if (!landed && costUsd > 0) {
+      if (!await ownsRunIn(tx, runId)) throw new ClaimReplaced(); // GUV-03
+      // Raise only, before the lifecycle write reads the row for its receipt: the run may already show more than this manager knows
+      // of (an amount settled in between, a last write of the manager before it).
+      if (costUsd > 0 || (outcome.kind !== "park" && !args.observedStop)) {
         await tx.run.updateMany({
           where: {
             id: runId, pipeline: { company: { tenantId } },
@@ -47,6 +45,11 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
           data: { costUsd },
         });
       }
+      const landed = outcome.kind !== "park" && !args.observedStop &&
+        await writeLifecycle(runId, tenantId, outcome.kind === "failure" ? "FAILED" : "COMPLETED", {
+          ...(outcome.kind === "failure" ? { error: outcome.error } : { output: { text: outcome.text } }),
+          completedAt: new Date(),
+        }, { onlyIfStatus: ["RUNNING"], tx });
 
       // A pause can win the race after the last provider response. Keep that
       // answer (or failure) distinct from a resumable conversation. The next

@@ -1361,7 +1361,7 @@
       "confirmRestore": "Restaurar as etapas para esta versão? As etapas atuais serão salvas primeiro como uma nova revisão.",
       "latest": "Mais recente",
       "versionN": "Versão {n}",
-      "stepCount": "{n} etapas",
+      "stepCount": "{n, plural, one {# etapa} other {# etapas}}",
       "restoreFailed": "Não foi possível restaurar esta versão. Tente de novo.",
       "restoreFrozen": "Este pipeline é um playbook. As etapas dele estão congeladas, então nenhuma versão anterior pode ser restaurada.",
       "restoreGone": "Esta versão não está mais disponível. Feche esta janela e abra o histórico de novo.",

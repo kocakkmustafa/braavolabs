@@ -1361,7 +1361,7 @@
       "confirmRestore": "Schritte auf diese Version zurücksetzen? Deine aktuellen Schritte werden zuerst als neue Version gespeichert.",
       "latest": "Aktuellste",
       "versionN": "Version {n}",
-      "stepCount": "{n} Schritte",
+      "stepCount": "{n, plural, one {# Schritt} other {# Schritte}}",
       "restoreFailed": "Diese Version konnte nicht wiederhergestellt werden. Versuche es erneut.",
       "restoreFrozen": "Diese Pipeline ist ein Playbook. Ihre Schritte sind eingefroren, deshalb lässt sich keine frühere Version wiederherstellen.",
       "restoreGone": "Diese Version ist nicht mehr verfügbar. Schließe dieses Fenster und öffne den Verlauf erneut.",

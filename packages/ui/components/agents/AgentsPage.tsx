@@ -10,7 +10,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useAppStore } from "../../lib/store";
 import { canSendAgain, confirmDraft, descriptionProblem, mayBeSaved, requestDraft, toAgentRows, type AgentRow, type ComposeDeps, type ComposerState } from "../../lib/ux-agents/agents";
-import { btn, btnPrimary, flat, glass, glassError, muted } from "../start/styles";
+import { btn, btnPrimary, dimmed, flat, glass, glassError, muted } from "../start/styles";
 
 type Company = { id: string; name: string };
 const ltr = (s: string) => <bdi dir="ltr">{s}</bdi>;
@@ -95,7 +95,7 @@ export default function AgentsPage() {
     <div data-testid="agents-page" dir={locale === "ar" ? "rtl" : undefined} style={{ maxWidth: 840, margin: "0 auto", padding: 16, display: "grid", gap: 14 }}>
       <header style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
         <h1 style={{ margin: 0 }}>{at("title")}</h1>
-        <button type="button" data-testid="agents-new" style={btnPrimary} disabled={!companyId} onClick={() => setOpen((o) => !o)} aria-expanded={open}>{at("new")}</button>
+        <button type="button" data-testid="agents-new" style={{ ...btnPrimary, ...dimmed(!companyId) }} disabled={!companyId} onClick={() => setOpen((o) => !o)} aria-expanded={open}>{at("new")}</button>
       </header>
       {companiesFailed && <div role="alert" style={glassError}>{at("companiesError")} <button type="button" style={btn} onClick={loadCompanies}>{at("retry")}</button></div>}
       {companies !== null && companies.length === 0 && <div role="status" style={flat}>{at("noCompany")}</div>}
@@ -116,7 +116,7 @@ export default function AgentsPage() {
             <textarea data-testid="agents-description" rows={3} value={text} disabled={busy} onChange={(e) => { setText(e.target.value); if (state.phase !== "idle" && state.phase !== "created") discard(); }} placeholder={at("placeholder")} style={{ ...field, resize: "vertical" }} />
           </label>
           {text.length > 0 && problem && <div role="status" data-testid="agents-too-short" style={muted}>{at(problem === "tooShort" ? "tooShort" : "tooLong")}</div>}
-          <div><button type="button" data-testid="agents-draft" style={btn} disabled={!!problem || busy} onClick={() => void makeDraft()}>{state.phase === "drafting" ? at("drafting") : at("draftButton")}</button></div>
+          <div><button type="button" data-testid="agents-draft" style={{ ...btn, ...dimmed(!!problem || busy) }} disabled={!!problem || busy} onClick={() => void makeDraft()}>{state.phase === "drafting" ? at("drafting") : at("draftButton")}</button></div>
           <div role="note" style={muted} data-testid="agents-draft-note">{at("draftNote")}</div>
 
           {state.phase === "error" && (
@@ -146,8 +146,8 @@ export default function AgentsPage() {
               <div style={muted}>{at("providerLine", { provider: result.provider ?? at("unknown"), model: result.model ?? at("unknown") })}</div>
               {state.phase !== "error" && (
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button type="button" data-testid="agents-confirm" style={btnPrimary} disabled={busy} onClick={() => void create()}>{state.phase === "confirming" ? at("creating") : at("create")}</button>
-                  <button type="button" data-testid="agents-discard" style={btn} disabled={busy} onClick={discard}>{at("discard")}</button>
+                  <button type="button" data-testid="agents-confirm" style={{ ...btnPrimary, ...dimmed(busy) }} disabled={busy} onClick={() => void create()}>{state.phase === "confirming" ? at("creating") : at("create")}</button>
+                  <button type="button" data-testid="agents-discard" style={{ ...btn, ...dimmed(busy) }} disabled={busy} onClick={discard}>{at("discard")}</button>
                 </div>
               )}
             </article>

@@ -1361,7 +1361,7 @@
       "confirmRestore": "Pulihkan langkah ke versi ini? Langkah saat ini akan disimpan sebagai revisi baru terlebih dahulu.",
       "latest": "Terbaru",
       "versionN": "Versi {n}",
-      "stepCount": "{n} langkah",
+      "stepCount": "{n, plural, other {# langkah}}",
       "restoreFailed": "Versi ini tidak dapat dipulihkan. Coba lagi.",
       "restoreFrozen": "Pipeline ini adalah playbook. Langkah-langkahnya dibekukan, jadi versi sebelumnya tidak dapat dipulihkan.",
       "restoreGone": "Versi ini tidak tersedia lagi. Tutup jendela ini dan buka riwayat lagi.",

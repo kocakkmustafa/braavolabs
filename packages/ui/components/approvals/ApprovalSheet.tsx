@@ -12,6 +12,7 @@ import {
 } from "../../lib/ux-approvals/approval";
 import { needsStopReason } from "../../lib/inboxActions";
 import { approvalTitle, contentCut, outsideAsk, ownContent } from "../../lib/approvalReading";
+import { dimmed } from "../start/styles";
 import ApprovalReading from "./ApprovalReading";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
@@ -173,7 +174,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
         {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "#FF8A8A" }}>{error}</p>}
 
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <button type="button" data-testid="approval-reject" disabled={busy} style={{ ...btn, flex: "1 1 120px" }} onClick={() => onDecide(approval.id, "REJECTED", undefined)}>
+          <button type="button" data-testid="approval-reject" disabled={busy} style={{ ...btn, flex: "1 1 120px", ...dimmed(busy) }} onClick={() => onDecide(approval.id, "REJECTED", undefined)}>
             {t("app.approvals.reject")}
           </button>
           {!cut && <button

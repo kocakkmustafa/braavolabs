@@ -19,6 +19,8 @@ import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
+import { currentRunOwner } from "../run/owner-context";
+import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import { beatRun } from "../run/heartbeat";
 import { tenantKeyProviderAuthority } from "../../lib/provider-authority";
 import { runAgentLoop, type AgentGovContext, type TranscriptCheckpoint } from "../agent/claude";
@@ -37,6 +39,7 @@ import {
   clearDelegationCounter,
 } from "./hierarchical";
 import { createModelCosts } from "./model-cost";
+import { createStepCostTail, writeManagerRunCostFloor } from "./step-cost";
 import { delegationKey, loadDelegationResumePlan, startingCost, takeInterrupted, takeReusable, type DelegationResumePlan, type InterruptedDelegation } from "./hierarchical-resume";
 
 // Register the `delegate` tool exactly once on module load. The
@@ -61,6 +64,8 @@ interface DelegationContext {
   maxDepth: number;
   stepCounter: { value: number };
   totalCost: { value: number };
+  /** What loops at work have paid that `totalCost` does not hold yet; written to the run as it grows. */
+  live: { loops: Set<{ paidUsd: () => number }>; schedule: () => void };
   /** Per-run identity tracking works even when a worker throws a frozen object. */
   countedWorkerErrors: WeakSet<object>;
   /**
@@ -169,6 +174,7 @@ function loopSpend(prior?: Pick<InterruptedDelegation, "promptTokens" | "complet
     onPaid(delta: number) {
       if (Number.isFinite(delta) && delta > 0) observed += delta;
     },
+    paidUsd: () => observed,
     onFailure(err: unknown, counted?: WeakSet<object>): number {
       if (observed > 0) {
         if (!sawUsage) known = false;
@@ -333,7 +339,7 @@ function ensureDelegateToolRegistered(): void {
       const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
       const created = resumedRow
-        ? await prisma.runStep.update({
+        ? await ownedWrite(ctx.runId, (db) => db.runStep.update({
             where: { id: resumedRow.id, status: "PENDING", ...owned },
             data: {
               status: "RUNNING",
@@ -341,9 +347,10 @@ function ensureDelegateToolRegistered(): void {
               error: null,
               startedAt,
               completedAt: null,
+              ...outsideActionSaved(ctx.runId),
             },
-          })
-        : await prisma.runStep.create({
+          }))
+        : await ownedWrite(ctx.runId, (db) => db.runStep.create({
             data: {
               runId: ctx.runId,
               agentId: worker.id,
@@ -354,7 +361,7 @@ function ensureDelegateToolRegistered(): void {
               input: args as any,
               startedAt,
             },
-          });
+          }));
       // What this row already paid (it is inside the resume floor): the row keeps the running sum, the run's
       // counter only gets the NEW cost, so nothing is counted twice and nothing is lost.
       const priorRowCostUsd = resumedRow?.costUsd ?? 0;
@@ -386,6 +393,11 @@ function ensureDelegateToolRegistered(): void {
       const workerSpend = loopSpend(resumedRow);
       const workerModels = createModelCosts({ tenantId: ctx.tenantId, runId: ctx.runId, stepId: stepRowId,
         claim: { id: stepRowId, startedAt }, priorUsd: priorRowCostUsd });
+      const workerCost = createStepCostTail({ runStepId: stepRowId, tenantId: ctx.tenantId, claimStartedAt: startedAt,
+        floorUsd: () => priorRowCostUsd + workerSpend.paidUsd(), modelCosts: workerModels });
+      ctx.live.loops.add(workerSpend);
+      // From here on the loop's money is in `totalCost`.
+      const charge = (usd: number) => { ctx.live.loops.delete(workerSpend); ctx.totalCost.value += usd; };
       let workerResult: Awaited<ReturnType<typeof runAgentLoop>>;
       try {
         const resumeMessages = resumedRow
@@ -412,13 +424,13 @@ function ensureDelegateToolRegistered(): void {
             ...(process.env.RUN_TOOL_LOOP === "true" ? {toolGuard:{agentId:worker.id,paused:false}} : {}),
             ...(ctx.assertManager ? { assertResumeClaim: ctx.assertManager } : {}),
             approvalStop: ctx.runStop,
-            onPaid: (delta, model) => { workerSpend.onPaid(delta); workerModels.add(delta, model); },
+            onPaid: (delta, model) => { workerSpend.onPaid(delta); workerModels.add(delta, model); workerCost.schedule(); ctx.live.schedule(); },
             onUsage: workerSpend.onUsage,
           },
         });
       } catch (err) {
         if (err instanceof ResumeClaimError && err.lost) {
-          await workerModels.finish();
+          await workerCost.finish();
           throw err;
         }
         if (!isTurnBoundaryInterrupt(err)) {
@@ -427,9 +439,9 @@ function ensureDelegateToolRegistered(): void {
           // floor sums the rows). The error is then marked consumed so that, rethrown into the manager loop, it cannot be
           // counted a second time.
           const paidUsd = workerSpend.onFailure(err);
-          ctx.totalCost.value += paidUsd;
+          charge(paidUsd);
           if (err && typeof err === "object") ctx.countedWorkerErrors.add(err);
-          await workerModels.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
+          await workerCost.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
           // read as a failure loop once the stop is released.
@@ -461,8 +473,8 @@ function ensureDelegateToolRegistered(): void {
         // the run's counter, exactly like the approval pause below; otherwise a resumed run forgets the spend
         // and the job budget can be spent twice.
         const paidUsd = workerSpend.onFailure(err);
-        ctx.totalCost.value += paidUsd;
-        await workerModels.finish();
+        charge(paidUsd);
+        await workerCost.finish();
         ctx.runStop.status ??= (await stoppedFromOutside(ctx.runId, ctx.tenantId)) ?? "PAUSED";
         await prisma.runStep.update({
           where: workerKey,
@@ -482,8 +494,8 @@ function ensureDelegateToolRegistered(): void {
         return { error: `Delegation interrupted: run is ${ctx.runStop.status}` };
       }
       workerSpend.onResult(workerResult);
-      ctx.totalCost.value += workerResult.totalCostUsd ?? 0;
-      await workerModels.finish(); // GOZ-04: a parallel delegation's budget check already sees this cost
+      charge(workerResult.totalCostUsd ?? 0);
+      await workerCost.finish(); // GOZ-04: a parallel delegation's budget check already sees this cost
 
       // BRA-111: a gated tool call opened an approval and the run is WAITING_APPROVAL. That is a pause,
       // not a failure: the step is marked PENDING so it neither poisons the loop stop's FAILED chain nor looks
@@ -649,8 +661,10 @@ export async function processHierarchicalRun(opts: {
   // An approval can be decided before the opening worker parks. Wait outside
   // the transaction, then let BullMQ retry if the row is still in flight.
   while (dispatch?.kind === "busy") {
-    if (Date.now() >= deadline) {
-      if (dispatch.owner && await opts.ownerFinished?.(dispatch.owner.jobId)) {
+    // GUV-03: this worker owns the run, so whoever holds that row is gone.
+    const mine = !!currentRunOwner(runId);
+    if (mine || Date.now() >= deadline) {
+      if (dispatch.owner && (mine || await opts.ownerFinished?.(dispatch.owner.jobId))) {
         dispatch = await acquire(dispatch.owner);
         if (dispatch.kind !== "busy") break;
       }
@@ -668,7 +682,7 @@ export async function processHierarchicalRun(opts: {
   const claimedAt = dispatch.startedAt;
   const continued = dispatch.kind === "resume" ? dispatch : undefined;
   const managerKey = { id: managerStepId, runId, status: "RUNNING" as const, startedAt: claimedAt, ...ownRunStep(tenantId) };
-  const assertManager = opts.jobId ? createResumeGuard(async () =>
+  const assertManager = opts.jobId ? createResumeGuard(async () => await stillOwnsRun(runId) &&
     !!(await prisma.runStep.findFirst({ where: managerKey, select: { id: true } })),
   ) : undefined;
   const budgetStop: DelegationContext["budgetStop"] = { reason: null };
@@ -703,6 +717,7 @@ export async function processHierarchicalRun(opts: {
     stepCounter: { value: resume.maxStepIndex },
     // Taban max(run.costUsd, tohum): sayaç yalnız artar, run.costUsd hiçbir yazımda düşmez.
     totalCost: { value: startingCost(resume) },
+    live: { loops: new Set(), schedule: () => undefined },
     countedWorkerErrors: new WeakSet(),
     budgetStop,
     runStop,
@@ -719,11 +734,17 @@ export async function processHierarchicalRun(opts: {
 
   const managerSpend = loopSpend(dispatch.kind === "start" ? undefined : dispatch);
   let managerCheckpoint: TranscriptCheckpoint | undefined;
+  const runCost = createStepCostTail({ runStepId: managerStepId, tenantId, claimStartedAt: claimedAt,
+    floorUsd: () => ctx.totalCost.value + [...ctx.live.loops].reduce((sum, loop) => sum + loop.paidUsd(), 0),
+    write: (usd) => writeManagerRunCostFloor({ runId, tenantId, managerStepId, managerStartedAt: claimedAt }, usd) });
+  ctx.live.loops.add(managerSpend);
+  ctx.live.schedule = runCost.schedule;
+  const chargeManager = (usd: number) => { ctx.live.loops.delete(managerSpend); ctx.totalCost.value += usd; };
   // GOZ-04: the manager's own calls per model, a figure of its own beside the run-level total.
   const managerModels = createModelCosts({ tenantId, runId, stepId: null, claim: { id: managerStepId, startedAt: claimedAt },
     priorUsd: Math.max(0, startingCost(resume) - resume.delegationCost) });
   const settle = async (outcome: ManagerOutcome, observedStop = false) => {
-    await managerModels.finish();
+    await Promise.all([managerModels.finish(), runCost.finish()]);
     return closeManagerDispatch({
       runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
       costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
@@ -779,7 +800,7 @@ export async function processHierarchicalRun(opts: {
         // No dispatch row → no safe place to record calls: fail closed rather than run ungoverned.
         govContext: {
           ...requireManagerGovContext(ctx, manager.autonomy),
-          onPaid: (delta, model) => { managerSpend.onPaid(delta); managerModels.add(delta, model); },
+          onPaid: (delta, model) => { managerSpend.onPaid(delta); managerModels.add(delta, model); runCost.schedule(); },
           onUsage: managerSpend.onUsage,
           claimStartedAt: claimedAt,
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
@@ -802,12 +823,12 @@ export async function processHierarchicalRun(opts: {
       });
       if (assertManager) await assertManager();
       managerSpend.onResult(result);
-      ctx.totalCost.value += result.totalCostUsd ?? 0;
+      chargeManager(result.totalCostUsd ?? 0);
       return result.finalContent;
     });
   } catch (err) {
     if (err instanceof ResumeClaimError && err.lost) return;
-    ctx.totalCost.value += managerSpend.onFailure(err, ctx.countedWorkerErrors);
+    chargeManager(managerSpend.onFailure(err, ctx.countedWorkerErrors));
     if (isTurnBoundaryInterrupt(err) || ctx.runStop.status !== null) {
       await park(isTurnBoundaryInterrupt(err) && (err as { beforeLocalStart?: boolean }).beforeLocalStart === true);
       return;

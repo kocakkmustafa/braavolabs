@@ -1361,7 +1361,7 @@
       "confirmRestore": "是否将步骤恢复到此版本？当前步骤会先保存为新的修订版本。",
       "latest": "最新",
       "versionN": "版本 {n}",
-      "stepCount": "{n} 个步骤",
+      "stepCount": "{n, plural, other {# 个步骤}}",
       "restoreFailed": "无法恢复此版本。请重试。",
       "restoreFrozen": "此流水线是一个 playbook，其步骤已冻结，因此无法恢复早期版本。",
       "restoreGone": "此版本已不可用。请关闭此窗口并重新打开历史记录。",

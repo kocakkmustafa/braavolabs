@@ -13,6 +13,16 @@ vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(), safeExternalFetch: dispatch,
 }));
 
+/** Runs once between what the authority reads and what the spend store checks. */
+const between = vi.hoisted(() => ({ run: undefined as (() => Promise<unknown>) | undefined, times: 0 }));
+vi.mock("../../modules/spend-cap/scope-limits", async original => {
+  const real = await original<typeof import("../../modules/spend-cap/scope-limits")>();
+  return { ...real, authorizedScopeLimits: async (...a: Parameters<typeof real.authorizedScopeLimits>) => {
+    if (between.times > 0) { between.times--; await between.run?.(); }
+    return real.authorizedScopeLimits(...a);
+  } };
+});
+
 type Mode = { provider?: "DEEPSEEK" | "OLLAMA"; model?: string; source?: "byok-default" | "system" | "trial";
   companyBudgetUsd?: number; credential?: boolean; baseUrl?: string };
 
@@ -42,7 +52,7 @@ async function setup(mode: Mode = {}) {
     govContext: { tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claimAt, providerAuthority },
   }, { provider, model, apiKey: "synthetic", ...(mode.baseUrl ? { baseUrl: mode.baseUrl } : {}) }, { source: mode.source ?? "byok-default" }));
   return {
-    db, tenantId, runId, attempt,
+    db, seed, tenantId, runId, attempt,
     holds: () => db.spendHold.findMany({ where: { tenantId } }),
     events: (action: string) => db.activityLog.findMany({ where: { tenantId, action } }),
     dispose: async () => { await dropTenants(db, [tenantId]); await db.$disconnect(); },
@@ -78,6 +88,26 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(await f.holds()).toHaveLength(1);
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  // GUV-03: a run at work writes its cost while another call is admitted. The sum is only read again, never waved through.
+  it.each([
+    { times: 1, sent: 1 },
+    { times: Infinity, sent: 0 },
+  ])("a cost written between the two readings of one admission ($times times): $sent call sent", async ({ times, sent }) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup();
+    try {
+      // Another run of the account: the admission itself locks the run it is for.
+      const sibling = await seedRun(f.db, f.seed, "RUNNING");
+      await f.db.run.update({ where: { id: sibling }, data: { costUsd: 1 } });
+      Object.assign(between, { times, run: () => f.db.run.update({ where: { id: sibling }, data: { costUsd: { increment: 0.5 } } }) });
+      dispatch.mockReset().mockImplementation(reply());
+      const call = f.attempt();
+      await (sent ? call : expect(call).rejects.toThrow(/spend blocked/i));
+      expect(dispatch).toHaveBeenCalledTimes(sent);
+      expect(await f.holds()).toHaveLength(sent);
+    } finally { between.times = 0; vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 
   it("sends a governed call once even when the provider answers 503, and keeps the hold open", async () => {

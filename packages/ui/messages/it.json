@@ -1361,7 +1361,7 @@
       "confirmRestore": "Ripristinare i passaggi a questa versione? Prima verranno salvati come nuova revisione i passaggi attuali.",
       "latest": "Più recente",
       "versionN": "Versione {n}",
-      "stepCount": "{n} passaggi",
+      "stepCount": "{n, plural, one {# passaggio} other {# passaggi}}",
       "restoreFailed": "Impossibile ripristinare questa versione. Riprova.",
       "restoreFrozen": "Questa pipeline è un playbook. I suoi passaggi sono bloccati, quindi non si può ripristinare una versione precedente.",
       "restoreGone": "Questa versione non è più disponibile. Chiudi questa finestra e riapri la cronologia.",

@@ -30,6 +30,7 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
+import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
@@ -77,6 +78,7 @@ export default function RunDetailPage() {
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const stepRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const titleRef = useRef<HTMLHeadingElement>(null);
   // AI failure explanation (D2)
   const [explain, setExplain] = useState<{ explanation: string; suggestedFix: string; model?: string } | null>(null);
   const [explainLoading, setExplainLoading] = useState(false);
@@ -196,7 +198,7 @@ export default function RunDetailPage() {
             <div className="bv-page-head bv-rise" style={{ marginBottom: 28 }}>
               <div>
                 <div className="bv-micro" style={{ marginBottom: 8 }}>{t("app.runAudit.auditTrail")}</div>
-                <h1 className="bv-display" style={{ margin: 0, fontSize: 26 }}>
+                <h1 ref={titleRef} tabIndex={-1} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
                   <span className="bv-grad-text">
                     {run.pipeline?.name ?? t("app.runAudit.pipelineFallback")}
                   </span>
@@ -228,6 +230,17 @@ export default function RunDetailPage() {
                 <RunPlace run={run} detail />
                 <RunCostConsentLine value={run.costConsent} />
                 <WaitingForLine value={run.waitingFor} />
+                {waitsForCheck(run) && (
+                  <ResumeWaiting
+                    runId={run.id}
+                    token={token}
+                    onResumed={async () => {
+                      const fresh = await api.getRun(token, run.id);
+                      setRun(fresh);
+                      if (!waitsForCheck(fresh)) titleRef.current?.focus(); // the button is gone: the keyboard stays in this part of the page
+                    }}
+                  />
+                )}
               </div>
 
               <div className="bv-page-head-actions">

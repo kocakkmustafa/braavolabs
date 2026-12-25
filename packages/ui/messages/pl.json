@@ -1361,7 +1361,7 @@
       "confirmRestore": "Przywrócić kroki do tej wersji? Bieżące kroki zostaną najpierw zapisane jako nowa wersja.",
       "latest": "Najnowsza",
       "versionN": "Wersja {n}",
-      "stepCount": "Kroki: {n}",
+      "stepCount": "{n, plural, =0 {Brak kroków} one {# krok} few {# kroki} many {# kroków} other {# kroku}}",
       "restoreFailed": "Nie udało się przywrócić tej wersji. Spróbuj ponownie.",
       "restoreFrozen": "Ten pipeline to playbook. Jego kroki są zamrożone, więc nie można przywrócić wcześniejszej wersji.",
       "restoreGone": "Ta wersja nie jest już dostępna. Zamknij to okno i otwórz historię ponownie.",
