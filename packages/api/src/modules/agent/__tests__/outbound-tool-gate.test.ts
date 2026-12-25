@@ -18,6 +18,7 @@ const contactFindFirst = vi.fn();
 const enrollmentCreate = vi.fn();
 
 vi.mock("../../../lib/db", () => ({
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn((await import("../../../lib/db")).prisma), // a card and its run in one unit
   prisma: {
     company: { findFirstOrThrow: async () => ({ teamApprovalFloor: null }) },
     approval: { create: (...a: unknown[]) => approvalCreate(...a) },
