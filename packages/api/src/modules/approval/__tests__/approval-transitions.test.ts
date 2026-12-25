@@ -356,8 +356,10 @@ describe("decide APPROVED (non-HANDOFF)", () => {
   it.each([
     [false, "CANCELLED", null],
     [false, "COMPLETED", null],
+    [false, "FAILED", null],
     [true, "CANCELLED", "CANCELLED"],
     [true, "COMPLETED", "COMPLETED"],
+    [true, "FAILED", "FAILED"],
   ] as const)("flag %s: APPROVED on an ended run (%s) → decision stands (200), run untouched, no enqueue", async (on, status, state) => {
     flag(on);
     setRun(status, state);
@@ -371,9 +373,9 @@ describe("decide APPROVED (non-HANDOFF)", () => {
     expect(enqueueRunMock).not.toHaveBeenCalled();
   });
 
-  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED, FAILED)", async () => {
+  it("flag OFF: every non-ended state keeps the legacy start (WAITING_APPROVAL, PAUSED)", async () => {
     flag(false);
-    for (const st of ["WAITING_APPROVAL", "PAUSED", "FAILED"]) {
+    for (const st of ["WAITING_APPROVAL", "PAUSED"]) {
       vi.clearAllMocks();
       enqueueRunMock.mockResolvedValue(undefined);
       store.approvals = []; store.writes = [];
