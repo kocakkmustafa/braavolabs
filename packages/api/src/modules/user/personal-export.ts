@@ -23,6 +23,8 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
       role: true, createdAt: true, updatedAt: true,
       // Presence only: used to name the provider, the values are never output.
       googleId: true, githubId: true, appleId: true, oidcSubject: true,
+      // GUV-01: that it is on and since when. Read also while the switch is off: the stored row is the person's data.
+      secondStep: { select: { confirmedAt: true } },
       tenant: { select: { id: true, name: true, plan: true, trialRunsUsed: true, trialRunsLimit: true, createdAt: true } },
     },
   });
@@ -88,6 +90,7 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
     profile: {
       id: user.id, email: user.email, emailVerifiedAt: user.emailVerifiedAt, name: user.name, avatarUrl: user.avatarUrl,
       aiConsentAt: user.aiConsentAt, createdAt: user.createdAt, updatedAt: user.updatedAt, signInProviders: providers,
+      ...(user.secondStep?.confirmedAt ? { secondStep: { on: true, since: user.secondStep.confirmedAt } } : {}),
     },
     tenant: { id: user.tenant.id, name: user.tenant.name, role: user.role, createdAt: user.tenant.createdAt },
     companyMemberships: bounded("companyMemberships", memberships).map((m) => ({

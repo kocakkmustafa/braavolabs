@@ -361,6 +361,12 @@ describe("Sentry credential boundary", () => {
     expect(JSON.stringify(sentryOptions.beforeSend({ ...event, request: { ...event.request, url: "https://api.example.test/api/v1/notes" } }, {}))).toContain("my plan");
   });
 
+  it.each(["executor/v1/assignments/0b7c/seen", "approval-frames/v1/deposit"])("BIL-02: never sends the picture of a window: %s", path => {
+    const url = `https://api.example.test/api/v1/${path}`;
+    expect(sentryOptions.tracesSampler({ name: "POST", normalizedRequest: { url }, inheritOrSampleWith: (n: number) => n })).toBe(0);
+    expect(JSON.stringify(sentryOptions.beforeSend({ message: "x", request: { url, data: "{\"pngBase64\":\"made-up\"}" } }, {}))).not.toContain("made-up");
+  });
+
   it("drops credential-bearing IAP request transactions while preserving normal trace sampling", () => {
     const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
 

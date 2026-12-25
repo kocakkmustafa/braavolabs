@@ -53,6 +53,17 @@ describe("platform cap (founder spending policy 2026-12-20)", () => {
 });
 
 describe("worst-case pre-call price", () => {
+  it("counts a picture on top of the text, and a request without one as before", () => {
+    const text = { system: "s", messages: [{ role: "tool", content: "seen" }], maxOutputTokens: 100 };
+    const plain = measureCall(text);
+    expect(Object.keys(plain)).toEqual(["inputBytes", "messageCount", "maxOutputTokens"]);
+    const shown = measureCall({ ...text, messages: [{ ...text.messages[0], image: { facts: { width: 1024, height: 768 } } }] });
+    // Half as much again as the larger of 1024 * 768 / 750 and 38 * 29 blocks.
+    expect(shown.imageTokens).toBe(1653);
+    expect(worstCaseMicros("claude-sonnet-5-5", shown)! > worstCaseMicros("claude-sonnet-5-5", { ...shown, imageTokens: undefined })!).toBe(true);
+    expect(validBound({ ...plain, imageTokens: -1 })).toBe(false);
+    expect(worstCaseMicros("claude-sonnet-5-5", { ...plain, imageTokens: Number.NaN })).toBeNull();
+  });
   const bound = { inputBytes: 10_000, messageCount: 2, maxOutputTokens: 1_000 };
 
   it("bounds input by bytes plus framing and output by max tokens at twice the list price", () => {

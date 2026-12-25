@@ -13,6 +13,7 @@ import { releaseAssignedWork } from "./execution-gate";
 import { requestEffectGrant } from "./execution-grant-request";
 import { requestClick } from "./click-request";
 import { computerOffers } from "./executor-worker";
+import { computerLookEnabled } from "./computer-scope";
 import { computerTargetEnabled, listComputers, renameComputer } from "./computer-target";
 import { powerEventsEnabled, reportPower } from "./executor-power";
 import { readStalls, stallEventsEnabled } from "./executor-stall";
@@ -27,7 +28,7 @@ import { readStalls, stallEventsEnabled } from "./executor-stall";
 const actorOf = (req: Request): Actor => ({ tenantId: req.auth!.tenantId, userId: req.auth!.userId });
 const refused = (res: Response) => res.status(409).json({ error: "refused" });
 const noStore = (_req: Request, res: Response, next: NextFunction) => { res.set("Cache-Control", "private, no-store"); next(); };
-const offerQuery = z.strictObject({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
+const offerQuery = z.strictObject({ looks: z.literal("1").optional(), runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() });
 const stallQuery = z.strictObject({ computerId: uuidSchema.optional() });
 const claimBody =z.object({ runId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), stepId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) })
   .passthrough();
@@ -77,7 +78,7 @@ export function executorRouter() {
   r.get("/offers", wrap(async (req, res) => {
     const q = offerQuery.safeParse(req.query);
     if (!q.success) return refused(res);
-    const offers = await computerOffers(actorOf(req), q.data.runId);
+    const offers = await computerOffers(actorOf(req), q.data.runId, q.data.looks === "1");
     return res.json({ offers: offers.map(o => ({ ...o, attempt: o.attempt.toISOString() })) });
   }));
 
@@ -88,7 +89,7 @@ export function executorRouter() {
     if (!parsed.success) return refused(res);
     const { runId, stepId, ...signed } = parsed.data;
     const actor = actorOf(req);
-    const offer = (await computerOffers(actor, runId)).find(o => o.stepId === stepId);
+    const offer = (await computerOffers(actor, runId, true)).find(o => o.stepId === stepId);
     if (!offer) return refused(res);
     const { about: _about, ...binding } = offer;
     const assignmentId = await claimAssignment(actor, { ...actor, ...binding }, signed);
@@ -133,6 +134,13 @@ export function executorRouter() {
     if (process.env.COMPUTER_ACTIONS !== "true") return res.sendStatus(404);
     const out = await requestClick(req, String(req.params.assignmentId));
     return out ? res.status(201).json(out) : refused(res);
+  }));
+
+  // BIL-02: the answer of the computer that claimed a look (docs/computer-look.md). 404 while COMPUTER_LOOK is off.
+  r.post("/assignments/:assignmentId/seen", wrap(async (req, res) => {
+    if (process.env.COMPUTER_ACTIONS !== "true" || !computerLookEnabled()) return res.sendStatus(404);
+    const { receiveSight } = await import("./computer-picture");
+    return await receiveSight(actorOf(req), String(req.params.assignmentId), req.body) ? res.status(201).json({ ok: true }) : refused(res);
   }));
 
   r.post("/settlements", wrap(async (req, res) => {

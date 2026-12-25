@@ -26,8 +26,15 @@ export const computerScopeSchema = z.strictObject({
   window: z.string().min(1).max(500).optional(),
   // Needed only by a person with more than one enrolled computer.
   computerId: z.string().uuid().optional(),
+  // The agent may also be shown the window of these apps (docs/computer-look.md).
+  look: z.literal(true).optional(),
 });
+export const computerLookEnabled = () => process.env.COMPUTER_LOOK === "true";
 export type ComputerScope = z.infer<typeof computerScopeSchema>;
+/** Does the scope still allow this app, window and computer, as they were asked for? */
+export const covers = (scope: ComputerScope, asked: { app: string; window: string | null; computerId: string | null }) =>
+  scope.apps.includes(asked.app) && (scope.window === undefined || scope.window === asked.window) &&
+    (scope.computerId === undefined || scope.computerId === asked.computerId);
 // As it is stored: with the digest of the step the person allowed.
 const storedSchema = computerScopeSchema.extend({ definition: z.string().optional() });
 
@@ -88,7 +95,9 @@ export function permittedScope(pipeline: { steps: unknown; config: unknown }, te
   if (steps[stepIndex]?.name !== name || !canAsk(steps, name)) return null;
   const parsed = storedSchema.safeParse(own(own(own(pipeline.config, scopesKey), userId), name));
   if (!parsed.success) return null;
-  const { definition: allowed, ...scope } = parsed.data;
+  const { definition: allowed, look, ...rest } = parsed.data;
+  // Said once, it permits nothing while the switch is off.
+  const scope: ComputerScope = look && computerLookEnabled() ? { ...rest, look } : rest;
   const definition = definitionOf(steps[stepIndex], team);
   return { scope, definition, changed: definition === null || definition !== allowed };
 }
@@ -112,7 +121,7 @@ computerScopeRouter.get("/:id/computer-scope", authMiddleware, async (req, res, 
     const computers = await tenantTx(tx => tx.executorCredential.findMany({ where: { tenantId: auth.tenantId, userId: auth.userId, revokedAt: null },
       select: { computerId: true, enrolledAt: true }, orderBy: { enrolledAt: "asc" }, take: 20 }));
     res.set("Cache-Control", "private, no-store");
-    res.json({ computers, steps: steps.flatMap((s, idx) => {
+    res.json({ computers, ...(computerLookEnabled() ? { looks: true } : {}), steps: steps.flatMap((s, idx) => {
       if (typeof s.name !== "string" || !canAsk(steps, s.name)) return [];
       const mine = permittedScope(found, team, auth.userId, idx, s.name);
       return [{ step: s.name, scope: mine?.scope ?? null, changed: mine?.changed ?? false, definition: definitionOf(s, team) ?? "",
@@ -125,6 +134,7 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
   try {
     if (off()) throw new AppError(404, "Not found");
     const { step, scope, definition } = body.parse(req.body ?? {});
+    if (scope?.look && !computerLookEnabled()) throw new AppError(400, "Looking at an app is switched off");
     const auth = req.auth!;
     const where = { id: req.params.id as string, company: memberCompany(auth) };
     const saved = await tenantTx(async tx => {
@@ -159,7 +169,7 @@ computerScopeRouter.put("/:id/computer-scope", authMiddleware, async (req, res, 
       const row = await tx.pipeline.update({ where, data: { config: { ...config, ...(all.length ? { [scopesKey]: Object.fromEntries(all) } : {}) } as Prisma.InputJsonObject } });
       await tx.activityLog.create({ data: { tenantId: auth.tenantId, actor: auth.userId, action: "pipeline.computer_scope.update",
         // Everybody in the workspace can read this log: how many apps, not which.
-        resource: "pipeline", resourceId: visible.id, details: { step, apps: scope?.apps.length ?? 0, window: Boolean(scope?.window) } } });
+        resource: "pipeline", resourceId: visible.id, details: { step, apps: scope?.apps.length ?? 0, window: Boolean(scope?.window), ...(scope?.look ? { look: true } : {}) } } });
       return row;
     }, { isolationLevel: "ReadCommitted" });
     // OTO-06: on a schedule this is what lets its runs ask on this person's computer.
