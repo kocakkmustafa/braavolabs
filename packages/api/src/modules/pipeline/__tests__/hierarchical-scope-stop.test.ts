@@ -21,6 +21,7 @@ const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn(), findMany: vi.fn() },
   run: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
   activityLog: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   toolCall: { findMany: vi.fn(), findFirst: vi.fn() },
 }));

@@ -75,6 +75,7 @@ vi.mock("../../../lib/db", () => {
   const prisma = {
     run,
     runStep: { findMany: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })) },
+    approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
     activityLog: { create: vi.fn(async (a: any) => h.activity.push(a.data.action)) },
   };
   // BRA-555: the run-cost seed reads rows and sum in one `tenantTx`

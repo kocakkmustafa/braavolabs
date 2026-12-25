@@ -13,6 +13,7 @@ import { UI, UI_LAB } from "./ports";
  *  1. EŞİTLİK: bayrak kapalıyken `/runs/[id]` BU BİLETTEN ÖNCEKİ ekrandır. `e2e/golden/run-detail-legacy.json` UX-05b öncesi
  *     derlemeden (main `176c3f4`) alınmış normalize `#main-content` HTML'idir; kapalı sunucu ile birebir eşit olmalı.
  *     Altın dosyayı yenilemek bilinçli bir işlemdir: `UX_WORKSPACE_UPDATE_GOLDEN=1` (yalnız eski ekranı değiştiren bilet yapar).
+ *     Sonraki istenen değişiklikler dosyaya işlendi; her yenilemenin nedeni kendi commit'inde yazar.
  *  2. Bayrak açıkken: tek başlık, üç kip, Sade/Tam, eylemler, "tam ayrıntı" bağlantısı.
  *
  * `UX_WORKSPACE_SCREEN_DIR` verilirse ekran görüntüleri (1440×900 + 390×844 × açık/koyu) kaydedilir.
@@ -99,7 +100,7 @@ test.describe("bayrak KAPALI: /runs/[id] eski ekranla birebir", () => {
 
     if (process.env.UX_WORKSPACE_UPDATE_GOLDEN === "1") {
       mkdirSync(dirname(GOLDEN), { recursive: true });
-      writeFileSync(GOLDEN, JSON.stringify({ source: "main 176c3f4 (UX-05b öncesi)", running: html }, null, 2) + "\n");
+      writeFileSync(GOLDEN, JSON.stringify({ source: "UX_WORKSPACE_UPDATE_GOLDEN=1", running: html }, null, 2) + "\n");
       return;
     }
     expect(existsSync(GOLDEN), "altın dosya yok: önce UX_WORKSPACE_UPDATE_GOLDEN=1 ile ESKİ derlemede üret").toBe(true);

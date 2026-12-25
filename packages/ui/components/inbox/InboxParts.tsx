@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { InboxBucket, JobReceipt } from "@ai-company-os/core";
 import {
   allowedActions, nextTabIndex, receiptVerified,
@@ -133,7 +133,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         {approvalTitle(a, t) || a.metadata?.toolName || a.type || t("app.inbox.approvalUntitled")}
       </p>
       <p style={muted}>
-        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).join(" · ")}
+        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}
       </p>
       {risk && <p data-testid="job-risk" style={{ ...muted, fontWeight: 600 }}>{risk}</p>}
       {content && <ArtifactView artifact={content} t={t} />}

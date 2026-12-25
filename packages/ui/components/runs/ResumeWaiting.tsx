@@ -26,8 +26,13 @@ export default function ResumeWaiting({ runId, token, onResumed }: { runId: stri
       setFailed(isLimitLost(e) ? t("app.runCost.limitLost") : describeFailure(e, t("app.runDetail.actionFailed")));
     }
     // Also after a refusal: somebody else may have resumed it. A failed read says nothing about the resume.
-    await onResumed().catch(() => undefined);
-    setBusy(false);
+    try {
+      await onResumed();
+    } catch {
+      // the live stream reads again
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

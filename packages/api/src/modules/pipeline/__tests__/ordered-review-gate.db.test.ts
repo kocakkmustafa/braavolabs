@@ -1095,6 +1095,11 @@ d("ordered review in a real sequential run", () => {
       const { scopesKey } = await import("../public-pipeline");
       const team = await runWithTenant(seed.tenantId, () => db.$transaction(tx => teamOf(tx, seed.tenantId, seed.companyId)));
       const agent = team.agents.find(a => a.role === "writer")!;
+      // The effort is part of what the person allowed; without one the digest is the one of before.
+      const [step] = plan([first]);
+      const { reasoningEffort: _none, ...before } = agent;
+      expect(stepDefinition(step, agent, team.name)).toBe(stepDefinition(step, { ...before, reasoningEffort: null }, team.name));
+      expect(stepDefinition(step, { ...agent, reasoningEffort: "high" }, team.name)).not.toBe(stepDefinition(step, agent, team.name));
       const scope = Object.fromEntries(plan([first]).map(s => [s.name, { apps: ["com.example.app"], definition: stepDefinition(s, agent, team.name) }]));
       await db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { config: { [scopesKey]: { [owner]: scope } } } });
       const runId = await start();
@@ -1109,17 +1114,19 @@ d("ordered review in a real sequential run", () => {
 
   it("hides the text of a computer effect and gives no fingerprint of it, but signs it", async () => {
     await steps([{ name: "publish", agentRole: "writer", order: 0, config: reviewed([first]) }]);
+    // Letters no random id can hold: a shorter mark was once found in one by chance.
+    const [typed, other] = ["words typed by the agent", "other words of the agent"];
     const effect = (value: string) => ({ kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app: "com.example.app", op: "type", x: null, y: null, value, pngSha256: null });
     const created = await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "PENDING", state: "READY", trigger: "manual",
-      ownerUserId: owner, input: effect("4711") } });
+      ownerUserId: owner, input: effect(typed) } });
     await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: owner, action: "run.start", resource: "run", resourceId: created.id } });
     await work(created.id);
     const { body: card } = await read(first, created.id);
     expect(card.input).toMatchObject({ redacted: true, sha256: null });
-    expect(JSON.stringify(card)).not.toContain("4711");
-    await setRun(created.id, { input: effect("4712") });
+    expect(JSON.stringify(card)).not.toContain(typed);
+    await setRun(created.id, { input: effect(other) });
     expect((await read(first, created.id)).status).toBe(404);
-    await setRun(created.id, { input: effect("4711") });
+    await setRun(created.id, { input: effect(typed) });
     expect((await read(first, created.id)).body).toEqual(card);
   }, 90_000);
 

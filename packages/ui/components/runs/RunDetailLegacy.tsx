@@ -33,8 +33,9 @@ import { WaitingForLine } from "../pipelines/StageGates";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
-import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
+import { approvalTitle, askTakenBack, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
+import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
 
 interface RunDetail {
@@ -177,7 +178,7 @@ export default function RunDetailPage() {
               transition: "color 200ms",
             }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>
             {t("app.runAudit.runsLink")}
           </Link>
         </div>
@@ -237,21 +238,15 @@ export default function RunDetailPage() {
                     onResumed={async () => {
                       const fresh = await api.getRun(token, run.id);
                       setRun(fresh);
-                      if (waitsForCheck(fresh) || !titleRef.current) return;
-                      // The button is gone: the keyboard stays in this part of the page. The title takes focus only now,
-                      // so the page of a run that never waited is the page it was before.
+                      // The button goes: the keyboard stays in this part of the page, unless the person has moved on.
+                      const at = document.activeElement;
+                      if (waitsForCheck(fresh) || !titleRef.current || !(at === document.body || at?.matches("[data-testid=run-resume]"))) return;
+                      // The title takes focus only now, so the page of a run that never waited is the page it was before.
                       titleRef.current.tabIndex = -1;
                       titleRef.current.focus();
                     }}
                   />
                 )}
-              </div>
-
-              <div className="bv-page-head-actions">
-                <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>history</span>{uiText("m9ce742313269")}</button>
-                <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                  <span className="material-symbols-outlined" style={{ fontSize: 15 }}>replay</span>{uiText("mc191d4f884e6")}</button>
               </div>
             </div>
 
@@ -368,6 +363,7 @@ export default function RunDetailPage() {
 
             {/* ── Two-column layout: stream + rail ── */}
             <div
+              className="run-twocol"
               style={{
                 display: "grid",
                 gridTemplateColumns: "minmax(0, 1fr) 300px",
@@ -464,7 +460,7 @@ export default function RunDetailPage() {
                             <div className="bv-approval-title">
                               {(outsideAsk(a) ? approvalTitle(a, t) : wholeQuestion(a)) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
-                            <div className="bv-approval-meta bv-mono">{a.status}</div>
+                            <div className="bv-approval-meta bv-mono">{askTakenBack(a) ? t("app.inbox.takenBack") : a.status}</div>
                           </div>
                         </li>
                       ))}
@@ -474,7 +470,7 @@ export default function RunDetailPage() {
               </div>
 
               {/* ─── Right: meta rail ─── */}
-              <div style={{ position: "sticky", top: 84 }}>
+              <div className="run-rail" style={{ position: "sticky", top: 84 }}>
                 <div className="bv-glass bv-panel" style={{ gap: 0 }}>
                   {/* Run meta section */}
                   <div className="bv-micro" style={{ marginBottom: 14 }}>{uiText("md4fdc87efd1b")}</div>
@@ -528,11 +524,8 @@ export default function RunDetailPage() {
                     }}
                   >
                     <button
-                      className="bv-btn bv-btn-ghost bv-btn-sm"
-                      style={{ width: "100%", justifyContent: "center" }}
-                    >
-                      <span className="material-symbols-outlined" style={{ fontSize: 15 }}>timeline</span>{uiText("m8905a490325a")}</button>
-                    <button
+                      type="button"
+                      onClick={() => saveRunTrail(run)}
                       className="bv-btn bv-btn-ghost bv-btn-sm"
                       style={{ width: "100%", justifyContent: "center" }}
                     >
@@ -553,7 +546,7 @@ export default function RunDetailPage() {
       {/* Responsive overrides */}
       <style>{`
         @media (max-width: 1100px) {
-          .run-twocol { grid-template-columns: 1fr !important; }
+          .run-twocol { grid-template-columns: minmax(0, 1fr) !important; }
           .run-rail   { position: static !important; }
         }
       `}</style>
@@ -729,7 +722,7 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
                 {s.toolCalls.length > 1 ? runtimeCopy("m1e3a5507bb67", { value0: s.toolCalls.length - 1 }) : ""}
               </span>
               <span
-                className="material-symbols-outlined"
+                className="material-symbols-outlined bv-dir"
                 style={{
                   fontSize: 14,
                   color: "var(--color-outline)",
@@ -1335,10 +1328,11 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
 
   return (
     <div
+      className="bv-run-steer"
       style={{
         position: "fixed",
-        left: 248,
-        right: 24,
+        insetInlineStart: 248,
+        insetInlineEnd: 24,
         bottom: 0,
         zIndex: 30,
         padding: "16px 28px 22px",
@@ -1352,8 +1346,8 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           display: "flex",
           gap: 12,
           alignItems: "flex-end",
-          background: "linear-gradient(135deg,#171b24,#0d0f15)",
-          border: "1px solid rgba(58,65,80,0.8)",
+          background: "var(--color-surface-container-low)",
+          border: "1px solid var(--color-outline-variant)",
           borderRadius: 16,
           padding: 12,
           boxShadow: "0 24px 60px -20px rgba(0,0,0,0.9)",
@@ -1366,11 +1360,11 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           style={{
             position: "absolute",
             top: -10,
-            left: 40,
+            insetInlineStart: 40,
             fontSize: 10,
             letterSpacing: "0.1em",
             textTransform: "uppercase",
-            color: "#7DD3FC",
+            color: "var(--color-on-surface-variant)",
             background: "var(--color-background)",
             padding: "0 8px",
           }}
@@ -1386,6 +1380,7 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
           rows={1}
           style={{
             flex: 1,
+            minWidth: 0,
             background: "transparent",
             border: 0,
             outline: "none",

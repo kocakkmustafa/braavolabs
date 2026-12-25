@@ -35,7 +35,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("bundle policy previe
   // Letters only: a package may not carry an identifier that looks like a key or a number.
   const slug = "demo-" + randomUUID().replace(/[^a-f]/g, "").padEnd(6, "x");
   const http = globalThis.fetch;
-  const db = makeClient();
+  // This body also runs without a database, to collect the names of the tests.
+  const db = hasTestDb ? makeClient() : (undefined as never);
   const tenants: string[] = [];
   let origin = "";
   let close = async () => {};

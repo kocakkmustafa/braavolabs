@@ -42,6 +42,7 @@ vi.mock("../../../lib/db", () => {
       findFirst: vi.fn(async () => h.started ? { id: "s0" } : null),
       aggregate: vi.fn(async () => ({ _sum: { costUsd: null } })),
     },
+    approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
     activityLog: {
       create: vi.fn(async ({ data }: any) => { h.log.push(data); }),
       createMany: vi.fn(async ({ data }: any) => { h.log.push(...data); }),

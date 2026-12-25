@@ -155,7 +155,7 @@ export default function IdentitySettingsPage() {
           {/* breadcrumb skeleton */}
           <div className="flex items-center gap-2 mb-8">
             <div className="h-3 w-16 rounded animate-shimmer bg-surface-container-high" />
-            <span className="material-symbols-outlined text-outline" style={{ fontSize: 14 }}>chevron_right</span>
+            <span className="material-symbols-outlined bv-dir text-outline" style={{ fontSize: 14 }}>chevron_right</span>
             <div className="h-3 w-28 rounded animate-shimmer bg-surface-container-high" />
           </div>
           {/* card skeletons */}
@@ -183,7 +183,7 @@ export default function IdentitySettingsPage() {
               className="bv-micro text-on-surface-variant hover:text-on-surface transition-colors"
               style={{ textTransform: "none", fontSize: 12, letterSpacing: 0 }}
             >{uiText("m17301d36c0f7")}</Link>
-            <span className="material-symbols-outlined text-outline" style={{ fontSize: 14 }}>chevron_right</span>
+            <span className="material-symbols-outlined bv-dir text-outline" style={{ fontSize: 14 }}>chevron_right</span>
             <span className="bv-micro text-on-surface" style={{ textTransform: "none", fontSize: 12, letterSpacing: 0 }}>
               {t("title")}
             </span>
@@ -219,7 +219,7 @@ export default function IdentitySettingsPage() {
             className="text-on-surface-variant hover:text-on-surface transition-colors"
             style={{ fontSize: 12 }}
           >{uiText("m17301d36c0f7")}</Link>
-          <span className="material-symbols-outlined text-outline" style={{ fontSize: 14 }}>chevron_right</span>
+          <span className="material-symbols-outlined bv-dir text-outline" style={{ fontSize: 14 }}>chevron_right</span>
           <span className="text-on-surface font-medium" style={{ fontSize: 12 }}>
             {t("title")}
           </span>
