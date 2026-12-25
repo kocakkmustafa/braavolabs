@@ -35,12 +35,12 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
   };
   const old = { createdAt: new Date(Date.now() - 9 * DAY) };
   const plan = (...steps: object[]) => db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: steps as never } });
-  const stepAsk = async () => {
+  const stepAsk = async (age: object = old) => {
     const { stepCard, buildStepAction } = await import("../../modules/pipeline/step-approval");
     const { waitingStamp } = await import("../../modules/approval/exact-action");
     const runId = await seedRun(db, seed, "WAITING_APPROVAL");
     const input = { tenantId: seed.tenantId, runId, stepIndex: 0, stepName: STEP.name, agentRole: STEP.agentRole, config: STEP.config };
-    return db.approval.create({ data: { runId, type: "SPEND", status: "PENDING", ...stepCard(input), ...waitingStamp(buildStepAction(input)), ...old } });
+    return db.approval.create({ data: { runId, type: "SPEND", status: "PENDING", ...stepCard(input), ...waitingStamp(buildStepAction(input)), ...age } });
   };
 
   beforeAll(async () => {
@@ -144,6 +144,18 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
       stepName: STEP.name, agentRole: STEP.agentRole, config: c as Record<string, unknown> }));
     expect(await ask(config)).toMatchObject({ proceed: true, gated: true });
     expect(await ask(config)).toMatchObject({ proceed: false, reason: "awaiting_approval" });
+  });
+
+  it("a card that was written anew takes no yes from a client that never opened it, however young it is", async () => {
+    await plan(STEP);
+    const a = await stepAsk({});
+    await plan({ ...STEP, config: { ...STEP.config, text: "two" } });
+    expect((await open(a.id)).body).toMatchObject({ changed: true });
+    expect(await yes(a.id, undefined, second)).toMatchObject({ status: 409, body: { code: "APPROVAL_OPEN_AGAIN" } });
+    expect((await row(a.id)).status).toBe("PENDING");
+    expect(JSON.stringify((await open(a.id)).body.card)).not.toContain("writtenAnew");
+    expect((await yes(a.id, (await open(a.id)).body.window)).status).toBe(200);
+    expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
   it("what is gone can only be refused", async () => {

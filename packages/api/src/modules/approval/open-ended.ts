@@ -159,7 +159,8 @@ export async function openCard(actor: Actor, id: string, seen?: string) {
       !["CANCELLED", "COMPLETED", "FAILED"].includes(row.run.status);
     if (refreshed) {
       const { waitingStamp } = await import("./exact-action");
-      await tx.approval.updateMany({ where: mark, data: { ...card, ...waitingStamp(action) } });
+      const metadata = { ...card.metadata as Prisma.InputJsonObject, [ANEW]: true };
+      await tx.approval.updateMany({ where: mark, data: { ...card, metadata, ...waitingStamp(action) } });
       await log("approval.refreshed");
     }
     if (refreshed || !row.openEnded) row = (await readWaiting(tx, tenantId, id))!;
@@ -194,8 +195,11 @@ export async function checkWindow(tx: Tx, actor: Actor, id: string, window: stri
   if (expMs <= now.getTime()) throw windowOver();
 }
 
-/** The end of a yes without a window: the limit such a card had before it could wait. */
-export const oldLimit = (row: { createdAt: Date; type: string; metadata: unknown }): number =>
+/** In the metadata of a card that was written anew: whoever read it before saw something else. Not in the list (list-select.ts). */
+const ANEW = "writtenAnew";
+
+/** The end of a yes without a window: the limit such a card had before it could wait; none for a card that was written anew. */
+export const oldLimit = (row: { createdAt: Date; type: string; metadata: unknown }): number => meta(row)[ANEW] === true ? 0 :
   row.createdAt.getTime() + (row.type === "EXTERNAL_CONTROL" && meta(row).n8n ? REVIEW_WINDOW_MS : OLD_LIMIT_MS);
 
 /** How long a yes can be used, from the decision. Steps and stages keep a day (a spent stage is read by its date); evaluateGrant holds them to the use window. */

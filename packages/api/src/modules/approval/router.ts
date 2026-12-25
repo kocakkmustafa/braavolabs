@@ -28,7 +28,7 @@ import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { APPROVAL_LIST_SELECT } from "./list-select";
 import { presentApprovals } from "./present";
-import { checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
+import { changedNow, checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
 import { approvalsWait } from "./wait-switch";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
@@ -584,6 +584,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
+      // OTO-02: written anew between the read and the lock: it is still open.
+      if (expired && approval.openEnded && approvalsWait()) throw changedNow();
       if (expired && result.notReady) throw new AppError(409, "The run is not waiting for this yet; try again", undefined, RUN_NOT_READY);
       if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
