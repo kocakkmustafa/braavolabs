@@ -439,7 +439,7 @@ export default function PipelineDetailPage() {
               (e.currentTarget as HTMLAnchorElement).style.background = "transparent";
             }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>arrow_back</span>
             {t("app.pipelineDetail.backLink")}
           </Link>
 
@@ -1385,7 +1385,7 @@ export default function PipelineDetailPage() {
                               <span className="bv-caption" style={{ fontSize: 10 }}>
                                 {timeAgo(r.createdAt ?? r.startedAt ?? "", relativeLocale)}
                               </span>
-                              <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-outline)" }}>
+                              <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14, color: "var(--color-outline)" }}>
                                 chevron_right
                               </span>
                             </span>

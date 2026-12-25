@@ -214,7 +214,7 @@ export default function BillingPage() {
                   <span className="material-symbols-outlined text-sm text-on-surface-variant">credit_card</span>
                 </div>
                 <span className="bv-body text-on-surface flex-1">{uiText("mc55a17a9d9c0")}</span>
-                <button onClick={handlePortal} disabled={portalLoading} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined text-sm">arrow_forward</span>
+                <button onClick={handlePortal} disabled={portalLoading} className="bv-btn bv-btn-sm bv-btn-primary">{uiText("mcceb0b8f209d")}<span className="material-symbols-outlined bv-dir text-sm">arrow_forward</span>
                 </button>
               </div>
               )}

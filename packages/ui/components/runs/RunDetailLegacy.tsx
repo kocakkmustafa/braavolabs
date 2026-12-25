@@ -177,7 +177,7 @@ export default function RunDetailPage() {
               transition: "color 200ms",
             }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>
             {t("app.runAudit.runsLink")}
           </Link>
         </div>
@@ -728,7 +728,7 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
                 {s.toolCalls.length > 1 ? runtimeCopy("m1e3a5507bb67", { value0: s.toolCalls.length - 1 }) : ""}
               </span>
               <span
-                className="material-symbols-outlined"
+                className="material-symbols-outlined bv-dir"
                 style={{
                   fontSize: 14,
                   color: "var(--color-outline)",

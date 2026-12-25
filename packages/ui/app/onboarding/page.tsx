@@ -368,7 +368,7 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
                 className="bv-btn bv-btn-primary bv-sheen"
               >
                 {aiKeyConfigured === false ? t("app.onboarding.addApiKey") : t("app.onboarding.viewCompanies")}
-                <span className="material-symbols-outlined text-base">arrow_forward</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_forward</span>
               </Link>
               <Link href="/dashboard" className="bv-btn bv-btn-ghost">
                 {t("app.onboarding.dashboard")}
@@ -546,7 +546,7 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
                   className="bv-btn bv-btn-primary bv-sheen disabled:opacity-40"
                 >
                   {t("app.onboarding.continueButton")}
-                  <span className="material-symbols-outlined text-base">arrow_forward</span>
+                  <span className="material-symbols-outlined bv-dir text-base">arrow_forward</span>
                 </button>
               </div>
             </div>
@@ -644,7 +644,7 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
 
             <div className="flex justify-between">
               <button onClick={() => setStep(0)} className="bv-btn bv-btn-ghost">
-                <span className="material-symbols-outlined text-base">arrow_back</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_back</span>
                 {t("app.onboarding.backButton")}
               </button>
               <button
@@ -657,7 +657,7 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
                 className="bv-btn bv-btn-primary bv-sheen"
               >
                 {t("app.onboarding.continueButton")}
-                <span className="material-symbols-outlined text-base">arrow_forward</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_forward</span>
               </button>
             </div>
           </div>
@@ -714,12 +714,12 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
 
             <div className="flex justify-between">
               <button onClick={() => setStep(1)} className="bv-btn bv-btn-ghost">
-                <span className="material-symbols-outlined text-base">arrow_back</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_back</span>
                 {t("app.onboarding.backButton")}
               </button>
               <button onClick={() => setStep(3)} className="bv-btn bv-btn-primary bv-sheen">
                 {t("app.onboarding.continueButton")}
-                <span className="material-symbols-outlined text-base">arrow_forward</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_forward</span>
               </button>
             </div>
           </div>
@@ -814,12 +814,12 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
 
             <div className="flex justify-between">
               <button onClick={() => setStep(2)} className="bv-btn bv-btn-ghost">
-                <span className="material-symbols-outlined text-base">arrow_back</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_back</span>
                 {t("app.onboarding.backButton")}
               </button>
               <button onClick={() => setStep(4)} className="bv-btn bv-btn-primary bv-sheen">
                 {t("app.onboarding.continueButton")}
-                <span className="material-symbols-outlined text-base">arrow_forward</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_forward</span>
               </button>
             </div>
           </div>
@@ -860,7 +860,7 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
 
             <div className="flex justify-between">
               <button onClick={() => setStep(3)} className="bv-btn bv-btn-ghost">
-                <span className="material-symbols-outlined text-base">arrow_back</span>
+                <span className="material-symbols-outlined bv-dir text-base">arrow_back</span>
                 {t("app.onboarding.backButton")}
               </button>
               <button

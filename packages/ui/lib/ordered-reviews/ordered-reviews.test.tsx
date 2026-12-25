@@ -67,6 +67,11 @@ describe("switch", () => {
 });
 
 describe("card", () => {
+  it("an agent without instructions says there are none", () => {
+    const html = card({ agent: { ...view().agent, systemPrompt: null } });
+    expect(html).not.toContain("null");
+    expect(html).toContain(messages("en").app.orderedReviews.none);
+  });
   it("shows all that is signed, says what is cut or hidden, and has nothing to press", () => {
     // The marks that keep each part's own reading direction do not change the words.
     const html = card().replaceAll(/<\/?bdi>/g, "");

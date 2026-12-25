@@ -73,7 +73,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
       {value(t("input"), input, review.inputFrom.length ? t("inputFrom", { steps: review.inputFrom.join(", ") }) : t("inputRun"))}
       {review.memory.map(m => <div key={m.key} style={{ minWidth: 0 }}>{value(t("memory", { name: m.key }), m)}</div>)}
       <Section title={t("instructions")}>
-        <Text label={t("instructions")} value={asText(agent.systemPrompt)} />
+        {agent.systemPrompt ? <Text label={t("instructions")} value={asText(agent.systemPrompt)} /> : <p style={{ ...muted, margin: 0 }}>{t("none")}</p>}
         <Lines none={t("none")} items={agentFacts(agent)} />
       </Section>
       <Section title={t("tools")}><Lines none={t("none")} items={tools} /></Section>

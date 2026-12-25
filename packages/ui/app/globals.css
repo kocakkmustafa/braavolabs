@@ -1503,6 +1503,9 @@ h1, h2, h3, p, label { overflow-wrap: anywhere; }
   .job-mode-in { animation: job-mode-in 180ms ease-out; }
 }
 
+/* An arrow that means "back" or "on" points the other way in a right-to-left language. `scale` leaves an inline transform alone. */
+[dir="rtl"] .bv-dir { scale: -1 1; }
+
 /* BRA-UX-05i: onay sheet'i. Mobilde alt sheet, masaüstünde yan panel; açılış hareketi hareket azaltma tercihinde yok. */
 .ac-sheet { max-height: 92dvh; border-radius: 16px 16px 0 0; }
 @media (min-width: 1024px) { .ac-sheet { max-height: none; border-radius: 16px 0 0 16px; } }

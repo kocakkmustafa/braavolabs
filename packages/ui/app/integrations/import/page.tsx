@@ -157,7 +157,7 @@ export default function ImportAutomationPage() {
           <Link href="/integrations" className="hover:text-on-surface transition-colors">
             {t("app.importAutomation.back")}
           </Link>
-          <span className="material-symbols-outlined text-outline" style={{ fontSize: 14 }}>chevron_right</span>
+          <span className="material-symbols-outlined bv-dir text-outline" style={{ fontSize: 14 }}>chevron_right</span>
           <span className="text-on-surface font-medium">{uiText("mba4fd1fab967")}</span>
         </div>
         <div className="flex items-center gap-3">
@@ -286,7 +286,7 @@ export default function ImportAutomationPage() {
                 ) : (
                   <>
                     {t("app.importAutomation.preview")}
-                    <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+                    <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
                   </>
                 )}
               </button>
@@ -310,7 +310,7 @@ export default function ImportAutomationPage() {
                     <span className="bv-mono text-on-surface text-[11px]">{step.id}</span>
                   </div>
                   {i < preview.steps.length - 1 && (
-                    <span className="material-symbols-outlined text-primary mx-1" style={{ fontSize: 18 }}>arrow_forward</span>
+                    <span className="material-symbols-outlined bv-dir text-primary mx-1" style={{ fontSize: 18 }}>arrow_forward</span>
                   )}
                 </div>
               ))}
@@ -324,7 +324,7 @@ export default function ImportAutomationPage() {
               {preview.steps.map((step) => (
                 <div key={step.id} className="flex items-center justify-between py-3 gap-4">
                   <span className="bv-mono text-on-surface-variant text-[12px] truncate flex-1">{step.id}</span>
-                  <span className="material-symbols-outlined text-primary" style={{ fontSize: 16 }}>arrow_forward</span>
+                  <span className="material-symbols-outlined bv-dir text-primary" style={{ fontSize: 16 }}>arrow_forward</span>
                   <select
                     className="px-3 py-2 rounded-xl bg-surface-container border border-outline-variant/50 text-on-surface text-sm focus:border-primary/50 focus:outline-none transition-colors"
                     defaultValue={step.type}
@@ -385,7 +385,7 @@ export default function ImportAutomationPage() {
                 onClick={() => { setPhase(0); setPreview(null); }}
                 className="bv-btn bv-btn-ghost flex items-center gap-2"
               >
-                <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_back</span>{uiText("mef364fe09b40")}</button>
+                <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_back</span>{uiText("mef364fe09b40")}</button>
               <button
                 onClick={onCommit}
                 disabled={committing}

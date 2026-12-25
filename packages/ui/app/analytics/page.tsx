@@ -325,7 +325,7 @@ function AnalyticsContent() {
                     disabled={page === 0}
                     className="bv-btn bv-btn-ghost bv-btn-sm disabled:opacity-40"
                   >
-                    <span className="material-symbols-outlined" style={{ fontSize: 15 }}>chevron_left</span>
+                    <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>chevron_left</span>
                     {t("app.analytics.prev")}
                   </button>
                   <button
@@ -334,7 +334,7 @@ function AnalyticsContent() {
                     className="bv-btn bv-btn-ghost bv-btn-sm disabled:opacity-40"
                   >
                     {t("app.analytics.next")}
-                    <span className="material-symbols-outlined" style={{ fontSize: 15 }}>chevron_right</span>
+                    <span className="material-symbols-outlined bv-dir" style={{ fontSize: 15 }}>chevron_right</span>
                   </button>
                 </div>
               </div>

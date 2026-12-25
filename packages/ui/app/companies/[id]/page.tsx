@@ -397,7 +397,7 @@ export default function CompanyDetailPage() {
 
         <div className="bv-page-head-actions">
           <Link href="/companies" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ textDecoration: "none" }}>
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>arrow_back</span>
             {t("app.companyDetail.back")}
           </Link>
           <button className="bv-btn bv-btn-ghost bv-btn-sm">
@@ -744,7 +744,7 @@ export default function CompanyDetailPage() {
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                   <span className="bv-caption">{formatDisplayDateTime(r.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}</span>
-                  <span className="material-symbols-outlined" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
+                  <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
                 </div>
               </Link>
             );

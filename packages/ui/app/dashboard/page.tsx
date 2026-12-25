@@ -775,7 +775,7 @@ function ApprovalsPanel({
       {approvals.length > list.length && (
         <Link href="/approvals" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ marginTop: 4 }}>
           <span>{t("app.dashboard.viewAll")}</span>
-          <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+          <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
         </Link>
       )}
     </section>
@@ -844,7 +844,7 @@ function RiskPanel({ risks, loaded }: { risks: RiskEvent[]; loaded: boolean }) {
 
       <Link href="/risks" className="bv-btn bv-btn-ghost bv-btn-sm" style={{ width: "100%", marginTop: 4 }}>
         <span>{t("app.dashboard.openRiskInbox")}</span>
-        <span className="material-symbols-outlined" style={{ fontSize: 16 }}>arrow_forward</span>
+        <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16 }}>arrow_forward</span>
       </Link>
     </section>
   );

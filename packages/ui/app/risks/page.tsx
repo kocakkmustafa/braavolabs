@@ -213,7 +213,7 @@ export default function RisksPage() {
                         {formatDisplayDateTime(e.createdAt, displayLocale, { timeZone: displayTimeZone(), hour: "2-digit", minute: "2-digit" })}
                       </span>
                       <span
-                        className="material-symbols-outlined text-[var(--color-outline)] text-base transition-transform duration-200"
+                        className="material-symbols-outlined bv-dir text-[var(--color-outline)] text-base transition-transform duration-200"
                         style={{ transform: isOpen ? "rotate(90deg)" : "rotate(0deg)" }}
                       >
                         chevron_right
