@@ -35,7 +35,7 @@ import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
-import { modelAllowanceMicros, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
+import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
   buildApprovalPauseMarker,
@@ -1071,7 +1071,7 @@ export async function executeStep(
           runStepId: runStep.id,
           claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
-          ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority() } : {}),
+          ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority(), runLimit: runLimitOf(run, delivery.budget, remaining / 1_000_000) } : {}),
           ...(assertResumeClaim ? { assertResumeClaim } : {}),
           ...(sight ? { sight } : {}),
           // Only where the next pass can continue the parked step: started over, it could repeat what it already did.

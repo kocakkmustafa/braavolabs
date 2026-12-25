@@ -52,6 +52,12 @@ export function stepAllowanceMicros(
   return Math.max(0, share - Math.max(0, prior - counted));
 }
 
+/** What a refused call says about the run's own limit (provider-reservation.ts); undefined when no limit is set. */
+export function runLimitOf(run: { budgetUsd?: unknown; jobBudget?: unknown }, group: GroupBudget | undefined, stepUsd: number) {
+  const micros = modelAllowanceMicros(run.budgetUsd, run.jobBudget);
+  return micros > 0 && Number.isSafeInteger(micros) ? { micros, sharing: group?.activeSteps ?? 1, stepUsd } : undefined;
+}
+
 // BRA-232: a run spans agents, parallel steps, retries and resumptions. This
 // opt-in gate does not replace per-loop, delegation, job or paid-spend guards.
 export type LoopEvent = Readonly<{

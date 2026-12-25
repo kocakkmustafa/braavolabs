@@ -84,6 +84,8 @@ export interface AgentGovContext {
   runStepId: string;
   /** Present for pipeline steps. A stale turn cannot replace a newer transcript. */
   claimStartedAt?: Date;
+  /** The run's own USD limit and the part of it this step got (loop-budget.ts, runLimitOf). Only names the limit in a refusal. */
+  runLimit?: { micros: number; sharing: number; stepUsd: number };
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
   /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
@@ -1589,6 +1591,8 @@ async function runProviderAgentLoopInner(
             const posted = await reservedProviderCall({ ...govContext, providerAuthority: authority }, {
               provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
               payload: [effectiveSystemPrompt, sending, maxTokens, tools, effort], bound,
+              // A narrower allowance (an agent's own cap) is not the run's limit: raising that would not help.
+              ...(govContext.runLimit?.stepUsd === budgetUsd ? { runLimit: govContext.runLimit } : {}),
             }, checkAttempt);
             settled = posted;
             return posted.result;
