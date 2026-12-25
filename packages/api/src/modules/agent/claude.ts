@@ -943,11 +943,18 @@ class TakenMessages {
   answered(): string[] { return [...this.ids].filter(([, yes]) => yes).map(([id]) => id); }
   used(ids: string[]): void { for (const id of ids) this.giveBack(id); }
   release(): void { for (const id of [...this.ids.keys()]) this.giveBack(id); }
-  /** The loop ended well but its last turns could not be saved: the step's result stands on these messages, so they are used all the same. */
+  /** The loop ended well but its last turns could not be saved: the step's result stands on these messages, so they are used all the same, as long as the step is this worker's. */
   async settle(): Promise<void> {
     const ids = this.answered();
     if (ids.length === 0) return;
-    await prisma.steeringMessage.updateMany(useMessages(this.gov, ids))
+    const { tenantId, runId, runStepId, claimStartedAt } = this.gov;
+    await runWithTenant(tenantId, () => tenantTx(async (tx) => {
+      // Writes nothing new: it locks the step, so nobody takes it over in between.
+      const mine = await tx.runStep.updateMany({
+        where: { id: runStepId, runId, ...ownRunStep(tenantId), status: "RUNNING", ...(claimStartedAt ? { startedAt: claimStartedAt } : {}) }, data: { status: "RUNNING" },
+      });
+      if (mine.count === 1) await tx.steeringMessage.updateMany(useMessages(this.gov, ids));
+    }))
       .catch((err) => logger.warn({ runId: this.gov.runId, err: (err as Error)?.name }, "Steering messages could not be marked as used"));
   }
   private giveBack(id: string): void {

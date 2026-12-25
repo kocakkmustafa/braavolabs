@@ -182,6 +182,13 @@ describe.skipIf(!hasTestDb)("a turn that is cut, and the messages it used (real 
     expect(await used()).toEqual([true]);
   });
 
+  it("a worker whose step was taken meanwhile and that ends with a plain answer leaves the message to the other one", async () => {
+    await say("INPUT", "the blue one");
+    model.mockImplementationOnce(async () => { await db.runStep.update({ where: { id: stepId }, data: { status: "PENDING" } }); return reply(0); });
+    await loop();
+    expect(await used()).toEqual([false]);
+  });
+
   it("two loops of one run at once: one of them hears the message, and it is used once", async () => {
     await say("STEER", "the blue one");
     model.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 200)); return reply(0); });
