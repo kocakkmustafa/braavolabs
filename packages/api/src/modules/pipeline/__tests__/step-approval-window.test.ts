@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({ approvals: [] as Row[], seq: 0 }));
 const match = (row: Row, where: Row) => Object.entries(where).every(([k, v]) => row[k] === v);
 
 vi.mock("../../../lib/db", () => ({
-  tenantTx: (fn: (tx: unknown) => unknown) => fn({ $queryRaw: async () => [{ now: NOW }] }),
+  tenantTx: async (fn: (tx: unknown) => unknown) => fn({ ...(await import("../../../lib/db")).prisma, $queryRaw: async () => [{ now: NOW }] }),
   prisma: {
     activityLog: { create: async () => ({}) },
     approval: {

@@ -64,6 +64,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
     benchSuite: {findUnique: benchSuiteFindUnique}, benchRun: {create: benchRunCreate, findFirst: vi.fn().mockResolvedValue(null)},
   },
+  tenantTx: (fn: (tx: unknown) => unknown) => fn({ runStep: { updateMany: checkpointWrite }, steeringMessage: { updateMany: (...a: unknown[]) => steeringUpdateMany(...a) } }),
 }));
 
 const recordReplyMock = vi.hoisted(() => vi.fn());
@@ -324,6 +325,7 @@ describe("unified loop — steering drain (v2 moat, every provider)", () => {
         },
       ])
       .mockResolvedValue([]);
+    checkpointWrite.mockResolvedValueOnce({ count: 1 });
     chatCompletionMock.mockResolvedValue(completion({ content: "ok" }));
 
     await runAgentLoop({
