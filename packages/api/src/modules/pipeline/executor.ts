@@ -588,7 +588,8 @@ export async function executeStep(
   const last: LastAttempt = hasOrderedReview(stepDef) || delivery.rerunOf ? { kind: "none" }
     : await lastAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, claims, workerId: delivery.workerId,
       redelivered: delivery.redelivered }).catch(lostStep);
-  if (last.kind === "completed") return { ...finishedElsewhere(last.rowId, last.output, last.costUsd), lateCompleted: !last.alone };
+  // Only a job of the queue skips what is done; a call without one is a person's re-run.
+  if (last.kind === "completed" && delivery.workerId) return { ...finishedElsewhere(last.rowId, last.output, last.costUsd), lateCompleted: !last.alone };
   if (last.kind === "failed") {
     // Its cost is on its row, which the run's total starts from.
     return { stepId: last.rowId, status: "FAILED", reasoning: last.reason, output: null, costUsd: 0, toolCallIds: [] };

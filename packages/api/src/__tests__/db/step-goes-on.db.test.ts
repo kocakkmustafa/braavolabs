@@ -113,11 +113,11 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
     await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "work", status: "COMPLETED", reasoning: "r", input: {}, output: "ready", startedAt: new Date() } as never });
     const { executeStep } = await import("../../modules/pipeline/executor");
     const { runWithoutTenant } = await import("../../lib/tenant-context");
-    const result = await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}));
+    const result = await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}, new Map(), { workerId: "j#0" }));
     expect(result).toMatchObject({ status: "COMPLETED", lateCompleted: true, output: "ready" });
     // Beside an attempt that ended, a rerun may have finished it. A rerun does not go on with the run: this worker does.
     await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "work", status: "FAILED", reasoning: "r", input: {}, createdAt: new Date(Date.now() - 60_000) } as never });
-    expect(await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}))).toMatchObject({ status: "COMPLETED", lateCompleted: false, output: "ready" });
+    expect(await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}, new Map(), { workerId: "j#0" }))).toMatchObject({ status: "COMPLETED", lateCompleted: false, output: "ready" });
     expect(loopMock).not.toHaveBeenCalled();
   });
 
