@@ -22,12 +22,12 @@ export default function ResumeWaiting({ runId, token, onResumed }: { runId: stri
     setFailed(null);
     try {
       await apiFetch(`/runs/${runId}/resume`, { method: "POST", token });
-      await onResumed().catch(() => undefined); // a failed read says nothing about the resume; the live stream reads again
     } catch (e) {
       setFailed(isLimitLost(e) ? t("app.runCost.limitLost") : describeFailure(e, t("app.runDetail.actionFailed")));
-    } finally {
-      setBusy(false);
     }
+    // Also after a refusal: somebody else may have resumed it. A failed read says nothing about the resume.
+    await onResumed().catch(() => undefined);
+    setBusy(false);
   }
 
   return (
