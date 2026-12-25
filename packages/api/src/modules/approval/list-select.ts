@@ -1,4 +1,5 @@
 import { withApprovalDetails } from "./details";
+import { withOutsideAsk } from "../external/outside-ask-text";
 
 /**
  * BRA-P0-04h — GET /approvals için dar yanıt yüzeyi (veri minimizasyonu).
@@ -76,7 +77,7 @@ const MAX_AGENT_TEXT = 2_000;
  */
 export function runDetailApproval<T extends { type?: unknown; metadata: unknown }>(row: T) {
   const m = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {};
-  const shown = projectApprovalRow(withEscapeDisplay(withApprovalDetails(row)));
+  const shown = projectApprovalRow(withOutsideAsk(withEscapeDisplay(withApprovalDetails(row))));
   return {
     ...shown,
     metadata: {

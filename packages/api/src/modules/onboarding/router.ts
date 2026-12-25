@@ -1,4 +1,4 @@
-import { draftAnchorPrefix } from "../run/anchor-run";
+import { OUTSIDE_TRIGGER, draftAnchorPrefix } from "../run/anchor-run";
 import { assertSeat } from "../team-seats/gate";
 import { memberCompany } from "../../lib/company-scope";
 /**
@@ -41,7 +41,7 @@ onboardingRouter.get("/status", async (req, res, next) => {
     const [companyCount, hasRuns] = await Promise.all([
       prisma.company.count({ where: { ...memberCompany(req.auth!) } }),
       prisma.run.count({
-        where: { pipeline: { company: memberCompany(req.auth!) }, NOT: { id: { startsWith: draftAnchorPrefix } } },
+        where: { pipeline: { company: memberCompany(req.auth!) }, trigger: { not: OUTSIDE_TRIGGER }, NOT: { id: { startsWith: draftAnchorPrefix } } },
         take: 1,
       }),
     ]);

@@ -33,7 +33,7 @@ import { WaitingForLine } from "../pipelines/StageGates";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
-import { wholeQuestion } from "../../lib/approvalReading";
+import { approvalTitle, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
 import { useTranslations } from "next-intl";
 
@@ -458,7 +458,7 @@ export default function RunDetailPage() {
                           </span>
                           <div style={{ minWidth: 0 }}>
                             <div className="bv-approval-title">
-                              {wholeQuestion(a) ?? a.type ?? t("app.runAudit.approvalFallback")}
+                              {(outsideAsk(a) ? approvalTitle(a, t) : wholeQuestion(a)) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
                             <div className="bv-approval-meta bv-mono">{a.status}</div>
                           </div>

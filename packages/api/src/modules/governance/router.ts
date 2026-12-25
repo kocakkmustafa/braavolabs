@@ -17,6 +17,7 @@ import { DEFAULT_GOVERNANCE_CONFIG, RISK_STOP_DESCRIPTIONS } from "@ai-company-o
 import { z } from "zod";
 import { EVALUATION_SUITE_PREFIX } from "../bench/bench-run-status";
 import { engageScopeStop, readActiveLatches, releaseScopeStop, resolveScope, scopeStopEnabled, type StopScope } from "./scope-stop";
+import { OUTSIDE_ASK } from "../external/outside-ask-text";
 
 export const governanceRouter = Router();
 governanceRouter.use(authMiddleware);
@@ -68,6 +69,9 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
     // transitionRun first (compare-and-set); the audit row is written in the
     // same transaction only when the CAS won, so a lost race leaves no log.
     await tenantTx(async (tx) => {
+      // OTO-02: the ask of an outside program ends with its run; the program then reads a no. Approval first, then run.
+      await tx.approval.updateMany({ where: { runId: run.id, tenantId: req.auth!.tenantId, type: OUTSIDE_ASK, status: "PENDING" },
+        data: { status: "REJECTED", decidedAt: new Date() } });
       const o = await transitionRun(tx, run.id, "FAILED", {
         tenantId: req.auth!.tenantId,
         extra: {

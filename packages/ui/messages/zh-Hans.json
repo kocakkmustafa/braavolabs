@@ -133,7 +133,11 @@
         "valuesHidden": "此处未显示以下字段的值：",
         "valuesUnnamed": "此处未显示的其他输入值：{n}",
         "changed": "自智能体提出请求后，联系人或邮件序列已更改，因此不显示邮件，也无法批准。你仍然可以拒绝，智能体随后可以重新请求。",
-        "cut": "此文本比这里显示的更长，因此无法在此处批准。你仍然可以拒绝，并要求提供更短的文本。"
+        "cut": "此文本比这里显示的更长，因此无法在此处批准。你仍然可以拒绝，并要求提供更短的文本。",
+        "outsideTitle": "外部程序询问：{program}",
+        "outsideBy": "这不是智能体的步骤，而是来自外部程序 {program}（{platform}）。",
+        "outsideText": "它自己的话，未经核实",
+        "outsideEffect": "这里不会发生任何事。该程序会读取你的回答并自行继续。"
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "平台未接受此操作。没有任何更改。",
       "makePause": "如果此场景正在运行，Make 也会将其停止。",
       "makeResume": "Make 可能会立即运行此场景。",
-      "makeRetry": "Make 会使用场景的最新版本重试。"
+      "makeRetry": "Make 会使用场景的最新版本重试。",
+      "asksTitle": "审批请求",
+      "asksBody": "该程序可以请公司成员审批并读取回答。为此它需要一个密钥。",
+      "asksAddress": "地址",
+      "asksSource": "来源",
+      "asksActive": "可以请求",
+      "asksInactive": "不能请求",
+      "asksCreate": "创建密钥",
+      "asksReplace": "新密钥",
+      "asksRevoke": "收回",
+      "asksSecret": "密钥仅在此时显示。请把它保存在自动化工具的凭据库中。",
+      "asksReplaceAsk": "当前密钥会立即失效。请把新密钥放入你的流程。",
+      "asksRevokeAsk": "该程序将无法再请求。它未决的请求只能被拒绝。",
+      "asksFailed": "未收到完成的确认。请重新加载页面查看当前状态。",
+      "asksNone": "没有可供请求的公司。"
     },
     "runsList": {
       "activity": "活动",
@@ -1638,6 +1656,7 @@
         "INPUT": "提问",
         "HANDOFF": "交接",
         "EXTERNAL_CONTROL": "外部控制",
+        "OUTSIDE_ASK": "外部请求",
         "other": "审批"
       },
       "open": "查看审批：{title}",

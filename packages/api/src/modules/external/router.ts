@@ -22,9 +22,14 @@ import { pollConnection, credentialsAad, validateConnectionCredentials } from ".
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { connectionHealth, healthEnabled } from "./health";
+import { outsideAskGrantRouter } from "./outside-ask-routes";
+import { outsideAsksEnabled } from "./outside-ask";
 import { alreadyRetried, executionActions, personControlEnabled, personControls, reviewPersonControl, sendPersonControl } from "./person-control";
+import { roleCan, type AppRole } from "../../lib/rbac";
 
 export const externalRouter = Router();
+// OTO-02: the credential with which an outside flow asks for approvals; signs in by itself (outside-ask-routes.ts).
+externalRouter.use("/:id/asks", outsideAskGrantRouter);
 externalRouter.use(authMiddleware);
 
 // Never select encryptedCredentials — the plaintext key must never round-trip.
@@ -159,7 +164,7 @@ externalRouter.get("/", async (req, res, next) => {
     // Attach the platform's honest control capabilities so the UI knows which
     // buttons (trigger / pause / stop) to render per connection.
     // `controls` is what this person can do here now; an action that is missing would be refused (OTO-03).
-    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform), controls: personControls(c, req.auth!.role) })));
+    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform), controls: personControls(c, req.auth!.role), ...(outsideAsksEnabled() && roleCan(req.auth!.role as AppRole, "integration:credentials-manage") ? { asks: true } : {}) })));
   } catch (err) { next(err); }
 });
 
