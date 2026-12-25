@@ -81,6 +81,8 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
           completedAt: new Date(),
         },
         legacyUnchecked: true,
+        // A run that ended while this waited keeps its own end; the ask closed above then rolls back with it.
+        onlyIfStatus: ["RUNNING", "PAUSED", "WAITING_APPROVAL"],
       });
       if (!o.ok) {
         if (o.reason === "not_found") throw new AppError(404, "Run not found");

@@ -5,6 +5,8 @@ import {
   MODEL_PRICES,
   LOW_MULTIPLIER,
   HIGH_MULTIPLIER,
+  answeredUnlisted,
+  reportedModel,
 } from "../modelPricing";
 
 describe("priceForModel", () => {
@@ -102,5 +104,15 @@ describe("estimatePipelineCostUsd", () => {
     const haiku = estimatePipelineCostUsd(5, "ANTHROPIC", "claude-haiku-4-5");
     const opus = estimatePipelineCostUsd(5, "ANTHROPIC", "claude-opus-4-20250514");
     expect(haiku.highUsd).toBeLessThan(opus.highUsd);
+  });
+});
+
+describe("the model name a provider answers with", () => {
+  it("counts a catalog name and its dated form, and nothing else", () => {
+    for (const name of ["claude-sonnet-4", "claude-sonnet-4-20250514", "claude-haiku-4-5-20251001"]) expect(reportedModel(name)).toBe(name);
+    expect(answeredUnlisted("claude-haiku-4-5-20251001", "claude-haiku-4-5")).toBe(false);
+    for (const name of ["claude-sonnet-4-2025051", "claude-sonnet-4-20250514-x", "claude-sonnet-4-99999999", "claude-sonnet-4-20123456", "gpt-4o-20240806", "somebody-20250514", "-20250514", "constructor", "", null]) {
+      expect(reportedModel(name)).toBeUndefined();
+    }
   });
 });
