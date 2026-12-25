@@ -624,6 +624,23 @@ d("ordered review in a real sequential run", () => {
       expect(ran).toEqual(["draft", "publish", "report"]);
       expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: held, action: "orderedReview.askedAgain" } })).toBe(1);
 
+      // An early signature whose key was withdrawn before the step starts: asked again, a new key signs.
+      ran = [];
+      const lost = await start();
+      const pause = await db.approval.create({ data: { runId: lost, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING", openEnded: true } });
+      expect((await decide(first, lost)).res).toMatchObject({ status: 200, body: { closed: true, resumed: false } });
+      const { deviceId, keyId } = keys.get(first)!;
+      await db.deviceCredential.updateMany({ where: { tenantId: seed.tenantId, userId: first, deviceId, keyId }, data: { revokedAt: new Date() } });
+      await db.approval.update({ where: { id: pause.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await resume(lost);
+      expect((await run(lost)).status).toBe("WAITING_APPROVAL");
+      expect(await review(lost)).toMatchObject({ closed: false, position: 0, decisions: [] });
+      expect(ran).toEqual(["draft"]);
+      keys.set(first, await runWithTenant(seed.tenantId, () => enrollPhoneKey(db, seed.tenantId, first)));
+      await decide(first, lost);
+      await ended(lost, "COMPLETED");
+      expect(ran).toEqual(["draft", "publish", "report"]);
+
       // An archived company waits for nobody.
       const gone = await start();
       await later(gone);

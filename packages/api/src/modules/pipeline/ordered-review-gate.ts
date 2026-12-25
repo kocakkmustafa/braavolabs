@@ -113,7 +113,7 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
   if (row?.closed) {
     // Spent, rejected or lapsed, or signed while another approval holds the run: only a running run can spend it.
     if (run.status !== "RUNNING") return { kind: "stopped", status: run.status };
-    late = await signedTooLongAgo(tx, tenantId, { runId, stepIndex, deadline: run.deadline }, row);
+    late = await signaturesOutdated(tx, tenantId, { runId, stepIndex, deadline: run.deadline }, row);
     if (!isSpent(row.decisions) && !late) {
       const signed = await consumeOrderedReview(tx, tenantId, scope, executing).catch(async err => {
         // Another job of this run spent it while this one waited for the lock: that job has the step, nothing is wrong with the run.
@@ -180,17 +180,24 @@ async function settle(tx: Tx, input: StepGateInput): Promise<Outcome> {
 }
 
 /**
- * APPROVALS_WAIT: every reviewer signed, but another approval held the run for longer than a signature counts. The run is
- * not lost for it: the step is not started, its reviewers are asked again.
+ * APPROVALS_WAIT: every reviewer signed, but another approval held the run for longer than a signature counts, or the key of an
+ * early signature was withdrawn while the later reviewers took their time. The run is not lost for it: the step is not started,
+ * its reviewers are asked again. (Whether each of them is still a member with the right to decide is looked at in lockReviewScope.)
  */
-async function signedTooLongAgo(tx: Tx, tenantId: string, place: { runId: string; stepIndex: number; deadline: Date | null },
+async function signaturesOutdated(tx: Tx, tenantId: string, place: { runId: string; stepIndex: number; deadline: Date | null },
   row: { decisions: unknown; position: number; memberships: string[] }): Promise<boolean> {
-  const answers = Array.isArray(row.decisions) ? row.decisions as Array<{ decision?: unknown }> : [];
+  const answers = Array.isArray(row.decisions) ? row.decisions as Array<{ decision?: unknown; userId?: unknown; deviceId?: unknown; keyId?: unknown }> : [];
   if (isSpent(answers) || answers.length !== row.memberships.length - 1 || answers.some(d => d?.decision !== "APPROVED")) return false;
-  return await reviewWaits(tx, tenantId, place) && place.deadline! <= await grantClockIn(tx);
+  if (!await reviewWaits(tx, tenantId, place)) return false;
+  if (place.deadline! <= await grantClockIn(tx)) return true;
+  // Withdrawn, not merely older than its pairing session: a session ends by itself after some days, also on a phone that is in use.
+  for (const { userId, deviceId, keyId } of answers) {
+    if (await tx.deviceCredential.count({ where: { tenantId, userId: String(userId), deviceId: String(deviceId), keyId: String(keyId), revokedAt: null } }) !== 1) return true;
+  }
+  return false;
 }
 
-/** Takes the signatures of `signedTooLongAgo` out of use. They were given for this step only, so no other approval is touched. */
+/** Takes the signatures of `signaturesOutdated` out of use. They were given for this step only, so no other approval is touched. */
 async function setLateSignaturesAside(tx: Tx, tenantId: string, runId: string, stepIndex: number, next: number, row: { challenge: string; decisions: Prisma.JsonValue }) {
   const { count } = await tx.orderedStepReview.updateMany({ where: { tenantId, runId, stepIndex, challenge: row.challenge, closed: true },
     data: { decisions: [...(row.decisions as Prisma.InputJsonArray), { consumedAt: new Date().toISOString(), late: true }] } });
