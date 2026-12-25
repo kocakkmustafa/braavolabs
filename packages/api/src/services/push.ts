@@ -110,6 +110,8 @@ export async function notifyTenantUsers(
   tenantId: string,
   kind: NotifyKind,
   payload: NotifyPayload,
+  /** These people get this text and link instead (approval/spoken-reply.ts). */
+  some?: { userIds: string[]; body: string; link: Record<string, string> },
 ): Promise<void> {
   // Includes expiry notices. Paired grants never use account fan-out.
   if (payload.data.kind === "approval" && payload.data.id?.startsWith("p16_")) return;
@@ -121,11 +123,15 @@ export async function notifyTenantUsers(
     if (users.length === 0) return;
 
     const allDevices: NotificationDevice[] = [];
+    const someDevices: NotificationDevice[] = [];
     for (const u of users) {
       const ds = await devicesForUserKind(u.id, kind);
-      allDevices.push(...ds);
+      (some?.userIds.includes(u.id) ? someDevices : allDevices).push(...ds);
     }
 
+    if (some && someDevices.length > 0) {
+      await dispatch(someDevices, { ...payload, body: some.body, data: { ...payload.data, ...some.link } });
+    }
     if (allDevices.length === 0) return;
 
     await dispatch(allDevices, payload);

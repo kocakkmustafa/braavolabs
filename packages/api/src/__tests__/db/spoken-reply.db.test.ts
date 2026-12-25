@@ -91,15 +91,21 @@ type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Prom
     expect(await status(question.id)).toBe("PENDING");
     expect(await decide(question.id, { decision: "APPROVED", note: "Plain" })).toBe(200);
   });
-});
 
-it("puts the whole question and its id on the notification only with the switch and only when it fits", async () => {
-  const { questionPush } = await import("../../modules/approval/spoken-reply");
-  const text = "x".repeat(400);
-  expect(questionPush(text, "q1")).toEqual({ body: text.slice(0, 120), link: {} });
-  vi.stubEnv("WATCH_REPLY", "true");
-  expect(questionPush(text, "q1")).toEqual({ body: text, link: { question: "q1" } });
-  expect(questionPush(text + "x", "q1")).toEqual({ body: text.slice(0, 120), link: {} });
-  expect(questionPush("  ", "q1").link).toEqual({});
-  vi.unstubAllEnvs();
+  it("gives the whole question and its id only to people who may answer it, with the switch on and when it fits", async () => {
+    const { questionReply } = await import("../../modules/approval/spoken-reply");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const member = randomUUID(), outsider = randomUUID();
+    await db.user.create({ data: { id: member, tenantId: seed.tenantId, email: `${member}@example.invalid`, role: "MEMBER" } });
+    await db.user.create({ data: { id: outsider, tenantId: seed.tenantId, email: `${outsider}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: member, role: "MEMBER" } });
+    const { runId } = await ask();
+    const text = "x".repeat(400);
+    const full = (question: string, tenantId = seed.tenantId) => runWithTenant(tenantId, () => questionReply(tenantId, runId, question, "q1"));
+    expect(await full(text)).toEqual({ userIds: [userId], body: text, link: { question: "q1" } });
+    expect((await full(text, other.tenantId))?.userIds).toEqual([]);
+    for (const question of [text + "x", "  "]) expect(await full(question)).toBeUndefined();
+    vi.stubEnv("WATCH_REPLY", "false");
+    expect(await full(text)).toBeUndefined();
+  });
 });

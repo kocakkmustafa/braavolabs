@@ -144,6 +144,20 @@ describe("per-device push rendering", () => {
     expect(messagesAt()[0]).toMatchObject({ channelId: "default", priority: "default" });
   });
 
+  it("gives the full question and its reply field only to the people named for it", async () => {
+    db.user.findMany.mockResolvedValue([{ id: "owner-A" }, { id: "member-B" }]);
+    ownership.currentDevices.mockResolvedValueOnce([device("one", "tr")]).mockResolvedValueOnce([device("two", "tr")]);
+    await notifyTenantUsers("tenant-A", "approval", { ...payload, body: "Short", data: { kind: "run", id: "run-1" } },
+      { userIds: ["owner-A"], body: "The whole question", link: { question: "q1" } });
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    expect(messagesAt(0)).toHaveLength(1);
+    expect(messagesAt(0)[0]).toMatchObject({ body: "The whole question", categoryId: "braavo.question" });
+    expect(messagesAt(1)).toHaveLength(1);
+    expect(messagesAt(1)[0].body).toBe("Short");
+    expect(messagesAt(1)[0]).not.toHaveProperty("categoryId");
+    expect(JSON.stringify(messagesAt(1))).not.toContain("q1");
+  });
+
   it("keeps tenant enumeration, default risks and bounded 100-message delivery calls", async () => {
     db.user.findMany.mockResolvedValue([{ id: "owner-A" }, { id: "owner-B" }]);
     const devices = Array.from({ length: 101 }, (_, i) => device(`id-${i}`, "tr"));
