@@ -758,8 +758,10 @@ export async function processHierarchicalRun(opts: {
   // The stop refused this delivery while the run was paused or cancelled: park, never save a failure to replay. A row
   // without a checkpoint is a fresh start only if no started tool is on record; otherwise a resume is refused, not repeated.
   // A call the local CLI refused has no duration: it never started (EKP-05).
-  const parkRefused = async () => {
-    const fresh = dispatch.kind === "start" && !managerCheckpoint && await prisma.toolCall
+  // GUV-03: neither is a manager whose delegate could not save what it did.
+  const parkRefused = async (err?: unknown) => {
+    const unsaved = err instanceof ResumeClaimError && !(err instanceof ScopeStopError) && !!currentRunOwner(runId);
+    const fresh = !unsaved && dispatch.kind === "start" && !managerCheckpoint && await prisma.toolCall
       .findFirst({ where: { runStepId: managerStepId, runStep: ownRunStep(tenantId), durationMs: { not: null } }, select: { id: true } })
       .then((row) => row === null, () => false);
     await park(fresh);
@@ -835,7 +837,7 @@ export async function processHierarchicalRun(opts: {
     }
     const outside = await stoppedFromOutside(runId, tenantId);
     if (outside !== null && scopeStop?.refused()) {
-      await parkRefused();
+      await parkRefused(err);
       return;
     }
     const message = err instanceof Error ? err.message : String(err);

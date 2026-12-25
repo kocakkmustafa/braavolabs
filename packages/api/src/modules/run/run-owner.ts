@@ -284,6 +284,11 @@ export async function noteOutsideAction(
     });
     if ((await mark({ id: stepId ?? "" })).count !== 1) throw new ResumeClaimError(true);
     if (delegated && (await mark({ stepIndex: 0, name: "manager:dispatch" })).count !== 1) throw new ResumeClaimError(true);
+  }).catch((err) => {
+    if (err instanceof ResumeClaimError) throw err;
+    // Not a tool error the model may answer by asking again: what came before in this turn may have run and is not saved yet.
+    logger.error({ runId: o.runId, tool, err: (err as Error)?.name }, "Run owner: the note before an outside action could not be written");
+    throw new ResumeClaimError(false);
   });
 }
 

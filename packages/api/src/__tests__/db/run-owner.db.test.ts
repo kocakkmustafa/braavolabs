@@ -24,9 +24,28 @@ vi.mock("../../services/takeover-config", async (original) => ({
 }));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
+// What happens between two steps of the code under test; nothing unless a case sets it.
+const hook = vi.hoisted(() => ({ beforeTransition: null as null | (() => Promise<void>), clockDown: false }));
+vi.mock("../../modules/run/transition", async (original) => {
+  const actual = await original<typeof import("../../modules/run/transition")>();
+  return { ...actual, transitionRun: async (...a: Parameters<typeof actual.transitionRun>) => {
+    if (a[2] === "NEEDS_APPROVAL") {
+      const before = hook.beforeTransition;
+      hook.beforeTransition = null;
+      await before?.();
+    }
+    return actual.transitionRun(...a);
+  } };
+});
+vi.mock("../../modules/approval/grant-clock", async (original) => {
+  const actual = await original<typeof import("../../modules/approval/grant-clock")>();
+  return { ...actual, grantClock: async () => { if (hook.clockDown) throw new Error("no connection left"); return actual.grantClock(); } };
+});
+
 const dRedis = hasTestDb && TEST_REDIS_URL ? describe : describe.skip;
 const send = vi.fn();
 const PROBE = "owner_send_probe";
+const ASKING = "owner_asking_probe"; // the same tool, but a person decides first
 const HOOK_MS = 120_000;
 
 type Gov = { runId: string; runStepId: string; tenantId: string; companyId: string; assertResumeClaim?: () => Promise<void> };
@@ -41,6 +60,12 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, what:
     await new Promise((r) => setTimeout(r, 50));
   }
 }
+type Handler = (req: unknown, res: unknown, next: (e?: unknown) => void) => Promise<void>;
+function decideRoute(router: unknown): Handler {
+  const layer = (router as { stack: { route?: { path: string; methods: Record<string, boolean>; stack: { handle: Handler }[] } }[] })
+    .stack.find((l) => l.route?.path === "/:id/decide" && l.route.methods.post);
+  return layer!.route!.stack.at(-1)!.handle;
+}
 function latch() {
   let open!: () => void;
   const opened = new Promise<void>((r) => { open = r; });
@@ -52,6 +77,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
   let seed: Seed;
   let other: Seed;
   let agentId: string;
+  const userId = randomUUID();
   let releaseQueueLock: () => Promise<void>;
   let owner: typeof import("../../modules/run/run-owner");
   let ctx: typeof import("../../modules/run/owner-context");
@@ -67,11 +93,15 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     await db.$connect();
     seed = await seedTenant(db, "runowner");
     other = await seedTenant(db, "runowner2");
+    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId, role: "MEMBER" } });
     agentId = randomUUID();
     await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Worker", role: "worker", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     const { registerTool } = await import("../../modules/agent/registry");
     registerTool({ name: PROBE, description: "probe tool (test)", inputSchema: { type: "object", properties: {} }, meta: { riskLevel: "low" },
       handler: (...a: unknown[]) => send(...a) } as never);
+    registerTool({ name: ASKING, description: "asking probe tool (test)", inputSchema: { type: "object", properties: {} },
+      meta: { riskLevel: "high", requiresApproval: true, alwaysRequiresApproval: true }, handler: (...a: unknown[]) => send(...a) } as never);
     owner = await import("../../modules/run/run-owner");
     ctx = await import("../../modules/run/owner-context");
     sweeper = await import("../../modules/run/owner-sweeper");
@@ -96,7 +126,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     send.mockReset().mockResolvedValue({ ok: true });
     loopMock.mockReset().mockImplementation(async () => answer("done", 0.01));
   });
-  afterEach(() => { vi.unstubAllEnvs(); });
+  afterEach(() => { vi.unstubAllEnvs(); hook.beforeTransition = null; hook.clockDown = false; });
 
   const answer = (text: string, usd: number) => ({
     finalContent: text, turns: [{ content: text, inputTokens: 1, outputTokens: 1, costUsd: usd, stopReason: "end_turn", toolCalls: [] }],
@@ -116,6 +146,16 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     const runId = await seedRun(db, seed, status);
     await patch(runId, { budgetUsd: 5, input: { task: "do it" } });
     return runId;
+  }
+  /** The person's answer, through the real route. */
+  async function decide(approvalId: string, decision: "APPROVED" | "REJECTED") {
+    const { approvalRouter } = await import("../../modules/approval/router");
+    const res = { statusCode: 200, body: undefined as unknown, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
+    let failed: unknown;
+    await inTenant(() => decideRoute(approvalRouter)(
+      { params: { id: approvalId }, body: { decision }, query: {}, auth: { tenantId: seed.tenantId, userId, role: "ADMIN" } }, res, (e) => { failed = e; }));
+    if (failed) throw failed;
+    expect(res.statusCode).toBe(200);
   }
   /** What a worker leaves behind that took the run, opened a step and was then gone. */
   async function deadWorker(row: object = {}) {
@@ -377,6 +417,121 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect(Number((await readRun(runId)).costUsd)).toBe(2.75);
   }, 60_000);
 
+  it("the global stop cuts a delegate off while the run is paused: the manager goes on from its saved turn, never from nothing", async () => {
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+    const pipeline = await db.pipeline.create({ data: { companyId: seed.companyId, name: "H", trigger: "MANUAL", steps: [], pipelineType: "HIERARCHICAL", managerAgentId: agentId } });
+    const worker = await db.agent.create({ data: { companyId: seed.companyId, name: "Stopped", role: "hand2", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
+    const run = await db.run.create({ data: { pipelineId: pipeline.id, status: "PENDING", tenantId: seed.tenantId, workspaceId: seed.companyId, budgetUsd: 50, input: { task: "do it" } } });
+    const where = { tenantId: seed.tenantId, action: "governance.global_stop" };
+    let delegated: unknown;
+    loopMock.mockImplementationOnce(async ({ govContext }: { govContext: Gov & { onCheckpoint: (c: object) => object } }) => {
+      delegated = await executeTool("delegate", { agentId: worker.id, task: "part" }, govContext as never);
+      // What the real loop does with a tool error: it saves the turn, then asks whether it may go on.
+      govContext.onCheckpoint({ ...saved, costSoFarUsd: 0 });
+      await govContext.assertResumeClaim!();
+      return answer("late", 0);
+    }).mockImplementationOnce(async ({ govContext }: { govContext: Gov }) => {
+      await callProbe(govContext);
+      await db.activityLog.create({ data: { ...where, actor: "test", resource: "company", resourceId: seed.companyId, details: {} } });
+      await govContext.assertResumeClaim!().catch(async (err) => { await patch(run.id, { status: "PAUSED" }); throw err; });
+      return answer("late", 0);
+    });
+    try {
+      await enqueue(run.id);
+      const manager = await waitFor(async () => (await steps(run.id)).find((s) => s.name === "manager:dispatch" && s.status === "PENDING"), "the manager parked");
+      expect(delegated).toMatchObject({ status: "FAILED" });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(manager.transcript).toMatchObject({ messages: saved.messages });
+      expect(manager.transcript).not.toHaveProperty("beforeLocalStart");
+    } finally {
+      await db.activityLog.deleteMany({ where });
+    }
+  }, 60_000);
+
+  it("a delegate that could not save what it did ends the manager's turn; without a run owner it stays a tool error", async () => {
+    const runId = await newRun();
+    const got = await take(runId);
+    if (got.kind !== "taken") throw new Error("not taken");
+    const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "work", status: "RUNNING", reasoning: "", startedAt: new Date() } });
+    const { ResumeClaimError } = await import("../../modules/agent/resume-claim");
+    const { ScopeStopError } = await import("../../modules/pipeline/scope-stop-guard");
+    const gov = { runId, runStepId: step.id, tenantId: seed.tenantId, companyId: seed.companyId };
+    const asOwner = () => inTenant(() => ctx.runAsOwner(got.owner, () => callProbe(gov)));
+    send.mockRejectedValue(new ResumeClaimError(false));
+    await expect(asOwner()).rejects.toMatchObject({ lost: false });
+    expect(await inTenant(() => callProbe(gov))).toMatchObject({ status: "FAILED" });
+    send.mockRejectedValue(new ScopeStopError("Global stop is engaged"));
+    expect(await asOwner()).toMatchObject({ status: "FAILED", error: "Global stop is engaged" });
+  }, 60_000);
+
+  it("a tool that only reads leaves no note, one of a connected service under its name does", async () => {
+    const { runId, stepId } = await deadWorker();
+    const got = await take(runId);
+    if (got.kind !== "taken") throw new Error("not taken");
+    await db.runStep.update({ where: { id: stepId, run: { tenantId: seed.tenantId } }, data: { status: "RUNNING" } });
+    const note = async (dynamic: boolean) => {
+      await inTenant(() => ctx.runAsOwner(got.owner, () => owner.noteOutsideAction(runId, stepId, "list_external_automations", dynamic)));
+      return (await steps(runId))[0].outsideActionAt;
+    };
+    expect(await note(false)).toBeNull();
+    expect(await note(true)).toBeInstanceOf(Date);
+  }, 60_000);
+
+  it("an approval is spent with the clock of its own transaction, so no second connection is needed", async () => {
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    vi.stubEnv("STEP_APPROVAL_GATE", "true");
+    const { requireStepApproval } = await import("../../modules/pipeline/step-approval");
+    const runId = await newRun();
+    const got = await take(runId);
+    if (got.kind !== "taken") throw new Error("not taken");
+    const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "work", status: "RUNNING", reasoning: "", startedAt: new Date() } });
+    const gov = { runId, runStepId: step.id, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS" };
+    const gate = () => requireStepApproval({ tenantId: seed.tenantId, runId, stepIndex: 0, stepName: "work", agentRole: "worker", config: { risk: "high" } } as never);
+    const tool = () => executeTool(ASKING, { q: 1 }, gov as never);
+    const asOwner = <T>(fn: () => Promise<T>) => inTenant(() => ctx.runAsOwner(got.owner, fn));
+    for (const ask of [gate, tool] as (() => Promise<unknown>)[]) {
+      await asOwner(ask);
+      const { count } = await db.approval.updateMany({ where: { runId, tenantId: seed.tenantId, status: "PENDING" }, data: { status: "APPROVED", decidedAt: new Date() } });
+      expect(count).toBe(1);
+      await patch(runId, { status: "RUNNING" });
+    }
+    hook.clockDown = true;
+    expect(await asOwner(gate)).toEqual({ proceed: true, gated: true });
+    expect(await asOwner(tool)).toMatchObject({ status: "COMPLETED" });
+    expect(send).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it("a worker that loses the run while it asks leaves the question to the next owner, who tells people of it once", async () => {
+    vi.stubEnv("STEP_APPROVAL_GATE", "true");
+    const { requireStepApproval } = await import("../../modules/pipeline/step-approval");
+    const gate = (runId: string) => requireStepApproval({ tenantId: seed.tenantId, runId, stepIndex: 0, stepName: "work", agentRole: "worker", config: { risk: "high" } } as never);
+    const cards = (runId: string) => db.approval.findMany({ where: { runId, tenantId: seed.tenantId } });
+    const told = (approvalId: string) => db.activityLog.count({ where: { tenantId: seed.tenantId, action: "approval.requested", details: { path: ["approvalId"], equals: approvalId } } });
+    const asked = async (between: (runId: string) => Promise<unknown>) => {
+      const runId = await newRun();
+      const got = await take(runId);
+      if (got.kind !== "taken") throw new Error("not taken");
+      hook.beforeTransition = async () => { await between(runId); };
+      expect(await inTenant(() => ctx.runAsOwner(got.owner, () => gate(runId)))).toMatchObject({ proceed: false, reason: "gate_unavailable" });
+      return runId;
+    };
+    let next: Awaited<ReturnType<typeof take>> | undefined;
+    const runId = await asked(async (id) => { await cutOff(id); next = await take(id); });
+    const [card] = await cards(runId);
+    expect(card).toMatchObject({ status: "PENDING" });
+    expect(await told(card.id)).toBe(0);
+    if (next?.kind !== "taken") throw new Error("not taken");
+    const second = next.owner;
+    for (let i = 0; i < 2; i++) {
+      await patch(runId, { status: "RUNNING" });
+      expect(await inTenant(() => ctx.runAsOwner(second, () => gate(runId)))).toEqual({ proceed: false, reason: "awaiting_approval", approvalId: card.id });
+    }
+    expect(await cards(runId)).toHaveLength(1);
+    expect(await told(card.id)).toBe(1);
+    // Still the owner, but the run was paused meanwhile: the question is taken back, as before.
+    expect(await cards(await asked((id) => patch(id, { status: "PAUSED" })))).toEqual([]);
+  }, 60_000);
+
   it("a worker that stopped between an approval request and the pause: the approval is kept with the step", async () => {
     const approvalId = randomUUID();
     const { approvalPauseText } = await import("../../modules/agent/approval-pause");
@@ -396,6 +551,20 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect(loopMock).not.toHaveBeenCalled();
     expect((await steps(runId)).map((s) => [s.id, s.status])).toEqual([[stepId, "FAILED"]]);
     expect((await db.handoffLedger.findFirstOrThrow({ where: { id: ledger.id, tenantId: seed.tenantId } })).status).toBe("FAILED");
+  }, 60_000);
+
+  it("the row a handoff left is no cut-off leg of it, however close the two clocks are", async () => {
+    for (const own of [false, true]) {
+      loopMock.mockClear();
+      const { runId, stepId } = await deadWorker({ transcript: saved });
+      const row = (await steps(runId))[0];
+      await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED", claimedAt: new Date(row.createdAt.getTime() + 5_000), ...(own ? { runStepId: stepId } : {}),
+        reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m", toProvider: "DEEPSEEK", checkpoint: { messages: [saved.messages[0]], turn: 0 } } as never });
+      await enqueue(runId);
+      await waitFor(async () => (await readRun(runId)).status === (own ? "COMPLETED" : "FAILED"), own ? "run COMPLETED" : "run FAILED");
+      expect(loopMock).toHaveBeenCalledTimes(own ? 1 : 0);
+      if (own) expect((await steps(runId)).some((s) => s.id !== stepId && s.status === "COMPLETED")).toBe(true);
+    }
   }, 60_000);
 
   it("a worker that lost the run spends no approval", async () => {
@@ -462,6 +631,70 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
       const run = await waitFor(async () => { const r = await readRun(runId); return r.status === "COMPLETED" && r.ownerUntil === null && r; }, "run COMPLETED");
       expect(run).toMatchObject({ ownerFence: 2, ownerSweeps: 0 });
       expect(loopMock).toHaveBeenCalledTimes(1);
+    }, 60_000);
+
+    /** A worker that asked a person and was gone before it could say that the run waits: RUNNING with an open question. */
+    async function goneWhileAsking(kind: "step" | "tool") {
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      vi.stubEnv("STEP_APPROVAL_GATE", "true");
+      await db.agent.update({ where: { id: agentId, company: { tenantId: seed.tenantId } }, data: { autonomy: "AUTONOMOUS" } });
+      const runId = await newRun("PENDING");
+      if (kind === "step") await setSteps([{ name: "work", order: 0, config: { risk: "high" } }]);
+      else loopMock.mockImplementation(async ({ govContext }: LoopArgs) => {
+        const result = await executeTool(ASKING, { q: 1 }, govContext as never);
+        if (result.status !== "COMPLETED") throw new Error("the worker is gone");
+        return answer("done", 0.01);
+      });
+      const [asked, gone] = [latch(), latch()];
+      hook.beforeTransition = async () => { asked.open(); await gone.opened; };
+      Object.assign(owner.OWNER_LEASE, { renewMs: 3_600_000 });
+      await enqueue(runId);
+      await asked.opened;
+      const card = await db.approval.findFirstOrThrow({ where: { runId, tenantId: seed.tenantId, status: "PENDING" } });
+      // Its process ended here: whatever it still does belongs to nobody. A new owner is needed to see that, so the number goes up.
+      await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { ownerFence: { increment: 1 }, ownerUntil: old() } });
+      gone.open();
+      await waitFor(async () => (await queue.runQueue.getJobCounts("active", "waiting", "delayed").then((c) => c.active + c.waiting + c.delayed)) === 0, "the job is over");
+      await age(runId);
+      expect(await readRun(runId)).toMatchObject({ status: "RUNNING" });
+      return { runId, card };
+    }
+    const cardOf = (id: string) => db.approval.findFirstOrThrow({ where: { id, tenantId: seed.tenantId } });
+
+    // With the job states written, the answer itself starts no job for a RUNNING run: the sweep finds it. Without them the answer does.
+    it.each([["step", true], ["step", false], ["tool", true], ["tool", false]] as const)("a %s that waits for a person when its worker goes (job states %s): left alone until the answer, then done once with it", async (kind, states) => {
+      if (states) vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+      const { runId, card } = await goneWhileAsking(kind);
+      expect(await sweep()).toEqual({ requeued: 0, ended: 0 });
+      await decide(card.id, "APPROVED");
+      if (states) {
+        await age(runId);
+        expect(await sweep()).toEqual({ requeued: 1, ended: 0 });
+      }
+      await waitFor(async () => (await readRun(runId)).status === "COMPLETED", "run COMPLETED");
+      expect((await cardOf(card.id)).consumedAt).toBeInstanceOf(Date);
+      expect(await db.approval.count({ where: { runId, tenantId: seed.tenantId } })).toBe(1);
+      expect(send).toHaveBeenCalledTimes(kind === "tool" ? 1 : 0);
+      expect((await steps(runId)).filter((s) => s.status === "COMPLETED")).toHaveLength(1);
+    }, 60_000);
+
+    it("the person says no after the worker is gone: the run ends and nothing is started", async () => {
+      const { runId, card } = await goneWhileAsking("tool");
+      await decide(card.id, "REJECTED");
+      await age(runId);
+      expect(await sweep()).toEqual({ requeued: 0, ended: 0 });
+      expect((await readRun(runId)).status).toBe("CANCELLED");
+      expect(send).not.toHaveBeenCalled();
+    }, 60_000);
+
+    it("nobody answers in time after the worker is gone: the question is asked again, the action is not run", async () => {
+      const { runId, card } = await goneWhileAsking("tool");
+      await db.approval.update({ where: { id: card.id, tenantId: seed.tenantId }, data: { status: "REJECTED", decidedBy: "system:expiry", decidedAt: new Date() } });
+      await age(runId);
+      expect(await sweep()).toEqual({ requeued: 1, ended: 0 });
+      await waitFor(async () => (await readRun(runId)).status === "WAITING_APPROVAL", "asked again");
+      expect(await db.approval.count({ where: { runId, tenantId: seed.tenantId, status: "PENDING" } })).toBe(1);
+      expect(send).not.toHaveBeenCalled();
     }, 60_000);
 
     it("gives up after three tries and closes the run and its steps", async () => {

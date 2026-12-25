@@ -776,6 +776,59 @@ d("ordered review in a real sequential run", () => {
     expect((await ask()).status).toBe(201);
   }, 90_000);
 
+  /** GUV-03: a signed step of a running run, and two workers that took the run one after the other. */
+  async function signedAndTakenTwice() {
+    vi.stubEnv("RUN_SINGLE_OWNER", "true");
+    const { takeRun } = await import("../../run/run-owner");
+    const { runAsOwner } = await import("../../run/owner-context");
+    await setPlan([first]);
+    const runId = await start();
+    // Another undecided approval keeps the run waiting after the review closes.
+    const other = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
+    await decide(first, runId);
+    await db.approval.deleteMany({ where: { id: other.id, tenantId: seed.tenantId } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) };
+    const take = async () => {
+      await setRun(runId, { ownerUntil: new Date(Date.now() - 1_000) });
+      const got = await takeRun(seed.tenantId, runId);
+      if (got.kind !== "taken") throw new Error("not taken");
+      return () => runWithTenant(seed.tenantId, () => runAsOwner(got.owner, () => passOrderedReview(input)));
+    };
+    const late = await take();
+    return { runId, late, now: await take() };
+  }
+
+  it("a worker that lost the run spends no signature; the one that has it does", async () => {
+    try {
+      const { runId, late, now } = await signedAndTakenTwice();
+      await expect(late()).rejects.toMatchObject({ lost: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).not.toContain("consumedAt");
+      expect(await now()).toMatchObject({ proceed: true, gated: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).toContain("consumedAt");
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
+  it("a person decides an open question while its run's step is taken: both get their turn", async () => {
+    try {
+      const { runId, now } = await signedAndTakenTwice();
+      const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "m", reason: "MANUAL", status: "OPEN" } });
+      const card = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "HANDOFF", description: "x", status: "PENDING", metadata: { handoffId: ledger.id } } });
+      const waiting = async () => (await db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0].n;
+      let passing: Promise<unknown> = Promise.resolve();
+      // The order of every decision: the question first, then its run.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${card.id} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+        passing = now();
+        passing.catch(() => undefined);
+        await vi.waitFor(async () => expect(await waiting()).toBeGreaterThan(0), { timeout: 10_000, interval: 50 });
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+      }, { timeout: 30_000 });
+      expect(await passing).toMatchObject({ proceed: true });
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
   it("a signed step gets the results of what it asked itself, never those of something older", async () => {
     const { resultForAgent } = await import("../../run/steering");
     const { tenantTx } = await import("../../../lib/db");
