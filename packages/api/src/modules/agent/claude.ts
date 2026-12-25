@@ -89,6 +89,8 @@ export interface AgentGovContext {
    * for another step's approval: such a step takes no further turn. Given only with stopOnApproval (a step's own approval
    * then already ended the loop) and exact approvals (the parked step continues from its checkpoint). */
   scopeStopped?: (completedTurns: number) => Promise<boolean>;
+  /** Was the run ended by a hard stop? Asked only when it is FAILED. Absent for a step rerun, which works on a run that is over. */
+  hardStopped?: () => Promise<boolean>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
    * to executeTool() so the approval gate can relax NON-money pauses for more
@@ -802,6 +804,7 @@ async function checkTurnBoundaryInterrupt(
   const interrupted = openLedger !== null || (govContext.hierarchical || govContext.toolGuard
     ? runStatus !== "RUNNING"
     : runStatus === "PAUSED" || runStatus === "CANCELLED" ||
+      (runStatus === "FAILED" && await govContext.hardStopped?.() === true) ||
       (runStatus === "WAITING_APPROVAL" && await govContext.scopeStopped?.(buildCheckpoint().turn) === true));
   if (!interrupted) return;
 
