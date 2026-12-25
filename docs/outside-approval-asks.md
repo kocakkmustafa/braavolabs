@@ -43,7 +43,7 @@ All names and values here are made up. Take the credential from the connection's
 One address for everything:
 
 ```
-POST https://api.example.com/hooks/outside-asks/<company>
+POST https://api.example.com/hooks/outside/asks/<company>
 X-Webhook-Source: flow:<connection id>
 X-Webhook-Timestamp: <now, in milliseconds>
 X-Webhook-Signature: <hex HMAC-SHA256 of "<timestamp>.<body>" with the credential>

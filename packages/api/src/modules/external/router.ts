@@ -22,6 +22,8 @@ import { pollConnection, credentialsAad, validateConnectionCredentials } from ".
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { connectionHealth, healthEnabled } from "./health";
+import { outsideAskGrantRouter } from "./outside-ask-routes";
+import { outsideAsksEnabled } from "./outside-ask";
 import { alreadyRetried, executionActions, personControlEnabled, personControls, reviewPersonControl, sendPersonControl } from "./person-control";
 
 export const externalRouter = Router();
@@ -159,7 +161,7 @@ externalRouter.get("/", async (req, res, next) => {
     // Attach the platform's honest control capabilities so the UI knows which
     // buttons (trigger / pause / stop) to render per connection.
     // `controls` is what this person can do here now; an action that is missing would be refused (OTO-03).
-    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform), controls: personControls(c, req.auth!.role) })));
+    res.json(conns.map((c) => ({ ...c, capabilities: capabilitiesFor(c.platform), controls: personControls(c, req.auth!.role), ...(outsideAsksEnabled() ? { asks: true } : {}) })));
   } catch (err) { next(err); }
 });
 
@@ -289,6 +291,9 @@ externalRouter.get("/:id/health", async (req, res, next) => {
     res.json(await connectionHealth(conn));
   } catch (err) { next(err); }
 });
+
+// OTO-02: the credential with which an outside flow asks for approvals (outside-ask-routes.ts).
+externalRouter.use("/:id/asks", outsideAskGrantRouter);
 
 // ── Control plane ──────────────────────────────────────────────
 
