@@ -14,7 +14,6 @@ import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
-import { transitionRun } from "../run/transition";
 import { logger } from "../../lib/logger";
 import { auditToolInput } from "../memory/capture-log";
 import { isOwnTool } from "./own-tool";
@@ -64,7 +63,8 @@ import {
 } from "../approval/exact-action";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
-import { lostRunRefusal, noteOutsideAction, ownedWrite, stillOwnsRun } from "../run/run-owner";
+import { openCard, waitIn } from "../run/open-card";
+import { lostRunRefusal, noteOutsideAction, ownedWrite } from "../run/run-owner";
 
 export interface ToolExecResult {
   output: unknown;
@@ -319,40 +319,6 @@ export async function guardUngovernedTenantScope(
     return err instanceof Error ? err.message : String(err);
   }
   return null;
-}
-
-/**
- * BRA-P0-02c-3: drive the run into WAITING_APPROVAL through `transitionRun`
- * (graph state NEEDS_APPROVAL). Called right AFTER the gate's approval row is
- * created; if the transition cannot happen (CAS lost to a concurrent /stop or
- * /pause, or — with JOB_STATE_DUAL_WRITE on — an illegal edge such as a
- * finished run) the just-created approval is removed again so a lost race
- * leaves no orphaned PENDING approval, and the caller returns a FAILED tool
- * result without any push / event / activity row.
- */
-async function enterWaitingApproval(runId: string, tenantId: string, approvalId: string, again = false): Promise<boolean> {
-  // BRA-227 PR-1a (Yönetim ORTA-1): with the state graph off (live) `legacyUnchecked` skips the edge check, so without an
-  // explicit status guard a /stop that landed while the model call was in flight (the turn-start check in claude.ts only
-  // looks at the BEGINNING of a turn) was overwritten here: CANCELLED -> WAITING_APPROVAL with a fresh PENDING approval,
-  // and "approve" then revived the stopped run. Only a run that is RUNNING (the normal case) or already WAITING_APPROVAL
-  // (a parallel sibling call parked it first) may enter the gate; same guard as pipeline/step-approval.ts.
-  const enter = () => transitionRun(prisma, runId, "NEEDS_APPROVAL", {
-    tenantId,
-    legacyUnchecked: true,
-    onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"],
-  });
-  let o = await enter();
-  // ONY-07: `again` (paid cards): a parallel step parked the run between the read and the write. Read once more, by the same guard:
-  // a waiting run accepts the card, a stopped one still withdraws it.
-  if (again && !o.ok && o.reason === "lost_race") o = await enter();
-  if (o.ok) return true;
-  // GUV-03: a worker that lost the run leaves the question: a person may be answering it for the next owner.
-  if (!await stillOwnsRun(runId).catch(() => false)) return false;
-  logger.warn({ runId, approvalId, reason: o.reason }, "Approval gate: run could not enter WAITING_APPROVAL — approval withdrawn");
-  await prisma.approval
-    .deleteMany({ where: { id: approvalId, tenantId, status: "PENDING" } })
-    .catch((err) => logger.warn({ approvalId, err }, "Approval gate: withdrawing approval failed"));
-  return false;
 }
 
 function gateTransitionFailed(start: number): ToolExecResult {
@@ -872,7 +838,7 @@ export async function executeTool(
         ? (scopedInput as any).question
         : "The agent requested input.";
 
-    let approval: { id: string };
+    let approval: { id: string } | null;
     if (process.env.AGENT_QUESTION_LIMIT === "true") {
       const gate = await openBoundedQuestion(context, toolName, question);
       if (gate === "limit") {
@@ -882,9 +848,10 @@ export async function executeTool(
       if (!gate) return gateTransitionFailed(start);
       approval = gate;
     } else {
-      approval = await prisma.approval.create({
+      const { runId } = context;
+      approval = await openCard(runId, context.tenantId, (tx) => tx.approval.create({
         data: {
-          runId: context.runId,
+          runId,
           // SEC-BRA-05: owner written directly (not only via exact-action stamp).
           tenantId: context.tenantId,
           type: "INPUT",
@@ -892,11 +859,8 @@ export async function executeTool(
           metadata: { toolName, question } as any,
           status: "PENDING",
         },
-      });
-
-      if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id))) {
-        return gateTransitionFailed(start);
-      }
+      }));
+      if (!approval) return gateTransitionFailed(start);
 
       await prisma.activityLog.create({
         data: {
@@ -1004,12 +968,14 @@ export async function executeTool(
     const description = n8n ? `${action} ${conn.platform} · ${connectionId} · ${targetId} · ${context.runId}` : usesWebhook(conn.platform)
       ? `${action} ${conn.platform} webhook ${targetId}`
       : `${action} ${conn.platform} automation "${conn.label}"`;
-    const approval = await prisma.approval.create({
+    const { runId } = context;
+    // OTO-02: the n8n window starts and ends on the database clock.
+    const expiresAt = n8n ? new Date((await grantClock()).getTime() + REVIEW_WINDOW_MS) : null;
+    const approval = await openCard(runId, context.tenantId, (tx) => tx.approval.create({
       data: {
-        runId: context.runId,
+        runId,
         tenantId: context.tenantId, // SEC-BRA-05
-        // OTO-02: the n8n window starts and ends on the database clock.
-        ...(n8n ? { id: approvalId, expiresAt: new Date((await grantClock()).getTime() + REVIEW_WINDOW_MS) } : {}),
+        ...(expiresAt ? { id: approvalId, expiresAt } : {}),
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
@@ -1022,11 +988,8 @@ export async function executeTool(
           ...(process.env.ORDERED_REVIEW_GATE === "true" && context.runStepId ? { runStepId: context.runStepId } : {}) } as any,
         status: "PENDING",
       },
-    });
-
-    if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id))) {
-      return gateTransitionFailed(start);
-    }
+    }));
+    if (!approval) return gateTransitionFailed(start);
 
     await prisma.activityLog.create({
       data: {
@@ -1436,31 +1399,29 @@ export async function executeTool(
           status: "PENDING" as const,
           ...(exactStamp ?? {}),
         };
-      let approval: { id: string };
+      const runId = context.runId as string;
+      let approval: { id: string } | null;
       if (paidTool && exactStamp) {
         // PR-4a (A6): under a lock keyed by the action digest and the step, an existing PENDING card for the same action is returned instead of a
         // second one (five parallel identical calls of one turn open ONE card). The loser of the race returns at once: the creator
-        // alone moves the run to WAITING_APPROVAL, logs and notifies.
+        // alone moves the run to WAITING_APPROVAL (in this same transaction, see openCard), logs and notifies.
         const made = await tenantTx(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${paidStep ? `${exactStamp.actionHash}:${paidStep.key}` : exactStamp.actionHash}))`;
           const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash, paidStep?.ids), select: { id: true } });
           if (again) return { id: again.id, created: false as const };
+          if (!await waitIn(tx, runId, context.tenantId)) return null;
           const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
           return { id: row.id, created: true as const };
         });
-        if (!made.created) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: made.id };
-        approval = { id: made.id };
+        if (made && !made.created) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: made.id };
+        approval = made;
       } else {
-        approval = await prisma.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
+        approval = await openCard(runId, context.tenantId, (tx) => tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } }));
       }
 
-      // Drive the run into WAITING_APPROVAL so the next step-group iteration
-      // in the runner sees a non-RUNNING status and exits cleanly. Without
-      // this the BullMQ job kept iterating and the run completed normally
-      // while the approval row sat orphaned at PENDING — see ISS-022.
-      if (!(await enterWaitingApproval(context.runId, context.tenantId, approval.id, paidTool))) {
-        return gateTransitionFailed(start);
-      }
+      // The run waits from the same moment on, so the next step-group iteration in the runner sees a non-RUNNING status and exits
+      // cleanly. Without this the BullMQ job kept iterating and the run completed normally while the card sat orphaned (ISS-022).
+      if (!approval) return gateTransitionFailed(start);
 
       await prisma.activityLog.create({
         data: {

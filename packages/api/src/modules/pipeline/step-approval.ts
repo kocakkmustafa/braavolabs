@@ -24,8 +24,8 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { notifyTenantUsers } from "../../services/push";
 import { currentRunOwner } from "../run/owner-context";
-import { ownedWrite, stillOwnsRun } from "../run/run-owner";
-import { transitionRun } from "../run/transition";
+import { openCard } from "../run/open-card";
+import { ownedWrite } from "../run/run-owner";
 import {
   buildApprovalStamp,
   canonicalize,
@@ -182,17 +182,15 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     return { proceed: true, gated: true };
   }
 
-  // Zaten bekleyen aynı eylem onayı varsa yenisini açma (yeniden kuyruğa alma çift satır üretmesin).
-  const existing = await prisma.approval.findFirst({
-    where: { runId: input.runId, tenantId: input.tenantId, actionHash, status: "PENDING" },
-    select: { id: true },
-  });
-  let approvalId: string;
-  if (existing) {
-    approvalId = existing.id;
-  } else {
-    const c = (input.config ?? {}) as Record<string, unknown>;
-    const approval = await ownedWrite(input.runId, (db) => db.approval.create({
+  // One transaction with the run's wait (openCard). An open card for the same action is used again: putting the step back in the queue
+  // makes no second one.
+  const c = (input.config ?? {}) as Record<string, unknown>;
+  const card = await openCard(input.runId, input.tenantId, async (tx) => {
+    const open = await tx.approval.findFirst({
+      where: { runId: input.runId, tenantId: input.tenantId, actionHash, status: "PENDING" }, select: { id: true },
+    });
+    if (open) return { id: open.id, existing: true };
+    const { id } = await tx.approval.create({
       data: {
         runId: input.runId,
         type: "SPEND",
@@ -210,32 +208,11 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
         status: "PENDING",
         ...buildApprovalStamp(action),
       },
-    }));
-    approvalId = approval.id;
-  }
-
-  const o = await transitionRun(prisma, input.runId, "NEEDS_APPROVAL", {
-    tenantId: input.tenantId,
-    legacyUnchecked: true,
-    // Yarış koruması: /stop /pause ile kapı arasında CANCELLED/PAUSED, WAITING_APPROVAL ile ezilmesin.
-    onlyIfStatus: ["RUNNING"],
+    });
+    return { id, existing: false };
   });
-  let waiting = o.ok;
-  if (!waiting) {
-    // Kardeş (paralel) adım koşuyu zaten WAITING_APPROVAL'a almış olabilir.
-    const cur = await prisma.run.findUnique({ where: { id: input.runId, pipeline: { company: { tenantId: input.tenantId } } }, select: { status: true } });
-    waiting = cur?.status === "WAITING_APPROVAL" && await stillOwnsRun(input.runId);
-  }
-  if (!waiting) {
-    logger.warn({ runId: input.runId, approvalId, reason: o.ok ? null : o.reason }, "Step gate: run could not enter WAITING_APPROVAL — approval withdrawn");
-    // A worker that lost the run leaves the card: the new owner may already wait for its answer.
-    if (!existing && await stillOwnsRun(input.runId).catch(() => false)) {
-      await prisma.approval
-        .deleteMany({ where: { id: approvalId, tenantId: input.tenantId, status: "PENDING" } }) // the row was just created here with this tenantId
-        .catch((err) => logger.warn({ approvalId, err }, "Step gate: withdrawing approval failed"));
-    }
-    return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
-  }
+  if (!card) return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
+  const { id: approvalId, existing } = card;
 
   // GUV-03: the worker that made the card may have stopped before it told anybody.
   const told = existing && (!currentRunOwner(input.runId) || await prisma.activityLog.count({
