@@ -274,8 +274,11 @@ test.describe("bayrak AÇIK: karar akışı ve erişilebilirlik", () => {
     await page.goto(`${UI_LAB}/approvals`);
     await page.getByTestId("approval-row-a1").click();
     await page.getByTestId("approval-approve").click();
-    await expect(sheet(page).getByTestId("approval-only-no")).toBeVisible();
-    await expect(page.getByTestId("approval-approve")).toBeDisabled();
+    await expect(sheet(page).getByTestId("approval-only-no")).toHaveText("Bu sorulduktan sonra plan değişti. Artık yalnız hayır denebilir.");
+    // As on every card that can only be refused, there is no yes to tap at all, not a greyed one.
+    await expect(page.getByTestId("approval-approve")).toHaveCount(0);
+    expect(decides(calls)).toHaveLength(0);
+    await expect(page.getByTestId("approval-reject")).toBeEnabled();
     await page.getByTestId("approval-reject").click();
     await expect(sheet(page)).toHaveCount(0);
     expect(decides(calls).map((c) => c.body)).toEqual([{ decision: "REJECTED" }]);
