@@ -4,6 +4,7 @@ import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@a
 import { parseRunsPage, parseApprovalGroupsPage } from "./inboxParse";
 import { parseCompareOptions, parseCompareSession, type CompareRequest } from "./compare";
 import { parseApprovalDecision } from "./approvalDecision";
+import { parseOpened } from "./approvalOpen";
 import type { ControlReview } from "./inboxActions";
 import { parseCompanySummary } from "./company-summary/parse";
 import { parsePlanResponse, parseStartResponse, planRequestBody } from "./planCardParse";
@@ -435,13 +436,14 @@ export const api = {
 
   // Notification preferences (user-level; shared with the mobile app)
   getNotificationPrefs: (token: string) =>
-    apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>(
+    // OTO-02: `approvalReminders` is there only while the server has the daily reminder.
+    apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean; approvalReminders?: boolean }>(
       "/devices/notification-prefs",
       { token }
     ),
   updateNotificationPrefs: (
     token: string,
-    data: Partial<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>
+    data: Partial<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean; approvalReminders: boolean }>
   ) =>
     apiFetch<{ approvals: boolean; risks: boolean; runs: boolean; drafts: boolean }>(
       "/devices/notification-prefs",
@@ -488,10 +490,14 @@ export const api = {
     apiFetch<any[]>(`/approvals?status=${status}`, { token }),
   // `note` is optional: for an INPUT approval (agent ask_user) an APPROVED note
   // is the answer delivered back to the agent; for SPEND it's an audit note.
-  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string, review?: ControlReview) =>
+  decideApproval: (token: string, id: string, decision: "APPROVED" | "REJECTED", note?: string, review?: ControlReview, window?: string) =>
     // `review` (ENT-10): the pinned review of an n8n or Make control, exactly as the list gave it; its text is a `reason`.
-    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(review ? { decision, reason: note, controlReview: review } : { decision, note }), token })
+    apiFetch<unknown>(`/approvals/${id}/decide`, { method: "POST", body: JSON.stringify(review ? { decision, reason: note, controlReview: review, window } : { decision, note, window }), token })
       .then((result) => parseApprovalDecision(result, decision)),
+
+  /** OTO-02: the card as it is now, and a short window for a yes to exactly that. Decides nothing. 404: the server has no such way for it. */
+  openApproval: (token: string, id: string, shown?: string) =>
+    apiFetch<unknown>(`/approvals/${encodeURIComponent(id)}/open`, { method: "POST", body: JSON.stringify({ shown }), token, cache: "no-store" }).then((raw) => parseOpened(raw, id)),
 
   /** EKP-08 w: ordered reviews, read only (404 while ORDERED_REVIEW_GATE is off). */
   orderedReviews: (token: string, signal?: AbortSignal) =>

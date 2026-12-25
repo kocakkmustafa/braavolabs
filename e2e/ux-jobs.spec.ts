@@ -72,6 +72,7 @@ async function mockApi(page: Page, opts: MockOpts = {}): Promise<Calls> {
       return json(200, { runs: RUNS[url.searchParams.get("bucket") ?? "working"] ?? [], nextCursor: null });
     }
     if (path === "/approvals" && req.method() === "GET") return json(200, { groups: GROUPS, nextCursor: null });
+    if (/^\/approvals\/[^/]+\/open$/.test(path)) return json(404, { error: "Not found" }); // OTO-02: an older server
     if (/^\/runs\/[^/]+\/(pause|resume|stop|retry)$/.test(path)) return json(opts.actionStatus ?? 200, opts.actionStatus && opts.actionStatus >= 400 ? { error: "no" } : {});
     if (/^\/runs\/[^/]+\/handoffs$/.test(path)) return json(200, { handoffs: [{ id: "h1" }] });
     if (/^\/runs\/[^/]+\/receipt$/.test(path)) return json(404, { error: "none" });

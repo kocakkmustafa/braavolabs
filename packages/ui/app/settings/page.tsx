@@ -208,6 +208,8 @@ function SettingsContent() {
   const [notifs, setNotifs] = useState({
     runCompleted: true, spendApproval: true, pipelineErrors: true,
   });
+  /** Null: this server has no daily reminder. */
+  const [reminders, setReminders] = useState<boolean | null>(null);
   const [notifsLoaded, setNotifsLoaded] = useState(false);
 
   // Profile state — loaded from /users/me, saved via PATCH /users/me
@@ -289,6 +291,7 @@ function SettingsContent() {
     api.getNotificationPrefs(token).then((p) => {
       if (!publish()) return;
       setNotifs({ spendApproval: p.approvals, pipelineErrors: p.risks, runCompleted: p.runs });
+      setReminders(typeof p.approvalReminders === "boolean" ? p.approvalReminders : null);
       setNotifsLoaded(true);
     }).catch(() => { if (publish()) setNotifsLoaded(true); });
     api.listCompanies(token).then((c: any[]) => {
@@ -494,6 +497,7 @@ function SettingsContent() {
         approvals: notifs.spendApproval,
         risks: notifs.pipelineErrors,
         runs: notifs.runCompleted,
+        ...(reminders === null ? {} : { approvalReminders: reminders }),
       });
       if (!current()) return;
       setSaved(true);
@@ -787,6 +791,32 @@ function SettingsContent() {
                     </div>
                   ))}
                 </div>
+                {/* OTO-02: only while the server has the reminder. With approvals off there is none, whatever this says. */}
+                {reminders !== null && (() => {
+                  const on = reminders && notifs.spendApproval;
+                  return (
+                    <div className="flex items-center justify-between py-3.5 border-t border-outline-variant/15">
+                      <div>
+                        <p className="text-sm font-medium text-on-surface">{t("app.approvals.waiting.reminder")}</p>
+                        <p className="bv-caption mt-0.5">{t("app.approvals.waiting.reminderDesc")}</p>
+                      </div>
+                      <button
+                        data-testid="approval-reminders"
+                        aria-label={t("app.approvals.waiting.reminder")}
+                        aria-pressed={on}
+                        disabled={!notifs.spendApproval}
+                        onClick={() => setReminders(!on)}
+                        className="relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4 disabled:opacity-50"
+                        style={{
+                          background: on ? "var(--bv-cobalt-glow)" : "var(--color-surface-container-high)",
+                          border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--color-outline-variant)"}`,
+                        }}
+                      >
+                        <span className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
+                      </button>
+                    </div>
+                  );
+                })()}
                 {!notifsLoaded && (
                   <p className="bv-caption mt-2" style={{ color: "var(--color-outline)" }}>…</p>
                 )}

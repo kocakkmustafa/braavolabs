@@ -38,6 +38,12 @@ describe.each(locales)("dates of ordered reviews, %s", (locale) => {
     written(draw(<OrderedReviewList />, locale, { more: false, items: [{ runId: "r", stepIndex: 0, position: 1, reviewerCount: 2, stepName: "publish",
       pipelineName: "News", companyName: "Acme", runStatus: "WAITING_APPROVAL", expiresAt, myTurn: false, requester: false }] }), expiresAt, locale);
   });
+  it("OTO-02: a review that waits without an end names no time", () => {
+    const html = draw(<OrderedReviewList />, locale, { more: false, items: [{ runId: "r", stepIndex: 0, position: 1, reviewerCount: 2, stepName: "publish",
+      pipelineName: "News", companyName: "Acme", runStatus: "WAITING_APPROVAL", expiresAt: null, myTurn: false, requester: false }] });
+    expect(html).toContain("publish");
+    expect(html).not.toMatch(/\d[:.]\d{2}/);
+  });
   it("one review names the day of its deadline, of a signature and of an earlier attempt", () => {
     const html = draw(<OrderedReviewPage runId="r" />, locale, {
       runId: "r", stepIndex: 0, position: 1, reviewerCount: 2, attempt: 2, step: { name: "publish", agentRole: "writer", config: {} }, agent: { tools: [] },

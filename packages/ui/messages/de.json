@@ -138,6 +138,28 @@
         "outsideBy": "Das ist kein Schritt eines Agenten. Es kommt vom externen Programm {program} ({platform}).",
         "outsideText": "Seine eigenen Worte, nicht geprüft",
         "outsideEffect": "Hier passiert nichts. Das Programm liest deine Antwort und macht selbst weiter."
+      },
+      "waiting": {
+        "since": "Wartet seit {value}",
+        "programUntil": "Das Programm wartet bis {value}",
+        "changed": "Das hat sich geändert. Bitte noch einmal lesen, dann entscheiden. Es wurde nichts gesendet.",
+        "openAgain": "Es wurde nichts gesendet. Bitte noch einmal lesen und erneut genehmigen.",
+        "noRoom": "Im Budget ist dafür gerade kein Platz. Die Anfrage wartet weiter; Limit erhöhen oder später versuchen.",
+        "unreadable": "Das Budget lässt sich gerade nicht lesen, deshalb wurde nichts gesendet. Die Anfrage wartet weiter; später versuchen.",
+        "run_over": "Der Lauf ist zu Ende. Hier muss niemand mehr entscheiden.",
+        "workspace_gone": "Das Unternehmen ist archiviert. Hier muss niemand mehr entscheiden.",
+        "connection_gone": "Die Verbindung wurde gelöscht. Hier muss niemand mehr entscheiden.",
+        "step_gone": "Dieser Schritt steht nicht mehr im Plan. Hier muss niemand mehr entscheiden.",
+        "takeover_gone": "Die Übernahme ist nicht mehr möglich. Hier muss niemand mehr entscheiden.",
+        "program_deadline": "Das Programm wartet nicht mehr. Hier muss niemand mehr entscheiden.",
+        "goneOther": "Das, worum es ging, gibt es nicht mehr. Hier muss niemand mehr entscheiden.",
+        "plan_changed": "Der Plan hat sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
+        "connection_changed": "Die Verbindung oder ihre Rechte haben sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
+        "asks_off": "Anfragen von fremden Programmen sind ausgeschaltet. Jetzt ist nur noch ein Nein möglich.",
+        "not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
+        "onlyNo": "Jetzt ist nur noch ein Nein möglich.",
+        "reminder": "Tägliche Erinnerung",
+        "reminderDesc": "Einmal am Tag zwischen 9:00 und 18:00 Uhr Ortszeit, ohne Ton, solange etwas auf eine Entscheidung wartet."
       }
     },
     "companies": {
