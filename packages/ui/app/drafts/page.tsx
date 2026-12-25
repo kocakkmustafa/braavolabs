@@ -183,7 +183,7 @@ export default function DraftsPage() {
   return (
     <div className="animate-fade-in" style={{ padding: "28px clamp(16px, 4vw, 32px)", maxWidth: 1200, margin: "0 auto" }}>
       {/* On a narrow page the draft stands below the list. */}
-      <style>{`@media (max-width: 1000px) { .draft-split { grid-template-columns: minmax(0, 1fr) !important; } .draft-shown { position: static !important; } }`}</style>
+      <style>{`@media (max-width: 1000px) { .draft-split { grid-template-columns: minmax(0, 1fr) !important; } .draft-shown { position: relative !important; top: auto !important; } }`}</style>
       {/* Page head */}
       <div className="bv-page-head" style={{ marginBottom: 24 }}>
         <div>
