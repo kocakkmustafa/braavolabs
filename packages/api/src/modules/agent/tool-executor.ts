@@ -1,3 +1,4 @@
+import { questionPush } from "../approval/spoken-reply";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { isDeniedBeforeSend } from "../../lib/egress-rules";
@@ -920,11 +921,12 @@ export async function executeTool(
     // Route the tap to the run detail (where the answer form lives), not the
     // approvals tab — but keep the "approval" category so it respects the
     // default-ON approvals notification preference.
+    const push = questionPush(question, approval.id);
     notifyTenantUsers(context.tenantId, "approval", {
       title: "Agent needs your input",
-      body: question.slice(0, 120),
+      body: push.body,
       localized: { title: "push.agentInputTitle" },
-      data: { kind: "run", id: context.runId },
+      data: { kind: "run", id: context.runId, ...push.link },
     }).catch(() => {});
 
     logger.info({ toolName, approvalId: approval.id }, "Agent asked for human input — paused");

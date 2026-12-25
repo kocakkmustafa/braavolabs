@@ -53,6 +53,15 @@ describe("per-device push rendering", () => {
     expect(deadFromDeliveries).toEqual([[]]);
   });
 
+  it("carries the reply category only for a run's question that names its id", async () => {
+    ownership.currentDevices.mockResolvedValue([device("a", "en")]);
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "run", id: "r1", question: "q1" } });
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "run", id: "r1" } });
+    await notifyUser("owner-A", "approval", { ...payload, data: { kind: "approval", id: "a1", question: "q1" } });
+    expect(messagesAt(0)[0]).toMatchObject({ categoryId: "braavo.question", data: { v: 1, kind: "run", id: "r1", question: "q1" } });
+    for (const i of [1, 2]) expect(messagesAt(i)[0]).not.toHaveProperty("categoryId");
+  });
+
   it("wakes the app for an approval only, and only with the literal switch (MOB-11)", async () => {
     ownership.currentDevices.mockResolvedValue([device("a", "en")]);
     const wakes = async (value: string, kind: "approval" | "risk") => {

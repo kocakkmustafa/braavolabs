@@ -36,6 +36,7 @@ import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
+import { replyAllowed } from "./spoken-reply";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
@@ -286,6 +287,8 @@ const decideSchema = z.object({
   note: z.string().max(4000).optional(),
   // OTO-02: from /open. A yes with it is for the state that was opened.
   window: z.string().min(1).max(400).optional(),
+  // EK4-05: the note was given on the question's notification. It may answer a question and approve nothing else.
+  reply: z.literal(true).optional(),
 });
 
 // EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
@@ -318,7 +321,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review, client, window } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client, window, reply } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -331,6 +334,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
+    if (reply && !replyAllowed(approval, decision, note, reason, review, client)) throw new AppError(400, "Only a question can be answered here");
     // Before every other check of a yes: what changed since the opening is said as such.
     const opened = window !== undefined && decision === "APPROVED" && approval.openEnded === true && approvalsWait()
       ? { window, shown: await shownNow(req.auth!, approval.id) } : null;
