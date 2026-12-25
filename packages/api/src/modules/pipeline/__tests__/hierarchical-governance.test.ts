@@ -467,8 +467,8 @@ describe("BRA-210 — a crashed loop's PAID turns are recorded (the error carrie
   const rowWrites = () =>
     prismaMock.runStep.update.mock.calls.map((c) => (c[0] as { where: { id: string }; data: { status?: string; costUsd?: number } }));
   const finalCost = () => {
-    const w = prismaMock.run.updateMany.mock.calls.map((c) => c[0] as { data: { status?: string; costUsd?: number } }).filter((c) => c.data.status === "FAILED");
-    return w.at(-1)?.data.costUsd;
+    const w = prismaMock.run.updateMany.mock.calls.map((c) => c[0] as { data: { status?: string; costUsd?: number } }).filter((c) => c.data.costUsd !== undefined);
+    return w.at(-1)?.data.costUsd; // written right before the final status, in the same transaction
   };
 
   it.each([Object.freeze(new Error("frozen")), "non-error throw"])(
