@@ -55,7 +55,7 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
-import { parkedAttempt } from "./goes-on";
+import { asksInTurns, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
@@ -209,7 +209,7 @@ function sameJob(by: string | undefined, workerId: string | undefined): boolean 
 
 async function claimPausedStepRow(
   runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {},
-  /** Only this parked row (parkedAttempt), without waiting for another one. */
+  /** Only this parked row (lastAttempt), without waiting for another one. Gone or taken meanwhile: another worker has the step. */
   only: string | null = null,
 ): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
@@ -283,7 +283,7 @@ async function claimPausedStepRow(
         });
         if (done) return { kind: "completed", rowId: done.id, output: done.output, costUsd: safeCost(done.costUsd) };
       }
-      return { kind: "none" };
+      return { kind: only ? "lost" : "none" };
     }
     waited = true;
     await new Promise((resolve) => setTimeout(resolve, PARK_WAIT.pollMs));
@@ -331,7 +331,8 @@ async function claimPausedStepRow(
     const a = byId.get(id);
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
-  const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0);
+  const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0,
+    only !== null && marker.approvalIds.length === 0 && asksInTurns(messages));
   return {
     kind: "resume",
     rowId: row.id,
@@ -582,11 +583,16 @@ export async function executeStep(
   const lostStep = (err: unknown): { kind: "lost" } => { if (err instanceof ResumeClaimError && err.lost) return { kind: "lost" }; throw err; };
   const claims = exactOn || !!toolGuard || !!runOwner;
   // A signed step goes on only as its gate says, a rerun starts over because a person asked for it.
-  const parkedId = hasOrderedReview(stepDef) || delivery.rerunOf ? null
-    : await parkedAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, approvals: claims }).catch(lostStep);
-  if (takeover || !claims ? parkedId : true) {
-    const claim: PausedStepClaim = typeof parkedId === "object" && parkedId ? parkedId : await claimPausedStepRow(runId, stepIndex,
-      run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 }, takeover || !claims ? parkedId : null).catch(lostStep);
+  const last: LastAttempt = hasOrderedReview(stepDef) || delivery.rerunOf ? { kind: "none" }
+    : await lastAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, claims, workerId: delivery.workerId }).catch(lostStep);
+  if (last.kind === "failed") {
+    // Its cost is on its row, which the run's total starts from.
+    return { stepId: last.rowId, status: "FAILED", reasoning: last.reason, output: null, costUsd: 0, toolCallIds: [] };
+  }
+  const only = (takeover || !claims) && last.kind === "parked" ? last.rowId : null;
+  if (last.kind === "lost" || only || (claims && !takeover)) {
+    const claim: PausedStepClaim = last.kind === "lost" ? last : await claimPausedStepRow(runId, stepIndex,
+      run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 }, only).catch(lostStep);
     if (claim.kind === "lost" || claim.kind === "waiting") {
       return {
         stepId: "", status: "INTERRUPTED", output: null, costUsd: 0, toolCallIds: [],
@@ -693,7 +699,8 @@ export async function executeStep(
   // Role matching runs again after approval. A replacement must not inherit
   // the checkpoint or any unused grant, even through a later fresh attempt.
   if (resumed && (!runStep.agentId || runStep.agentId !== agent.id)) {
-    const error = "Cannot resume step without its original agent";
+    const error = "Cannot resume step without its original agent: another agent was assigned after the step had begun. " +
+      "Nothing was repeated. Start the run again to let the new agent do the step from the beginning.";
     const approvalIds = resumed.approvalIds;
     const closed = await tenantTx(async tx => {
       const now = new Date();

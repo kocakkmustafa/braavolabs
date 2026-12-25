@@ -1,6 +1,6 @@
 /**
- * A step whose last attempt was paused, cut or failed after a saved turn goes on from there instead of from its prompt, so what those
- * turns did is not done again. The real runner is driven through the captured queue processor; only the agent loop is scripted.
+ * A step whose last attempt was paused or cut after a saved turn goes on from there instead of from its prompt, and one that failed stays
+ * failed until a person starts the run again, so what was done is not done a second time. The real runner is driven through the captured queue processor; only the agent loop is scripted.
  * Runs with RUN_SINGLE_OWNER on and off.
  */
 import { randomUUID } from "node:crypto";
@@ -63,10 +63,14 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
   const rows = (runId: string) => db.runStep.findMany({ where: { runId, run: { tenantId: seed.tenantId } }, orderBy: [{ stepIndex: "asc" }, { createdAt: "asc" }] });
   const status = async (runId: string) => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status;
   const again = (runId: string) => db.run.update({ where: { id: runId }, data: { status: "RUNNING", error: null, completedAt: null } });
-  const pass = async (runId: string) => {
+  const pass = async (runId: string, id = `j-${randomUUID()}`, attemptsMade = 0) => {
     const { runWithoutTenant } = await import("../../lib/tenant-context");
-    await runWithoutTenant("test", () => h.processor!({ id: `j-${randomUUID()}`, data: { runId, tenantId: seed.tenantId }, attemptsMade: 0, attemptsStarted: 1 }));
+    await runWithoutTenant("test", () => h.processor!({ id, data: { runId, tenantId: seed.tenantId }, attemptsMade, attemptsStarted: attemptsMade + 1,
+      stalledCounter: 0, updateData: async () => undefined, moveToDelayed: async () => undefined }, "lock")).catch((e: Error) => { if (e.name !== "DelayedError") throw e; });
   };
+  const claimed = (runId: string, left: { id: string }, toModel = "m") => db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0,
+    runStepId: left.id, status: "CLAIMED", claimedAt: new Date(), reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: toModel, toProvider: "OLLAMA",
+    checkpoint: { messages: [sentOnce.messages[0]], turn: 0 } } as never });
   const save = (p: Loop, transcript: unknown) => db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: transcript as never } });
   /** The turn that sends, saved as the loop saves it; then the leg ends as `end` says. */
   const sends = (end: () => Promise<Error> | Error, log: string[]) => async (p: Loop) => {
@@ -125,18 +129,117 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
       await again(runId);
       await pass(runId);
       expect(log).toEqual(["send"]);
-      expect((await rows(runId)).map((r) => [r.name, r.status])).toEqual([["a", "COMPLETED"], ["b", "COMPLETED"]]);
+      expect((await rows(runId)).map((r) => [r.name, r.status])).toEqual([["a", "FAILED"], ["b", "COMPLETED"]]);
+      expect(await db.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: "FAILED", error: expect.stringContaining("did not answer") });
     });
 
-    it("the end of the run could not be written after a step failed: the job that comes again does not send again", async () => {
+    it("the end of the run could not be written after a step failed: the job that comes again ends it, with the same cost", async () => {
       const log: string[] = [];
       const runId = await newRun("work");
       loopMock.mockImplementationOnce(sends(noAnswer, log)).mockImplementationOnce(goesOn(log));
       await pass(runId);
+      await db.runStep.updateMany({ where: { runId }, data: { costUsd: 0.01 } });
       await again(runId);
       await pass(runId);
       expect(log).toEqual(["send"]);
+      expect(loopMock).toHaveBeenCalledTimes(1);
+      expect((await rows(runId)).map((r) => r.status)).toEqual(["FAILED"]);
+      const run = await db.run.findUniqueOrThrow({ where: { id: runId } });
+      expect([run.status, Number(run.costUsd)]).toEqual(["FAILED", 0.01]);
+    });
+
+    it("two jobs find the same paused step: one goes on, the other one does nothing", async () => {
+      const log: string[] = [];
+      const runId = await newRun("work");
+      let both = 0;
+      loopMock.mockImplementationOnce(sends(pause(runId), log)).mockImplementation(async (p: Loop) => {
+        both++;
+        await new Promise((r) => setTimeout(r, 400));
+        return goesOn(log)(p);
+      });
+      await pass(runId);
+      await again(runId);
+      await Promise.all([pass(runId), pass(runId)]);
+      expect([log, both]).toEqual([["send"], 1]);
       expect((await rows(runId)).map((r) => r.status)).toEqual(["COMPLETED"]);
+      expect(await status(runId)).toBe("COMPLETED");
+    });
+
+    it("the worker of a step that went on dies: the same job, delivered again, goes on from the last saved turn", async () => {
+      const log: string[] = [];
+      const runId = await newRun("work");
+      loopMock.mockImplementationOnce(sends(pause(runId), log)).mockImplementationOnce(() => new Promise(() => undefined)).mockImplementation(goesOn(log));
+      await pass(runId);
+      await again(runId);
+      void pass(runId, "j-same");
+      await vi.waitFor(() => expect(loopMock).toHaveBeenCalledTimes(2), 5000);
+      await db.run.update({ where: { id: runId }, data: { ownerUntil: on === "true" ? new Date(0) : null } });
+      await pass(runId, "j-same", 1);
+      expect(log).toEqual(["send"]);
+      expect((await rows(runId)).map((r) => r.status)).toEqual(["COMPLETED"]);
+      expect(await status(runId)).toBe("COMPLETED");
+    });
+
+    it("the leg after a handoff fails before a turn of its own: the step does not start at its prompt again", async () => {
+      const log: string[] = [];
+      const runId = await newRun("work");
+      loopMock.mockImplementationOnce(sends(pause(runId), log)).mockImplementationOnce(async () => { throw noAnswer(); }).mockImplementation(goesOn(log));
+      await pass(runId);
+      await claimed(runId, (await rows(runId))[0]);
+      await again(runId);
+      await pass(runId);
+      await again(runId);
+      await pass(runId);
+      expect(log).toEqual(["send"]);
+      expect(await status(runId)).toBe("FAILED");
+    });
+
+    it("two handoffs in a row: the second leg starts at its own checkpoint, not on the row of the first model", async () => {
+      const runId = await newRun("work");
+      const thinks = async (p: Loop) => {
+        await save(p, { ...sentOnce, messages: [sentOnce.messages[0], { role: "assistant", content: "thinking" }] });
+        throw await pause(runId)();
+      };
+      loopMock.mockImplementationOnce(thinks).mockImplementationOnce(thinks).mockResolvedValueOnce(done);
+      await pass(runId);
+      const first = await claimed(runId, (await rows(runId))[0]);
+      await again(runId);
+      await pass(runId);
+      await db.handoffLedger.update({ where: { id: first.id }, data: { status: "FAILED" } });
+      await claimed(runId, (await rows(runId))[1], "m2");
+      await again(runId);
+      await pass(runId);
+      expect((await rows(runId)).map((r) => r.status)).toEqual(["PENDING", "PENDING", "COMPLETED"]);
+    });
+
+    it("paused after an approval was asked in an earlier turn: the model is told that this call did not run", async () => {
+      const runId = await newRun("work");
+      const asked = { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: "Action paused — waiting for spend approval (approval id a1)" }) };
+      loopMock.mockImplementationOnce(async (p: Loop) => {
+        await save(p, { ...sentOnce, turn: 2, messages: [...sentOnce.messages.slice(0, 2), asked,
+          { role: "assistant", content: "", toolCalls: [{ id: "c2", name: "act", argumentsJson: "{}" }] }, { ...sentOnce.messages[2], toolCallId: "c2" }] });
+        throw await pause(runId)();
+      }).mockResolvedValueOnce(done);
+      await pass(runId);
+      await again(runId);
+      await pass(runId);
+      const last = (loopMock.mock.calls[1][0] as Loop).resumeMessages!.at(-1)!.content;
+      if (on === "false") expect(last).toContain("the call did not run");
+      expect(await status(runId)).toBe("COMPLETED");
+    });
+
+    it("a leg that starts with the turns of an earlier one and is paused at once goes on from them", async () => {
+      const log: string[] = [];
+      const runId = await newRun("work");
+      loopMock.mockImplementationOnce(async (p: Loop) => {
+        log.push("send");
+        await save(p, { ...sentOnce, turn: 0 });
+        throw await pause(runId)();
+      }).mockImplementationOnce(goesOn(log));
+      await pass(runId);
+      await again(runId);
+      await pass(runId);
+      expect(log).toEqual(["send"]);
     });
 
     it("a person starts a failed run again: the step starts over on a row of its own", async () => {

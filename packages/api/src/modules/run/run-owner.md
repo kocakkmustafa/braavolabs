@@ -9,8 +9,10 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
 - A job that meets a held run waits in the queue (1 s, doubling to 30 s) and uses up no attempt.
 - Taking a run whose last owner disappeared first parks its `RUNNING` steps in the same transaction. Step writes require
   `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late changes nothing.
-- With the switch off as well: a step whose last attempt was paused, cut or failed after a saved turn goes on from there on the same row
-  (`pipeline/goes-on.ts`). Only a person's retry of the run, or a rerun of the step, starts it over. A signed step goes on as its gate says.
+- With the switch off as well (`pipeline/goes-on.ts`): a step whose last attempt was paused or cut after a saved turn goes on from there on
+  the same row. A step that failed stays failed when the run is picked up again, and the run ends with it. Only a person's retry of the run,
+  or a rerun of the step, starts it over. A signed step goes on as its gate says. When another agent was assigned after a step had begun, the
+  step fails with a text that says so, and a retry lets the new agent start from the beginning.
 - A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
