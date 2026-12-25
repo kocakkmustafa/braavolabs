@@ -424,7 +424,7 @@ export default function CompanyDetailPage() {
       )}
 
       {/* ── Tabs ── */}
-      <div style={{ display: "flex", gap: 4, borderBottom: "1px solid var(--color-outline-variant)", marginBottom: 28 }}>
+      <div style={{ display: "flex", gap: 4, padding: "4px 4px 0", overflowX: "auto", overflowY: "hidden", borderBottom: "1px solid var(--color-outline-variant)", marginBottom: 28 }}>
         {tabs.map((tabItem) => {
           const active = tab === tabItem.key;
           return (
@@ -432,6 +432,8 @@ export default function CompanyDetailPage() {
               key={tabItem.key}
               onClick={() => setTab(tabItem.key)}
               style={{
+                flexShrink: 0,
+                whiteSpace: "nowrap",
                 padding: "12px 18px",
                 fontSize: 14,
                 fontWeight: 500,

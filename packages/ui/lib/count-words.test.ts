@@ -65,4 +65,20 @@ describe("the page of one run and the drafts on a narrow page", () => {
       expect(source(path)).toMatch(new RegExp(`className="[^"]*\\b${name}\\b`));
     }
   });
+  it("the tabs of a company scroll in their own strip, not the page", () => {
+    expect(source("app/companies/[id]/page.tsx")).toMatch(/overflowX: "auto"[^>]*>\s*\{tabs\.map/);
+  });
+  it("every button of the comparison looks like a button", () => {
+    const buttons = [...source("components/ComparePanel.tsx").matchAll(/<button type="[a-z]+"([^\n]*)/g)];
+    expect(buttons).toHaveLength(5);
+    for (const [, rest] of buttons) expect(rest).toContain('className="bv-btn ');
+  });
+  it("the page of a company's run has a margin, and an answered question hands the focus on", () => {
+    const page = source("app/companies/[id]/runs/[runId]/page.tsx");
+    expect(page).toContain("28px clamp(16px, 4vw, 32px)");
+    expect(page).toContain("(answerField.current ?? title.current)?.focus()");
+  });
+  it("the whole text of a draft takes the focus of the button that opened it", () => {
+    expect(source("app/drafts/page.tsx")).toMatch(/setOpenedVersion\(reading\.version\); content\.current\?\.focus/);
+  });
 });

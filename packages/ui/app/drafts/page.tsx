@@ -58,6 +58,7 @@ export default function DraftsPage() {
   const [openedVersion, setOpenedVersion] = useState<string | null>(null);
   const decisionInFlight = useRef(false);
   const shown = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
 
   function openDraft(id: string) {
     sounds.click();
@@ -394,6 +395,8 @@ export default function DraftsPage() {
 
                 {/* Content body */}
                 <div
+                  ref={content}
+                  tabIndex={-1}
                   style={{
                     padding: "18px 22px",
                     fontSize: 14,
@@ -412,7 +415,7 @@ export default function DraftsPage() {
                 </div>
                 {reading && !opened && (
                   <div style={{ padding: "0 22px 12px" }}>
-                    <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => setOpenedVersion(reading.version)}>{t("app.drafts.showAll")}</button>
+                    <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => { setOpenedVersion(reading.version); content.current?.focus({ preventScroll: true }); }}>{t("app.drafts.showAll")}</button>
                   </div>
                 )}
 
