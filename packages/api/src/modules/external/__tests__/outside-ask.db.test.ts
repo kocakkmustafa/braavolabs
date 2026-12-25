@@ -88,7 +88,7 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     app.use("/api/approvals", approvalRouter);
     app.use((_req, res) => { res.status(404).json({ error: "none" }); });
     app.use(errorHandler);
-    server = app.listen(0, "127.0.0.1");
+    await new Promise<void>((ready) => { server = app.listen(0, "127.0.0.1", ready); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
   beforeEach(async () => {
