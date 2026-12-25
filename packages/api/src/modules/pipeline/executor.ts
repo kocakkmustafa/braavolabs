@@ -55,7 +55,7 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
-import { asksInTurns, lastAttempt, type LastAttempt } from "./goes-on";
+import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
@@ -191,6 +191,8 @@ export interface StepDelivery {
   /** The runner passed the approval of this step's stage in this job, or the stage needs none (stage-approval.ts). */
   stageApproved?: boolean;
   workerId?: string;
+  /** The queue gives this job out again. */
+  redelivered?: boolean;
   /** run.retryCount returned by recoverCrashedRun('resumed'); undefined = this delivery was NOT crash-recovered. */
   recoveryGeneration?: number;
   /**
@@ -584,7 +586,9 @@ export async function executeStep(
   const claims = exactOn || !!toolGuard || !!runOwner;
   // A signed step goes on only as its gate says, a rerun starts over because a person asked for it.
   const last: LastAttempt = hasOrderedReview(stepDef) || delivery.rerunOf ? { kind: "none" }
-    : await lastAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, claims, workerId: delivery.workerId }).catch(lostStep);
+    : await lastAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, claims, workerId: delivery.workerId,
+      redelivered: delivery.redelivered }).catch(lostStep);
+  if (last.kind === "completed") return finishedElsewhere(last.rowId, last.output, last.costUsd);
   if (last.kind === "failed") {
     // Its cost is on its row, which the run's total starts from.
     return { stepId: last.rowId, status: "FAILED", reasoning: last.reason, output: null, costUsd: 0, toolCallIds: [] };
@@ -610,6 +614,7 @@ export async function executeStep(
   if (gate.resumeOnly && !resumed) {
     return { stepId: "", status: "FAILED", reasoning: "The signed step could not go on from where it stopped; start a new run", output: null, costUsd: 0, toolCallIds: [] };
   }
+  if (!resumed && !takeover && last.kind === "none" && last.left) await hearAgain(run.pipeline.company.tenantId, runId, last.left);
   const priorCostUsd = resumed?.priorCostUsd ?? 0;
   // a taken-over row is RUNNING: the runner's cost seed skipped it, so this call carries its earlier legs (teyit #391 Dizi-2)
   const carriedCostUsd = resumed?.takenOver ? priorCostUsd : 0;

@@ -1,6 +1,7 @@
 # One owner per run (`RUN_SINGLE_OWNER`, default `false`)
 
-With the switch on, exactly one worker works on a run at a time. Off, nothing below happens and no column is written.
+With the switch on, exactly one worker works on a run at a time. Off, no column is written and nothing below
+happens except what is named "with the switch off as well".
 
 ## How
 
@@ -9,10 +10,13 @@ With the switch on, exactly one worker works on a run at a time. Off, nothing be
 - A job that meets a held run waits in the queue (1 s, doubling to 30 s) and uses up no attempt.
 - Taking a run whose last owner disappeared first parks its `RUNNING` steps in the same transaction. Step writes require
   `RUNNING` + the step's own `startedAt`, and run writes require the fence number, so a worker that comes back late changes nothing.
-- With the switch off as well (`pipeline/goes-on.ts`): a step whose last attempt was paused or cut after a saved turn goes on from there on
-  the same row. A step that failed stays failed when the run is picked up again, and the run ends with it. Only a person's retry of the run,
+- With the switch off as well (`pipeline/goes-on.ts`): a step whose last attempt was paused after a saved turn goes on from there on
+  the same row, and so does a step that had gone on once and was cut. A first attempt that was cut (its row still says `RUNNING`) goes on
+  only with the switch on; off, it starts over, and what its saved turns did can happen again. A step that failed stays failed when the run is picked up again, and the run ends with it. Only a person's retry of the run,
   or a rerun of the step, starts it over. A signed step goes on as its gate says. When another agent was assigned after a step had begun, the
-  step fails with a text that says so, and a retry lets the new agent start from the beginning.
+  step fails with a text that says so, and a retry lets the new agent start from the beginning. The retry button needs
+  `JOB_STATE_DUAL_WRITE`; without it a person starts a new run.
+- What a person wrote is used once, in the write that saves the turn. A step that starts over is shown again what stands in the turns it leaves.
 - A parked step with saved turns goes on after the last saved one. Without saved turns it starts again. A step on the member's own
   computer keeps its own binding (`executor-worker.ts`); a manager's row is decided by `recordManagerDispatch`.
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,

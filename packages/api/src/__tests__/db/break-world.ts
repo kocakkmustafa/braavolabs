@@ -109,7 +109,10 @@ export async function openKit(label: string) {
       w.log.push(`ask ${lane}`);
       const { meanwhile, written } = w.scenario;
       if (meanwhile && meanwhile.onCall === mine) await asWorker(new Worker(), () => meanwhile.act(w));
-      if (written) w.heard.set(lane, text.includes(written));
+      if (written) {
+        w.heard.set(lane, text.includes(written));
+        if (text.split(`]: ${written}`).length > 2) w.log.push("SHOWN TWICE");
+      }
       const calls = await w.scenario.brain(turn);
       await alive();
       return { content: calls.length ? `${lane} goes on` : `${lane} finished`, inputTokens: 1000, outputTokens: 1000, model: config.model, provider: config.provider,
@@ -259,6 +262,7 @@ export async function play(kit: Kit, scenario: Scenario, breakAt: number): Promi
   if (!broke && last.status !== "COMPLETED" && !refused) wrong.push(`ended as ${last.status} without a break: ${last.error}`);
   if (broke && last.status === "FAILED" && !unknown && !refused) wrong.push(`failed after the break: ${last.error}`);
   if (scenario.written && last.status === "COMPLETED" && ![...w.heard.values()].some(Boolean)) wrong.push("what the person wrote was never shown to the model");
+  if (w.log.includes("SHOWN TWICE")) wrong.push("what the person wrote was shown twice to one model");
   if (w.decided > (scenario.cards ?? 0) + (broke && (scenario.askedAgain || startedOver) ? 1 : 0)) wrong.push(`asked a person ${w.decided} times`);
   if ((await open(w)).length) wrong.push("a card is left on a finished run");
   const usd = Number(last.costUsd);

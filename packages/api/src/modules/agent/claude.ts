@@ -61,6 +61,7 @@ import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
+import { inTurns, steerText } from "./steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
@@ -984,11 +985,7 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
     if (pending.length === 0) return null;
     if (drained) for (const m of pending) drained.push({ kind: m.kind, content: m.content });
     const text = pending
-      .map((m) =>
-        m.kind === "INPUT"
-          ? `[Human-in-the-loop answer]: ${m.content}`
-          : `[Operator steering${m.targetAgentId ? ` for agent ${m.targetAgentId}` : ""}]: ${m.content}`,
-      )
+      .map(steerText)
       .join("\n\n");
     for (const m of pending) {
       await publishRunEvent(govContext.runId, {
@@ -1009,13 +1006,19 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
 
 /** Chat messages an earlier leg took in and saved, for the answer this one gives. One that was answered is not answered again (chat-reply.ts). */
 async function steersInTurns(govContext: AgentGovContext, messages: ChatMessage[]): Promise<DrainedSteer[]> {
-  const heard = messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
-  if (!heard.includes("[Operator steering")) return [];
+  if (!messages.some((m) => m.role === "user" && String(m.content).includes("[Operator steering"))) return [];
   const used = await prisma.steeringMessage.findMany({
     where: { runId: govContext.runId, run: { pipeline: { company: { tenantId: govContext.tenantId } } }, kind: "STEER", consumedAt: { not: null } },
-    orderBy: { createdAt: "asc" }, select: { kind: true, content: true },
+    orderBy: { createdAt: "asc" }, select: { kind: true, content: true, targetAgentId: true },
   }).catch(() => []);
-  return used.filter((m) => heard.includes(`]: ${m.content}`));
+  return used.filter((m) => inTurns(messages, m)).map(({ kind, content }) => ({ kind, content }));
+}
+
+/** A turn that could not be saved: is the step still this worker's? If not, the one that has it answers. */
+async function stillOurStep({ runStepId, tenantId, claimStartedAt }: AgentGovContext): Promise<boolean> {
+  return prisma.runStep.count({
+    where: { id: runStepId, ...ownRunStep(tenantId), status: "RUNNING", ...(claimStartedAt ? { startedAt: claimStartedAt } : {}) },
+  }).then((n) => n > 0, () => false);
 }
 
 /** Inject steering guidance into the canonical transcript. Merges into a
@@ -1825,6 +1828,7 @@ async function runProviderAgentLoopInner(
     // FINAL turn (budget stop / no tool calls) the closing assistant message
     // is folded into a checkpoint-only COPY, keeping the live transcript's
     // E2 shape untouched.
+    let saved = true;
     if (govContext) {
       const checkpointMessages = continuing
         ? messages
@@ -1845,7 +1849,7 @@ async function runProviderAgentLoopInner(
         !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
         taken,
       );
-      let saved = await save();
+      saved = await save();
       // GUV-03: with a run owner a turn that acted must be on record before anything goes on; else a resume could repeat it.
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) saved = await save();
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
@@ -1858,7 +1862,7 @@ async function runProviderAgentLoopInner(
     // lost the run leaves no answer behind, and one that goes away in between is followed by one that answers.
     if (
       govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
-      !toolCallResults.some((tc) => tc.error)
+      !toolCallResults.some((tc) => tc.error) && (saved || await stillOurStep(govContext))
     ) {
       try {
         // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.

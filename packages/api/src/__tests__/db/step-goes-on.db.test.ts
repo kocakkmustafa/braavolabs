@@ -85,6 +85,39 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
   };
   const noAnswer = () => new Error("the model did not answer");
 
+  it("without an owner: a message in the turns of a running step is opened again only when the same job comes again", async () => {
+    vi.stubEnv("RUN_SINGLE_OWNER", "false");
+    const runId = await newRun("a", "b");
+    const turns = (text: string) => ({ ...sentOnce, messages: [{ role: "user", content: `[Operator steering]: ${text}` }, ...sentOnce.messages.slice(1)] });
+    const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "worker" } });
+    const row = (stepIndex: number, status: string, transcript: unknown) => db.runStep.create({ data: { runId, agentId: agent.id, stepIndex, name: "ab"[stepIndex]!,
+      status, reasoning: "r", input: {}, startedAt: new Date(), transcript } as never });
+    await row(0, "RUNNING", turns("for a"));
+    await row(1, "COMPLETED", turns("for b"));
+    for (const content of ["for a", "for b"]) await db.steeringMessage.create({ data: { runId, kind: "STEER", content, consumedAt: new Date() } as never });
+    const { lastAttempt, hearAgain } = await import("../../modules/pipeline/goes-on");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const look = (stepIndex: number, redelivered: boolean) => runWithoutTenant("test", () =>
+      lastAttempt({ tenantId: seed.tenantId, runId, stepIndex, handoff: null, claims: false, workerId: "j#0", redelivered }));
+    expect(await look(0, false)).toEqual({ kind: "none" });
+    expect(await look(1, false)).toMatchObject({ kind: "completed" });
+    const over = await look(0, true);
+    await runWithoutTenant("test", () => hearAgain(seed.tenantId, runId, (over as { left?: unknown }).left));
+    expect((await db.steeringMessage.findMany({ where: { runId, consumedAt: null } })).map((m) => m.content)).toEqual(["for a"]);
+  });
+
+  it("another job finished the step after this one had read which steps are done: it is not done again", async () => {
+    vi.stubEnv("RUN_SINGLE_OWNER", "false");
+    const runId = await newRun("work");
+    const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "worker" } });
+    await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "work", status: "COMPLETED", reasoning: "r", input: {}, output: "ready", startedAt: new Date() } as never });
+    const { executeStep } = await import("../../modules/pipeline/executor");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const result = await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}));
+    expect(result).toMatchObject({ status: "COMPLETED", lateCompleted: true, output: "ready" });
+    expect(loopMock).not.toHaveBeenCalled();
+  });
+
   describe.each(["true", "false"])("one owner per run: %s", (on) => {
     beforeEach(() => { vi.stubEnv("RUN_SINGLE_OWNER", on); });
 
@@ -252,6 +285,23 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
       await pass(runId);
       expect(log).toEqual(["send", "send"]);
       expect((await rows(runId)).map((r) => r.status)).toEqual(["FAILED", "COMPLETED"]);
+    });
+
+    const wrote = (runId: string, content: string) => db.steeringMessage.create({ data: { runId, kind: "STEER", content, consumedAt: new Date() } as never });
+    const heard = (content: string) => ({ ...sentOnce, messages: [{ role: "user", content: `deliver it\n\n[Operator steering]: ${content}` }, ...sentOnce.messages.slice(1)] });
+    const openAgain = async (runId: string) =>
+      (await db.steeringMessage.findMany({ where: { runId, consumedAt: null }, orderBy: { createdAt: "asc" } })).map((m) => m.content);
+
+    it("a person starts a failed run again: what they wrote and the failed attempt used is open again, nothing else", async () => {
+      const runId = await newRun("work");
+      loopMock.mockImplementationOnce(async (p: Loop) => { await save(p, heard("Be brief and kind")); throw noAnswer(); }).mockResolvedValue(done);
+      await pass(runId);
+      await wrote(runId, "Be brief");
+      await wrote(runId, "Be brief and kind");
+      await again(runId);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "p", action: "run.retry", resource: "run", resourceId: runId } });
+      await pass(runId);
+      expect(await openAgain(runId)).toEqual(["Be brief and kind"]);
     });
 
     it("the leg after a handoff is paused: it goes on from its own turns, with the model of the handoff", async () => {

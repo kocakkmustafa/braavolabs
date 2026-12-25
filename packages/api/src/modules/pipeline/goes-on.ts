@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
+import { inTurns } from "../agent/steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { askedInLastTurn, ownedWrite } from "../run/run-owner";
 import { buildApprovalPauseMarker, isFreshResumeClaim, readApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "./approval-resume";
@@ -9,8 +10,10 @@ import { buildApprovalPauseMarker, isFreshResumeClaim, readApprovalPauseMarker, 
 export interface HandoffLeg { leftStepId: string | null; claimedAt: Date | null }
 
 export type LastAttempt =
-  /** Nothing to go on from: the step starts at its prompt, or at the checkpoint of its handoff. */
-  | { kind: "none" }
+  /** Nothing to go on from: the step starts at its prompt, or at the checkpoint of its handoff. `left`: the turns nobody goes on with. */
+  | { kind: "none"; left?: unknown }
+  /** Another worker finished it after this one had read which steps are done. */
+  | { kind: "completed"; rowId: string; output: unknown; costUsd: number }
   /** This row is parked and goes on from its saved turns. */
   | { kind: "parked"; rowId: string }
   /** Another worker has the step. */
@@ -35,10 +38,17 @@ export function asksInTurns(messages: ReturnType<typeof readCheckpointMessages>)
   });
 }
 
-/** A step that starts over beside an attempt nobody will finish: what a person wrote and that attempt used is shown to the new one as well. */
-const hearAgain = (tenantId: string, runId: string, since: Date) => prisma.steeringMessage.updateMany({
-  where: { runId, run: ownRunStep(tenantId).run, consumedAt: { gte: since } }, data: { consumedAt: null },
-});
+/** A step starts over: what a person wrote and stands in the turns that are left behind is open again, so that the new attempt is shown it. */
+export async function hearAgain(tenantId: string, runId: string, left: unknown): Promise<void> {
+  const messages = readCheckpointMessages(left);
+  if (!messages) return;
+  const own = { runId, run: ownRunStep(tenantId).run };
+  const used = await prisma.steeringMessage.findMany({
+    where: { ...own, consumedAt: { not: null } }, select: { id: true, kind: true, content: true, targetAgentId: true },
+  });
+  const ids = used.filter((m) => inTurns(messages, m)).map((m) => m.id);
+  if (ids.length > 0) await prisma.steeringMessage.updateMany({ where: { ...own, id: { in: ids } }, data: { consumedAt: null } });
+}
 
 /**
  * What the last attempt of a step means for the next one. Started over, a step would do a second time what its saved turns did, so
@@ -49,8 +59,10 @@ const hearAgain = (tenantId: string, runId: string, since: Date) => prisma.steer
  */
 export async function lastAttempt(input: {
   tenantId: string; runId: string; stepIndex: number; handoff: HandoffLeg | null; claims: boolean; workerId?: string;
+  /** The queue gives this job out again: its first worker is gone. */
+  redelivered?: boolean;
 }): Promise<LastAttempt> {
-  const { tenantId, runId, stepIndex, handoff, claims } = input;
+  const { tenantId, runId, stepIndex, handoff, claims, redelivered } = input;
   const own = { runId, stepIndex, ...ownRunStep(tenantId) };
   const left = handoff?.leftStepId
     ? await prisma.runStep.findFirst({ where: { id: handoff.leftStepId, ...own }, select: { id: true, createdAt: true } }) : null;
@@ -63,9 +75,11 @@ export async function lastAttempt(input: {
         : handoff?.claimedAt ? { createdAt: { gte: new Date(handoff.claimedAt.getTime() - 60_000) } } : {}),
     },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { id: true, status: true, reasoning: true, output: true, transcript: true, startedAt: true, completedAt: true, createdAt: true },
+    select: { id: true, status: true, reasoning: true, output: true, transcript: true, costUsd: true, startedAt: true, completedAt: true, createdAt: true },
   });
   if (!row) return { kind: "none" };
+  if (row.status === "COMPLETED") return { kind: "completed", rowId: row.id, output: row.output, costUsd: Number(row.costUsd ?? 0) };
+  const over: LastAttempt = { kind: "none", left: row.transcript };
 
   if (row.status === "FAILED") {
     const [again, handedOver] = await Promise.all([
@@ -75,7 +89,7 @@ export async function lastAttempt(input: {
       // A person went on with another model after it failed, and that model can not be used any more.
       prisma.handoffLedger.count({ where: { tenantId, runId, runStepId: row.id, claimedAt: { not: null } } }),
     ]);
-    if (again > 0 || (handedOver > 0 && !hasTurn(row.transcript))) return { kind: "none" };
+    if (again > 0 || (handedOver > 0 && !hasTurn(row.transcript))) return over;
     return { kind: "failed", rowId: row.id, reason: row.reasoning || "The step failed." };
   }
 
@@ -84,19 +98,20 @@ export async function lastAttempt(input: {
   if (row.status === "RUNNING") {
     // Two jobs of one run: the claim on the row says whose it is. An attempt that never was parked carries none and is not told apart.
     const claim = readResumeClaim(row.output);
-    if (!claim && row.startedAt) await hearAgain(tenantId, runId, row.startedAt);
-    if (!claim || (claims && !handoff)) return { kind: "none" };
-    if (!sameJob(claim.by, input.workerId)) return isFreshResumeClaim(row.output) ? { kind: "lost" } : { kind: "none" };
+    // Beside a worker that may still be at it, the messages stay with that one.
+    const beside: LastAttempt = redelivered ? over : { kind: "none" };
+    if (!claim || (claims && !handoff)) return beside;
+    if (!sameJob(claim.by, input.workerId)) return isFreshResumeClaim(row.output) ? { kind: "lost" } : beside;
     approvalIds = claim.approvalIds ?? [];
   } else if (row.status === "PENDING") {
     const parked = readApprovalPauseMarker(row.output);
-    if (parked) return claims || parked.approvalIds.length === 0 ? { kind: "parked", rowId: row.id } : { kind: "none" };
+    if (parked) return claims || parked.approvalIds.length === 0 ? { kind: "parked", rowId: row.id } : over;
     approvalIds = readResumeClaim(row.output)?.approvalIds ?? [];
   } else return { kind: "none" };
 
   if (!hasTurn(row.transcript)) return { kind: "none" };
   approvalIds = [...new Set([...approvalIds, ...askedInLastTurn(messages)])];
-  if (!claims && approvalIds.length > 0) return { kind: "none" };
+  if (!claims && approvalIds.length > 0) return over;
   const { count } = await ownedWrite(runId, (db) => db.runStep.updateMany({
     where: { id: row.id, status: row.status, startedAt: row.startedAt, ...ownRunStep(tenantId) },
     data: {
