@@ -11,8 +11,8 @@ import {
   type CenterApproval,
 } from "../../lib/ux-approvals/approval";
 import { needsStopReason } from "../../lib/inboxActions";
-import { dimmed } from "../start/styles";
 import { approvalTitle, contentCut, outsideAsk, ownContent } from "../../lib/approvalReading";
+import { dimmed } from "../start/styles";
 import ApprovalReading from "./ApprovalReading";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;

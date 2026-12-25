@@ -20,8 +20,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useRef, useState } from "react";
 import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
-import { returnFocus } from "../../components/cost/useCostConsent";
 import { OutsideAsks } from "../../components/connections/OutsideAsks";
+import { returnFocus } from "../../components/cost/useCostConsent";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
