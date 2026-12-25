@@ -123,6 +123,20 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect((await open(a.id, again.body.shown)).body.window).toEqual(expect.any(String));
   });
 
+  it("a newer draft of the company, which only may belong to the card, makes nobody read it again", async () => {
+    const draft = (content: string) => db.draft.create({ data: { companyId: seed.companyId, type: "EMAIL", title: "Note", content, status: "PENDING" } as never });
+    await draft("the first one");
+    const a = await card(old);
+    const first = (await open(a.id)).body;
+    expect(first.card.artifact).toMatchObject({ guessed: true });
+    await draft("another one");
+    const again = (await open(a.id, first.shown)).body;
+    expect(again).toMatchObject({ changed: false, window: expect.any(String) });
+    expect(again.card.artifact).not.toEqual(first.card.artifact);
+    expect((await yes(a.id, first.window)).status).toBe(200);
+    await db.draft.deleteMany({ where: { companyId: seed.companyId } });
+  });
+
   it("a step that was edited: the card is written anew, the runner finds the yes for the step as it is now", async () => {
     vi.stubEnv("STEP_APPROVAL_GATE", "true");
     await plan(STEP);

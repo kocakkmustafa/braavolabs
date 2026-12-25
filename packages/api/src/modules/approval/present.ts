@@ -112,7 +112,10 @@ export async function presentApprovals(rows: ListedApproval[], actor: { tenantId
 /** What a person saw, as one value. Another value: the card reads differently now, or stands for another action. */
 function shownDigest(row: Record<string, unknown>, actionHash: string | null, agent?: string): string {
   const { type, description, amountUsd, details, artifact, additionalText, outsideAsk, metadata } = row;
+  // A draft that is only the newest of the company is not part of what is approved, and every client says so or leaves it out:
+  // another one makes nobody read this card again.
+  const own = (artifact as ApprovalArtifact | null)?.guessed ? null : artifact;
   // Through JSON first: an amount is a Decimal here and a string for the clients.
-  const plain: unknown = JSON.parse(JSON.stringify({ type, description, amountUsd, details, artifact, additionalText, outsideAsk, metadata, agent }));
+  const plain: unknown = JSON.parse(JSON.stringify({ type, description, amountUsd, details, artifact: own, additionalText, outsideAsk, metadata, agent }));
   return createHash("sha256").update(canonicalize(["approval-shown.v1", actionHash, plain])).digest("hex");
 }
