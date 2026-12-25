@@ -133,7 +133,11 @@
         "valuesHidden": "Os valores destes campos não são exibidos aqui:",
         "valuesUnnamed": "Outros valores de entrada não exibidos aqui: {n}",
         "changed": "O contato ou a sequência de e-mails mudou desde que o agente perguntou, por isso os e-mails não são exibidos e isto não pode ser aprovado. Você ainda pode rejeitar; o agente poderá perguntar de novo.",
-        "cut": "Este texto é maior do que o exibido aqui e, por isso, não pode ser aprovado aqui. Você ainda pode rejeitá-lo e pedir um texto mais curto."
+        "cut": "Este texto é maior do que o exibido aqui e, por isso, não pode ser aprovado aqui. Você ainda pode rejeitá-lo e pedir um texto mais curto.",
+        "outsideTitle": "Um programa externo pergunta: {program}",
+        "outsideBy": "Isto não é uma etapa de um agente. Vem do programa externo {program} ({platform}).",
+        "outsideText": "Palavras dele, não verificadas",
+        "outsideEffect": "Nada acontece aqui. O programa lê sua resposta e continua sozinho."
       }
     },
     "companies": {
@@ -1060,7 +1064,21 @@
       "controlRefused": "A plataforma não aceitou. Nada mudou.",
       "makePause": "O Make também para este cenário se ele estiver rodando agora.",
       "makeResume": "O Make pode rodar este cenário imediatamente.",
-      "makeRetry": "O Make repete com a versão mais recente do cenário."
+      "makeRetry": "O Make repete com a versão mais recente do cenário.",
+      "asksTitle": "Pedidos de aprovação",
+      "asksBody": "Este programa pode pedir uma aprovação às pessoas de uma empresa e ler a resposta. Para isso, precisa de uma chave.",
+      "asksAddress": "Endereço",
+      "asksSource": "Origem",
+      "asksActive": "Pode pedir",
+      "asksInactive": "Não pode pedir",
+      "asksCreate": "Criar uma chave",
+      "asksReplace": "Nova chave",
+      "asksRevoke": "Retirar",
+      "asksSecret": "A chave só é mostrada agora. Guarde-a no cofre de credenciais da sua automação.",
+      "asksReplaceAsk": "A chave atual para de funcionar na hora. Coloque a nova no seu fluxo.",
+      "asksRevokeAsk": "Este programa não poderá mais pedir. Os pedidos abertos dele só poderão ser recusados.",
+      "asksFailed": "Nenhuma confirmação chegou. Recarregue a página para ver como ficou.",
+      "asksNone": "Nenhuma empresa para a qual pedir."
     },
     "runsList": {
       "activity": "Atividade",
@@ -1638,6 +1656,7 @@
         "INPUT": "Pergunta",
         "HANDOFF": "Repasse",
         "EXTERNAL_CONTROL": "Controle externo",
+        "OUTSIDE_ASK": "Pedido externo",
         "other": "Aprovação"
       },
       "open": "Revisar aprovação: {title}",

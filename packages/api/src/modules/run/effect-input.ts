@@ -48,9 +48,9 @@ export const effectInputSchema = z.strictObject({
   .refine(i => (i.op === "click") === (i.approvalId !== null) && (i.op === "click") === (i.actionHash !== null))
   // A click's value is the preview revision the desktop took the picture under.
   .refine(i => i.op !== "click" || /^[1-9][0-9]{0,15}$/.test(i.value))
-  // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point.
+  // What the desktop cannot carry out must not spend a grant: a scroll is "dx,dy" at a point, and one that moves nothing is none.
   .refine(i => i.op !== "scroll" || (/^(0|-?[1-9][0-9]{0,3}),(0|-?[1-9][0-9]{0,3})$/.test(i.value) &&
-    i.value.split(",").every(n => Math.abs(Number(n)) <= scrollMax)))
+    i.value !== "0,0" && i.value.split(",").every(n => Math.abs(Number(n)) <= scrollMax)))
   .refine(i => i.op !== "key" || (combination.test(i.value) && !forbidden.has(i.value)))
   .refine(i => (i.op === "click" || i.op === "scroll") ? i.x !== null && i.y !== null : i.x === null && i.y === null);
 export type EffectInput = z.infer<typeof effectInputSchema>;

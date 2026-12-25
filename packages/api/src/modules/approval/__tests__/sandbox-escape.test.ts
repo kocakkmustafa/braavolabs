@@ -451,7 +451,7 @@ describe("migration + schema", () => {
   });
   it("schema enum carries SANDBOX_ESCAPE", () => {
     const s = readFileSync(join(root, "schema.prisma"), "utf8");
-    expect(/enum ApprovalType \{[\s\S]*?\n  SANDBOX_ESCAPE\n\}/.test(s)).toBe(true);
+    expect(/enum ApprovalType \{(?:\n(?!\}).*)*\n  SANDBOX_ESCAPE\n/.test(s)).toBe(true);
   });
 });
 
