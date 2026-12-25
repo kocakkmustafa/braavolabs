@@ -106,6 +106,24 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
     expect((await db.steeringMessage.findMany({ where: { runId, consumedAt: null } })).map((m) => m.content)).toEqual(["for a"]);
   });
 
+  it("a handoff names the newest attempt of its step, and keeps its turns, however the rows lie in the table", async () => {
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const { createHandoff } = await import("../../modules/run/handoff.service");
+    const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "worker" } });
+    for (const newestFirst of [false, true]) {
+      const runId = await newRun("work");
+      const attempt = (ageMs: number, status: string, text: string) => db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "work",
+        status, reasoning: "", input: {}, createdAt: new Date(Date.now() - ageMs), transcript: { ...sentOnce, messages: [{ role: "user", content: text }] } } as never });
+      const make = [() => attempt(60_000, "FAILED", "older"), () => attempt(1_000, "PENDING", "newer")];
+      for (const one of newestFirst ? make.reverse() : make) await one();
+      await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
+      const newest = (await rows(runId)).at(-1)!;
+      const ledger = await runWithoutTenant("test", () => createHandoff({ runId, reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m" }));
+      expect(ledger.runStepId).toBe(newest.id);
+      expect(JSON.stringify(ledger.checkpoint)).toContain("newer");
+    }
+  });
+
   it("another job finished the step after this one had read which steps are done: it is not done again", async () => {
     vi.stubEnv("RUN_SINGLE_OWNER", "false");
     const runId = await newRun("work");
