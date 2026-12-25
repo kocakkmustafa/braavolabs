@@ -13,11 +13,13 @@ import { TEST_DB_URL, TEST_RUNTIME_DB_URL } from "./db-harness";
 
 export class Worker {
   dead = false;
-  /** Moments this worker has passed, with what was written. */
+  /** Moments passed so far, each with what was written and the how-manieth of its kind it is: `kept: Run.update (2)`. */
   readonly passed: string[];
+  /** The moment at which this worker broke. */
+  broke: string | null = null;
   private readonly end: { promise: Promise<"dead">; resolve: () => void };
-  /** Workers side by side share `passed`: the one that reaches the moment breaks. */
-  constructor(private readonly breakAt = 0, passed: string[] = []) {
+  /** Breaks at the n-th moment or at the one with this name (0: never). Workers of one run share `passed`: the one that reaches the moment breaks. */
+  constructor(private readonly breakAt: number | string = 0, passed: string[] = []) {
     this.passed = passed;
     let resolve!: (v: "dead") => void;
     const promise = new Promise<"dead">((r) => { resolve = r; });
@@ -27,9 +29,11 @@ export class Worker {
   /** True: the worker is gone from here on. */
   moment(what: string): boolean {
     if (this.dead) return true;
-    this.passed.push(what);
-    if (this.passed.length !== this.breakAt) return false;
+    const name = `${what} (${this.passed.filter((p) => p.replace(/ \(\d+\)$/, "") === what).length + 1})`;
+    this.passed.push(name);
+    if (name !== this.breakAt && this.passed.length !== this.breakAt) return false;
     this.dead = true;
+    this.broke = name;
     this.end.resolve();
     return true;
   }

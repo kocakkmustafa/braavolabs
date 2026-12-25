@@ -64,6 +64,17 @@ An approval in a parallel group is continued when the other steps of that group 
 - A worker that lost the run can still add rows to `tool_calls`. They are kept on purpose: they say what really ran.
 - The budget is checked before a delegation with the cost on record. The turn of the manager and the delegates under way come on top.
 
+## The proof
+
+`__tests__/db/break-every-write.db.test.ts` runs whole runs on a real database, lets the worker disappear at a write, lets the next one go on,
+and compares what a person sees, what was sent and what was paid. The runs stand in `break-scenarios.ts`, each in up to three positions of the switches.
+
+- Always, in the pipeline: the moments named in `FIXED`. These are the ones at which a repair was once needed, and the first and last write of
+  each run. A run without its names, or a name that is no longer reached, is an error.
+- Before the switch is turned on, and after a change to how runs are written: every write of every run, about a quarter of an hour. In `packages/api`,
+  with the variables of the database tests set: `BREAK_EVERY_WRITE=true npx vitest run --maxWorkers=1 src/__tests__/db/break-every-write.db.test.ts`.
+  `BREAK_REPORT=<file>` also writes the count of each run to that file.
+
 ## Turning it on
 
 Workers of an older version know no ownership. Migration first; then the new version everywhere with the switch off; stop every old worker; then
