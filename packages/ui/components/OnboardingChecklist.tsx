@@ -173,7 +173,7 @@ function ChecklistContent() {
                     <p className="text-[10px]" style={{ color: "var(--color-on-surface-variant)" }}>{item.description}</p>
                   </div>
                   {!done && (
-                    <span className="material-symbols-outlined flex-shrink-0 ml-auto" style={{ fontSize: 14, color: "var(--color-on-surface-variant)" }}>chevron_right</span>
+                    <span className="material-symbols-outlined bv-dir flex-shrink-0 ml-auto" style={{ fontSize: 14, color: "var(--color-on-surface-variant)" }}>chevron_right</span>
                   )}
                 </Link>
               );

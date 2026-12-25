@@ -31,7 +31,7 @@ const field: React.CSSProperties = {
   background: "var(--color-surface-container-lowest, var(--color-background))", color: "var(--color-on-surface)",
   borderWidth: 1, borderStyle: "solid", borderColor: "var(--color-outline-variant)",
 };
-const RISK_COLOR = { low: "var(--color-on-surface-variant)", medium: "var(--bv-status-running)", high: "#FF6B6B" } as const;
+const RISK_COLOR = { low: "var(--color-on-surface-variant)", medium: "var(--bv-status-running)", high: "var(--bv-status-failed)" } as const;
 
 export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when, busy, error, onDecide, onClose }: {
   approval: CenterApproval; t: T; legacyT: LegacyT; locale: string; usd: (n: number) => string; when: string | null;
@@ -171,7 +171,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           </div>
         )}
 
-        {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "#FF8A8A" }}>{error}</p>}
+        {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "var(--bv-status-failed)" }}>{error}</p>}
 
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button type="button" data-testid="approval-reject" disabled={busy} style={{ ...btn, flex: "1 1 120px", ...dimmed(busy) }} onClick={() => onDecide(approval.id, "REJECTED", undefined)}>

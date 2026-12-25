@@ -213,7 +213,7 @@ export default function RisksPage() {
                         {formatDisplayDateTime(e.createdAt, displayLocale, { timeZone: displayTimeZone(), hour: "2-digit", minute: "2-digit" })}
                       </span>
                       <span
-                        className="material-symbols-outlined text-[var(--color-outline)] text-base transition-transform duration-200"
+                        className="material-symbols-outlined bv-dir text-[var(--color-outline)] text-base transition-transform duration-200"
                         style={{ transform: isOpen ? "rotate(90deg)" : "rotate(0deg)" }}
                       >
                         chevron_right
@@ -232,8 +232,6 @@ export default function RisksPage() {
                           </pre>
                         )}
                         <div className="flex items-center gap-3">
-                          <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                            <span className="material-symbols-outlined text-sm">check_circle</span>{uiText("m9d899093d41e")}</button>
                           <Link
                             href={`/runs/${e.resourceId ?? ""}`}
                             className="bv-mono text-[#60A5FA] ml-auto hover:underline text-xs flex items-center gap-1"

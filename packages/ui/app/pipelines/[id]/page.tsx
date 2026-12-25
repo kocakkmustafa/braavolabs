@@ -439,7 +439,7 @@ export default function PipelineDetailPage() {
               (e.currentTarget as HTMLAnchorElement).style.background = "transparent";
             }}
           >
-            <span className="material-symbols-outlined" style={{ fontSize: 14 }}>arrow_back</span>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14 }}>arrow_back</span>
             {t("app.pipelineDetail.backLink")}
           </Link>
 
@@ -721,7 +721,7 @@ export default function PipelineDetailPage() {
               flex: "1 1 auto",
               minHeight: 0,
               overflowY: "auto",
-              paddingBottom: 136, // the last step scrolls clear of the zoom buttons and the minimap
+              paddingBottom: 136, // the last step scrolls clear of the minimap
               paddingInlineStart: 16,
               paddingInlineEnd: 16,
               zIndex: 1,
@@ -1042,53 +1042,6 @@ export default function PipelineDetailPage() {
             )}
           </div>
 
-          {/* ── Zoom controls (bottom-left) ── */}
-          <div
-            style={{
-              position: "absolute",
-              bottom: 16,
-              left: 16,
-              zIndex: 20,
-              display: "flex",
-              gap: 6,
-            }}
-          >
-            {[
-              { icon: "remove", label: runtimeCopy("mb912b05f4583") },
-              { icon: "fit_screen", label: runtimeCopy("m550677a88028") },
-              { icon: "add", label: runtimeCopy("m015ee12489d3") },
-            ].map((btn) => (
-              <button
-                key={btn.label}
-                aria-label={btn.label}
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 9,
-                  background: "var(--color-surface-container-low)",
-                  backdropFilter: "blur(10px)",
-                  border: "1px solid var(--bv-glass-border)",
-                  color: "var(--color-on-surface)",
-                  cursor: "pointer",
-                  fontSize: 17,
-                  transition: "border-color 0.2s, color 0.2s",
-                  display: "grid",
-                  placeItems: "center",
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLButtonElement).style.borderColor = "rgba(59,130,246,0.4)";
-                  (e.currentTarget as HTMLButtonElement).style.color = "#60A5FA";
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLButtonElement).style.borderColor = "var(--bv-glass-border)";
-                  (e.currentTarget as HTMLButtonElement).style.color = "var(--color-on-surface)";
-                }}
-              >
-                <span className="material-symbols-outlined" style={{ fontSize: 18 }}>{btn.icon}</span>
-              </button>
-            ))}
-          </div>
-
           {/* ── Minimap (bottom-right) ── */}
           <div
             aria-hidden
@@ -1385,7 +1338,7 @@ export default function PipelineDetailPage() {
                               <span className="bv-caption" style={{ fontSize: 10 }}>
                                 {timeAgo(r.createdAt ?? r.startedAt ?? "", relativeLocale)}
                               </span>
-                              <span className="material-symbols-outlined" style={{ fontSize: 14, color: "var(--color-outline)" }}>
+                              <span className="material-symbols-outlined bv-dir" style={{ fontSize: 14, color: "var(--color-outline)" }}>
                                 chevron_right
                               </span>
                             </span>

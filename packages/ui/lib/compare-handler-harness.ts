@@ -13,7 +13,7 @@ export function deferred<T = any>() {
 }
 export async function settle() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 export function compareHarness(file = resolve(process.cwd(), "components/ComparePanel.tsx")) {
-  const h: any = {states: [], refs: [], memos: [], effects: [], calls: [], writes: [], timers: new Map(),
+  const h: any = {states: [], refs: [], memos: [], effects: [], calls: [], writes: [], toasts: [], timers: new Map(),
     companyId: "company-a", session: {revision: 1, tenantId: "tenant-a", token: "synthetic-a"},
     options: {companyId: "company-a", maxCandidates: 3, selections: [
       {provider: "DEEPSEEK", model: "deepseek-chat", reasoningEfforts: []},
@@ -46,8 +46,12 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (!value?.id || value.status !== "PENDING") throw new Error("Invalid compare start response"); return value; },
     compareSession: async (...args: any[]) => { h.calls.push(["poll", ...args]);
       return parseCompareSession(await (h.pendingPoll?.promise ?? h.result), args[1], args[2]); },
+    pauseCompany: async (...args: any[]) => { h.calls.push(["pause", ...args]); return await (h.pendingPause?.promise ?? {success: true, status: "PAUSED"}); },
+    resumeCompany: async (...args: any[]) => { h.calls.push(["resume", ...args]); return await (h.pendingPause?.promise ?? {success: true, status: "ACTIVE"}); },
+    updateAgent: async (...args: any[]) => { h.calls.push(["agent", ...args]); return await (h.pendingAgent?.promise ?? {}); },
     getCompany: async (...args: any[]) => { h.calls.push(["company", ...args]); return await (h.pendingCompany?.promise ?? {id: h.companyId, name: "Synthetic", status: "ACTIVE", agents: [], pipelines: []}); },
   };
+  class SessionChangedError extends Error {}
   const element = (type: any, props: any) => ({type, props: props ?? {}});
   const cache = new Map<string, any>();
   function load(path: string): any {
@@ -62,8 +66,8 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (name === "next/navigation") return {useParams: () => ({id: h.companyId})};
       if (name.endsWith("/useCostConsent")) return { useCostConsent: () => ({ dialog: null }) }; // run starts: see run-cost/
       if (name.endsWith("/useAuthGuard")) return {useAuthGuard: () => ({token: h.session.token, hydrated: true})};
-      if (name.endsWith("/Toast")) return {useToast: () => ({toast() {}})};
-      if (name.endsWith("/api")) return {api};
+      if (name.endsWith("/Toast")) return {useToast: () => ({toast: (...args: any[]) => { h.toasts.push(args); }})};
+      if (name.endsWith("/api")) return {api, SessionChangedError};
       if (name.endsWith("/store")) return {useAppStore: store, captureAuthSession: () => ({...h.session}), isAuthSessionCurrent: current};
       if (name.endsWith("/compare")) return load(resolve(dirname(path), name + ".ts"));
       return {default: () => null};

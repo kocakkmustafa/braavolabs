@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { ApiRequestError } from "./api";
-import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
+import { decisionErrorKind, actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, trySend } from "./inboxActions";
 import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "./inboxState";
@@ -49,6 +49,25 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     expect(await kind("EXTERNAL_CONTROL", 403, "x")).toBe("forbidden");
     expect(decisionMessageKey("controlRefused")).toBe("app.inbox.controlRefused");
     expect(refreshesLists("controlRefused")).toBe(true);
+  });
+  it("tells an ask the program took back as that, and loads the list again", async () => {
+    const r = await decideResult(async () => { throw Object.assign(new Error("x"), { status: 409, code: "APPROVAL_TAKEN_BACK" }); });
+    expect(decisionMessageKey(r.kind)).toBe("app.inbox.takenBack");
+    expect(refreshesLists(r.kind)).toBe(true);
+  });
+  it("an answer whose card leaves the list is told above the list, in both inboxes", () => {
+    for (const page of ["InboxLegacy", "JobsInbox"]) {
+      const source = readFileSync(new URL(`../components/inbox/${page}.tsx`, import.meta.url), "utf8");
+      expect(source, page).toMatch(/if \(key && refreshesLists\(res\.kind\)\) setGone\(\{ run, text: t\(key\) \}\);\s+else if \(key\) setApprovalErrors\(/);
+      expect(source, page).toMatch(/setApprovalErrors\(.*\n    setGone\(null\);\n    const res = await decideResult/); // an old answer does not stand beside the next one
+      expect(source, page).toContain("<bdi>{gone.run}</bdi>: {gone.text}</p>"); // and it names its run
+      expect(source.match(/setNotice\(/g), page).toHaveLength(2); // the lasting warning is never written over
+    }
+    for (const kind of ["takenBack", "stale", "controlRefused"] as const) { expect(refreshesLists(kind)).toBe(true); expect(decisionMessageKey(kind)).not.toBeNull(); }
+    for (const kind of ["forbidden", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it
+    // The approval center has one place for every answer, above its list.
+    expect(readFileSync(new URL("../components/approvals/ApprovalCenter.tsx", import.meta.url), "utf8")).toContain('decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack")');
+    expect(decisionErrorKind({ status: 409, code: "APPROVAL_TAKEN_BACK" })).toBe("takenBack");
   });
   it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
     for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {

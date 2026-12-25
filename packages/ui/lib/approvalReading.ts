@@ -73,6 +73,10 @@ export function wholeQuestion(a: { description?: string | null; metadata?: unkno
 /** Platform names are not translated. */
 const PLATFORMS: Record<string, string> = { N8N: "n8n", MAKE: "Make", ZAPIER: "Zapier", GENERIC: "REST" };
 
+/** The program took its ask back: nobody decided it, whatever the row's status says. */
+export const askTakenBack = (a: ReadableApproval): boolean =>
+  a.type === "OUTSIDE_ASK" && isObj(a.outsideAsk) && a.outsideAsk.withdrawn === true;
+
 /** OTO-02: the outside program that asks, and its own words. Null for every approval of an agent. */
 export function outsideAsk(a: ReadableApproval): { program: string; platform: string; text: string } | null {
   if (a.type !== "OUTSIDE_ASK" || !isObj(a.outsideAsk)) return null;

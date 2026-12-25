@@ -12,7 +12,7 @@ import ApprovalReading from "../components/approvals/ApprovalReading";
 import ApprovalSheet from "../components/approvals/ApprovalSheet";
 import { ApprovalGroups } from "../components/inbox/InboxParts";
 import { OutsideAsks } from "../components/connections/OutsideAsks";
-import { approvalTitle, contentCut, outsideAsk } from "./approvalReading";
+import { approvalTitle, askTakenBack, contentCut, outsideAsk } from "./approvalReading";
 
 const dir = resolve(__dirname, "../messages");
 const locales = readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => [f.slice(0, -5), JSON.parse(readFileSync(resolve(dir, f), "utf8"))] as const);
@@ -47,6 +47,14 @@ describe("an outside ask on the web", () => {
     expect(approvalTitle(row({ type: "SPEND" }), String)).toContain("Send it?");
   });
 
+  it("knows an ask its program took back, and no other", () => {
+    const ask = row().outsideAsk;
+    expect(askTakenBack(row({ status: "REJECTED", outsideAsk: { ...ask, withdrawn: true } }))).toBe(true);
+    for (const other of [row(), row({ outsideAsk: { ...ask, withdrawn: "yes" } }), row({ outsideAsk: null }), row({ type: "SPEND", outsideAsk: { ...ask, withdrawn: true } })]) expect(askTakenBack(other)).toBe(false);
+    const page = readFileSync(resolve(__dirname, "../components/runs/RunDetailLegacy.tsx"), "utf8");
+    expect(page).toContain('askTakenBack(a) ? t("app.inbox.takenBack") : a.status');
+  });
+
   it.each(locales)("%s: the connection's part names every state and action", (locale, messages) => {
     expect(wrap(locale, messages, <OutsideAsks token="t" connectionId="c" />)).toContain(messages.app.connections.asksTitle.replaceAll("'", "&#x27;"));
     const keys = Object.keys(messages.app.connections).filter((k) => k.startsWith("asks"));
@@ -65,13 +73,13 @@ describe("an outside ask on the web", () => {
     expect(readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8")).toContain("}, [connectionId]);");
   });
 
-  it("after its question the keyboard goes back to the button, or to the heading when that button is gone", () => {
+  it("after its question the keyboard goes back to the button, or to what came of the change", () => {
     const source = readFileSync(resolve(__dirname, "../components/connections/OutsideAsks.tsx"), "utf8");
-    expect(source).toContain("if (asked || busy || !opener.current) return;");
-    expect(source).toContain("returnFocus(opener.current.isConnected ? opener.current : heading.current);");
-    expect(source).toContain("<h3 ref={heading} tabIndex={-1}");
+    expect(source).toContain("if (!asked && !answer.current) returnFocus(opener.current);");
+    expect(source).toContain('setFailed("change"); answer.current = "[role=alert]";');
+    expect(source).toContain("<p tabIndex={-1}"); // the line of the company, after its key was taken back
     expect(source.match(/setAsked\((?!null)[^)]*\)/g)).toEqual(["setAsked(next)"]); // only behind the line that remembers the button
-    expect(source.match(/\bopen\([^=\n]*e\.currentTarget\)/g)).toHaveLength(2); // Safari does not focus a clicked button
+    expect(source.match(/\bask\([^=\n]*e\.currentTarget\)/g)).toHaveLength(2); // Safari does not focus a clicked button
   });
 
   it("the page offers it only when the server says so", () => {
