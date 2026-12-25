@@ -337,15 +337,27 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect((await steps(runId))[0].output).toMatchObject({ approvalPause: { approvalIds: [approvalId] } });
   }, 60_000);
 
-  it("a step cut off after a handoff ends instead of doing its turns again", async () => {
+  const handoff = (runId: string, claimedAt: Date, runStepId?: string) => db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED",
+    claimedAt, ...(runStepId ? { runStepId } : {}), reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m", toProvider: "DEEPSEEK",
+    checkpoint: { messages: [saved.messages[0]], turn: 0 } } as never });
+
+  it("a step cut off after a handoff goes on from its own turns", async () => {
     const { runId, stepId } = await deadWorker({ transcript: saved });
-    const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, status: "CLAIMED", claimedAt: new Date(Date.now() - 60_000),
-      reason: "MANUAL", fromProvider: "ANTHROPIC", fromModel: "m", toProvider: "DEEPSEEK", checkpoint: { messages: [saved.messages[0]], turn: 0 } } as never });
+    await handoff(runId, new Date(Date.now() - 60_000));
     await enqueue(runId);
-    await waitFor(async () => (await readRun(runId)).status === "FAILED", "run FAILED");
-    expect(loopMock).not.toHaveBeenCalled();
-    expect((await steps(runId)).map((s) => [s.id, s.status])).toEqual([[stepId, "FAILED"]]);
-    expect((await db.handoffLedger.findFirstOrThrow({ where: { id: ledger.id, tenantId: seed.tenantId } })).status).toBe("FAILED");
+    await waitFor(async () => (await readRun(runId)).status === "COMPLETED", "run COMPLETED");
+    expect(loopMock).toHaveBeenCalledTimes(1);
+    expect(loopMock.mock.calls[0][0].resumeMessages.slice(0, saved.messages.length)).toEqual(saved.messages);
+    expect((await steps(runId)).map((s) => [s.id, s.status])).toEqual([[stepId, "COMPLETED"]]);
+  }, 60_000);
+
+  it("the row a handoff left is no leg of it, however close the two clocks are", async () => {
+    const { runId, stepId } = await deadWorker({ transcript: saved });
+    await handoff(runId, new Date((await steps(runId))[0].createdAt.getTime() + 5_000), stepId);
+    await enqueue(runId);
+    await waitFor(async () => (await readRun(runId)).status === "COMPLETED", "run COMPLETED");
+    expect(loopMock).toHaveBeenCalledTimes(1);
+    expect((await steps(runId)).some((s) => s.id !== stepId && s.status === "COMPLETED")).toBe(true);
   }, 60_000);
 
   it("a worker that lost the run spends no approval", async () => {

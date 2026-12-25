@@ -67,7 +67,7 @@ function onComputer(steps: unknown, stepIndex: number): boolean {
 }
 
 /** Approvals the last saved turn asked for: the worker may have stopped between that save and the one that parks the step for them. */
-function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): string[] {
+export function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): string[] {
   const ids: string[] = [];
   for (const m of [...(messages ?? [])].reverse()) {
     if (m.role !== "tool") break;

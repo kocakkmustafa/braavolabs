@@ -21,7 +21,7 @@ const runStepUpdate = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findUnique: (...a: unknown[]) => runFindUnique(...a) },
-    runStep: { create: (...a: unknown[]) => runStepCreate(...a), update: (...a: unknown[]) => runStepUpdate(...a) },
+    runStep: { findFirst: async () => null, create: (...a: unknown[]) => runStepCreate(...a), update: (...a: unknown[]) => runStepUpdate(...a) },
     handoffLedger: { findFirst: vi.fn(() => Promise.resolve(null)), update: vi.fn(() => Promise.resolve({})) },
     toolCall: { createMany: vi.fn(), findMany: vi.fn(() => Promise.resolve([])) },
   },

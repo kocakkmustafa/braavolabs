@@ -55,7 +55,8 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
-import { CUT_OFF, outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
+import { parkedAttempt } from "./goes-on";
+import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
 
 /**
@@ -137,39 +138,6 @@ async function resolveStepTakeover(
 }
 
 /**
- * GUV-03: a handoff leg always starts at the checkpoint of the handoff. One that was cut off after a turn of its own would do that turn
- * again, so it ends here instead.
- */
-async function failCutTakeover(runId: string, stepIndex: number, tenantId: string, takeover: StepTakeover): Promise<StepExecutionResult | null> {
-  const error = "The worker stopped after the handoff of this step, and the step cannot go on from there. " +
-    "Nothing was repeated. Check what it had already done, then start the run again.";
-  const row = await prisma.runStep.findFirst({
-    where: {
-      runId, stepIndex, status: "PENDING", reasoning: CUT_OFF, transcript: { not: Prisma.DbNull },
-      // A minute of room: the two times come from two machines.
-      ...(takeover.claimedAt ? { createdAt: { gte: new Date(takeover.claimedAt.getTime() - 60_000) } } : {}),
-      ...(takeover.leftStepId ? { id: { not: takeover.leftStepId } } : {}), ...ownRunStep(tenantId),
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true },
-  });
-  if (!row) return null;
-  const { count } = await ownedWrite(runId, async (db) => {
-    const closed = await db.runStep.updateMany({
-      where: { id: row.id, status: "PENDING", ...ownRunStep(tenantId) }, data: { status: "FAILED", reasoning: error, error, completedAt: new Date() },
-    });
-    if (closed.count) {
-      await db.handoffLedger.updateMany({ where: { id: takeover.ledgerId, runId, status: "CLAIMED" }, data: { status: "FAILED", completedAt: new Date() } });
-    }
-    return closed;
-  }).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return { count: 0 }; throw err; });
-  if (count !== 1) {
-    return { stepId: row.id, status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
-  }
-  await publishRunEvent(runId, { type: "STEP_FAILED", stepId: row.id, error });
-  return { stepId: row.id, status: "FAILED", reasoning: error, output: null, costUsd: 0, toolCallIds: [] };
-}
-
-/**
  * BRA-227 PR-1 (EXACT_ACTION_APPROVAL ON only): a step that paused for approval is PENDING on its own row with the
  * approval-pause marker in `output`. When the run is re-enqueued after the decision, this claims that row (PENDING ->
  * RUNNING, atomically) so the step resumes on the SAME row from its persisted checkpoint plus a guidance note that states
@@ -239,7 +207,11 @@ function sameJob(by: string | undefined, workerId: string | undefined): boolean 
   return id(by) === id(workerId);
 }
 
-async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {}): Promise<PausedStepClaim> {
+async function claimPausedStepRow(
+  runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {},
+  /** Only this parked row (parkedAttempt), without waiting for another one. */
+  only: string | null = null,
+): Promise<PausedStepClaim> {
   const tenantScope = { run: { pipeline: { company: { tenantId } } } };
   let takenOver: { approvalIds: string[] } | null = null;
   let takeoverAt: Date | null = null;
@@ -250,7 +222,7 @@ async function claimPausedStepRow(runId: string, stepIndex: number, tenantId: st
   let row: { id: string; startedAt: Date | null; output: unknown; transcript: unknown; costUsd: unknown } | undefined;
   for (;;) {
     const candidates = await prisma.runStep.findMany({
-      where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...(delivery.rerunOf ? { id: { not: delivery.rerunOf } } : {}), ...tenantScope },
+      where: { runId, stepIndex, status: { in: ["PENDING", "RUNNING"] }, ...(only ? { id: only } : delivery.rerunOf ? { id: { not: delivery.rerunOf } } : {}), ...tenantScope },
       orderBy: { createdAt: "desc" },
       select: { id: true, status: true, output: true, transcript: true, costUsd: true, startedAt: true, createdAt: true },
     });
@@ -605,15 +577,16 @@ export async function executeStep(
   const exactOn = isExactActionApprovalEnabled();
   let resumed: Extract<PausedStepClaim, { kind: "resume" }> | null = null;
   const toolGuard = process.env.RUN_TOOL_LOOP === "true" ? {agentId:agent.id,paused:false} : undefined;
-  // GUV-03: the owner of a run also goes on with a step whose worker stopped.
+  // GUV-03: the owner of a run also goes on with a step whose worker stopped. With every switch off a step that saved turns goes on too.
   const runOwner = currentRunOwner(runId);
-  if (runOwner && takeover) {
-    const cut = await failCutTakeover(runId, stepIndex, run.pipeline.company.tenantId, takeover);
-    if (cut) return cut;
-  }
-  if ((exactOn || toolGuard || runOwner) && !takeover) {
-    const claim = await claimPausedStepRow(runId, stepIndex, run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 })
-      .catch((err): PausedStepClaim => { if (err instanceof ResumeClaimError && err.lost) return { kind: "lost" }; throw err; });
+  const lostStep = (err: unknown): { kind: "lost" } => { if (err instanceof ResumeClaimError && err.lost) return { kind: "lost" }; throw err; };
+  const claims = exactOn || !!toolGuard || !!runOwner;
+  // A signed step goes on only as its gate says, a rerun starts over because a person asked for it.
+  const parkedId = hasOrderedReview(stepDef) || delivery.rerunOf ? null
+    : await parkedAttempt({ tenantId: run.pipeline.company.tenantId, runId, stepIndex, handoff: takeover, approvals: claims }).catch(lostStep);
+  if (takeover || !claims ? parkedId : true) {
+    const claim: PausedStepClaim = typeof parkedId === "object" && parkedId ? parkedId : await claimPausedStepRow(runId, stepIndex,
+      run.pipeline.company.tenantId, { ...delivery, currentGeneration: run.retryCount ?? 0 }, takeover || !claims ? parkedId : null).catch(lostStep);
     if (claim.kind === "lost" || claim.kind === "waiting") {
       return {
         stepId: "", status: "INTERRUPTED", output: null, costUsd: 0, toolCallIds: [],
