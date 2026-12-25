@@ -1079,6 +1079,8 @@ export async function executeStep(
             parkedTurns = turns;
             return stopParked = await scopeStop.covers();
           } } : {}),
+          ...(delivery?.rerunOf === undefined ? { hardStopped: async () =>
+            (await import("../governance/engine")).hardStopped(run.pipeline.company.tenantId, runId) } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.

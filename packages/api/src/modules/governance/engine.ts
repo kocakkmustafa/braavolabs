@@ -546,20 +546,16 @@ async function checkBrandViolation(ctx: CheckContext): Promise<GovernanceCheckRe
   return { allowed: true };
 }
 
+/** Was this run ended by a hard stop? Its record tells it apart from every other FAILED run. */
+export async function hardStopped(tenantId: string, runId: string): Promise<boolean> {
+  return !!(await prisma.activityLog.findFirst({ where: { tenantId, resourceId: runId, action: "governance.hard_stop" } }));
+}
+
 /**
  * Hard stop: check if run was manually flagged for stop.
  */
 async function checkHardStop(ctx: CheckContext): Promise<GovernanceCheckResult> {
-  // Check for hard stop activity log entries
-  const hardStop = await prisma.activityLog.findFirst({
-    where: {
-      tenantId: ctx.tenantId,
-      resourceId: ctx.run.id,
-      action: "governance.hard_stop",
-    },
-  });
-
-  if (hardStop) {
+  if (await hardStopped(ctx.tenantId, ctx.run.id)) {
     return {
       allowed: false,
       stopType: "hard_stop",

@@ -26,7 +26,7 @@ import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { runReviewedGroup } from "./ordered-review-group";
 import { hasOrderedReview } from "./ordered-review-signer";
 import { pinMilestonePlan } from "./milestone-evidence";
-import { checkScopeLatchForPipeline, STOPPABLE, stopGateEnabled } from "../governance/scope-stop";
+import { checkScopeLatchForPipeline, STOPPABLE } from "../governance/scope-stop";
 import { netOfCounted, readRunCostSeed, startOfPassUsd } from "./step-cost";
 import { publishRunEvent } from "../../lib/runEvents";
 import { isJobStateDualWriteEnabled } from "../run/transition";
@@ -662,8 +662,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     memoryKey: stepDef.writeMemoryKey,
   });
 
-  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
-  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+  // A step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  const keepOwnEnd = { onlyIfStatus: [...STOPPABLE] };
 
   let globalStepIndex = 0;
 
@@ -686,7 +686,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           error: `Run timed out after ${Math.round(elapsed / 1000)}s (limit: ${Math.round(MAX_RUN_DURATION_MS / 1000)}s).`,
           costUsd: totalCost,
           completedAt: new Date(),
-        }))
+        }, keepOwnEnd))
       ) {
         return;
       }
@@ -734,7 +734,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }, keepOwnEnd()))
+        }, keepOwnEnd))
       ) {
         return;
       }
@@ -1053,7 +1053,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }, keepOwnEnd()))
+    }, keepOwnEnd))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;
