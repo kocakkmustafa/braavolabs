@@ -3,6 +3,8 @@ import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from 
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, draftAnchorPrefix, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
 import { closeLapsedProposals } from "../run/proposal-end";
+import { approvalsWait } from "../approval/wait-switch";
+import { heldByWaiting } from "./waiting-schedule";
 import { DelayedError, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import * as cron from "node-cron";
@@ -449,7 +451,9 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // (retry/stall) while the run is RUNNING/RESUMING → consume one retry or fail.
   // BRA-227 PR-2b-2 (O2): which delivery this is, and whether crash recovery authorised it (the single CAS winner): then a step
   // row another delivery claimed for resumption and never finished belongs to a worker that died, and is taken over.
-  const stepDelivery: { workerId: string; recoveryGeneration?: number } = { workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}` };
+  const stepDelivery: { workerId: string; redelivered: boolean; recoveryGeneration?: number } = {
+    workerId: `${String(job.id ?? "job")}#${job.attemptsMade ?? 0}`, redelivered: isRedelivered(job),
+  };
   const redelivered = isRedelivered(job) || currentRunOwner(runId)?.takenOver;
   if (redelivered) {
     const parsedBudget = parseJobBudget((run as { jobBudget?: unknown }).jobBudget);
@@ -1592,7 +1596,8 @@ export async function processScheduledTick(
   // retried, no run is created = fail-closed).
   // Two ordered queries so the reason is deterministic: WAITING_APPROVAL first
   // (approval-parked run is the operator-actionable cause), then PENDING/RUNNING.
-  const findWaiting = () => prisma.run.findFirst({
+  // OTO-02 (APPROVALS_WAIT, default OFF): one waiting run is passed by once (waiting-schedule.ts).
+  const findWaiting = () => approvalsWait() ? heldByWaiting(prisma, { tenantId: pipeline.company.tenantId, pipelineId: pipeline.id }) : prisma.run.findFirst({
     // A plan or spec being read on the phone (KOD-07) starts nothing, so it holds nothing back either.
     where: { pipelineId: pipeline.id, tenantId: pipeline.company.tenantId, status: "WAITING_APPROVAL", NOT: { id: { startsWith: draftAnchorPrefix } } },
     select: { id: true },
@@ -1700,8 +1705,9 @@ export async function processScheduledTick(
     });
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
-    const overlap = await tx.run.findFirst({
-      where: { pipelineId, tenantId: scope.tenantId, OR: [{ status: "WAITING_APPROVAL" }, liveRunFreshness(Date.now())],
+    const waits = approvalsWait();
+    const overlap = (waits && await heldByWaiting(tx, scope)) || await tx.run.findFirst({
+      where: { pipelineId, tenantId: scope.tenantId, OR: [...(waits ? [] : [{ status: "WAITING_APPROVAL" as const }]), liveRunFreshness(Date.now())],
         NOT: { id: { startsWith: draftAnchorPrefix } } },
       select: { id: true },
     });

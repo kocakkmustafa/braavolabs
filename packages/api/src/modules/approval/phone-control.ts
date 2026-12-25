@@ -21,9 +21,10 @@ import { recordRunConsent } from "../../services/run-consent";
 import { bindPairingRequest } from "../auth/pairing-sessions";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
-import { matchesN8n, reviewFor } from "../external/n8n-approval";
+import { matchesN8n, REVIEW_WINDOW_MS, reviewFor } from "../external/n8n-approval";
 import { boundTarget, companyScope } from "../external/webhook";
 import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-store";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { closeExpiredAnchors, closeGrantAnchor } from "../run/execution-grant-request";
 import { executionAnchorPrefix, nonExecutableRun } from "../run/anchor-run";
 import type { JobState } from "../run/job-state";
@@ -32,6 +33,7 @@ import { closeResume, RESUME_OPEN } from "../run/resume-job";
 import { isActiveRun, queueApprovedRun, sendApprovedControl } from "./control-dispatch";
 import { computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
+import { approvalsWait } from "./wait-switch";
 
 type Tx = Prisma.TransactionClient;
 type Actor = { tenantId: string; userId: string };
@@ -78,23 +80,49 @@ async function liveHost({ tenantId, userId }: Actor) {
 async function openControl(actor: Actor, approvalId: string) {
   const { tenantId, userId } = actor;
   const row = await prisma.approval.findFirst({
-    where: { id: approvalId, tenantId, type: "EXTERNAL_CONTROL", status: "PENDING", consumedAt: null, expiresAt: { not: null },
+    where: { id: approvalId, tenantId, type: "EXTERNAL_CONTROL", status: "PENDING", consumedAt: null,
+      ...(approvalsWait() ? { OR: [{ expiresAt: { not: null } }, { openEnded: true }] } : { expiresAt: { not: null } }),
       user: null, run: { tenantId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", completedAt: null,
         OR: [{ state: null }, { state: "NEEDS_APPROVAL" }], pipeline: { company: memberCompany(actor) } } },
-    select: { id: true, runId: true, metadata: true, expiresAt: true,
+    select: { id: true, runId: true, metadata: true, expiresAt: true, openEnded: true,
       run: { select: { pipelineId: true, workspaceId: true, pipeline: { select: { companyId: true } } } } },
   });
   const review = row && reviewFor(row, userId);
-  if (!row?.expiresAt || !review || nonExecutableRun(row.runId) || row.expiresAt <= await tenantTx(tx => grantClockIn(tx))) return null;
+  if (!row || !review || nonExecutableRun(row.runId)) return null;
+  const waits = approvalsWait() && row.openEnded;
+  if (!waits && (!row.expiresAt || row.expiresAt <= await tenantTx(tx => grantClockIn(tx)))) return null;
   const { companyId } = row.run.pipeline;
   const meta = row.metadata as Record<string, unknown>;
   const conn = await prisma.externalConnection.findFirst({
     where: { id: review.connectionId, tenantId, platform: "N8N", OR: companyScope(companyId) } });
   if (!conn || !boundTarget(conn, meta) || row.run.workspaceId !== companyId ||
       !await matchesN8n(row, actor, companyId, conn, review)) return null;
-  return { expiresAt: row.expiresAt, companyId, pipelineId: row.run.pipelineId, input: {
+  return { waits, expiresAt: row.expiresAt, companyId, pipelineId: row.run.pipelineId, input: {
     approvalId: row.id, runId: row.runId, connectionId: review.connectionId, action: review.action, targetId: review.targetId,
     binding: meta.binding, runStepId: (meta.n8n as { runStepId?: unknown }).runStepId, revision: review.revision } };
+}
+
+/**
+ * APPROVALS_WAIT: a control that waits has no end of its own, but a signature does. Each asking gives the control the usual
+ * five minutes from now, in the transaction that opens the run of the grant: when another asking was first, its minutes stay.
+ * What is left of a lapsed asking lets go of the control here; its signature ended with its own run. Null: answered meanwhile.
+ */
+async function freshMinutes(tx: Tx, { tenantId }: Actor, controlId: string, runId: string): Promise<Date | null> {
+  await lockApproval(tx, controlId, tenantId);
+  await lockRun(tx, runId, tenantId);
+  const now = await grantClockIn(tx);
+  const until = new Date(now.getTime() + REVIEW_WINDOW_MS);
+  const open = await tx.approval.updateMany({
+    where: { id: controlId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "PENDING",
+      consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
+    data: { expiresAt: until },
+  });
+  if (open.count !== 1) return null;
+  const old = { tenantId, idempotencyKey: anchorKey(controlId), id: { startsWith: executionAnchorPrefix } };
+  await tx.run.updateMany({ where: { ...old, status: "WAITING_APPROVAL", completedAt: null, deadline: { lte: now } },
+    data: { status: "CANCELLED", state: "CANCELLED", completedAt: now, idempotencyKey: null } });
+  await tx.run.updateMany({ where: { ...old, status: { not: "WAITING_APPROVAL" } }, data: { idempotencyKey: null } });
+  return until;
 }
 
 /**
@@ -136,9 +164,13 @@ export async function askPhoneControl(req: Request): Promise<string | null> {
   const anchor = executionAnchorPrefix + randomUUID();
   await closeExpiredAnchors(actor);
   try {
-    await tenantTx(tx => tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: control.companyId,
-      pipelineId: control.pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
-      input: {}, deadline: control.expiresAt, idempotencyKey: anchorKey(controlId) } }));
+    const opened = await tenantTx(async tx => {
+      const deadline = control.waits ? await freshMinutes(tx, actor, controlId, control.input.runId) : control.expiresAt;
+      return deadline && tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: control.companyId,
+        pipelineId: control.pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL",
+        input: {}, deadline, idempotencyKey: anchorKey(controlId) } });
+    });
+    if (!opened) return null;
   } catch (err) {
     // Asked twice at the same moment: the other one opens it, and its grant is given back once it is there.
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") return waiting();
@@ -203,6 +235,43 @@ export async function recordPhoneControl(tx: Tx, actor: Actor, phoneApprovalId: 
     details: { runId, amountUsd: null, channel: "phone", phoneApprovalId, [verdict === "APPROVED" ? "resume" : "cancel"]: RESUME_OPEN } } });
 }
 
+/**
+ * OTO-02 (APPROVALS_WAIT with RUN_BUDGET_SOURCE): asked before the signature is recorded, in a transaction of its own that is always
+ * taken back: the role of the signature reads no budget. Throws the two budget refusals; anything else is for the decision itself to say.
+ */
+export async function requireRunBudget(tenantId: string, action: ExactAction): Promise<void> {
+  if (!approvalsWait() || process.env.RUN_BUDGET_SOURCE !== "true") return;
+  const { approvalId, runId } = phoneControlInput.parse(action.input);
+  const { driveApprovedRun } = await import("./router");
+  const tried = new Error("tried");
+  await tenantTx(async tx => {
+    await lockApproval(tx, approvalId, tenantId);
+    await driveApprovedRun(tx, approvalId, runId, tenantId);
+    throw tried;
+  }).catch(err => { if (isBudgetRefusal(err)) throw err; });
+}
+
+/**
+ * The room went to another run between the look above and the start of this one. Nothing was sent, so the control waits again as before
+ * the signature; the signature itself stays in the record and is spent. False: sent, or no longer waiting.
+ */
+export async function reopenControl(tenantId: string, approvalId: string, runId: string): Promise<boolean> {
+  return tenantTx(async tx => {
+    await lockApproval(tx, approvalId, tenantId);
+    await lockRun(tx, runId, tenantId);
+    const { count } = await tx.approval.updateMany({
+      where: { id: approvalId, runId, tenantId, type: "EXTERNAL_CONTROL", status: "APPROVED",
+        consumedAt: null, openEnded: true, run: { tenantId, status: "WAITING_APPROVAL" } },
+      data: { status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null },
+    });
+    if (!count) return false;
+    await closeResume(tx, approvalId, tenantId, "no_budget");
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.reopened", resource: "approval", resourceId: approvalId,
+      details: { runId, reason: "no_budget" } } });
+    return true;
+  });
+}
+
 /** After the commit of the signature: the run goes on (or is cancelled), the order is sent once, the job is queued. */
 export async function settlePhoneControl(actor: Actor, action: ExactAction, verdict: "APPROVED" | "REJECTED"): Promise<void> {
   const input: Input = phoneControlInput.parse(action.input);
@@ -240,7 +309,10 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
   });
   const work = (async () => {
     try {
-      const moved = await move().catch(move);
+      const moved = await move().catch(move).catch(async err => {
+        if (!isBudgetRefusal(err) || !await reopenControl(tenantId, input.approvalId, input.runId)) throw err;
+        return null;
+      });
       if (!moved) return;
       const { row, from, enqueue, role } = moved;
       await sendApprovedControl({ approval: row, actor: { ...actor, role }, companyId: row.run.pipeline.companyId,

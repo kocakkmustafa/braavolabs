@@ -31,13 +31,13 @@ import { lockApproval, lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
 import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
+import { batchOf, RESUME_MAX_AGE_MS, RESUME_SWEEP_INTERVAL_MS } from "./sweep-batch";
 import { transitionRun } from "./transition";
 
-export const RESUME_SWEEP_INTERVAL_MS = 60_000;
-export const RESUME_MAX_AGE_MS = 24 * 60 * 60_000;
+export { RESUME_MAX_AGE_MS };
 /** Longer than a control and the queueing after it can take. */
 export const RESUME_GRACE_MS = 2 * 60_000;
-export const RESUME_SWEEP_BATCH = 50;
 /** Reading the list of live jobs may take longer than one add. */
 const SCAN_ANSWER_MS = 10_000;
 /** Decided approvals of live runs that are searched for an open mark in one tick. */
@@ -81,13 +81,12 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
   if (!decided.length) return result;
   if (decided.length === SCAN) logger.warn({ scan: SCAN }, "Approval resume sweeper: older decisions of live runs were not searched");
   const byId = new Map(decided.map((a) => [a.id, a]));
-  const marks = await prisma.activityLog.findMany({
+  const marks = batchOf(await prisma.activityLog.findMany({
     where: { resource: "approval", resourceId: { in: [...byId.keys()] }, details: { path: ["resume"], equals: RESUME_OPEN },
       ...(opts.tenantId ? { tenantId: opts.tenantId } : {}) },
     select: { tenantId: true, resourceId: true, details: true },
-    // Newest first: marks that keep failing cannot hold back a run that was just approved.
-    orderBy: { createdAt: "desc" }, take: RESUME_SWEEP_BATCH,
-  });
+    orderBy: { createdAt: "desc" }, take: SCAN,
+  }), now);
 
   // Read once per tick and only when a RUNNING run needs it.
   let live: Awaited<ReturnType<typeof scanLiveRunIds>> | undefined;
@@ -131,6 +130,12 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
         result.resumed++;
       });
     } catch (err) {
+      // OTO-02: signed on the phone, not sent yet and no budget for the run: the control is asked again (phone-control.ts).
+      if (isBudgetRefusal(err) && (details as { channel?: unknown } | null)?.channel === "phone" &&
+          await runWithTenant(tenantId, async () => (await import("../approval/phone-control")).reopenControl(tenantId, approvalId, runId)).catch(() => false)) {
+        result.closed++;
+        continue;
+      }
       result.failed++;
       logger.warn({ runId, err: (err as Error)?.name }, "Approval resume sweeper: run could not be continued, next tick tries again");
       if (err instanceof QueueTimeoutError) break; // the queue is silent: do not wait for it once per run
@@ -151,10 +156,10 @@ export async function sweepLostRejections(opts: { now?: number; tenantId?: strin
     where: { decidedAt: { gte: new Date(now - RESUME_MAX_AGE_MS), lt: new Date(now - RESUME_GRACE_MS) }, status: "REJECTED", type: "EXTERNAL_CONTROL",
       run: { status: "WAITING_APPROVAL", pipeline: { company: opts.tenantId ? { tenantId: opts.tenantId } : {} } } },
     select: { id: true, runId: true, decidedAt: true, run: { select: { pipeline: { select: { company: { select: { tenantId: true } } } } } } },
-    orderBy: { decidedAt: "desc" }, take: RESUME_SWEEP_BATCH,
+    orderBy: { decidedAt: "desc" }, take: SCAN,
   });
   let cancelled = 0;
-  for (const { id, runId, decidedAt, run } of rejected) {
+  for (const { id, runId, decidedAt, run } of batchOf(rejected, now)) {
     const tenantId = run.pipeline?.company.tenantId;
     if (!tenantId) continue;
     try {

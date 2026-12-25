@@ -63,6 +63,8 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "orderedReview.REJECTED": "Reviewer rejected",
   "orderedReview.consumed": "Review used",
   "orderedReview.expired": "Review expired",
+  "orderedReview.timeGiven": "Review opened for signing",
+  "orderedReview.askedAgain": "Reviewers asked again",
   "orderedReview.steeringSetAside": "Queued messages set aside for review",
 };
 

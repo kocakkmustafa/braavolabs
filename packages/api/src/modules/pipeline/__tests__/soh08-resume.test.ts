@@ -57,7 +57,7 @@ it.each([null, "former", "current"])("checks the paused agent (%s) before approv
     const guard = replay.mock.calls[0][0].assertResumeClaim;
     verify.mockResolvedValueOnce({ id: "paused" }).mockResolvedValueOnce(null);
     await guard();
-    expect(verify.mock.calls[0][0].where).toMatchObject({ agentId, runId: "run", startedAt: claimed });
+    expect(verify.mock.lastCall![0].where).toMatchObject({ agentId, runId: "run", startedAt: claimed });
     await expect(guard()).rejects.toMatchObject({ lost: true });
     return;
   }

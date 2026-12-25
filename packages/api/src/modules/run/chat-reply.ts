@@ -8,6 +8,7 @@
  * Şemada replyTo alanı YOK (sütun eklenmez): bağ ve idempotans `ActivityLog(run.chat.reply).details.replyToMessageIds`.
  * Hata ASLA ajan döngüsünü bozmaz (çağıran try/catch + non-fatal).
  */
+import { ownsRunIn } from "./run-owner";
 import { containsRawSecret, CHAT_MAX_CONTENT, CHAT_MAX_MESSAGES_PER_RUN } from "./chat";
 
 export const ASSISTANT_TRUNCATION_MARK = "\n\n[…yanıt kısaltıldı]";
@@ -61,6 +62,7 @@ export async function recordAssistantReply(
     // Eşzamanlı iki tüketici/yazıcı aynı kullanıcı mesajına çift yanıt yazmasın: koşu başına işlem-kapsamlı kilit
     // (consume CAS'ına göre daha az invaziv: mevcut çift-tüketim davranışı ve updateMany çağrısı değişmez).
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${runId}))`;
+    if (!await ownsRunIn(tx, runId)) return null; // GUV-03: another worker has the run and answers
     // Kiracı kapsamı + yazımdan hemen önce durum yeniden okunur: iptal/duraklatma/onay beklemede yazma.
     const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true, status: true } });
     if (!run || NO_WRITE_STATUSES.includes(run.status)) return null;

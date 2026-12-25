@@ -53,15 +53,15 @@ import {
 import { roundPaidEstimateMicros } from "./paid-tools";
 import {
   GrantClockUnavailable,
-  buildApprovalStamp,
   computeActionHash,
   consumeGrant,
   hasGrantCandidate,
   isExactActionApprovalEnabled,
   paidStepWhere,
-  type ApprovalStamp,
+  waitingStamp,
   type ExactAction,
 } from "../approval/exact-action";
+import { approvalsWait, waitingColumns } from "../approval/wait-switch";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
 import { openCard, waitIn } from "../run/open-card";
@@ -382,7 +382,9 @@ export function paidHandlerOutcome(output: unknown): Exclude<SpendOutcome, "canc
  * ONY-07: and of one logical step, so a parallel step that asks for the same thing gets its own card and names its own agent.
  */
 function pendingCardWhere(tenantId: string, runId: string, actionHash: string, steps?: readonly string[]) {
-  return { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash, expiresAt: { gt: new Date() }, ...paidStepWhere(steps) };
+  const card = { tenantId, runId, type: "SPEND" as const, status: "PENDING" as const, actionHash };
+  if (approvalsWait()) return { ...card, AND: [{ OR: [{ expiresAt: { gt: new Date() } }, { openEnded: true }] }, paidStepWhere(steps)] };
+  return { ...card, expiresAt: { gt: new Date() }, ...paidStepWhere(steps) };
 }
 
 /** Rows of the same step of this run, its own row first: a retry or a takeover replaces the row, the step index stays. */
@@ -493,6 +495,7 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
 
 import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 
 export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean };
 export async function executeTool(
@@ -854,6 +857,7 @@ export async function executeTool(
           runId,
           // SEC-BRA-05: owner written directly (not only via exact-action stamp).
           tenantId: context.tenantId,
+          ...waitingColumns(),
           type: "INPUT",
           description: question.slice(0, 2000),
           metadata: { toolName, question } as any,
@@ -970,13 +974,16 @@ export async function executeTool(
       ? `${action} ${conn.platform} webhook ${targetId}`
       : `${action} ${conn.platform} automation "${conn.label}"`;
     const { runId } = context;
-    // OTO-02: the n8n window starts and ends on the database clock.
-    const expiresAt = n8n ? new Date((await grantClock()).getTime() + REVIEW_WINDOW_MS) : null;
+    // OTO-02: the n8n window starts and ends on the database clock. A card without an end carries the time of asking from
+    // the same clock: parallel approvals of one run are told apart by it.
+    const asked = n8n ? await grantClock() : null;
+    const pinnedTime = !asked ? {} : approvalsWait() ? { createdAt: asked } : { expiresAt: new Date(asked.getTime() + REVIEW_WINDOW_MS) };
     const approval = await openCard(runId, context.tenantId, (tx) => tx.approval.create({
       data: {
         runId,
         tenantId: context.tenantId, // SEC-BRA-05
-        ...(expiresAt ? { id: approvalId, expiresAt } : {}),
+        ...waitingColumns(),
+        ...(asked ? { id: approvalId, ...pinnedTime } : {}),
         type: "EXTERNAL_CONTROL",
         description: description.slice(0, 2000),
         // BRA-UX-API-01c: riskLevel registry meta'sından; TRIGGER geri alınamaz, PAUSE/RESUME birbirinin tersi.
@@ -1127,7 +1134,7 @@ export async function executeTool(
     // only if it can atomically spend such a grant, otherwise a new PENDING
     // approval is stamped with nonce + action hash + expiry. A changed input
     // hashes differently, so an old approval cannot authorise it.
-    let exactStamp: ApprovalStamp | undefined;
+    let exactStamp: ReturnType<typeof waitingStamp> | undefined;
     let grantConsumed = false;
     let monthOf: MonthOf | null = null;
     // ONY-07: the logical step of a paid call the model makes (a replay names its own approval instead)
@@ -1253,7 +1260,7 @@ export async function executeTool(
         const expectedGrant = { tenantId: context.tenantId, runId: context.runId, actionHash, ...(paidStep ? { paidSteps: paidStep.ids } : {}) };
         if (askScope && !context.replayApproved) {
           // Never pick up a prior approval on a new request.
-          exactStamp = buildApprovalStamp(action);
+          exactStamp = waitingStamp(action);
         } else if (paidTool && context.spend && paidEstimateMicros !== null) {
           // PR-4a (A1-A4): a paid call spends its grant INSIDE the reservation transaction (locks, record, minute counter, grant
           // CAS on the database clock, spend row). Without a candidate grant there is nothing to open a transaction for.
@@ -1295,10 +1302,10 @@ export async function executeTool(
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");
-              exactStamp = buildApprovalStamp(action);
+              exactStamp = waitingStamp(action);
             }
           } else {
-            exactStamp = buildApprovalStamp(action);
+            exactStamp = waitingStamp(action);
           }
         } else {
           const grant = await ownedWrite(context.runId!, (db) => consumeGrant(db, expectedGrant, currentRunOwner(context.runId) ? () => grantClockIn(db) : grantClock, { useWindow: true, ...(context.replayApprovalId !== undefined ? { approvalId: context.replayApprovalId } : {}) }));
@@ -1317,7 +1324,7 @@ export async function executeTool(
             });
             logger.info({ toolName, approvalId: grant.approvalId }, "Exact-action grant consumed — tool may run");
           } else {
-            exactStamp = buildApprovalStamp(action);
+            exactStamp = waitingStamp(action);
           }
         }
       } catch (err) {
@@ -1398,6 +1405,7 @@ export async function executeTool(
             ...(money ? { reversible: false } : {}),
           } as any,
           status: "PENDING" as const,
+          ...waitingColumns(),
           ...(exactStamp ?? {}),
         };
       const runId = context.runId as string;
@@ -1557,8 +1565,9 @@ export async function executeTool(
     if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
-    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again.
-    if (err instanceof ResumeClaimError && currentRunOwner(context.runId)) throw err;
+    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again. A global stop
+    // is one: the manager's turn is saved with it, so a run paused at that moment does not begin again from nothing.
+    if (err instanceof ResumeClaimError && !(err instanceof ScopeStopError) && currentRunOwner(context.runId)) throw err;
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
     if (ran) {

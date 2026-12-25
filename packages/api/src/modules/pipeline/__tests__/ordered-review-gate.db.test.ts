@@ -8,7 +8,7 @@ import { signedApproval } from "@braavo/core";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 import { enrollPhoneKey, type Enrolled } from "./enroll-phone-key";
 
@@ -553,6 +553,130 @@ d("ordered review in a real sequential run", () => {
     expect(ran).toEqual(["draft", "draft", "draft", "draft"]);
   }, 90_000);
 
+  it("waits until its reviewers decide, days if need be, and every reading can be signed for half an hour (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    try {
+      const over = (runId: string) => setRun(runId, { deadline: new Date(Date.now() - 1000) });
+      // The hours that pass: the time that was given lies back, and so does what the log says of it.
+      const later = async (runId: string, hours = 120) => {
+        const { deadline } = await run(runId);
+        const back = new Date(deadline!.getTime() - hours * 3600_000);
+        await setRun(runId, { deadline: back });
+        for (const row of await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: { in: ["orderedReview.selected", "orderedReview.timeGiven"] } } })) {
+          if ((row.details as { issuedDeadline?: string }).issuedDeadline !== deadline!.toISOString()) continue;
+          await db.activityLog.update({ where: { id: row.id }, data: { details: { ...row.details as object, issuedDeadline: back.toISOString() } } });
+        }
+      };
+      const runId = await start(), own = await start();
+      await later(runId);
+      await over(own); // a deadline somebody set for the run itself still ends it
+      await runApprovalExpiry();
+      expect((await run(own)).status).toBe("CANCELLED");
+      expect((await run(runId)).status).toBe("WAITING_APPROVAL");
+      expect(await review(runId)).toMatchObject({ closed: false });
+      expect((await http(second, "")).body.items.find((i: { runId: string }) => i.runId === runId)).toMatchObject({ expiresAt: null });
+      expect((await http(second, `/${runId}/view`)).body).toMatchObject({ state: "waiting", outdated: false, expiresAt: null });
+
+      // Somebody whose turn it is not gets no reading and changes nothing.
+      const before = (await run(runId)).deadline;
+      expect((await read(second, runId)).status).toBe(404);
+      expect((await run(runId)).deadline).toEqual(before);
+      const early = await sign(first, runId);
+      const until = (await read(first, runId)).body.expiresAt;
+      expect(until).toBe(early.envelope.payload.expiresAt ?? until);
+      expect(Date.parse(until) - Date.now()).toBeGreaterThan(25 * 60_000);
+      expect(Date.parse(until) - Date.now()).toBeLessThanOrEqual(30 * 60_000 + 2_000);
+      // Signed too late: refused, the review still waits, the next reading can be signed.
+      await later(runId, 1);
+      expect((await http(first, `/${runId}/decide`, early)).status).toBe(409);
+      expect((await decide(first, runId)).res).toMatchObject({ status: 200, body: { closed: false } });
+      await later(runId);
+      await runApprovalExpiry();
+      // A plain resume waits again for the second signature.
+      await resume(runId);
+      expect((await run(runId)).status).toBe("WAITING_APPROVAL");
+      expect(await review(runId)).toMatchObject({ closed: false, position: 1 });
+      expect(ran).toEqual(["draft", "draft"]);
+      expect((await decide(second, runId)).res).toMatchObject({ status: 200, body: { closed: true, resumed: true } });
+      await ended(runId, "COMPLETED");
+      expect(ran).toEqual(["draft", "draft", "publish", "report"]);
+      expect((await run(runId)).deadline).toBeNull();
+
+      // All signed, but another approval held the run for days: the old signatures start nothing, they are asked for again.
+      await setPlan([first]);
+      ran = [];
+      const held = await start();
+      const hold = await db.approval.create({ data: { runId: held, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING", openEnded: true } });
+      expect((await decide(first, held)).res).toMatchObject({ status: 200, body: { closed: true, resumed: false } });
+      expect((await run(held)).deadline!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+      await later(held);
+      await runApprovalExpiry();
+      expect((await run(held)).status).toBe("WAITING_APPROVAL");
+      await db.approval.update({ where: { id: hold.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await resume(held);
+      expect((await run(held)).status).toBe("WAITING_APPROVAL");
+      expect(await review(held)).toMatchObject({ closed: false, position: 0, decisions: [] });
+      expect(ran).toEqual(["draft"]);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: hold.id } })).consumedAt).toBeNull();
+      expect((await read(first, held)).body).toMatchObject({ attempt: 2 });
+      await decide(first, held);
+      await ended(held, "COMPLETED");
+      expect(ran).toEqual(["draft", "publish", "report"]);
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: held, action: "orderedReview.askedAgain" } })).toBe(1);
+
+      // An early signature whose key was withdrawn before the step starts: asked again, a new key signs.
+      ran = [];
+      const lost = await start();
+      const pause = await db.approval.create({ data: { runId: lost, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING", openEnded: true } });
+      expect((await decide(first, lost)).res).toMatchObject({ status: 200, body: { closed: true, resumed: false } });
+      const { deviceId, keyId } = keys.get(first)!;
+      await db.deviceCredential.updateMany({ where: { tenantId: seed.tenantId, userId: first, deviceId, keyId }, data: { revokedAt: new Date() } });
+      await db.approval.update({ where: { id: pause.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await resume(lost);
+      expect((await run(lost)).status).toBe("WAITING_APPROVAL");
+      expect(await review(lost)).toMatchObject({ closed: false, position: 0, decisions: [] });
+      expect(ran).toEqual(["draft"]);
+      keys.set(first, await runWithTenant(seed.tenantId, () => enrollPhoneKey(db, seed.tenantId, first)));
+      await decide(first, lost);
+      await ended(lost, "COMPLETED");
+      expect(ran).toEqual(["draft", "publish", "report"]);
+
+      // An archived company waits for nobody.
+      const gone = await start();
+      await later(gone);
+      await db.company.updateMany({ where: { id: seed.companyId, tenantId: seed.tenantId }, data: { status: "ARCHIVED" } });
+      await runApprovalExpiry();
+      await db.company.updateMany({ where: { id: seed.companyId, tenantId: seed.tenantId }, data: { status: "ACTIVE" } });
+      expect((await run(gone)).status).toBe("CANCELLED");
+      await setPlan();
+    } finally { delete process.env.APPROVALS_WAIT; }
+  }, 120_000);
+
+  it("a group of reviewed steps waits at each one, and a spent one is not asked for again (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    try {
+      await steps([
+        { name: "draft", agentRole: "writer", order: 0 },
+        { name: "mail", agentRole: "writer", order: 1, config: reviewed([first]) },
+        { name: "post", agentRole: "writer", order: 1, config: reviewed([second]) },
+      ]);
+      const runId = await start();
+      await decide(first, runId);
+      await vi.waitFor(async () => expect((await run(runId)).resumeCursor).toBe(2), { timeout: 30_000, interval: 100 });
+      await ended(runId, "WAITING_APPROVAL");
+      const { deadline } = await run(runId);
+      await setRun(runId, { deadline: new Date(deadline!.getTime() - 5 * 24 * 3600_000) });
+      const asked = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.selected" } });
+      const last = asked.find(a => (a.details as { stepIndex: number }).stepIndex === 2)!;
+      await db.activityLog.update({ where: { id: last.id }, data: { details: { ...last.details as object, issuedDeadline: new Date(deadline!.getTime() - 5 * 24 * 3600_000).toISOString() } } });
+      await runApprovalExpiry();
+      expect((await decide(second, runId)).res).toMatchObject({ status: 200, body: { closed: true, resumed: true } });
+      await ended(runId, "COMPLETED");
+      expect(ran).toEqual(["draft", "mail", "post"]);
+      expect(await logged(runId, "orderedReview.selected")).toBe(2);
+    } finally { delete process.env.APPROVALS_WAIT; }
+  }, 90_000);
+
   it("never runs a plan with ordered signatures under a manager, with the flag ON or OFF", async () => {
     const manager = await writer();
     const pipeline = (data: object) => db.pipeline.updateMany({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data });
@@ -776,6 +900,59 @@ d("ordered review in a real sequential run", () => {
     expect((await ask()).status).toBe(201);
   }, 90_000);
 
+  /** GUV-03: a signed step of a running run, and two workers that took the run one after the other. */
+  async function signedAndTakenTwice() {
+    vi.stubEnv("RUN_SINGLE_OWNER", "true");
+    const { takeRun } = await import("../../run/run-owner");
+    const { runAsOwner } = await import("../../run/owner-context");
+    await setPlan([first]);
+    const runId = await start();
+    // Another undecided approval keeps the run waiting after the review closes.
+    const other = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "SPEND", description: "x", status: "PENDING" } });
+    await decide(first, runId);
+    await db.approval.deleteMany({ where: { id: other.id, tenantId: seed.tenantId } });
+    await setRun(runId, { status: "RUNNING", state: "RUNNING" });
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 1, stepName: "publish", agentRole: "writer", config: reviewed([first]), ...await held(runId) };
+    const take = async () => {
+      await setRun(runId, { ownerUntil: new Date(Date.now() - 1_000) });
+      const got = await takeRun(seed.tenantId, runId);
+      if (got.kind !== "taken") throw new Error("not taken");
+      return () => runWithTenant(seed.tenantId, () => runAsOwner(got.owner, () => passOrderedReview(input)));
+    };
+    const late = await take();
+    return { runId, late, now: await take() };
+  }
+
+  it("a worker that lost the run spends no signature; the one that has it does", async () => {
+    try {
+      const { runId, late, now } = await signedAndTakenTwice();
+      await expect(late()).rejects.toMatchObject({ lost: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).not.toContain("consumedAt");
+      expect(await now()).toMatchObject({ proceed: true, gated: true });
+      expect(JSON.stringify((await review(runId))!.decisions)).toContain("consumedAt");
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
+  it("a person decides an open question while its run's step is taken: both get their turn", async () => {
+    try {
+      const { runId, now } = await signedAndTakenTwice();
+      const ledger = await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, stepIndex: 0, fromProvider: "ANTHROPIC", fromModel: "m", reason: "MANUAL", status: "OPEN" } });
+      const card = await db.approval.create({ data: { runId, tenantId: seed.tenantId, type: "HANDOFF", description: "x", status: "PENDING", metadata: { handoffId: ledger.id } } });
+      const waiting = async () => (await db.$queryRaw<{ n: number }[]>`
+        SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0].n;
+      let passing: Promise<unknown> = Promise.resolve();
+      // The order of every decision: the question first, then its run.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${card.id} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+        passing = now();
+        passing.catch(() => undefined);
+        await vi.waitFor(async () => expect(await waiting()).toBeGreaterThan(0), { timeout: 10_000, interval: 50 });
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} AND tenant_id = ${seed.tenantId} FOR UPDATE`;
+      }, { timeout: 30_000 });
+      expect(await passing).toMatchObject({ proceed: true });
+    } finally { vi.unstubAllEnvs(); }
+  }, 90_000);
+
   it("a signed step gets the results of what it asked itself, never those of something older", async () => {
     const { resultForAgent } = await import("../../run/steering");
     const { tenantTx } = await import("../../../lib/db");
@@ -956,7 +1133,12 @@ d("ordered review in a real sequential run", () => {
     }
   }, 90_000);
 
-  it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
+  // With one owner per run (run-owner.md) "a job that meets a held run waits in the queue and uses up no attempt": it never comes to the
+  // step while the first job has the run, and ends once the run has. What the run did is the same in both states.
+  it.each([["alone", 1, "false"], ["in a parallel group", 0, "false"], ["alone", 1, "true"], ["in a parallel group", 0, "true"]] as const)("a second job of the run leaves a step finished by the first alone: %s (order %s, RUN_SINGLE_OWNER %s)", async (_name, order, single) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", single);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const state = async (id: string) => (await queue.runQueue.getJob(id))?.getState();
     await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
       { name: "report", agentRole: "writer", order: 2 }]);
     const runId = await start();
@@ -964,13 +1146,17 @@ d("ordered review in a real sequential run", () => {
     during.publish = async () => {
       wait.maxMs = 20_000;
       other = await runWithTenant(seed.tenantId, () => runner.enqueueRun(runId, { jobId: `second-${runId}` }));
-      await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
+      await vi.waitFor(async () => expect(await state(other)).toBe(single === "true" ? "delayed" : "active"), { timeout: 10_000, interval: 50 });
       await new Promise(r => setTimeout(r, 1_000));
     };
-    // The run goes on until the second job has ended, so that job meets the finished step and not a finished run.
-    during.report = () => vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 15_000, interval: 50 });
+    // OFF: the run goes on until the second job has ended, so that job meets the finished step and not a finished run.
+    during.report = async () => {
+      if (single === "true") expect(await state(other)).not.toBe("completed");
+      else await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 15_000, interval: 50 });
+    };
     await decide(first, runId);
     await ended(runId, "COMPLETED");
+    await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 40_000, interval: 100 });
     expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
     expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);

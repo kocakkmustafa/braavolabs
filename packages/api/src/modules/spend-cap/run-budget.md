@@ -31,6 +31,16 @@ tool call is refused with "no budget is defined for this run", on every origin.
   the work session row, in the store's order.
 - **Record**: a `run.budget` activity row (budget, agents, rooms) in the same transaction.
 
+**With `APPROVALS_WAIT`** a run that waits for a person may wait without an end, so it keeps no unused budget: it counts with what it
+has used. When it goes on (a decision, a resume, a retry; also from a pause, because it may have been paused while it waited)
+`admitWaitingRun` takes the tenant's fence in that same transaction and counts the run with its whole budget again. Every limit must
+still hold, a room of exactly 0 is enough. Otherwise `409 RUN_BUDGET_NO_ROOM` with the scope (`409 RUN_BUDGET_UNREADABLE` when it
+cannot be read): nothing is saved, the card stays open and can be decided again once there is room, or refused. A "no" is
+never held back: one to a sandbox escape lets the run go on without this question, and `checkMonth` below then stands before each step
+and paid tool of it. The decision holds the card and the run before
+it takes the fence, a paid reservation takes the fence before its own run. The two meet only on one and the same run; the database then
+ends one of them, and both sides roll back whole.
+
 Hierarchical pipelines get no budget: paid tools do not run in hierarchical loops.
 
 ## The limits again while a run goes on
@@ -68,7 +78,7 @@ refused.
 | paid tool | it was reserved this month; an adjustment lowers only a reservation of the same month, never the month itself |
 | step cost | the step was created, started or ended this month, or has not ended |
 | run cost beyond all its step costs | the run is live, or its row was last written this month |
-| budget of a live run | always, in full |
+| budget of a live run | always, in full; with `APPROVALS_WAIT` not while it waits for a person |
 
 A run that was only cancelled or edited this month brings nothing in from steps that have an earlier end of their own. When a date is missing the money
 counts, it never vanishes:

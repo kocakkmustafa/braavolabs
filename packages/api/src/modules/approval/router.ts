@@ -1,4 +1,5 @@
-import { controlReview, REVIEW_WINDOW_MS, reviewFor, staleControls } from "../external/n8n-approval";
+import { controlReview, REVIEW_WINDOW_MS, staleControls } from "../external/n8n-approval";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
@@ -26,13 +27,14 @@ import { refuseDuringSignedStep } from "../run/steering";
 import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
-import { toPublicCompany } from "../company/redact";
-import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQuestion } from "./list-select";
+import { APPROVAL_LIST_SELECT } from "./list-select";
+import { againIfEnded } from "../../lib/deadlock";
+import { presentApprovals } from "./present";
+import { changedNow, checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
+import { approvalsWait } from "./wait-switch";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
-import { withApprovalDetails } from "./details";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
-import { OUTSIDE_ASK, outsideAskOf, TAKEN_BACK, takenBack, withOutsideAsk } from "../external/outside-ask-text";
-import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
+import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
 import { hasGate } from "./open-gate";
@@ -41,11 +43,6 @@ import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-req
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
 import { rateLimit } from "../../middleware/rateLimit";
-import {
-  type ApprovalArtifact,
-  extractArtifactFromInput,
-  artifactFromDraft,
-} from "./artifact";
 
 export const approvalRouter = Router();
 approvalRouter.use(capturePairingHandle);
@@ -95,9 +92,11 @@ approvalRouter.post("/paired/receipt", async (req, res) => {
 
 // Never send signed decisions through the legacy parser or resume a run here.
 for (const operation of ["review", "decide"] as const) {
-  approvalRouter.post("/:id/paired/" + operation, requirePermission("approval:decide"), async (req, res) => {
+  approvalRouter.post("/:id/paired/" + operation, requirePermission("approval:decide"), async (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
-    const result = await phoneDecision(req, operation).catch(() => null);
+    let budget: unknown;
+    const result = await phoneDecision(req, operation).catch(err => { if (isBudgetRefusal(err)) budget = err; return null; });
+    if (budget) return next(budget);
     if (!result) return void res.status(404).json({ error: "Not found" });
     if ("error" in result) return void res.status(426).json(result);
     res.json(result);
@@ -113,81 +112,6 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
   if (!approvalId) return void res.status(404).json({ error: "Not found" });
   res.json({ approvalId });
 });
-
-const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
-
-/**
- * Feature D5: attach the reviewable draft/content artifact to each approval so
- * the queue card can show the actual work product (email subject+body, post
- * text) instead of a one-line description. Spend-only approvals (ad_spend) get
- * `artifact: null` and render exactly as before.
- *
- * Resolution order, cheapest first:
- *   1. The pending tool input (`metadata.input`) — the content the agent is
- *      asking to act on, already tenant-scoped via the approval lookup.
- *   2. The `drafts` table — if the run that owns this approval produced drafts,
- *      surface the most recent one (tenant-scoped through the run's company).
- *      Nothing ties that draft to the approval, so it carries `guessed: true`.
- */
-async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown }>(
-  approvals: T[],
-  tenantId: string,
-): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
-  // First pass: try the tool input — no extra query needed.
-  const enrolling = approvals.filter(isEnrollment);
-  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => (a.metadata as { input?: unknown }).input)) : [];
-  const out = approvals.map((a) => {
-    const meta =
-      a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
-        ? (a.metadata as Record<string, unknown>)
-        : {};
-    const card = isEnrollment(a) ? cards[enrolling.indexOf(a)] ?? null : null;
-    // A change after the decision says nothing about what the person decided on.
-    const artifact = isEnrollment(a) ? (card?.changed && a.status !== "PENDING" ? null : card) : extractArtifactFromInput(meta.input);
-    return { approval: a, artifact, runId: a.runId };
-  });
-
-  // Second pass: for approvals with no inline content, look up a draft created
-  // in the same run's company. Batched by company so N approvals = ≤1 query
-  // per distinct company, never one-per-approval.
-  // AJS-09: an approval of a stage is about this run's own work, so the newest draft of the company is never its content.
-  const isStage = (a: { metadata?: unknown }) => !!(a.metadata as { stage?: unknown } | null | undefined)?.stage;
-  const needsDraft = out.filter((o) => !o.artifact && !isEnrollment(o.approval) && !isStage(o.approval) && !outsideAskOf(o.approval.metadata)); // its mails are never some other draft
-  if (needsDraft.length > 0) {
-    const runIds = [...new Set(needsDraft.map((o) => o.runId))];
-    const runs = await prisma.run.findMany({
-      where: { id: { in: runIds }, pipeline: { company: { tenantId } } },
-      select: { id: true, pipeline: { select: { companyId: true } }, createdAt: true },
-    });
-    const runToCompany = new Map(runs.map((r) => [r.id, r.pipeline.companyId]));
-
-    // The lookup depends only on the company, so it runs once per distinct company
-    // (approvals of the same company share the answer); each query is its own
-    // RLS-bound transaction, so one per approval was an N+1 on the connection pool.
-    const draftByCompany = new Map<string, Promise<Parameters<typeof artifactFromDraft>[0] | null>>();
-    for (const o of needsDraft) {
-      const companyId = runToCompany.get(o.runId);
-      if (!companyId) continue;
-      // Most recent pending/approved draft for this company is the best guess at
-      // "the content this approval is about". Tenant isolation holds because the
-      // company was reached only through this tenant's run.
-      let pending = draftByCompany.get(companyId);
-      if (!pending) {
-        pending = prisma.draft.findFirst({
-          where: { companyId, company: { tenantId }, status: { in: ["PENDING", "APPROVED"] } },
-          orderBy: { createdAt: "desc" },
-          select: { type: true, title: true, channel: true, content: true },
-        });
-        draftByCompany.set(companyId, pending);
-      }
-      const draft = await pending;
-      const artifact = draft && artifactFromDraft(draft);
-      if (artifact) o.artifact = { ...artifact, guessed: true };
-    }
-  }
-
-  return out.map((o) => ({ ...o.approval, artifact: o.artifact }));
-}
 
 const APPROVAL_STATUSES = ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] as const;
 
@@ -232,19 +156,7 @@ approvalRouter.get("/", async (req, res, next) => {
     });
     const page = paged ? approvals.slice(0, limit) : capRows(res, approvals);
     const nextCursor = paged && approvals.length > limit ? encodeCursor(page[page.length - 1]) : null;
-    // BRA-SEC-01: strip Company.config secrets (webhookSecret etc.) from the nested company.
-    const safe = page.map((ap) => ({
-      ...ap,
-      ...(ap.type === "EXTERNAL_CONTROL" && ap.status === "PENDING" && reviewFor(ap, req.auth!.userId)
-        ? { controlReview: reviewFor(ap, req.auth!.userId) } : {}),
-      ...(expiryView ? { status: "EXPIRED" as const } : {}),
-      run: ap.run && {
-        ...ap.run,
-        pipeline: ap.run.pipeline && { ...ap.run.pipeline, company: toPublicCompany(ap.run.pipeline.company) },
-      },
-    }));
-    // artifact ham metadata'dan çıkarılır, sonra metadata yalnız toolName'e indirilir (BRA-P0-04h).
-    const withArtifacts = (await attachArtifacts(safe, req.auth!.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(withOutsideAsk).map(projectApprovalRow);
+    const withArtifacts = await presentApprovals(page, req.auth!, { expired: expiryView });
 
     if (groupBy === "run") {
       const groups = new Map<string, { runId: string; runTitle: string | null; approvals: unknown[] }>();
@@ -367,6 +279,8 @@ const decideSchema = z.object({
   // Optional operator note. For INPUT approvals (agent ask_user), an APPROVED
   // note is required for bounded questions. For SPEND it is audit-only.
   note: z.string().max(4000).optional(),
+  // OTO-02: from /open. A yes with it is for the state that was opened.
+  window: z.string().min(1).max(400).optional(),
   // EK4-05: the note was given on the question's notification. It may answer a question and approve nothing else.
   reply: z.literal(true).optional(),
 });
@@ -375,6 +289,15 @@ const decideSchema = z.object({
 approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
+});
+
+// OTO-02 (APPROVALS_WAIT, OFF = 404): opens a waiting card: its state read again, and five minutes to say yes to exactly that (open-ended.ts).
+approvalRouter.post("/:id/open", requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { shown } = z.strictObject({ shown: z.string().regex(/^[a-f0-9]{64}$/).optional() }).parse(req.body ?? {});
+    res.json(await openCard(req.auth!, req.params.id, shown));
+  } catch (err) { next(err); }
 });
 
 // POST /api/v1/approvals/:id/decide
@@ -392,7 +315,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review, client, reply } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client, window, reply } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -406,6 +329,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
     if (reply && !replyAllowed(approval, decision, note, reason, review, client)) throw new AppError(400, "Only a question can be answered here");
+    // Before every other check of a yes: what changed since the opening is said as such.
+    const opened = window !== undefined && decision === "APPROVED" && approval.openEnded === true && approvalsWait()
+      ? { window, shown: await shownNow(req.auth!, approval.id) } : null;
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)
@@ -450,13 +376,17 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.type === OUTSIDE_ASK && decision === "APPROVED" && !await mayAsk(req.auth!.tenantId, approval.run.pipeline.companyId)) {
       throw new AppError(409, "Work of this company is stopped; this can only be refused");
     }
-    const result = await tenantTx(async (tx) => {
+    // OTO-02: the budget of the run is asked for inside, so a decision can meet a paid step of the same run and be the side the
+    // database ends. Everything in here is written by the transaction itself, so it is made again as if for the first time.
+    const once = approvalsWait() ? againIfEnded : <T>(decide: () => Promise<T>) => decide();
+    const result = await once(() => tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
       // changes between decision and consumption. Keep the tenant-scoped CAS.
-      const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null }>>`
+      const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null; openEnded?: boolean }>>`
         WITH pending AS MATERIALIZED (
-          SELECT CASE
+          SELECT a.open_ended, CASE
+            WHEN a.open_ended THEN a.expires_at
             WHEN a.expires_at IS NULL AND (a.action_hash IS NOT NULL OR a.nonce IS NOT NULL) THEN NULL
             ELSE LEAST(a.expires_at, a.created_at + interval '24 hours')
           END AS deadline
@@ -469,19 +399,32 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             AND a.status = 'PENDING'
           FOR UPDATE OF a
         )
-        SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
+        SELECT clock_timestamp() AS now, deadline AS "expiresAt", open_ended AS "openEnded" FROM pending
       `;
       if (!locked) return { won: false as const, notReady: false, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
       // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
       // Approval first, then run: the order of /stop and of every other path that takes both.
-      if (review) await lockRun(tx, approval.runId, req.auth!.tenantId);
+      if (review || opened) await lockRun(tx, approval.runId, req.auth!.tenantId);
       const { now: decidedAt, expiresAt } = locked;
+      const waits = locked.openEnded === true;
       if (!(decidedAt instanceof Date) || !Number.isFinite(decidedAt.getTime()) ||
-          !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+          (!(waits && expiresAt === null) && (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())))) {
         throw new AppError(503, "Approval timing unavailable");
       }
-      if (expiresAt <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
+      if (waits) {
+        // OTO-02: only the date its own program set ends it. Any other date is the signing time of a phone and says nothing about this answer.
+        if (approval.type === OUTSIDE_ASK) {
+          if (expiresAt && expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+        } else if (expiresAt) {
+          await tx.approval.updateMany({ where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } }, data: { expiresAt: null } });
+        }
+        if (opened) await checkWindow(tx, req.auth!, approval.id, opened.window, opened.shown, decidedAt);
+        // An answer to a question (INPUT) is not a signature: it needs no window and is never late while the card waits.
+        else if (decision === "APPROVED" && !(approval.type === "INPUT" && approvalsWait()) && oldLimit(approval) <= decidedAt.getTime()) {
+          throw approvalsWait() ? openAgain() : new AppError(409, "Approval expired");
+        }
+      } else if (expiresAt! <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
@@ -494,7 +437,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
         where: { id: approval.id, status: "PENDING",
-          ...(review ? { consumedAt: null, expiresAt: { gt: decidedAt } } : {}),
+          ...(review ? { consumedAt: null, ...(waits ? {} : { expiresAt: { gt: decidedAt } }) } : {}),
           ...(external ? { type: approval.type, runId: approval.runId, metadata: { equals: prevMeta as import("@prisma/client").Prisma.InputJsonObject } } : {}),
           run: {
             ...(review ? { OR: [
@@ -505,7 +448,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
                 approvals: { some: { id: { not: approval.id }, status: "APPROVED" as const, type: { not: "HANDOFF" as const },
                   // Decided while this request was open: an older approval of the run is not a parallel one. Both times are
                   // the database clock's (a pinned request always has a deadline, one window after it was made).
-                  decidedAt: { gte: approval.expiresAt ? new Date(approval.expiresAt.getTime() - REVIEW_WINDOW_MS) : approval.createdAt } } } }]),
+                  decidedAt: { gte: approval.expiresAt && !waits ? new Date(approval.expiresAt.getTime() - REVIEW_WINDOW_MS) : approval.createdAt } } } }]),
             ] } : {}),
             pipeline: { company: { ...memberCompany(req.auth!), ...(review ? { id: companyId } : {}) } },
           },
@@ -514,6 +457,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           status: decision,
           decidedBy: req.auth!.userId,
           decidedAt,
+          ...(waits && decision === "APPROVED" ? useUntil(approval, decidedAt) : {}),
           ...(stamp ? { decidedChannel: stamp.channel, decidedClientId: stamp.clientId } : {}),
         },
       });
@@ -629,7 +573,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       }
 
       return { won: true as const, enqueue, from };
-    });
+    }));
 
     if (!result.won) {
       // Lost the claim. A human admin who decided leaves decided_by set; /stop and the expiry cron close an approval with
@@ -647,6 +591,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
       } catch { /* the text is cosmetic: keep the status code and the old wording */ }
+      // OTO-02: written anew between the read and the lock: it is still open.
+      if (expired && approval.openEnded && approvalsWait()) throw changedNow();
       if (expired && result.notReady) throw new AppError(409, "The run is not waiting for this yet; try again", undefined, RUN_NOT_READY);
       if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem

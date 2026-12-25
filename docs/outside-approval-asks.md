@@ -12,6 +12,7 @@ Switch: `OUTSIDE_APPROVAL_ASKS`, default OFF. OFF: every address below answers 4
 - A connection that is bound to a company gets a credential for that company only. One that belongs to the whole workspace gets one per company.
 - The connection must be switched on, the company active, the credential not withdrawn. Each of these is read again for every request and again at the moment of the approval.
 - Limits: 20 open asks and 60 new ones an hour for one connection, counted over all its rows under a lock; an ask lives 5 minutes to 24 hours, one hour when nothing is said. Requests are also limited by address.
+- With the switch `APPROVALS_WAIT` (default OFF) an ask without `expiresInSeconds` has no end: it waits until a person decides or the program withdraws it, and its `expiresAt` is `null`. A time the program names still ends the ask. An ask that waits counts as open, so a program that gives up on one should withdraw it.
 
 ### What the person sees
 - An own kind of approval, `OUTSIDE_ASK`, with its own label. It is never shown as a step of an agent.
@@ -73,7 +74,7 @@ Answer, 201 for a new ask and 200 for a known one:
 { "op": "answer", "request": "invoice-1042" }
 ```
 
-Ask every 30 seconds or slower until `status` is not `waiting`. Go on only on `approved`. Everything else, an error included, is no approval.
+Ask every 30 seconds or slower until `status` is not `waiting`. Go on only on `approved`. Everything else, an error included, is no approval. When `expiresAt` is `null` the ask has no end: the flow decides how long it asks, and withdraws the ask when it stops waiting.
 
 ### Withdraw
 

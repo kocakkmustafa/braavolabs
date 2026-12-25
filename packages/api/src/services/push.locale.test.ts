@@ -53,6 +53,16 @@ describe("per-device push rendering", () => {
     expect(deadFromDeliveries).toEqual([[]]);
   });
 
+  it("OTO-02: a quiet push has no sound, no wake and ordinary priority, in the language of the device", async () => {
+    vi.stubEnv("LOCK_STATUS_WAKE", "true");
+    ownership.currentDevices.mockResolvedValue([device("a", "tr")]);
+    await notifyUser("owner-A", "approval", { title: "t", body: "b", quiet: true, data: { kind: "approval", id: "a1" },
+      localized: { title: "push.waitingTitle", body: "push.waitingBody", parameters: { count: 3 } } });
+    vi.unstubAllEnvs();
+    expect(messagesAt()).toEqual([{ to: "synthetic-a", title: "Onaylar seni bekliyor", body: "Kararını bekleyen onay sayısı: 3",
+      data: { kind: "approval", id: "a1", v: 1 }, priority: "default", channelId: "approvals" }]);
+  });
+
   it("carries the reply category only for a run's question that names its id", async () => {
     ownership.currentDevices.mockResolvedValue([device("a", "en")]);
     await notifyUser("owner-A", "approval", { ...payload, data: { kind: "run", id: "r1", question: "q1" } });

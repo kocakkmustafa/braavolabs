@@ -84,20 +84,21 @@ describe("GET /approvals yanıt-anahtar sözleşmesi", () => {
     expect(arg.include).toBeUndefined();
     expect(arg.select).toBe(APPROVAL_LIST_SELECT);
     const sel = arg.select;
+    // `actionHash` and `openEnded` are read for the server only; the answer test below pins that they stay out.
     expect(Object.keys(sel).sort()).toEqual([
-      "amountUsd", "createdAt", "decidedAt", "decidedBy", "description", "expiresAt",
-      "id", "metadata", "run", "runId", "status", "type",
+      "actionHash", "amountUsd", "createdAt", "decidedAt", "decidedBy", "description", "expiresAt",
+      "id", "metadata", "openEnded", "run", "runId", "status", "type",
     ]);
     expect(Object.keys(sel.run.select).sort()).toEqual(RUN_KEYS);
     expect(Object.keys(sel.run.select.pipeline.select).sort()).toEqual(PIPELINE_KEYS);
     expect(Object.keys(sel.run.select.pipeline.select.company.select).sort()).toEqual(COMPANY_KEYS);
     for (const k of FORBIDDEN) {
-      for (const level of [sel, sel.run.select, sel.run.select.pipeline.select]) expect(level).not.toHaveProperty(k);
+      for (const level of [...(k === "actionHash" ? [] : [sel]), sel.run.select, sel.run.select.pipeline.select]) expect(level).not.toHaveProperty(k);
     }
   });
 
   it("düz dizi: onay + iç içe anahtarlar izinli kümeden ibaret; metadata yalnız toolName; sır yok", async () => {
-    approvalFindMany.mockResolvedValue([row(1)]);
+    approvalFindMany.mockResolvedValue([{ ...row(1), actionHash: "SECRET-HASH", openEnded: false }]);
     const { res } = await invoke();
     const a = res.body[0];
     expect(Object.keys(a).sort()).toEqual(APPROVAL_KEYS);
@@ -107,7 +108,7 @@ describe("GET /approvals yanıt-anahtar sözleşmesi", () => {
     expect(a.metadata).toEqual({ toolName: "send_email" });
     expect(a.run.pipeline.company.config).toEqual({ niche: "n", webhookSecretSet: true });
     const json = JSON.stringify(res.body);
-    for (const bad of ["SECRET-INPUT", "SECRET-NOTE", "SECRET-CFG", "handoffId"]) expect(json).not.toContain(bad);
+    for (const bad of ["SECRET-HASH", "openEnded", "SECRET-INPUT", "SECRET-NOTE", "SECRET-CFG", "handoffId"]) expect(json).not.toContain(bad);
     for (const k of FORBIDDEN) expect(a).not.toHaveProperty(k);
   });
 
