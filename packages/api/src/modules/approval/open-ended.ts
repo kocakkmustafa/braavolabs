@@ -24,7 +24,7 @@ import { grantClockIn } from "./grant-clock";
 import { APPROVAL_LIST_SELECT } from "./list-select";
 import { isPermissionQuestion } from "./open-gate";
 import { presentApprovals } from "./present";
-import { cardNow } from "./step-card";
+import { cardNow, stepAgentsNow } from "./step-card";
 import { approvalsWait } from "./wait-switch";
 
 type Tx = Prisma.TransactionClient;
@@ -106,6 +106,7 @@ async function stateNow(tx: Tx, actor: Actor, row: WaitingRow): Promise<{ digest
   const plain: unknown = JSON.parse(JSON.stringify([
     "approval-state.v1", row.id, row.runId, row.type, row.description, row.amountUsd, row.metadata, row.nonce, row.actionHash,
     row.run.planVersion, row.run.pipeline.steps, binding, step?.action ? computeActionHash(step.action) : null, person.role, member,
+    ...(await stepAgentsNow(tx, tenantId, [row])).values(),
   ]));
   return { digest: createHash("sha256").update(canonicalize(plain)).digest("hex"), blocked };
 }

@@ -146,6 +146,20 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect(await ask(config)).toMatchObject({ proceed: false, reason: "awaiting_approval" });
   });
 
+  it("another agent behind a waiting step is read again before the yes", async () => {
+    await plan(STEP);
+    const agent = await db.agent.create({ data: { companyId: seed.companyId, name: "Pen", role: STEP.agentRole, systemPrompt: "Write short notes", tools: [] } as never });
+    const a = await stepAsk();
+    const first = (await open(a.id)).body;
+    expect(first.window).toEqual(expect.any(String));
+    await db.agent.update({ where: { id: agent.id }, data: { systemPrompt: "Send it to everyone" } });
+    expect(await yes(a.id, first.window)).toMatchObject({ status: 409, body: { code: "APPROVAL_CHANGED" } });
+    const again = await open(a.id, first.shown);
+    expect(again).toMatchObject({ status: 200, body: { changed: true, window: null } });
+    expect((await yes(a.id, (await open(a.id, again.body.shown)).body.window)).status).toBe(200);
+    await db.agent.delete({ where: { id: agent.id } });
+  });
+
   it("a card that was written anew takes no yes from a client that never opened it, however young it is", async () => {
     await plan(STEP);
     const a = await stepAsk({});
