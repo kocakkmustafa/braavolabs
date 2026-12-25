@@ -121,9 +121,11 @@ export async function writeRequest(asker: Asker, ask: Request, ordinal: number, 
     const scope = found?.scope;
     if (!scope || !scope.apps.includes(ask.app) || (ask.sight && !scope.look)) return "not_allowed";
     // What somebody else wrote to the running step (steering, chat, an answer) stands in its prompt as an instruction.
-    // Read by this step: taken in since its row was made, whichever attempt; a minute more for two clocks.
-    if (await tx.steeringMessage.findFirst({ where: { runId: asker.runId, run: { tenantId }, consumedAt: { gte: new Date(parent.createdAt.getTime() - 60_000) },
-      OR: [{ createdBy: null }, { createdBy: { not: userId } }] }, select: { id: true } })) return "steered";
+    // Read by this step: taken in since its row was made, whichever attempt; a minute more for two clocks. Or still open: the turn that
+    // asks now may be the one that took it in, and a message counts as used only once that turn is saved.
+    if (await tx.steeringMessage.findFirst({ where: { runId: asker.runId, run: { tenantId },
+      AND: [{ OR: [{ consumedAt: null }, { consumedAt: { gte: new Date(parent.createdAt.getTime() - 60_000) } }] },
+        { OR: [{ createdBy: null }, { createdBy: { not: userId } }] }] }, select: { id: true } })) return "steered";
     // The person who will be asked: the owner of the run, who can approve and enrol.
     const owner = await tx.user.findFirst({ where: { id: userId, tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN", "OWNER"] } },
       select: { id: true } });
