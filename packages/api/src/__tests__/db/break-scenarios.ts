@@ -91,9 +91,9 @@ export const FIXED: Record<Name, Partial<Record<Mode, string[]>>> = {
   refusedAfterHandoff: {
     plain: ["lost: Run.updateMany (1)", "kept: HandoffLedger.update (2)", "lost: Run.update (2)", "kept: Run.update (2)", "lost: Run.updateMany (3)",
       "kept: ActivityLog.create (3)"],
-    exact: ["lost: Run.updateMany (1)", "kept: HandoffLedger.update (2)", "lost: Run.update (2)", "kept: Run.update (2)", "lost: Run.updateMany (6)",
+    exact: ["lost: Run.updateMany (1)", "kept: HandoffLedger.update (2)", "lost: Run.update (2)", "kept: Run.update (2)", "lost: Run.updateMany, JobReceipt.create (1)",
       "kept: ActivityLog.create (3)"],
-    owner: ["lost: raw update runs (1)", "kept: HandoffLedger.update (2)", "lost: Run.updateMany (7)", "kept: Run.updateMany (7)", "lost: Run.updateMany (8)",
+    owner: ["lost: raw update runs (1)", "kept: HandoffLedger.update (2)", "lost: Run.updateMany (7)", "kept: Run.updateMany (7)", "lost: Run.updateMany, JobReceipt.create (1)",
       "kept: raw update runs (13)"],
   },
   pause: {
@@ -146,11 +146,11 @@ export const FIXED: Record<Name, Partial<Record<Mode, string[]>>> = {
     exact: ["lost: Run.updateMany (1)", "kept: RunStep.update (1)", "lost: RunStep.updateMany (6)", "lost: RunStep.updateMany (7)", "kept: RunStep.updateMany (6)",
       "kept: RunStep.updateMany (7)", "lost: RunStep.update (2)", "kept: RunStep.update (2)", "lost: ActivityLog.create (2)", "kept: ActivityLog.create (2)",
       "lost: UsageMeter.upsert (1)", "kept: UsageMeter.upsert (1)", "lost: ActivityLog.create (3)", "kept: ActivityLog.create (3)", "lost: Run.update (1)",
-      "kept: Run.update (1)", "lost: Run.updateMany (4)", "kept: ActivityLog.create (4)"],
+      "kept: Run.update (1)", "lost: Run.updateMany, JobReceipt.create (1)", "kept: ActivityLog.create (4)"],
     owner: ["lost: raw update runs (1)", "kept: RunStep.update (1)", "lost: RunStep.updateMany (8)", "lost: RunStep.updateMany (9)", "kept: RunStep.updateMany (8)",
       "kept: RunStep.updateMany (9)", "lost: RunStep.update (2)", "kept: RunStep.update (2)", "lost: ActivityLog.create (2)", "kept: ActivityLog.create (2)",
       "lost: UsageMeter.upsert (1)", "kept: UsageMeter.upsert (1)", "lost: ActivityLog.create (3)", "kept: ActivityLog.create (3)", "lost: Run.updateMany (4)",
-      "kept: Run.updateMany (4)", "lost: Run.updateMany (5)", "kept: raw update runs (12)"],
+      "kept: Run.updateMany (4)", "lost: Run.updateMany, JobReceipt.create (1)", "kept: raw update runs (12)"],
   },
   manager: {
     plain: ["lost: Run.updateMany (1)", "kept: ActivityLog.create (2)"],

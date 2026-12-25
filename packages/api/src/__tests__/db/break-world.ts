@@ -308,7 +308,7 @@ export async function breakEverywhere(kit: Kit, scenario: Scenario, names: strin
   const found = whole.wrong.length ? [`without a break: ${whole.wrong.join("\n    ")}`] : [];
   // Two jobs at once: how much of its work the second one finds done differs from run to run.
   if (!scenario.twice && whole.passed.at(-1) !== names.at(-1)) found.push(`the last write is ${whole.passed.at(-1)}, not ${names.at(-1)}`);
-  found.push(...names.filter((n) => n !== NO_BREAK && !whole.passed.includes(n)).map((n) => `${n} is not a write of this run`));
+  found.push(...names.filter((n) => n !== NO_BREAK && !whole.passed.includes(n)).map((n) => `${n} is not a write of this run any more: the name in FIXED has to be looked up again, nothing went wrong at it`));
   const ends: Record<string, number> = {};
   let points = 0;
   for (let at = 1; at < 1_000; at++) {
@@ -323,5 +323,5 @@ export async function breakEverywhere(kit: Kit, scenario: Scenario, names: strin
   await report(`${expect.getState().currentTestName}: ${points} points, whole run ${whole.passed.length}, ${JSON.stringify(ends)}, ${found.length} wrong`);
   // Side by side the order of the writes changes from run to run, so the number may differ by a few.
   expect(points).toBeGreaterThanOrEqual(whole.passed.length - 6);
-  expect(found, `${scenario.name}: ${found.length} of ${points} moments`).toEqual([]);
+  expect(found, `${scenario.name}: ${found.length} remarks on ${points} moments, first: ${found[0]?.slice(0, 200)}`).toEqual([]);
 }
