@@ -54,7 +54,7 @@ const canAsk = (steps: ReturnType<typeof ordered>, name: string) => {
 
 // Everything of an agent that another member can change and that decides what it does in a step.
 const agentFields = { id: true, name: true, role: true, systemPrompt: true, tools: true, model: true, maxTokens: true,
-  autonomy: true, modelMode: true, modelModeConfig: true } as const satisfies Prisma.AgentSelect;
+  autonomy: true, modelMode: true, modelModeConfig: true, reasoningEffort: true } as const satisfies Prisma.AgentSelect;
 type StepAgent = Prisma.AgentGetPayload<{ select: typeof agentFields }>;
 // The name of the company stands in the step's prompt as trusted text, and any member can change it.
 type Team = { name: string; agents: StepAgent[] };
@@ -67,7 +67,9 @@ export const teamOf = async (tx: Prisma.TransactionClient, tenantId: string, com
 export function stepDefinition(step: StoredStep, agent: StepAgent, company: string): string {
   const { name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey } = step;
   const parts = { company, step: { name, agentRole, config, parallel, readMemoryKeys, writeMemoryKey },
-    agent: Object.fromEntries(Object.keys(agentFields).map(key => [key, agent[key as keyof StepAgent]])) };
+    // A level nobody set is left out, so what was allowed before levels were part of this stays allowed.
+    agent: Object.fromEntries(Object.keys(agentFields).filter(key => key !== "reasoningEffort" || agent.reasoningEffort !== null)
+      .map(key => [key, agent[key as keyof StepAgent]])) };
   // Through JSON once: a key without a value is the same as no key.
   return createHash("sha256").update("braavo.computer-step.v1\n" + canonicalJson(JSON.parse(JSON.stringify(parts)))).digest("hex");
 }

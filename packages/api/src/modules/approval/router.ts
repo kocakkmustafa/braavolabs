@@ -556,8 +556,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         }
         // APPROVED: leave the run as-is; the post-tx claim block drives it. A run that is ALREADY CANCELLED when this decision
         // commits is not taken over: the claim above rolls back with this error and the proposal stays PENDING until it
-        // expires (BRA-227 PR-1b(b), DÜŞÜK-1). NOT covered (pre-existing, separate follow-up): a /stop that lands in the few
-        // milliseconds between this transaction and resumeToRunning below can still be undone by the takeover.
+        // expires (BRA-227 PR-1b(b), DÜŞÜK-1). A /stop is
+        // ordered against this transaction, not against resumeToRunning below.
         if (decision === "APPROVED") {
           const cur = (await tx.run.findFirst({
             where: { id: approval.runId, pipeline: { company: { tenantId } } },
