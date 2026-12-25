@@ -1,3 +1,4 @@
+import type { Sight } from "./sight";
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { refuseStoppedWork } from "../governance/stopped-work";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
@@ -108,6 +109,8 @@ export interface AgentGovContext {
    * Absent (sequential runner, bare calls) = unchanged behaviour.
    */
   hierarchical?: "manager" | "worker";
+  /** BIL-02: the picture of the owner's app for the next request (sight.ts). Only for a step whose owner allowed looking. */
+  sight?: Sight;
   /** Shared only by the manager and its workers. A fast approval decision may
    * restore RUNNING before the opening turn finishes persisting its results. */
   approvalStop?: { status: string | null };
@@ -1382,6 +1385,7 @@ async function runProviderAgentLoopInner(
     await switchToNextProvider("circuit breaker open (3 failures / 5min)", 0);
   }
 
+  govContext?.sight?.begin();
   let sessionCallIdUsed = false;
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
   const pendingReplySteers: DrainedSteer[] = [];
@@ -1414,10 +1418,14 @@ async function runProviderAgentLoopInner(
       // Bind the effective effort to this attempt and recheck on transport retries.
       const effort = authorizeModel ? await authorizeModel(callConfig, requestedEffort) : requestedEffort;
       if (authorizeModel || config.preferredEffort) effectiveReasoningEffort = effort;
+      // BIL-02: one picture for this one request, asked again right before every send.
+      const sight = govContext?.sight;
+      const sending = sight?.project(messages, callConfig) ?? messages;
+      const mayCarry = sending === messages ? beforeModel : async () => { await beforeModel?.(); await sight?.recheck(); };
       const checkAttempt = authorizeModel ? async () => {
-        await beforeModel?.();
+        await mayCarry?.();
         await authorizeModel(callConfig, requestedEffort);
-      } : beforeModel;
+      } : mayCarry;
       const wantNativeTools = toolUseMode === "native" && toolDefs.length > 0;
       // Founder spending policy 2026-12-20: a platform-key paid call is refused
       // before sending, whatever the flags (constant cap 0 = OFF).
@@ -1434,9 +1442,9 @@ async function runProviderAgentLoopInner(
         const sendConfig = callConfig;
         // The member's key is released for this one send, after its approval.
         const dial = async (token: SingleSend) => callProvider(memberKey ? await memberSendConfig(gov, sendConfig) : sendConfig,
-          effectiveSystemPrompt, messages, maxTokens, tools, effort, undefined, token, toolTenant, stopScope);
+          effectiveSystemPrompt, sending, maxTokens, tools, effort, undefined, token, toolTenant, stopScope);
         const tools = wantNativeTools ? toolDefs : undefined;
-        const bound = measureCall({ system: effectiveSystemPrompt, messages, tools, maxOutputTokens: maxTokens });
+        const bound = measureCall({ system: effectiveSystemPrompt, messages: sending, tools, maxOutputTokens: maxTokens });
         const priced = worstCaseMicros(callConfig.model, bound) !== null;
         // Unknown price: allowed only when the customer set no budget; the cost is recorded as unknown, never zero.
         if (!priced) {
@@ -1472,7 +1480,7 @@ async function runProviderAgentLoopInner(
             await checkAttempt?.();
             const posted = await reservedProviderCall({ ...govContext, providerAuthority: authority }, {
               provider: callConfig.provider, model: callConfig.model, source: activeSource, remaining: budgetUsd - totalCost, turn: turnBase + turn,
-              payload: [effectiveSystemPrompt, messages, maxTokens, tools, effort], bound,
+              payload: [effectiveSystemPrompt, sending, maxTokens, tools, effort], bound,
             }, checkAttempt);
             settled = posted;
             return posted.result;
@@ -1506,7 +1514,7 @@ async function runProviderAgentLoopInner(
       }
       const send = async (tools: typeof toolDefs | undefined) => {
         const token = ungoverned ? mintSingleSend() : undefined;
-        const dial = () => callProvider(callConfig, effectiveSystemPrompt, messages, maxTokens, tools, effort, beforeModel, token, toolTenant, stopScope);
+        const dial = () => callProvider(callConfig, effectiveSystemPrompt, tools ? sending : messages, maxTokens, tools, effort, tools ? mayCarry : beforeModel, token, toolTenant, stopScope);
         const session = config.callSession;
         if (!token || !session || !toolTenant) return dial();
         // The ledger's own id names the first send only; another send is another paid call.
@@ -1534,6 +1542,7 @@ async function runProviderAgentLoopInner(
           // had before E2. Never triggers cross-provider failover (the same
           // model would reject tools elsewhere too).
           toolUseMode = "prompt-fallback";
+          sight?.drop();
           effectiveSystemPrompt = embedToolsInPrompt(systemPrompt, effectiveToolNames, extraTools);
           logger.warn(
             { provider: callConfig.provider, model: callConfig.model, detail: err.message },
@@ -1554,10 +1563,13 @@ async function runProviderAgentLoopInner(
     while (true) {
       try {
         result = await attemptTurn();
+        govContext?.sight?.answered();
         // A member's key says nothing about the company's own link.
         if (activeSource !== "member-key") recordProviderSuccess(cbTenant, callConfig.provider);
         break;
       } catch (err) {
+        // A failed request hands its picture to nobody: no other link, no handoff.
+        govContext?.sight?.drop();
         if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health

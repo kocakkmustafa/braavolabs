@@ -87,3 +87,13 @@ export async function sendConnectionCodeEmail(params: { to: string; code: string
 function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
 }
+
+/** GUV-01: the second step was switched on or off. No link in it: nobody should learn to follow one here. */
+export async function sendSecondStepEmail(params: { to: string; what: "on" | "off"; locale?: string }): Promise<void> {
+  const locale = resolveNotificationLocale(params.locale);
+  const text = escapedCopy(locale);
+  const content = heading(text(`secondStep.${params.what}`)) + paragraph(text(`secondStep.${params.what}Body`)) + paragraph(text("secondStep.notYou"));
+  await sendAccountEmail("second-step", {
+    to: params.to, subject: notificationText(locale, `secondStep.${params.what}`), body: shell(content, notificationText(locale, `secondStep.${params.what}Body`), locale),
+  });
+}

@@ -8,7 +8,9 @@ import { useTranslations } from "next-intl";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
 import { api } from "../../../lib/api";
 import { closedAccountPass } from "../../../lib/closed-account";
+import { secondStepHandle } from "../../../lib/second-step";
 import { ClosedAccountPanel } from "../../../components/ClosedAccountPanel";
+import { SecondStepForm } from "../../../components/SecondStepForm";
 
 const FORGE_MSGS = [
   "Verifying with provider…",
@@ -122,6 +124,7 @@ function CallbackInner() {
   const setAuth = useAppStore((s) => s.setAuth);
   const [msgIndex, setMsgIndex] = useState(0);
   const [closedPass, setClosedPass] = useState<string | null>(null);
+  const [half, setHalf] = useState<string | null>(null);
 
   // cycle status messages while the exchange is in-flight
   useEffect(() => {
@@ -165,7 +168,9 @@ function CallbackInner() {
       } catch (err) {
         if (cancelled || !isAuthSessionCurrent(initialSession)) return;
         const pass = closedAccountPass(err);
+        const handle = secondStepHandle(err);
         if (pass) setClosedPass(pass);
+        else if (handle) setHalf(handle);
         else router.replace("/login");
       }
     }
@@ -174,10 +179,12 @@ function CallbackInner() {
   }, [callbackParams, initialSession, setAuth, router]);
 
   void t; // t is available for future i18n expansion; FORGE_MSGS used directly per mock style
-  if (closedPass) return (
+  if (closedPass || half) return (
     <div className="bv-mesh min-h-dvh grid place-items-center p-4">
       <div className="bv-glass w-full max-w-[420px] p-6">
-        <ClosedAccountPanel pass={closedPass} onBack={() => router.replace("/login")} />
+        {closedPass || !half ? <ClosedAccountPanel pass={closedPass} onBack={() => router.replace("/login")} />
+          : <SecondStepForm handle={half} onClosed={setClosedPass} onBack={() => router.replace("/login")}
+            onSignedIn={(session) => { setAuth(session.token, session.tenant.id, session.refreshToken); router.replace("/dashboard"); }} />}
       </div>
     </div>
   );

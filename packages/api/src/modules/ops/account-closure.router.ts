@@ -22,9 +22,9 @@ import { isPlatformAdmin, isPlatformAdminEmail } from "../../lib/platform-admin"
 
 export const accountClosureRouter: Router = Router();
 
-const email = z.string().trim().toLowerCase().email().max(320);
+export const email = z.string().trim().toLowerCase().email().max(320);
 /** The support case, for example SUP-2041. Capitals, digits and dashes only, so no name or address fits in. */
-const reference = z.string().regex(/^[A-Z0-9-]{4,40}$/);
+export const reference = z.string().regex(/^[A-Z0-9-]{4,40}$/);
 const checkBody = z.object({ email }).strict();
 const closeBody = z.object({ email, reference, confirm: z.literal("CLOSE"), newOwnerEmail: email.optional() }).strict();
 const reopenBody = z.object({ email, reference, confirm: z.literal("REOPEN") }).strict();
@@ -32,7 +32,7 @@ const reopenBody = z.object({ email, reference, confirm: z.literal("REOPEN") }).
 const enabled: RequestHandler = (_req, _res, next) => next(accountClosureEnabled() ? undefined : new AppError(404, "Not found"));
 
 /** Signs the admin in without leaving their tenant bound to what follows. */
-const platformAdmin: RequestHandler = async (req, res, next) => {
+export const platformAdmin: RequestHandler = async (req, res, next) => {
   try {
     let signedIn = false;
     await authMiddleware(req, res, () => { signedIn = true; });
@@ -47,7 +47,7 @@ const platformAdmin: RequestHandler = async (req, res, next) => {
 const limiter = rateLimit({ windowMs: 60_000, maxRequests: 30, keyPrefix: "rl:account-closure", identify: (req) => req.auth?.userId });
 
 /** E-mail is unique over all workspaces; this one read finds which workspace the person is in. */
-async function subjectOf(address: string): Promise<Subject> {
+export async function subjectOf(address: string): Promise<Subject> {
   const user = await prisma.user.findUnique({ where: { email: address }, select: { id: true, tenantId: true } });
   if (!user) throw new AppError(404, "No account with this e-mail");
   return { userId: user.id, tenantId: user.tenantId };

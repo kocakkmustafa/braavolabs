@@ -35,14 +35,14 @@ export function ComputerScopeForm({ found, save }: { found: ComputerScopes; save
       <section aria-labelledby="computer-scope-title" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <p id="computer-scope-title" className="bv-micro">{t("title")}</p>
         <p className="bv-caption" style={{ margin: 0, lineHeight: 1.5 }}>{t("note")}</p>
-        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} definition={s.definition} changed={s.changed} reads={s.reads} computers={found.computers} save={save} />)}
+        {found.steps.map((s, i) => <StepScope key={s.step} id={`computer-scope-${i}`} step={s.step} scope={s.scope} definition={s.definition} changed={s.changed} reads={s.reads} computers={found.computers} looks={found.looks === true} save={save} />)}
       </section>
     </>
   );
 }
 
-function StepScope({ id, step, scope, definition, changed, reads, computers, save }: { id: string; step: string; scope: ComputerScope | null;
-  definition: string; changed: boolean; reads: StepReads | null; computers: ComputerScopes["computers"];
+function StepScope({ id, step, scope, definition, changed, reads, computers, looks, save }: { id: string; step: string; scope: ComputerScope | null;
+  definition: string; changed: boolean; reads: StepReads | null; computers: ComputerScopes["computers"]; looks: boolean;
   save: (step: string, scope: ComputerScope | null, definition: string) => Promise<ComputerScope | null> }) {
   const t = useTranslations("app.computerScope");
   const locale = useLocale();
@@ -101,6 +101,13 @@ function StepScope({ id, step, scope, definition, changed, reads, computers, sav
           {computers.map(c => <option key={c.computerId} value={c.computerId}>{`${day(c.enrolledAt)} · ${c.computerId.slice(0, 8)}`}</option>)}
           {draft.computerId && !computers.some(c => c.computerId === draft.computerId) && <option value={draft.computerId}>{t("gone")}</option>}
         </select>
+      </>}
+      {looks && <>
+        <label className="bv-caption" style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
+          <input type="checkbox" checked={draft.look} disabled={busy} aria-describedby={`${id}-look`} onChange={e => change({ look: e.target.checked })} />
+          {t("look")}
+        </label>
+        <p id={`${id}-look`} className="bv-caption" style={{ margin: 0, lineHeight: 1.5 }}>{t("lookNote")}</p>
       </>}
       <div style={{ display: "flex", gap: 6 }}>
         <button type="submit" className="bv-btn bv-btn-primary bv-btn-sm" disabled={busy}>{t("save")}</button>

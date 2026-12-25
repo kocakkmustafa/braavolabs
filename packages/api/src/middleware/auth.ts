@@ -6,6 +6,7 @@ import { runWithTenant } from "../lib/tenant-context";
 import { isPushSessionId } from "../lib/pushCleanup";
 import { CLOSED_TOKEN_TYPE, isAccountClosed, routeOpenToClosedAccount } from "../lib/account-closure";
 import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
+import { secondStepEnabled } from "../lib/second-step";
 import { sameSessionVersion, sessionVersionSelect, signOutEverywhereEnabled } from "../lib/session-version";
 import { getCookieAccessToken, csrfOkForCookieAuth } from "../lib/authCookies";
 
@@ -17,6 +18,9 @@ export interface AuthPayload {
   pushSessionId?: string;
   /** The number the session was issued under (lib/session-version.ts); absent while SIGN_OUT_EVERYWHERE is off. */
   tokenVersion?: number | null;
+  /** When the person signed in (seconds), and whether a recovery code opened it; absent while SECOND_STEP_SIGN_IN is off. */
+  signedInAt?: number;
+  byRecoveryCode?: boolean;
 }
 
 declare global {
@@ -65,9 +69,9 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     return;
   }
 
-  let payload: AuthPayload & { typ?: string; tv?: unknown };
+  let payload: AuthPayload & { typ?: string; tv?: unknown; sat?: unknown; rec?: unknown };
   try {
-    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload & { typ?: string; tv?: unknown };
+    payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] }) as typeof payload;
   } catch {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
@@ -155,6 +159,7 @@ export const authMiddleware: RequestHandler<any, any, any, any> = async function
     req.auth = { userId: user.id, tenantId: user.tenantId, role: user.role,
       ...(isPushSessionId(payload.pushSessionId) ? { pushSessionId: payload.pushSessionId } : {}),
       ...(versioned ? { tokenVersion: user.tokenVersion ?? 0 } : {}),
+      ...(secondStepEnabled() && typeof payload.sat === "number" ? { signedInAt: payload.sat, byRecoveryCode: payload.rec === true } : {}),
     };
     next();
   });
