@@ -11,11 +11,12 @@ import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { INBOX_TABS, actionErrorKey, mergeApprovalGroups, mergeById, type InboxApproval, type InboxApprovalGroup, type InboxRun } from "../../lib/inbox";
-import { createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load } from "../../lib/inboxState";
+import { createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, replaceApproval, refreshRunsFirstPage, startLoad, type Load } from "../../lib/inboxState";
 import { actionOkKey, decideResult, decisionMessageKey, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
 import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows";
 import type { InboxBucket } from "@ai-company-os/core";
 import RunPlace from "../RunPlace";
+import { decideCard } from "../../lib/approvalOpen";
 import { contentCut } from "../../lib/approvalReading";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
 import { dimmed } from "../start/styles";
@@ -131,9 +132,19 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
     setGone(null);
-    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
+    const res = await decideResult(() => decideCard(a, decision, (id, shown) => api.openApproval(token, id, shown), (card, window) =>
+      api.decideApproval(token, a.id, decision, note, reviewToSend(card, decision), window)), a);
     const run = (groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null) ?? a.runId;
     if (res.kind === "claimFailed") setNotice(t("app.inbox.claimFailed", { run }));
+    if (res.kind === "look") {
+      // Nothing was sent: the card is shown as it is now, and only another tap says yes to that.
+      setGroups((p) => replaceApproval(p, res.card));
+      if (res.closed) { setGone({ run, text: t(res.say) }); void loadGroups(null, true, a.id); void loadRuns(tabRef.current, null, true); }
+      else if (!res.card.onlyNo) setApprovalErrors((m) => ({ ...m, [a.id]: t(res.say) }));
+      approvalLock.current.release(a.id);
+      setBusyApprovals(approvalLock.current.snapshot());
+      return;
+    }
     const key = decisionMessageKey(res.kind);
     // The list drops the card right after such an answer: its message stands above the list, not in the card.
     if (key && refreshesLists(res.kind)) setGone({ run, text: t(key) });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, type Page, type Route } from "@playwright/test";
@@ -48,7 +49,8 @@ const A_BAD_AMOUNT = { ...base3, id: "t5", runId: "run-x", description: "Okunama
 const A_NODETAILS = { ...A_OLD, id: "a4", description: "Çok eski onay", details: null, metadata: {} };
 
 type Calls = { method: string; path: string; body: unknown }[];
-interface MockOpts { list?: unknown[]; decideStatus?: number; decideDelayMs?: number }
+/** `open`: a server that opens a waiting card (OTO-02); without it the way is not there, as on an older server. */
+interface MockOpts { list?: unknown[]; decideStatus?: number; decideDelayMs?: number; open?: (shown: unknown) => object }
 
 async function mockApi(page: Page, opts: MockOpts = {}): Promise<Calls> {
   const calls: Calls = [];
@@ -74,6 +76,7 @@ async function mockApi(page: Page, opts: MockOpts = {}): Promise<Calls> {
       rows = rows.filter((r) => (r as { id: string }).id !== decide[1]);
       return json(200, { success: true, decision: (body as { decision: string }).decision });
     }
+    if (/^\/approvals\/[^/]+\/open$/.test(path)) return opts.open ? json(200, opts.open((body as { shown?: unknown } | null)?.shown)) : json(404, { error: "Not found" });
     if (path === "/approvals" || path.startsWith("/approvals?")) return json(200, rows);
     return json(200, req.method() === "GET" ? [] : {});
   });
@@ -244,6 +247,38 @@ test.describe("bayrak AÇIK: karar akışı ve erişilebilirlik", () => {
     expect(post?.body).toEqual({ decision: "APPROVED" });
     await expect(center(page).getByRole("heading", { level: 1 })).toBeFocused();
     await expect(page.getByTestId("approval-live")).toContainText("Onaylandı.");
+  });
+
+  test("OTO-02: a waiting card has no end, a changed one is read again, and only the next tap says yes", async ({ page }) => {
+    const [first, second, windowText] = [randomUUID(), randomUUID(), randomUUID()];
+    const waiting = { ...A_LOW, openEnded: true, shown: first };
+    const changed = { ...waiting, description: "Slack'e iki mesaj gönder", shown: second };
+    await prepare(page, "dark");
+    const calls = await mockApi(page, { list: [waiting], open: (shown) => ({ card: changed, shown: second, changed: shown !== second, window: shown === second ? windowText : null, until: null }) });
+    await page.goto(`${UI_LAB}/approvals`);
+    await expect(page.getByTestId("approval-row-a1")).toContainText("bekliyor");
+    await page.getByTestId("approval-row-a1").click();
+    await page.getByTestId("approval-approve").click();
+    await expect(sheet(page)).toContainText("iki mesaj");
+    await expect(sheet(page).getByRole("alert")).toBeVisible();
+    expect(decides(calls)).toHaveLength(0);
+    await page.getByTestId("approval-approve").click();
+    await expect(sheet(page)).toHaveCount(0);
+    expect(decides(calls).map((c) => c.body)).toEqual([{ decision: "APPROVED", window: windowText }]);
+  });
+
+  test("OTO-02: a card that can only be refused is refused", async ({ page }) => {
+    const waiting = { ...A_LOW, openEnded: true, shown: randomUUID() };
+    await prepare(page, "dark");
+    const calls = await mockApi(page, { list: [waiting], open: () => ({ card: waiting, shown: waiting.shown, changed: false, window: null, until: null, blocked: "plan_changed" }) });
+    await page.goto(`${UI_LAB}/approvals`);
+    await page.getByTestId("approval-row-a1").click();
+    await page.getByTestId("approval-approve").click();
+    await expect(sheet(page).getByTestId("approval-only-no")).toBeVisible();
+    await expect(page.getByTestId("approval-approve")).toBeDisabled();
+    await page.getByTestId("approval-reject").click();
+    await expect(sheet(page)).toHaveCount(0);
+    expect(decides(calls).map((c) => c.body)).toEqual([{ decision: "REJECTED" }]);
   });
 
   test("tehlikeli onay: cümle + sebep decide notu olarak gider; toplu çağrı yok", async ({ page }) => {

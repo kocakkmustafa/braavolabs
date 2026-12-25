@@ -8,9 +8,10 @@ import {
   type InboxApproval, type InboxApprovalGroup, type InboxRun,
 } from "../../lib/inbox";
 import {
-  createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
+  createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, replaceApproval, refreshRunsFirstPage, startLoad, type Load,
 } from "../../lib/inboxState";
 import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
+import { decideCard } from "../../lib/approvalOpen";
 import { contentCut } from "../../lib/approvalReading";
 import type { InboxBucket } from "@ai-company-os/core";
 import {
@@ -123,10 +124,20 @@ export default function InboxLegacy() {
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
     setGone(null);
-    const res = await decideResult(() => api.decideApproval(token, a.id, decision, note, reviewToSend(a, decision)), a);
+    const res = await decideResult(() => decideCard(a, decision, (id, shown) => api.openApproval(token, id, shown), (card, window) =>
+      api.decideApproval(token, a.id, decision, note, reviewToSend(card, decision), window)), a);
     const run = (groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null) ?? a.runId;
     // Karar kaydedildi ama devir alınamadı: kullanıcı "onaylandı" sanmasın (kalıcı uyarı).
     if (res.kind === "claimFailed") setNotice(t("app.inbox.claimFailed", { run }));
+    if (res.kind === "look") {
+      // Nothing was sent: the card is shown as it is now, and only another tap says yes to that.
+      setGroups((p) => replaceApproval(p, res.card));
+      if (res.closed) { setGone({ run, text: t(res.say) }); void loadGroups(null, true, a.id); void loadRuns(tab, null, true); }
+      else if (!res.card.onlyNo) setApprovalErrors((m) => ({ ...m, [a.id]: t(res.say) }));
+      restoreFocus();
+      lockApproval(a.id, false);
+      return;
+    }
     const key = decisionMessageKey(res.kind);
     // The list drops the card right after such an answer: its message stands above the list, not in the card.
     if (key && refreshesLists(res.kind)) setGone({ run, text: t(key) });

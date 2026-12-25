@@ -47,6 +47,10 @@ export interface InboxApproval {
   descriptionCut?: boolean;
   /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
   controlReview?: ControlReview | null;
+  /** OTO-02 (`lib/approvalOpen.ts`): waits until a person decides; the value of the card as shown; why only a no is possible. */
+  openEnded?: boolean;
+  shown?: string;
+  onlyNo?: string;
 }
 export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source?: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[] }
 export interface InboxApprovalGroup { runId: string; runTitle: string | null; approvals: InboxApproval[] }

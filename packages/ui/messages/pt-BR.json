@@ -138,6 +138,25 @@
         "outsideBy": "Isto não é uma etapa de um agente. Vem do programa externo {program} ({platform}).",
         "outsideText": "Palavras dele, não verificadas",
         "outsideEffect": "Nada acontece aqui. O programa lê sua resposta e continua sozinho."
+      },
+      "waiting": {
+        "since": "Aguardando desde: {value}",
+        "programUntil": "O programa aguarda até: {value}",
+        "changed": "Isto mudou. Leia de novo e depois decida. Nada foi enviado.",
+        "openAgain": "Nada foi enviado. Leia mais uma vez e aprove de novo.",
+        "noRoom": "Não há espaço no orçamento para isto agora. O pedido continua aguardando; aumente o limite ou tente mais tarde.",
+        "run_over": "A execução terminou. Ninguém precisa mais decidir isto.",
+        "workspace_gone": "A empresa foi arquivada. Ninguém precisa mais decidir isto.",
+        "connection_gone": "A conexão foi excluída. Ninguém precisa mais decidir isto.",
+        "step_gone": "Esta etapa não está mais no plano. Ninguém precisa mais decidir isto.",
+        "takeover_gone": "Não é mais possível assumir. Ninguém precisa mais decidir isto.",
+        "program_deadline": "O programa parou de aguardar. Ninguém precisa mais decidir isto.",
+        "goneOther": "O que foi perguntado não existe mais. Ninguém precisa mais decidir isto.",
+        "plan_changed": "O plano mudou desde a pergunta. Agora só é possível um não.",
+        "connection_changed": "A conexão ou suas permissões mudaram desde a pergunta. Agora só é possível um não.",
+        "asks_off": "Os pedidos de programas externos estão desativados. Agora só é possível um não.",
+        "not_yours": "Só a pessoa a quem isto foi perguntado pode dizer sim. Um não é possível.",
+        "onlyNo": "Agora só é possível um não."
       }
     },
     "companies": {

@@ -138,6 +138,25 @@
         "outsideBy": "Ini bukan langkah agen. Ini berasal dari program luar {program} ({platform}).",
         "outsideText": "Kata-katanya sendiri, tidak diperiksa",
         "outsideEffect": "Tidak ada yang terjadi di sini. Program membaca jawaban Anda dan melanjutkan sendiri."
+      },
+      "waiting": {
+        "since": "Menunggu sejak {value}",
+        "programUntil": "Program menunggu sampai {value}",
+        "changed": "Ini sudah berubah. Baca lagi, lalu putuskan. Tidak ada yang dikirim.",
+        "openAgain": "Tidak ada yang dikirim. Baca sekali lagi dan setujui lagi.",
+        "noRoom": "Saat ini tidak ada ruang dalam anggaran untuk ini. Permintaan tetap menunggu; naikkan batas atau coba nanti.",
+        "run_over": "Prosesnya sudah selesai. Tidak ada lagi yang perlu memutuskan ini.",
+        "workspace_gone": "Perusahaan ini diarsipkan. Tidak ada lagi yang perlu memutuskan ini.",
+        "connection_gone": "Koneksinya dihapus. Tidak ada lagi yang perlu memutuskan ini.",
+        "step_gone": "Langkah ini tidak ada lagi dalam rencana. Tidak ada lagi yang perlu memutuskan ini.",
+        "takeover_gone": "Pengambilalihan tidak mungkin lagi. Tidak ada lagi yang perlu memutuskan ini.",
+        "program_deadline": "Program berhenti menunggu. Tidak ada lagi yang perlu memutuskan ini.",
+        "goneOther": "Hal yang ditanyakan sudah tidak ada. Tidak ada lagi yang perlu memutuskan ini.",
+        "plan_changed": "Rencananya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
+        "connection_changed": "Koneksi atau izinnya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
+        "asks_off": "Permintaan dari program luar dimatikan. Sekarang hanya bisa menjawab tidak.",
+        "not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
+        "onlyNo": "Sekarang hanya bisa menjawab tidak."
       }
     },
     "companies": {

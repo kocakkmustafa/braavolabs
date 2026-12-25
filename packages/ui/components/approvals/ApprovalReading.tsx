@@ -1,4 +1,5 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
+import { blockedKey } from "../../lib/approvalOpen";
 import { contentCut, escapeTexts, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
@@ -34,7 +35,8 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
           {hidden.more > 0 && <p style={note}>{say("valuesUnnamed", { n: hidden.more })}</p>}
         </div>
       )}
-      {cut && <p role="note" data-testid="approval-cut" style={note}>{say(ownContent(approval.artifact)?.changed ? "changed" : "cut")}</p>}
+      {approval.onlyNo ? <p role="alert" data-testid="approval-only-no" style={note}>{t(blockedKey(approval.onlyNo))}</p>
+        : cut && <p role="note" data-testid="approval-cut" style={note}>{say(ownContent(approval.artifact)?.changed ? "changed" : "cut")}</p>}
     </div>
   );
 }
