@@ -115,6 +115,9 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
     const { runWithoutTenant } = await import("../../lib/tenant-context");
     const result = await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}));
     expect(result).toMatchObject({ status: "COMPLETED", lateCompleted: true, output: "ready" });
+    // Beside an attempt that ended, a rerun may have finished it. A rerun does not go on with the run: this worker does.
+    await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "work", status: "FAILED", reasoning: "r", input: {}, createdAt: new Date(Date.now() - 60_000) } as never });
+    expect(await runWithoutTenant("test", () => executeStep(runId, { name: "work", order: 0, agentRole: "worker" }, 0, {}))).toMatchObject({ status: "COMPLETED", lateCompleted: false, output: "ready" });
     expect(loopMock).not.toHaveBeenCalled();
   });
 
@@ -297,11 +300,14 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
       loopMock.mockImplementationOnce(async (p: Loop) => { await save(p, heard("Be brief and kind")); throw noAnswer(); }).mockResolvedValue(done);
       await pass(runId);
       await wrote(runId, "Be brief");
+      const older = await wrote(runId, "Be brief and kind");
+      await db.steeringMessage.update({ where: { id: older.id }, data: { createdAt: new Date(Date.now() - 60_000) } });
       await wrote(runId, "Be brief and kind");
       await again(runId);
       await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "p", action: "run.retry", resource: "run", resourceId: runId } });
       await pass(runId);
       expect(await openAgain(runId)).toEqual(["Be brief and kind"]);
+      expect((await db.steeringMessage.findUniqueOrThrow({ where: { id: older.id } })).consumedAt).not.toBeNull();
     });
 
     it("the leg after a handoff is paused: it goes on from its own turns, with the model of the handoff", async () => {

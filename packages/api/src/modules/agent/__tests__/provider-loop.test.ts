@@ -48,7 +48,7 @@ const benchRunCreate = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findFirst: runRead },
-    runStep: { updateMany: checkpointWrite, findMany: vi.fn().mockResolvedValue([]) },
+    runStep: { updateMany: checkpointWrite, findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(1) },
     handoffLedger: { updateMany: freezeLedger, update: legacyFreeze },
     steeringMessage: {
       findMany: (...a: unknown[]) => steeringFindMany(...a),
