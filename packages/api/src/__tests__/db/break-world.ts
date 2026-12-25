@@ -199,14 +199,14 @@ async function sweeps(w: World): Promise<void> {
   });
 }
 
-/** Follows the run to its end. The first worker breaks at `breakAt` (0: never). Returns what does not hold. */
-export async function play(kit: Kit, scenario: Scenario, breakAt: number): Promise<{ wrong: string[]; broke: string | null; passed: number; end: string }> {
+/** Follows the run to its end. The first worker breaks at `breakAt`, a number or a name (0: never). Returns what does not hold. */
+export async function play(kit: Kit, scenario: Scenario, breakAt: number | string): Promise<{ wrong: string[]; broke: string | null; passed: string[]; end: string }> {
   const { db } = kit;
   const w = await start(kit, scenario);
   const wrong: string[] = [];
   let broke: string | null = null;
-  /** The worker that is to break is the same count over all pickups before the break. */
-  let passed = 0;
+  /** One count over all pickups before the break. */
+  const passed: string[] = [];
   let quiet = 0;
   /** Whose step was under way when the worker went. An action is named after its agent: `a_one`. */
   let cut: string[] = [];
@@ -214,15 +214,14 @@ export async function play(kit: Kit, scenario: Scenario, breakAt: number): Promi
     if (round > 40) { wrong.push("no end after 40 rounds"); break; }
     if (w.queue.waiting.length) {
       quiet = 0;
-      const worker = new Worker(broke || breakAt <= passed ? 0 : breakAt - passed);
-      const before = passed;
+      const worker = broke ? new Worker() : new Worker(breakAt, passed);
       const beside = scenario.twice && w.started && w.queue.waiting.length > 1;
       const first = w.queue.work(kit.processor, worker);
-      const second = beside ? w.queue.work(kit.processor, new Worker(broke || breakAt <= passed ? 0 : breakAt - passed, worker.passed)) : null;
+      const other = broke ? new Worker() : new Worker(breakAt, passed);
+      const second = beside ? w.queue.work(kit.processor, other) : null;
       const died = [await first, await second].includes(true);
-      if (!broke) passed += worker.passed.length;
       if (died) {
-        broke = worker.passed[breakAt - 1 - before]!;
+        broke = worker.broke ?? other.broke;
         w.log.push(`BREAK ${broke}`);
         cut = (await db.runStep.findMany({ where: { runId: w.runId, status: "RUNNING" }, select: { agent: { select: { name: true } } } })).map((r) => r.agent?.name ?? "");
         // Its ownership runs out.
@@ -283,16 +282,36 @@ export function setMode(mode: Mode): void {
   vi.stubEnv("RUN_SINGLE_OWNER", String(mode === "owner"));
 }
 
-/** Every moment of the run, one after the other, until a run passes without being broken. */
-export async function breakEverywhere(kit: Kit, scenario: Scenario): Promise<void> {
-  const whole = await play(kit, scenario, 0);
-  if (whole.wrong.length) throw new Error(`${scenario.name} without a break: ${whole.wrong.join("\n")}`);
+const report = async (line: string) => { if (process.env.BREAK_REPORT) (await import("node:fs")).appendFileSync(process.env.BREAK_REPORT, `${line}\n`); };
+
+/** In place of a moment: the run is followed without a break. */
+const NO_BREAK = "no break";
+
+/** The moments of `FIXED` (break-scenarios.ts). One the run does not reach any more is an error: its name has to be looked up again. */
+export async function breakAtNames(kit: Kit, scenario: Scenario, names: string[]): Promise<void> {
   const found: string[] = [];
+  for (const name of names) {
+    const t0 = Date.now();
+    const r = await play(kit, scenario, name);
+    await report(`  ${r.broke} ${r.end} ${Date.now() - t0} ms${r.wrong.map((x) => `\n      ${x}`).join("")}`);
+    if (!r.broke && name !== NO_BREAK) found.push(`${name}: this write is not made any more; run the whole sweep and name the write that took its place`);
+    if (r.wrong.length) found.push(`${name}\n    ${r.wrong.join("\n    ")}`);
+  }
+  await report(`${expect.getState().currentTestName}: ${names.length} fixed, ${found.length} wrong`);
+  expect(found, scenario.name).toEqual([]);
+}
+
+/** Every moment of the run, one after the other, until a run passes without being broken. `names` are moments every whole run has. */
+export async function breakEverywhere(kit: Kit, scenario: Scenario, names: string[]): Promise<void> {
+  const whole = await play(kit, scenario, 0);
+  await report(`  whole ${JSON.stringify(whole.passed)}`);
+  const found = whole.wrong.length ? [`without a break: ${whole.wrong.join("\n    ")}`] : [];
+  // Two jobs at once: how much of its work the second one finds done differs from run to run.
+  if (!scenario.twice && whole.passed.at(-1) !== names.at(-1)) found.push(`the last write is ${whole.passed.at(-1)}, not ${names.at(-1)}`);
+  found.push(...names.filter((n) => n !== NO_BREAK && !whole.passed.includes(n)).map((n) => `${n} is not a write of this run any more: the name in FIXED has to be looked up again, nothing went wrong at it`));
   const ends: Record<string, number> = {};
   let points = 0;
-  const report = async (line: string) => { if (process.env.BREAK_REPORT) (await import("node:fs")).appendFileSync(process.env.BREAK_REPORT, `${line}\n`); };
-  const only = Number(process.env.BREAK_AT ?? 0);
-  for (let at = only || 1; at < 1_000; at++) {
+  for (let at = 1; at < 1_000; at++) {
     const t0 = Date.now();
     const r = await play(kit, scenario, at);
     await report(`  #${at} ${r.broke} ${r.end} ${Date.now() - t0} ms${r.wrong.map((x) => `\n      ${x}`).join("")}`);
@@ -300,10 +319,9 @@ export async function breakEverywhere(kit: Kit, scenario: Scenario): Promise<voi
     points = at;
     ends[r.end] = (ends[r.end] ?? 0) + 1;
     if (r.wrong.length) found.push(`#${at} ${r.broke}\n    ${r.wrong.join("\n    ")}`);
-    if (only) break;
   }
-  await report(`${expect.getState().currentTestName}: ${points} points, whole run ${whole.passed}, ${JSON.stringify(ends)}, ${found.length} wrong`);
+  await report(`${expect.getState().currentTestName}: ${points} points, whole run ${whole.passed.length}, ${JSON.stringify(ends)}, ${found.length} wrong`);
   // Side by side the order of the writes changes from run to run, so the number may differ by a few.
-  if (!only) expect(points).toBeGreaterThanOrEqual(whole.passed - 6);
-  expect(found, `${scenario.name}: ${found.length} of ${points} moments`).toEqual([]);
+  expect(points).toBeGreaterThanOrEqual(whole.passed.length - 6);
+  expect(found, `${scenario.name}: ${found.length} remarks on ${points} moments, first: ${found[0]?.slice(0, 200)}`).toEqual([]);
 }
