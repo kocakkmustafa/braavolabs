@@ -435,6 +435,10 @@ model NotificationPref {
   risks     Boolean  @default(true)
   runs      Boolean  @default(false)
   drafts    Boolean  @default(false)
+  // One reminder a day of approvals that still wait; none without a time zone (approval/reminder.ts).
+  approvalReminders Boolean   @default(true) @map("approval_reminders")
+  timeZone          String?   @map("time_zone")
+  remindedOn        DateTime? @map("reminded_on") @db.Date
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -912,6 +916,9 @@ model Approval {
   decidedAt   DateTime?      @map("decided_at")
   expiresAt   DateTime?      @map("expires_at")
   createdAt   DateTime       @default(now()) @map("created_at")
+  // OTO-02: waits until a person decides (approval/open-ended.ts). expiresAt is then the asking program's own deadline
+  // or a signing window while it waits, and the end of its use after a yes.
+  openEnded   Boolean        @default(false) @map("open_ended")
 
   // ── Exact-action approval (BRA-P0-05, ADR-0002) ──────────────────────
   // ADDITIVE and nullable. Stamped only while EXACT_ACTION_APPROVAL=true;
