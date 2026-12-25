@@ -95,7 +95,7 @@ export const retiredModelMessage = (provider: string, model: string): string =>
   `The model "${model.trim()}" is no longer offered by ${provider}. Choose another model in Settings → AI Provider or on the agent.`;
 
 /** The provider refused a model that is no longer offered; the message is the sentence for the person. */
-export const isRetiredRefusal = (err: unknown): err is Error => {
+export const isRetiredRefusal = (err: unknown): boolean => {
   const e = err as { name?: unknown; provider?: unknown; model?: unknown } | null;
   return err instanceof Error && e?.name === "ProviderHttpError" && typeof e.provider === "string" && typeof e.model === "string" &&
     err.message === retiredModelMessage(e.provider, e.model);
