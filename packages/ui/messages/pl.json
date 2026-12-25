@@ -3889,7 +3889,8 @@
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
       "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
-      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony."
+      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony.",
+      "modelEnded": "Ten model nie jest już oferowany. Wybierz inny."
     },
     "forecast": {
       "loadFailed": "Nie udało się wczytać prognozy. Spróbuj ponownie.",

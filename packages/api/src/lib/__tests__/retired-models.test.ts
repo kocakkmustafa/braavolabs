@@ -100,6 +100,10 @@ describe("offered and retired models", () => {
     expect(refusesTheModel(400, "tool calling is not supported with this model")).toBe(false);
     expect(refusesTheModel(400, "The model gpt-4 is not supported")).toBe(true);
     expect(refusesTheModel(400, "Model Not Exist")).toBe(true);
+    expect(refusesTheModel(400, '{"error":{"message":"google/gemini-pro-1.5 is not a valid model ID"}}')).toBe(true);
+    expect(refusesTheModel(404, '{"error":{"message":"No endpoints found for openai/gpt-4o.","code":404}}')).toBe(true);
+    expect(refusesTheModel(404, "No endpoints found for openai/gpt-4o that support tool use")).toBe(false);
+    expect(refusesTheModel(404, '{"type":"error","error":{"type":"not_found_error","message":"model: claude-opus-4"}}')).toBe(true);
     expect(refusesTheModel(400, "this model's maximum context length is 8192 tokens")).toBe(false);
     expect(refusesTheModel(401, "model not found")).toBe(false);
   });

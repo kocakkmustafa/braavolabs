@@ -50,6 +50,7 @@ vi.mock("../../../lib/ssrf", () => ({
 const refuseStoppedWorkMock = vi.hoisted(() => vi.fn());
 vi.mock("../../governance/stopped-work", () => ({ refuseStoppedWork: (...args: unknown[]) => refuseStoppedWorkMock(...args) }));
 
+import { retiredModelMessage } from "../../../lib/retired-models";
 import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { startResearch, setSearchProviderForTests, TavilyProvider } from "../research.service";
 
@@ -324,6 +325,16 @@ describe("global Stop (ONY-05)", () => {
     await waitForTerminalSession();
     expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({ status: "FAILED", error: "Global stop is engaged (company)" }) }));
+  });
+
+  it("with a model that is no longer offered, the research ends FAILED with that sentence", async () => {
+    safeExternalFetchMock.mockResolvedValueOnce(robotsResponse()).mockResolvedValueOnce(pageResponse());
+    const ended = Object.assign(new Error(retiredModelMessage("OPENAI", "gpt-4o")), { name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o", costSoFarUsd: 0 });
+    runAgentLoopMock.mockRejectedValueOnce(ended);
+    await runWithHit("https://public.example/article");
+    await waitForTerminalSession();
+    expect(sessionMock.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "FAILED", error: ended.message }) }));
   });
 
   it("every model call of a research names its company, the last summary too", async () => {

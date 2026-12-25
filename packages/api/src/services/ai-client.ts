@@ -4,7 +4,7 @@ import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
-import { isRetiredModel, refusesTheModel, RETIRED_MODELS, retiredModelMessage } from "../lib/retired-models";
+import { isRetiredModel, isRetiredRefusal, refusesTheModel, RETIRED_MODELS, retiredModelMessage } from "../lib/retired-models";
 import { modelText } from "../lib/model-text";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
@@ -200,10 +200,6 @@ export class ProviderHttpError extends Error {
     this.status = status;
   }
 }
-
-/** The provider refused a model that is no longer offered; the message is the sentence for the person. */
-export const isRetiredRefusal = (err: unknown): boolean =>
-  err instanceof ProviderHttpError && err.message === retiredModelMessage(err.provider, err.model);
 
 class ProviderCredentialError extends Error {
   readonly status = 401;

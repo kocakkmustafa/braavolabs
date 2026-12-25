@@ -3889,7 +3889,8 @@
       "stopped": "Penghentian global sedang aktif, jadi ini tidak dilakukan. Admin dapat mencabutnya; setelah itu coba lagi.",
       "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
       "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
-      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya."
+      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya.",
+      "modelEnded": "Model ini tidak lagi ditawarkan. Pilih yang lain."
     },
     "forecast": {
       "loadFailed": "Prakiraan tidak dapat dimuat. Coba lagi.",

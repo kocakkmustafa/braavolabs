@@ -3889,7 +3889,8 @@
       "stopped": "Genel Durdurma açık olduğu için bu işlem yapılmadı. Bir yönetici Durdurma'yı kaldırabilir; ardından yeniden deneyin.",
       "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun.",
       "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
-      "planPaid": "Bu çalışma alanı zaten bir plan için ödeme yapıyor. O planı satın alındığı yerden değiştir ya da sonlandır."
+      "planPaid": "Bu çalışma alanı zaten bir plan için ödeme yapıyor. O planı satın alındığı yerden değiştir ya da sonlandır.",
+      "modelEnded": "Bu model artık sunulmuyor. Başka bir model seç."
     },
     "forecast": {
       "loadFailed": "Tahmin yüklenemedi. Tekrar deneyin.",

@@ -3889,7 +3889,8 @@
       "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",
       "generic": "Ocorreu um erro inesperado. Tente novamente ou contate o suporte com a referência exibida.",
       "seat": "Você não tem um lugar. Você pode ler tudo, mas não iniciar trabalhos. Peça um lugar a um administrador do espaço.",
-      "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado."
+      "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado.",
+      "modelEnded": "Este modelo não é mais oferecido. Escolha outro."
     },
     "forecast": {
       "loadFailed": "Não foi possível carregar a previsão. Tente novamente.",

@@ -93,11 +93,19 @@ export function isRetiredModel(provider: string, model: string): boolean {
 export const retiredModelMessage = (provider: string, model: string): string =>
   `The model "${model.trim()}" is no longer offered by ${provider}. Choose another model in Settings → AI Provider or on the agent.`;
 
+/** The provider refused a model that is no longer offered; the message is the sentence for the person. */
+export const isRetiredRefusal = (err: unknown): err is Error => {
+  const e = err as { name?: unknown; provider?: unknown; model?: unknown } | null;
+  return err instanceof Error && e?.name === "ProviderHttpError" && typeof e.provider === "string" && typeof e.model === "string" &&
+    err.message === retiredModelMessage(e.provider, e.model);
+};
+
 /**
  * Does this refusal say that the model itself is gone? A wrong address, a rule of the account or something the model
  * cannot do (tools) is another fault and must stay what it is.
  */
 export const refusesTheModel = (status: number, body: string): boolean =>
-  status === 410 || ((status === 404 || status === 400) && /model/i.test(body) && (
-    /not[ _]?(?:exist|found|available)|no longer|decommission|deprecat|retired|invalid model|unknown model/i.test(body) ||
-    (/model[^\n]{0,80}not supported/i.test(body) && !/tool|function/i.test(body))));
+  status === 410 || ((status === 404 || status === 400) && ((/model/i.test(body) && (
+    /not[ _]?(?:exist|found|available)|no longer|decommission|deprecat|retired|invalid model|not a valid model|unknown model/i.test(body) ||
+    (/model[^\n]{0,80}not supported/i.test(body) && !/tool|function/i.test(body)))) ||
+    /no endpoints found for [^\s"]+(?:"|\s*$)/i.test(body)));

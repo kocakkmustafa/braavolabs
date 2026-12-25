@@ -3889,7 +3889,8 @@
       "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
       "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
-      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato."
+      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato.",
+      "modelEnded": "Questo modello non è più disponibile. Scegline un altro."
     },
     "forecast": {
       "loadFailed": "Impossibile caricare la previsione. Riprova.",

@@ -41,8 +41,8 @@ import {
   type ChatMessage,
   type ChatToolCall,
   type ChatToolDef,
-  isRetiredRefusal,
 } from "../../services/ai-client";
+import { isRetiredRefusal } from "../../lib/retired-models";
 import {
   buildTenantProviderChain,
   classifyProviderError,

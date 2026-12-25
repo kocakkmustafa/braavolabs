@@ -16,6 +16,7 @@
  * handoff-router.test.ts) — extracted from the Router stack with a mock
  * req/res/next and fully mocked prisma / services.
  */
+import { retiredModelMessage } from "../../../lib/retired-models";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Router } from "express";
 
@@ -169,6 +170,13 @@ describe("POST /runs/:id/explain — D-013 provider resolution", () => {
       expect((await invoke(handler, { params: { id: "run-1" } })).nextErr?.message).toBe("db down");
       expect(resolveTenantCompletionLinkMock).not.toHaveBeenCalled(); // nothing was reserved that would need a refund
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("a model that is no longer offered is passed on, not called unreachable", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "OPENAI", source: "byok-default", config: { provider: "OPENAI", model: "gpt-4o" } });
+    const ended = Object.assign(new Error(retiredModelMessage("OPENAI", "gpt-4o")), { name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o", costSoFarUsd: 0 });
+    chatCompletionMock.mockRejectedValue(ended);
+    expect((await invoke(handler, { params: { id: "run-1" } })).nextErr).toBe(ended);
   });
 
   it("eligible/BYOK tenant: resolved config is used for the completion, response unchanged", async () => {

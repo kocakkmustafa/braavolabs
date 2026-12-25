@@ -3889,7 +3889,8 @@
       "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz.",
       "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
-      "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde."
+      "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde.",
+      "modelEnded": "Dieses Modell wird nicht mehr angeboten. Wähle ein anderes."
     },
     "forecast": {
       "loadFailed": "Die Prognose konnte nicht geladen werden. Versuche es erneut.",

@@ -3889,7 +3889,8 @@
       "stopped": "The global Stop is on, so this was not done. An admin can lift the Stop; then try again.",
       "generic": "An unexpected error occurred. Try again or contact support with the reference shown.",
       "seat": "You have no seat. You can read everything but not start work. Ask a workspace admin for a seat.",
-      "planPaid": "This workspace already pays for a plan. Change or end that plan where it was bought."
+      "planPaid": "This workspace already pays for a plan. Change or end that plan where it was bought.",
+      "modelEnded": "This model is no longer offered. Choose another."
     },
     "forecast": {
       "loadFailed": "The forecast could not be loaded. Try again.",

@@ -31,6 +31,12 @@ describe("safe localized error envelopes", () => {
     expect(new Set(texts).size).toBe(locales.length);
     expect(texts.join()).not.toContain("engaged");
   });
+  it.each(locales)("says in %s that the chosen model is no longer offered", locale => {
+    context.locale = locale;
+    const own = JSON.parse(readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"));
+    const error = Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 400, code: "MODEL_NOT_OFFERED" });
+    expect(useLocalizedFailure()(error, "Action failed")).toBe(own.app.settings.aiModelRetired);
+  });
   it("tells a member without a Team seat what is missing (EK4-04)", () => {
     const error = Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 403, code: "SEAT_REQUIRED" });
     expect(useLocalizedFailure()(error, "Action failed")).toContain("Ask a workspace admin for a seat");
