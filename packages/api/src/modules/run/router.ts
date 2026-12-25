@@ -46,7 +46,7 @@ import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
+import { askForBudget, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -703,6 +703,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");
           throw new RetryConflict(); // fresh read no longer FAILED/PAUSED, or lost race: someone else won
         }
+        await askForBudget(tx, { tenantId, runId: run.id }, first.from);
         assertTransitioned(await transitionRun(tx, run.id, "RUNNING", { tenantId, dualWrite: true }), {
           status: 409,
           message: "Run cannot be resumed from its current state",

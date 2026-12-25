@@ -14,7 +14,7 @@ import { AppError } from "../../middleware/error";
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { resultForAgent } from "../run/steering";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient } from "../run/transition";
-import { assertTransitioned } from "../run/resume";
+import { askForBudget, assertTransitioned } from "../run/resume";
 import type { JobState } from "../run/job-state";
 import { hasGate } from "./open-gate";
 import { sandboxEscapeDeniedMessage } from "./sandbox-escape";
@@ -68,6 +68,7 @@ export async function resumeAfterEscapeDenied(
     if (first.reason === "not_found") throw new AppError(404, "Run not found");
     return { enqueue: false, from: "NEEDS_APPROVAL" };
   }
+  await askForBudget(tx, { tenantId, runId }, first.from);
   if (isJobStateDualWriteEnabled()) {
     assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId }), { status: 409, message: "Run cannot be resumed from its current state" });
   }
