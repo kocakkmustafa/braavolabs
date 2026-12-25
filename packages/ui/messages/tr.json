@@ -1456,6 +1456,7 @@
       "controlRefused": "Bu işlem onaylanmadı ve hiçbir şey gönderilmedi. İsteğin süresi dolmuş ya da istek değişmiş, bağlantı kaldırılmış olabilir; ya da onu yalnız koşuyu başlatan yönetici onaylayabilir. Hâlâ gerekiyorsa yeni bir koşu başlat.",
       "stopReason": "Bu yürütme neden durdurulsun? (zorunlu)",
       "approvalConflict": "Bu onay zaten karara bağlanmış ya da değişmiş. Listeyi yenileyin.",
+      "takenBack": "Program bu isteği geri aldı. Kimse karar vermedi.",
       "jobUntitled": "Adsız iş",
       "cost": "Maliyet {value}",
       "updated": "Güncellendi {value}",

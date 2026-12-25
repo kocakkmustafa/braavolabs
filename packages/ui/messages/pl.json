@@ -1456,6 +1456,7 @@
       "controlRefused": "To działanie nie zostało zatwierdzone i nic nie wysłano. Prośba wygasła lub się zmieniła, połączenie zostało usunięte albo może ją zatwierdzić tylko administrator, który rozpoczął to uruchomienie. Jeśli nadal jest potrzebne, rozpocznij nowe uruchomienie.",
       "stopReason": "Dlaczego zatrzymać to wykonanie? (wymagane)",
       "approvalConflict": "To zatwierdzenie zostało już rozstrzygnięte lub zmienione. Odśwież listę.",
+      "takenBack": "Program wycofał tę prośbę. Nikt o niej nie zdecydował.",
       "jobUntitled": "Zadanie bez nazwy",
       "cost": "Koszt {value}",
       "updated": "Zaktualizowano {value}",

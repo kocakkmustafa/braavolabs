@@ -1456,6 +1456,7 @@
       "controlRefused": "Esta ação não foi aprovada e nada foi enviado. A solicitação expirou ou mudou, a conexão foi removida, ou só o administrador que iniciou a execução pode aprová-la. Se ainda for necessária, inicie uma nova execução.",
       "stopReason": "Por que parar esta execução? (obrigatório)",
       "approvalConflict": "Esta aprovação já foi decidida ou mudou. Atualize a lista.",
+      "takenBack": "O programa retirou este pedido. Ninguém decidiu sobre ele.",
       "jobUntitled": "Trabalho sem título",
       "cost": "Custo {value}",
       "updated": "Atualizado {value}",

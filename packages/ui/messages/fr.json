@@ -1456,6 +1456,7 @@
       "controlRefused": "Cette action n’a pas été approuvée et rien n’a été envoyé. La demande a expiré ou a changé, la connexion a été supprimée, ou seul l’administrateur qui a lancé l’exécution peut l’approuver. Si elle est encore nécessaire, lancez une nouvelle exécution.",
       "stopReason": "Pourquoi arrêter cette exécution ? (obligatoire)",
       "approvalConflict": "Cette approbation a déjà été traitée ou modifiée. Actualisez la liste.",
+      "takenBack": "Le programme a retiré cette demande. Personne n’a décidé.",
       "jobUntitled": "Tâche sans titre",
       "cost": "Coût {value}",
       "updated": "Mis à jour {value}",

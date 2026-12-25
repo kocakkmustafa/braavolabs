@@ -95,7 +95,7 @@ export default function ApprovalCenter() {
         const status = (err as { status?: number } | null)?.status;
         if (status === 409 || status === 403) {
           setError({ id, text: controlRefused(card, err) ? t("app.inbox.controlRefused")
-            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
+            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
           loadApprovals();
         } else setError({ id, text: describeFailure(err) });
         throw err;

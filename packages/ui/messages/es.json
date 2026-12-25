@@ -1456,6 +1456,7 @@
       "controlRefused": "Esta acción no se aprobó y no se envió nada. La solicitud caducó o cambió, se eliminó la conexión, o solo puede aprobarla el administrador que inició la ejecución. Si aún hace falta, inicia una nueva ejecución.",
       "stopReason": "¿Por qué hay que detener esta ejecución? (obligatorio)",
       "approvalConflict": "Esta aprobación ya fue decidida o cambió. Actualiza la lista.",
+      "takenBack": "El programa retiró esta petición. Nadie decidió sobre ella.",
       "jobUntitled": "Trabajo sin título",
       "cost": "Costo {value}",
       "updated": "Actualizado {value}",

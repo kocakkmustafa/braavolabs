@@ -1456,6 +1456,7 @@
       "controlRefused": "This control was not approved, and nothing was sent. The request expired or changed, the connection was removed, or only the admin who started the run can approve it. If it is still needed, start a new run.",
       "stopReason": "Why should this execution be stopped? (required)",
       "approvalConflict": "This approval was already decided or changed. Refresh the list.",
+      "takenBack": "The program took this request back. Nobody decided it.",
       "jobUntitled": "Untitled job",
       "cost": "Cost {value}",
       "updated": "Updated {value}",

@@ -1456,6 +1456,7 @@
       "controlRefused": "Tindakan ini tidak disetujui dan tidak ada yang dikirim. Permintaannya kedaluwarsa atau berubah, koneksinya dihapus, atau hanya admin yang memulai proses ini yang dapat menyetujuinya. Jika masih diperlukan, mulai proses baru.",
       "stopReason": "Mengapa eksekusi ini harus dihentikan? (wajib)",
       "approvalConflict": "Persetujuan ini sudah diputuskan atau berubah. Segarkan daftar.",
+      "takenBack": "Program menarik kembali permintaan ini. Tidak ada yang memutuskannya.",
       "jobUntitled": "Pekerjaan tanpa judul",
       "cost": "Biaya {value}",
       "updated": "Diperbarui {value}",

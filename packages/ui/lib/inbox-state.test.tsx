@@ -50,6 +50,11 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     expect(decisionMessageKey("controlRefused")).toBe("app.inbox.controlRefused");
     expect(refreshesLists("controlRefused")).toBe(true);
   });
+  it("tells an ask the program took back as that, and loads the list again", async () => {
+    const r = await decideResult(async () => { throw Object.assign(new Error("x"), { status: 409, code: "APPROVAL_TAKEN_BACK" }); });
+    expect(decisionMessageKey(r.kind)).toBe("app.inbox.takenBack");
+    expect(refreshesLists(r.kind)).toBe(true);
+  });
   it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
     for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {
       const source = readFileSync(new URL(`../components/${page}.tsx`, import.meta.url), "utf8");
