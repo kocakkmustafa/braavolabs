@@ -133,7 +133,11 @@
         "valuesHidden": "Wartości tych pól nie są tu pokazane:",
         "valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",
         "changed": "Kontakt lub sekwencja e-maili zmieniły się od czasu pytania agenta, dlatego e-maile nie są pokazane i nie można tego zatwierdzić. Nadal możesz odmówić; agent może zapytać ponownie.",
-        "cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst."
+        "cut": "Ten tekst jest dłuższy niż to, co tu widać, więc nie można go tu zatwierdzić. Nadal możesz go odrzucić i poprosić o krótszy tekst.",
+        "outsideTitle": "Program z zewnątrz pyta: {program}",
+        "outsideBy": "To nie jest krok agenta. Pochodzi z zewnętrznego programu {program} ({platform}).",
+        "outsideText": "Jego własne słowa, niesprawdzone",
+        "outsideEffect": "Tutaj nic się nie dzieje. Program odczyta Twoją odpowiedź i sam będzie działać dalej."
       }
     },
     "companies": {
@@ -1058,7 +1062,21 @@
       "controlRefused": "Platforma tego nie przyjęła. Nic się nie zmieniło.",
       "makePause": "Make zatrzyma ten scenariusz także wtedy, gdy właśnie działa.",
       "makeResume": "Make może od razu uruchomić ten scenariusz.",
-      "makeRetry": "Make powtórzy je z najnowszą wersją scenariusza."
+      "makeRetry": "Make powtórzy je z najnowszą wersją scenariusza.",
+      "asksTitle": "Prośby o zgodę",
+      "asksBody": "Ten program może prosić osoby z firmy o zgodę i odczytać odpowiedź. Potrzebuje do tego klucza.",
+      "asksAddress": "Adres",
+      "asksSource": "Źródło",
+      "asksActive": "Może prosić",
+      "asksInactive": "Nie może prosić",
+      "asksCreate": "Utwórz klucz",
+      "asksReplace": "Nowy klucz",
+      "asksRevoke": "Cofnij",
+      "asksSecret": "Klucz widać tylko teraz. Przechowuj go w magazynie poświadczeń swojej automatyzacji.",
+      "asksReplaceAsk": "Obecny klucz od razu przestanie działać. Wstaw nowy do swojego przepływu.",
+      "asksRevokeAsk": "Ten program nie będzie już mógł prosić. Jego otwarte prośby można będzie tylko odrzucić.",
+      "asksFailed": "Nie udało się. Nic nie zmieniono. Wczytaj stronę ponownie.",
+      "asksNone": "Brak firmy, dla której można prosić."
     },
     "runsList": {
       "activity": "Aktywność",
@@ -1636,6 +1654,7 @@
         "INPUT": "Pytanie",
         "HANDOFF": "Przekazanie",
         "EXTERNAL_CONTROL": "Sterowanie zewnętrzne",
+        "OUTSIDE_ASK": "Prośba z zewnątrz",
         "other": "Zatwierdzenie"
       },
       "open": "Przejrzyj zatwierdzenie: {title}",

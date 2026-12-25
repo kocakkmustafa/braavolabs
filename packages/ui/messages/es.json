@@ -133,7 +133,11 @@
         "valuesHidden": "Aquí no se muestran los valores de estos campos:",
         "valuesUnnamed": "Otros valores de entrada que no se muestran aquí: {n}",
         "changed": "El contacto o la secuencia de correos ha cambiado desde que el agente preguntó, por lo que los correos no se muestran y esto no se puede aprobar. Aun así puedes rechazarlo; el agente podrá volver a preguntar.",
-        "cut": "Este texto es más largo de lo que se muestra aquí, por lo que no se puede aprobar aquí. Aun así puedes rechazarlo y pedir un texto más corto."
+        "cut": "Este texto es más largo de lo que se muestra aquí, por lo que no se puede aprobar aquí. Aun así puedes rechazarlo y pedir un texto más corto.",
+        "outsideTitle": "Un programa externo pregunta: {program}",
+        "outsideBy": "Esto no es un paso de un agente. Viene del programa externo {program} ({platform}).",
+        "outsideText": "Sus propias palabras, sin comprobar",
+        "outsideEffect": "Aquí no pasa nada. El programa lee tu respuesta y sigue por su cuenta."
       }
     },
     "companies": {
@@ -1058,7 +1062,21 @@
       "controlRefused": "La plataforma no lo aceptó. No se ha cambiado nada.",
       "makePause": "Make también detiene este escenario si se está ejecutando ahora.",
       "makeResume": "Make puede ejecutar este escenario de inmediato.",
-      "makeRetry": "Make la repite con la última versión del escenario."
+      "makeRetry": "Make la repite con la última versión del escenario.",
+      "asksTitle": "Peticiones de aprobación",
+      "asksBody": "Este programa puede pedir una aprobación a las personas de una empresa y leer la respuesta. Para eso necesita una clave.",
+      "asksAddress": "Dirección",
+      "asksSource": "Origen",
+      "asksActive": "Puede preguntar",
+      "asksInactive": "No puede preguntar",
+      "asksCreate": "Crear una clave",
+      "asksReplace": "Clave nueva",
+      "asksRevoke": "Retirar",
+      "asksSecret": "La clave solo se muestra ahora. Guárdala en el almacén de credenciales de tu automatización.",
+      "asksReplaceAsk": "La clave actual deja de funcionar de inmediato. Pon la nueva en tu flujo.",
+      "asksRevokeAsk": "Este programa ya no podrá preguntar. Sus peticiones abiertas solo se podrán rechazar.",
+      "asksFailed": "No ha funcionado. No se ha cambiado nada. Vuelve a cargar la página.",
+      "asksNone": "No hay ninguna empresa para la que preguntar."
     },
     "runsList": {
       "activity": "Actividad",
@@ -1636,6 +1654,7 @@
         "INPUT": "Pregunta",
         "HANDOFF": "Traspaso",
         "EXTERNAL_CONTROL": "Control externo",
+        "OUTSIDE_ASK": "Petición externa",
         "other": "Aprobación"
       },
       "open": "Revisar aprobación: {title}",

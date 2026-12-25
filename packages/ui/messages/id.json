@@ -133,7 +133,11 @@
         "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
         "valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",
         "changed": "Kontak atau rangkaian email telah berubah sejak agen bertanya, jadi emailnya tidak ditampilkan dan permintaan ini tidak dapat disetujui. Anda tetap dapat menolaknya; agen dapat bertanya lagi.",
-        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek."
+        "cut": "Teks ini lebih panjang daripada yang ditampilkan di sini, jadi tidak dapat disetujui di sini. Anda tetap dapat menolaknya dan meminta teks yang lebih pendek.",
+        "outsideTitle": "Program luar bertanya: {program}",
+        "outsideBy": "Ini bukan langkah agen. Ini berasal dari program luar {program} ({platform}).",
+        "outsideText": "Kata-katanya sendiri, tidak diperiksa",
+        "outsideEffect": "Tidak ada yang terjadi di sini. Program membaca jawaban Anda dan melanjutkan sendiri."
       }
     },
     "companies": {
@@ -1058,7 +1062,21 @@
       "controlRefused": "Platform tidak menerima ini. Tidak ada yang berubah.",
       "makePause": "Make juga menghentikan skenario ini jika sedang berjalan sekarang.",
       "makeResume": "Make mungkin langsung menjalankan skenario ini.",
-      "makeRetry": "Make mengulanginya dengan versi terbaru skenario."
+      "makeRetry": "Make mengulanginya dengan versi terbaru skenario.",
+      "asksTitle": "Permintaan persetujuan",
+      "asksBody": "Program ini dapat meminta persetujuan dari orang-orang di sebuah perusahaan dan membaca jawabannya. Untuk itu diperlukan kunci.",
+      "asksAddress": "Alamat",
+      "asksSource": "Sumber",
+      "asksActive": "Dapat meminta",
+      "asksInactive": "Tidak dapat meminta",
+      "asksCreate": "Buat kunci",
+      "asksReplace": "Kunci baru",
+      "asksRevoke": "Cabut",
+      "asksSecret": "Kunci hanya ditampilkan sekarang. Simpan di penyimpanan kredensial otomatisasi Anda.",
+      "asksReplaceAsk": "Kunci saat ini langsung berhenti berfungsi. Pasang kunci baru di alur Anda.",
+      "asksRevokeAsk": "Program ini tidak dapat meminta lagi. Permintaannya yang terbuka hanya dapat ditolak.",
+      "asksFailed": "Tidak berhasil. Tidak ada yang berubah. Muat ulang halaman.",
+      "asksNone": "Tidak ada perusahaan untuk dimintai persetujuan."
     },
     "runsList": {
       "activity": "Aktivitas",
@@ -1636,6 +1654,7 @@
         "INPUT": "Pertanyaan",
         "HANDOFF": "Serah terima",
         "EXTERNAL_CONTROL": "Kontrol eksternal",
+        "OUTSIDE_ASK": "Permintaan luar",
         "other": "Persetujuan"
       },
       "open": "Tinjau persetujuan: {title}",

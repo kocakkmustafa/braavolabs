@@ -20,6 +20,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useState } from "react";
 import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
+import { OutsideAsks } from "../../components/connections/OutsideAsks";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
@@ -520,6 +521,7 @@ export default function ConnectionsPage() {
                           </p>
                         )}
                       </div>
+                      {c.asks && token && <OutsideAsks token={token} connectionId={c.id} />}
                       <div className="bv-divider" />
                       <div className="px-5 py-4">
                         {!runs[c.id] ? (

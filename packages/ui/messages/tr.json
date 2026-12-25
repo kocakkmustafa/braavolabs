@@ -133,7 +133,11 @@
         "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
         "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",
         "changed": "Ajan sorduktan sonra kişi ya da e-posta dizisi değişti; bu yüzden e-postalar gösterilmiyor ve bu istek onaylanamaz. Yine de reddedebilirsin; ajan sonra yeniden sorabilir.",
-        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin."
+        "cut": "Bu metin burada görünenden uzun, bu yüzden buradan onaylanamaz. Yine de reddedip daha kısa bir metin isteyebilirsin.",
+        "outsideTitle": "Dış bir program soruyor: {program}",
+        "outsideBy": "Bu, bir ajanın adımı değil. {program} ({platform}) adlı dış programdan geliyor.",
+        "outsideText": "Kendi sözleri, denetlenmedi",
+        "outsideEffect": "Burada bir şey olmaz. Program yanıtını okur ve kendi başına devam eder."
       }
     },
     "companies": {
@@ -1058,7 +1062,21 @@
       "controlRefused": "Platform bunu kabul etmedi. Hiçbir şey değişmedi.",
       "makePause": "Senaryo şu anda çalışıyorsa Make onu da durdurur.",
       "makeResume": "Make bu senaryoyu hemen çalıştırabilir.",
-      "makeRetry": "Make bunu senaryonun en son sürümüyle yineler."
+      "makeRetry": "Make bunu senaryonun en son sürümüyle yineler.",
+      "asksTitle": "Onay istekleri",
+      "asksBody": "Bu program bir şirketin kişilerinden onay isteyebilir ve yanıtı okuyabilir. Bunun için bir anahtar gerekir.",
+      "asksAddress": "Adres",
+      "asksSource": "Kaynak",
+      "asksActive": "İsteyebilir",
+      "asksInactive": "İsteyemez",
+      "asksCreate": "Anahtar oluştur",
+      "asksReplace": "Yeni anahtar",
+      "asksRevoke": "Geri al",
+      "asksSecret": "Anahtar yalnız şimdi gösterilir. Otomasyonunun kimlik bilgisi deposunda sakla.",
+      "asksReplaceAsk": "Şimdiki anahtar hemen geçersiz olur. Yenisini akışına yerleştir.",
+      "asksRevokeAsk": "Bu program artık onay isteyemez. Açık istekleri yalnız reddedilebilir.",
+      "asksFailed": "Olmadı. Hiçbir şey değişmedi. Sayfayı yeniden yükle.",
+      "asksNone": "Onay istenecek şirket yok."
     },
     "runsList": {
       "activity": "Etkinlik",
@@ -1636,6 +1654,7 @@
         "INPUT": "Soru",
         "HANDOFF": "El değiştirme",
         "EXTERNAL_CONTROL": "Dış kontrol",
+        "OUTSIDE_ASK": "Dış istek",
         "other": "Onay"
       },
       "open": "Onayı incele: {title}",
