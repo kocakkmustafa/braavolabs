@@ -22,6 +22,7 @@ import { assertTransitioned, resumeToRunning } from "../run/resume";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
 import { GRANTS_KEY } from "../webhook/intake-source";
 import { credentialView } from "../webhook/credential-store";
+import { controlBinding } from "./webhook";
 import { OUTSIDE_ASK, describeAsk, outsideAskOf, shownLabel, shownText, type StoredAsk, WITHDRAWN } from "./outside-ask-text";
 
 type Tx = Prisma.TransactionClient;
@@ -139,7 +140,7 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
     if (await tx.approval.count({ where: { ...mine, createdAt: { gt: new Date(now.getTime() - 60 * 60_000) } } }) >= MAX_PER_HOUR) {
       throw new AppError(429, "Too many asks for this connection in one hour");
     }
-    const conn = await tx.externalConnection.findFirstOrThrow({ where: { id: f.connectionId, tenantId: f.tenantId }, select: { label: true, platform: true } });
+    const conn = await tx.externalConnection.findFirstOrThrow({ where: { id: f.connectionId, tenantId: f.tenantId } });
     const stored: StoredAsk = {
       connectionId: f.connectionId, request: input.request, program: shownLabel(conn.label), platform: conn.platform, text, textHash,
     };
@@ -154,7 +155,8 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
     });
     const row = await tx.approval.create({
       data: {
-        runId: run.id, type: OUTSIDE_ASK, status: "PENDING", description: describeAsk(stored), metadata: { outsideAsk: stored },
+        runId: run.id, type: OUTSIDE_ASK, status: "PENDING", description: describeAsk(stored), // How the connection stood when it asked: a card that waits for days outlives an edit of it.
+        metadata: { outsideAsk: stored, ...(approvalsWait() ? { binding: controlBinding(conn) } : {}) },
         tenantId: f.tenantId, nonce: generateNonce(), actionHash: computeActionHash(askAction(f.tenantId, f.companyId, run.id, stored)),
         expiresAt: approvalsWait() && input.expiresInSeconds === undefined ? null
           : new Date(now.getTime() + (input.expiresInSeconds ?? DEFAULT_SECONDS) * 1000),
@@ -204,6 +206,12 @@ export async function withdraw(f: Flow, request: string): Promise<AskState> {
   });
 }
 
+/** Is the connection still the one that asked? A row from before the switch does not say how it stood. */
+export const asAsked = (conn: Parameters<typeof controlBinding>[0], metadata: unknown): boolean => {
+  const { binding } = (metadata ?? {}) as { binding?: unknown };
+  return !approvalsWait() || binding === undefined || binding === controlBinding(conn);
+};
+
 /**
  * The yes of a person, inside the transaction of the decision (approval/router.ts), after the row was claimed. Whatever is
  * no longer as it was asked throws, and the claim goes back. The run ends here: there is nothing to execute.
@@ -217,8 +225,9 @@ export async function completeOutsideAsk(
   if (!stored || approval.description !== describeAsk(stored) ||
       approval.actionHash !== computeActionHash(askAction(tenantId, companyId, approval.runId, stored))) throw gone("The ask is not what was asked");
   const conn = await tx.externalConnection.findFirst({
-    where: { id: stored.connectionId, tenantId, enabled: true, OR: [{ companyId: null }, { companyId }] }, select: { id: true },
+    where: { id: stored.connectionId, tenantId, enabled: true, OR: [{ companyId: null }, { companyId }] },
   });
+  if (conn && !asAsked(conn, approval.metadata)) throw gone("The outside program was changed since it asked; this can only be refused");
   const company = conn && await tx.company.findFirst({ where: { id: companyId, tenantId, status: "ACTIVE" }, select: { id: true, tenantId: true, config: true } });
   const view = company && await credentialView(company, (where) => tx.webhookCredential.findMany({ where }));
   if (!view || !flowSecret(view.company.config, stored.connectionId)) throw gone("The outside program is no longer connected; this can only be refused");

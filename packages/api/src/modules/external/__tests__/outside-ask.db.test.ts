@@ -317,6 +317,23 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
       expect(await status(no.request)).toBe("refused");
       expect((await flow({ op: "withdraw", request: back.request })).body.status).toBe("withdrawn");
 
+      // The connection was edited: before the opening, and between the opening and the yes. Only a no is left, and it works.
+      const edited = await asked(), late = await asked();
+      expect(JSON.stringify((await person("GET", "/api/approvals")).body)).not.toContain("cb_");
+      const seen = await person("POST", `/api/approvals/${late.card.id}/open`, {});
+      expect(seen.body.window).toEqual(expect.any(String));
+      const { connectionId } = (edited.card.metadata as any).outsideAsk;
+      const { label } = await db.externalConnection.findUniqueOrThrow({ where: { id: connectionId } });
+      await db.externalConnection.update({ where: { id: connectionId }, data: { label: "Other orders" } });
+      expect((await person("POST", `/api/approvals/${edited.card.id}/open`, {})).body).toMatchObject({ window: null, blocked: "connection_changed" });
+      expect(await decide(late.card.id, "APPROVED", { window: seen.body.window })).toMatchObject({ status: 409, body: { code: "APPROVAL_CHANGED" } });
+      expect((await decide(edited.card.id, "APPROVED")).status).toBe(409);
+      for (const { card, request } of [edited, late]) {
+        expect((await decide(card.id, "REJECTED")).status).toBe(200);
+        expect(await status(request)).toBe("refused");
+      }
+      await db.externalConnection.update({ where: { id: connectionId }, data: { label } });
+
       // What waits counts as open, however old it is.
       const { id: _i, nonce: _n, runId, metadata, ...row } = back.card;
       const { run: _r, ...plain } = row;

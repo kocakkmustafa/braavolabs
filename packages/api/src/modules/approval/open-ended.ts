@@ -96,7 +96,12 @@ async function stateNow(tx: Tx, actor: Actor, row: WaitingRow): Promise<{ digest
       else if (!await matchesN8n(row, actor, companyId, conn, review, tx)) blocked = "connection_changed";
     }
   }
-  if (!blocked && row.type === OUTSIDE_ASK && !(await import("../external/outside-ask")).outsideAsksEnabled()) blocked = "asks_off";
+  if (!blocked && row.type === OUTSIDE_ASK) {
+    const { asAsked, outsideAsksEnabled } = await import("../external/outside-ask");
+    const conn = await tx.externalConnection.findFirst({ where: { id: String(outsideAskOf(m)?.connectionId), tenantId, OR: companyScope(companyId) } });
+    binding = conn && controlBinding(conn);
+    blocked = !outsideAsksEnabled() ? "asks_off" : !conn || !asAsked(conn, m) ? "connection_changed" : null;
+  }
   const step = blocked ? null : await cardNow(tx, tenantId, row);
   if (step?.planChanged) blocked = "plan_changed";
   // The person as they are now: a changed role or a new membership is another person to this window.
