@@ -75,7 +75,8 @@ Nobody may promise more than the list above.
 - In plain text a backslash and n, r or t right before an address reads as a line end: `CORP\nancy@…` would give `ancy@…`. JSON text,
   where this is right, is far more common.
 - A longer German number that begins like a Turkish mobile number or like a number in one piece becomes a mark for that part only
-  (`0531 123 45 67 89`, `0301234567 89`), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
+  (`0531 123 45 67 89`, `0301234567 89`), so does one in pairs with an extension of two digits behind a dash (`0231 123 45 67-12`, which looks
+  like two Turkish lines), and so does one with a single digit more (`0211 123 4567 8`), with an extension behind a stroke or a dash
   with spaces (`0231 1234567 - 12`), or with a tag, a coded dash, or a coded space and an own 0
   behind the country code (`+39 <b>347 123 4567</b>`, `+33&nbsp;01 23 45 67 89`). `00` behind a price or a time is no prefix (`3,00 90 532 123 45 67`).
 - Of a web address with a password (`https://user:pw@host.com`) the part `pw@host.com` becomes an e-mail mark.
