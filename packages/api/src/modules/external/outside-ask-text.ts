@@ -5,6 +5,11 @@
  */
 export const OUTSIDE_ASK = "OUTSIDE_ASK" as const;
 
+/** metadata.closedBy of an ask its own program took back. */
+export const WITHDRAWN = "flow:withdrawn";
+/** Beside the refusal of a decision that came after the program had taken its ask back: nobody has decided it. */
+export const TAKEN_BACK = "APPROVAL_TAKEN_BACK";
+
 export const MAX_TEXT = 1_000;
 const MAX_SHOWN = 2_000;
 const MAX_LINES = 40;
@@ -58,9 +63,12 @@ export function outsideAskOf(metadata: unknown): StoredAsk | null {
   return { connectionId, request, program, platform, text, textHash } as StoredAsk;
 }
 
+export const takenBack = (row: { type?: unknown; metadata: unknown }): boolean =>
+  row.type === OUTSIDE_ASK && (row.metadata as { closedBy?: unknown } | null)?.closedBy === WITHDRAWN;
+
 /** The row of an outside ask for the clients: who asks and what, apart from our own words. Other rows are left alone. */
-export function withOutsideAsk<T extends { type?: unknown; metadata: unknown }>(row: T): T & { outsideAsk?: { program: string; platform: string; text: string } } {
+export function withOutsideAsk<T extends { type?: unknown; metadata: unknown }>(row: T): T & { outsideAsk?: { program: string; platform: string; text: string; withdrawn?: true } } {
   if (row.type !== OUTSIDE_ASK) return row;
   const ask = outsideAskOf(row.metadata);
-  return ask ? { ...row, outsideAsk: { program: ask.program, platform: ask.platform, text: ask.text } } : row;
+  return ask ? { ...row, outsideAsk: { program: ask.program, platform: ask.platform, text: ask.text, ...(takenBack(row) ? { withdrawn: true as const } : {}) } } : row;
 }

@@ -48,6 +48,12 @@ describe("OTO-02 the words of an outside program", () => {
     expect(runDetailApproval(row)).toMatchObject({ metadata: {}, outsideAsk: shown });
     expect(JSON.stringify(runDetailApproval(row))).not.toContain("c1");
   });
+  it("the row says when its own program took the ask back, and only then", () => {
+    const shown = (closedBy: unknown, type = "OUTSIDE_ASK") => withOutsideAsk({ type, metadata: { outsideAsk: stored, closedBy } }) as { outsideAsk?: object };
+    expect(shown("flow:withdrawn").outsideAsk).toEqual({ program: "Orders", platform: "N8N", text: "Send it?", withdrawn: true });
+    for (const other of ["system:expiry", undefined, null]) expect(shown(other).outsideAsk).not.toHaveProperty("withdrawn");
+    expect(shown("flow:withdrawn", "SPEND").outsideAsk).toBeUndefined();
+  });
   it("another type is never turned into an outside ask by its metadata", () => {
     const row = { type: "SPEND", metadata: { outsideAsk: stored } };
     expect(withOutsideAsk(row)).toBe(row);

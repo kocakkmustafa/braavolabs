@@ -31,7 +31,7 @@ import { APPROVAL_LIST_SELECT, projectApprovalRow, withEscapeDisplay, withWholeQ
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { withApprovalDetails } from "./details";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
-import { OUTSIDE_ASK, outsideAskOf, withOutsideAsk } from "../external/outside-ask-text";
+import { OUTSIDE_ASK, outsideAskOf, TAKEN_BACK, takenBack, withOutsideAsk } from "../external/outside-ask-text";
 import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
@@ -410,7 +410,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       throw new AppError(404, "Approval not found");
     }
     if (approval.status !== "PENDING") {
-      throw new AppError(409, "Approval already decided");
+      throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
@@ -642,11 +642,13 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // decided_by NULL (it is a FK to users), so those must not be reported as "another admin" (BRA-227 PR-1b(b), -5).
       let closedBySystem = false;
       let expired = false;
+      let back = false;
       try {
         const now = await prisma.approval.findFirst({
           where: { id: approval.id, run: { pipeline: { company: memberCompany(req.auth!) } } },
-          select: { decidedBy: true, status: true },
+          select: { decidedBy: true, status: true, type: true, metadata: true },
         });
+        back = !!now && takenBack(now);
         // The database suppresses late claims even between hourly sweeps.
         expired = now?.status === "PENDING";
         closedBySystem = !!now && now.decidedBy === null;
@@ -655,7 +657,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       if (expired) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       throw new AppError(409, closedBySystem
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
-        : "Approval was just decided by another admin");
+        : "Approval was just decided by another admin", undefined, back ? TAKEN_BACK : undefined);
     }
 
     // Refused here: the copy that waits on the phone must not be answered any more.
