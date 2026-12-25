@@ -64,11 +64,12 @@ describe("a person's control of a connected automation (OTO-03)", () => {
   it("a button that asks first stays reachable while it works, and cannot be pressed twice", () => {
     // A disabled button loses the keyboard: after the question it would not come back.
     const asking = page.match(/<button(?:(?!<\/button>)[\s\S])*?=> press\([\s\S]*?>/g)!;
-    expect(asking).toHaveLength(3);
+    expect(asking).toHaveLength(4);
     for (const button of asking) {
       expect(button).toContain("aria-disabled={ctlBusy === c.id}");
-      expect(button).not.toMatch(/\sdisabled=/);
+      expect(button).not.toMatch(/\sdisabled=\{[^}]*ctlBusy/);
     }
-    expect(page).toMatch(/async function press\([^)]*\) \{\s*(?:\/\/[^\n]*\s*)?if \(ctlBusy === id\) return;/);
+    expect(page).toMatch(/async function press\([^)]*\) \{\s*(?:\/\/[^\n]*\s*)?if \(ctlBusy === id\) return;\s*opener\.current = document\.activeElement/);
+    expect(page).toMatch(/if \(!asked\) returnFocus\(opener\.current\);\s*\}, \[asked\]\);/);
   });
 });

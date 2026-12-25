@@ -68,8 +68,8 @@ export function PlanCardPanel({ card: c, t, locale, busy, startError, onStart, o
       {startError && <div role="alert" style={{ color: "var(--color-error)", fontWeight: 600 }}>{startErrorText(t, startError)}</div>}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button type="button" style={{ ...btnPrimary, ...dimmed(busy || blocked) }} disabled={busy || blocked} aria-busy={busy} onClick={onStart}>{busy ? t("app.plan.starting") : t("app.plan.run")}</button>
-        {startError === "planChanged" && onReplan && <button type="button" style={btn} disabled={busy} onClick={onReplan}>{t("app.plan.replan")}</button>}
-        <button type="button" style={btn} disabled={busy} onClick={onCancel}>{t("app.plan.cancel")}</button>
+        {startError === "planChanged" && onReplan && <button type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} onClick={onReplan}>{t("app.plan.replan")}</button>}
+        <button type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} onClick={onCancel}>{t("app.plan.cancel")}</button>
       </div>
     </article>
   );

@@ -20,7 +20,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 const Text = ({ label, value }: { label: string; value: string }) => <pre role="region" aria-label={label} tabIndex={0} dir="auto" style={box}>{value}</pre>;
 const Lines = ({ items, none }: { items: ReactNode[]; none: string }) => items.length === 0 ? <p style={{ ...muted, margin: 0 }}>{none}</p>
-  : <ul style={{ margin: 0, paddingInlineStart: 18, fontSize: 14 }}>{items.map((line, i) => <li key={i} dir="auto" style={{ overflowWrap: "anywhere" }}>{line}</li>)}</ul>;
+  : <ul style={{ margin: 0, paddingInlineStart: 18, fontSize: 14 }}>{items.map((line, i) => <li key={i} dir={typeof line === "string" ? "auto" : undefined} style={{ overflowWrap: "anywhere" }}>{line}</li>)}</ul>;
 /** Each part keeps its own reading direction: an Arabic date beside a Latin tool name stays in one piece. */
 const Parts = ({ of }: { of: (string | null | undefined)[] }) => <>{of.filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}</>;
 

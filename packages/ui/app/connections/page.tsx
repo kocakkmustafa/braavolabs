@@ -18,8 +18,9 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  * brand names (n8n / Make / Zapier) and raw status enums stay untranslated.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ControlConfirm, controlFailureKey, CONTROL_WORDS } from "../../components/connections/ControlConfirm";
+import { returnFocus } from "../../components/cost/useCostConsent";
 import { api, type ExternalControlReview, type ReviewedControl } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
@@ -166,10 +167,16 @@ export default function ConnectionsPage() {
     setCtlMsg((p) => ({ ...p, [id]: { ok: false, text } }));
   }
 
+  const opener = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!asked) returnFocus(opener.current);
+  }, [asked]);
+
   // `how` comes from the server: one request, or the question of the server first and then the answer to it.
   async function press(id: string, how: "direct" | "review", type: "TRIGGER" | ReviewedControl, targetId: string, name: string) {
     // The buttons stay reachable while one is on its way, so the keyboard comes back to them after the question.
     if (ctlBusy === id) return;
+    opener.current = document.activeElement as HTMLElement | null;
     if (how === "direct" || type === "TRIGGER") return control(id, type, targetId);
     if (!token) return;
     setCtlBusy(id);
@@ -371,7 +378,7 @@ export default function ConnectionsPage() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="bv-title truncate">{c.label}</span>
+                          <span dir="auto" className="bv-title min-w-0 [overflow-wrap:anywhere]">{c.label}</span>
                           <span className={`bv-pill ${pillCls}`}>{c.status}</span>
                         </div>
                         <div className="flex items-center gap-2 mt-0.5">
@@ -502,9 +509,10 @@ export default function ConnectionsPage() {
                               style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}
                             />
                             <button
-                              onClick={() => control(c.id, "TRIGGER", webhookUrl[c.id] ?? "")}
-                              disabled={!webhookUrl[c.id] || ctlBusy === c.id}
-                              className="bv-btn bv-btn-primary bv-btn-sm disabled:opacity-50"
+                              onClick={() => press(c.id, "direct", "TRIGGER", webhookUrl[c.id] ?? "", "")}
+                              disabled={!webhookUrl[c.id]}
+                              aria-disabled={ctlBusy === c.id}
+                              className="bv-btn bv-btn-primary bv-btn-sm disabled:opacity-50 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                             >
                               <span className="material-symbols-outlined" style={{ fontSize: 14 }}>bolt</span>
                               {t("app.connections.triggerWebhook")}
@@ -515,6 +523,7 @@ export default function ConnectionsPage() {
                         )}
                         {ctlMsg[c.id] && (
                           <p
+                            role={ctlMsg[c.id].ok ? "status" : "alert"}
                             className="bv-caption mt-2"
                             style={{ color: ctlMsg[c.id].ok ? "var(--color-primary)" : "var(--bv-status-failed)" }}
                           >

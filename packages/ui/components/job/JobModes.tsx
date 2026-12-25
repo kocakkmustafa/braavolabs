@@ -155,7 +155,7 @@ export default function JobModes({ run, token, t, locale, rtl, busy, message, on
       {message && <p role={message.kind === "error" ? "alert" : "status"} style={{ ...muted, color: message.kind === "error" ? "var(--color-error)" : muted.color }}>{message.text}</p>}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         {actions.map((a) => a === "steer" ? (
-          <button key={a} type="button" style={btn} disabled={busy} aria-expanded={steerOpen} onClick={() => setSteerOpen((o) => !o)}>{t("app.inbox.action.steer")}</button>
+          <button key={a} type="button" style={{ ...btn, ...dimmed(busy) }} disabled={busy} aria-expanded={steerOpen} onClick={() => setSteerOpen((o) => !o)}>{t("app.inbox.action.steer")}</button>
         ) : (
           <button key={a} type="button" style={{ ...(a === "resume" || a === "retry" ? btnPrimary : btn), ...dimmed(busy) }} disabled={busy} onClick={() => onAction(a)}>{t(`app.inbox.action.${a}`)}</button>
         ))}

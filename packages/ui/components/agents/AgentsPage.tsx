@@ -116,7 +116,7 @@ export default function AgentsPage() {
             <textarea data-testid="agents-description" rows={3} value={text} disabled={busy} onChange={(e) => { setText(e.target.value); if (state.phase !== "idle" && state.phase !== "created") discard(); }} placeholder={at("placeholder")} style={{ ...field, resize: "vertical" }} />
           </label>
           {text.length > 0 && problem && <div role="status" data-testid="agents-too-short" style={muted}>{at(problem === "tooShort" ? "tooShort" : "tooLong")}</div>}
-          <div><button type="button" data-testid="agents-draft" style={btn} disabled={!!problem || busy} onClick={() => void makeDraft()}>{state.phase === "drafting" ? at("drafting") : at("draftButton")}</button></div>
+          <div><button type="button" data-testid="agents-draft" style={{ ...btn, ...dimmed(!!problem || busy) }} disabled={!!problem || busy} onClick={() => void makeDraft()}>{state.phase === "drafting" ? at("drafting") : at("draftButton")}</button></div>
           <div role="note" style={muted} data-testid="agents-draft-note">{at("draftNote")}</div>
 
           {state.phase === "error" && (
@@ -147,7 +147,7 @@ export default function AgentsPage() {
               {state.phase !== "error" && (
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" data-testid="agents-confirm" style={{ ...btnPrimary, ...dimmed(busy) }} disabled={busy} onClick={() => void create()}>{state.phase === "confirming" ? at("creating") : at("create")}</button>
-                  <button type="button" data-testid="agents-discard" style={btn} disabled={busy} onClick={discard}>{at("discard")}</button>
+                  <button type="button" data-testid="agents-discard" style={{ ...btn, ...dimmed(busy) }} disabled={busy} onClick={discard}>{at("discard")}</button>
                 </div>
               )}
             </article>
