@@ -423,12 +423,13 @@ function RecentRunsPanel(props: {
   const displayFormat = useDisplayFormats();
   const relativeLocale = useRelativeLocale();
   const uiText = useLegacyTranslations("uiCopy");
+  const stateLabel = useStateLabel();
   const { runs, loaded, filter, setFilter, counts } = props;
   const t = useTranslations();
 
   return (
     <section className="bv-glass bv-panel">
-      <header className="bv-panel-head">
+      <header className="bv-panel-head" style={{ flexWrap: "wrap" }}>
         <div>
           <h2 className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span className={`bv-dot bv-running bv-ping`} aria-hidden />
@@ -444,20 +445,14 @@ function RecentRunsPanel(props: {
       </header>
 
       <div className="bv-fpills">
-        {([
-          ["all", "All"],
-          ["running", "Running"],
-          ["completed", "Completed"],
-          ["pending", "Pending"],
-          ["failed", "Failed"],
-        ] as const).map(([id, label]) => (
+        {(["all", "running", "completed", "pending", "failed"] as const).map((id) => (
           <button
             key={id}
             type="button"
             className={`bv-fpill ${filter === id ? "active" : ""}`}
             onClick={() => setFilter(id)}
           >
-            <span>{label}</span>
+            <span>{id === "all" ? t("app.runsList.filterAll") : stateLabel(id)}</span>
             <span className="bv-fpill-count">{counts[id]}</span>
           </button>
         ))}

@@ -232,8 +232,6 @@ export default function RisksPage() {
                           </pre>
                         )}
                         <div className="flex items-center gap-3">
-                          <button className="bv-btn bv-btn-ghost bv-btn-sm">
-                            <span className="material-symbols-outlined text-sm">check_circle</span>{uiText("m9d899093d41e")}</button>
                           <Link
                             href={`/runs/${e.resourceId ?? ""}`}
                             className="bv-mono text-[#60A5FA] ml-auto hover:underline text-xs flex items-center gap-1"

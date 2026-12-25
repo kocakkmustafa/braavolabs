@@ -161,11 +161,6 @@ export default function ImportAutomationPage() {
           <span className="text-on-surface font-medium">{uiText("mba4fd1fab967")}</span>
         </div>
         <div className="flex items-center gap-3">
-          <button className="bv-btn bv-btn-ghost bv-btn-sm flex items-center gap-1.5">
-            <span className="material-symbols-outlined" style={{ fontSize: 16 }}>search</span>
-            <span className="text-on-surface-variant">{uiText("mf0ec3cddfcdf")}</span>
-            <kbd className="ml-1 px-1.5 py-0.5 text-[10px] rounded bg-surface-container border border-outline-variant/50 text-outline font-mono">⌘K</kbd>
-          </button>
           <div className="bv-avatar bv-btn-sm text-xs">{uiText("m941a8cfd363d")}</div>
         </div>
       </div>

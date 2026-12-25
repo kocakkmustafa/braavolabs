@@ -67,6 +67,13 @@ describe("switch", () => {
 });
 
 describe("card", () => {
+  it("names the model mode in the person's language and keeps the signed word beside it", () => {
+    const modes = createTranslator({ locale: "de", messages: messages("de"), namespace: "app.jobs.kaput.modes", onError: e => { throw e; } }) as any;
+    const html = renderToStaticMarkup(<ReviewBody review={parseReviewView(view())} t={translator("de")} format={format} modeName={modes} />);
+    expect(html).toContain(`${messages("de").app.jobs.kaput.modes.CASCADE} · CASCADE`);
+    const other = renderToStaticMarkup(<ReviewBody review={parseReviewView(view())} t={translator("de")} format={format} modeName={() => null} />);
+    expect(other).toContain(">CASCADE<");
+  });
   it("an agent without instructions says there are none", () => {
     const html = card({ agent: { ...view().agent, systemPrompt: null } });
     expect(html).not.toContain("null");

@@ -1440,11 +1440,10 @@ function SettingsContent() {
             {/* ── Danger zone ── */}
             {active === "danger" && (
               <div className="bv-glass rounded-2xl p-6" style={{ borderColor: "rgba(255,77,77,0.3)", background: "rgba(255,77,77,0.03)" }}>
-                <div className="flex items-center gap-2 mb-1.5">
+                <div className="flex items-center gap-2 mb-5">
                   <span className="material-symbols-outlined text-error" style={{ fontSize: 20 }}>warning</span>
                   <h2 tabIndex={-1} className="bv-title font-headline font-bold uppercase text-error" style={{ fontSize: 16, letterSpacing: "0.04em" }}>{uiText("m2255caa19025")}</h2>
                 </div>
-                <p className="bv-caption mb-5">{uiText("mcde607c76c72")}</p>
 
                 <div>
                   <SignOutEverywhereCard token={token ?? ""} onSignedOut={() => { useAppStore.getState().clearAuth(); router.replace("/login"); }}>
@@ -1459,13 +1458,6 @@ function SettingsContent() {
                     >{uiText("m9bdeb5968503")}</button>
                   </div>
                   </SignOutEverywhereCard>
-                  <div className="flex items-center justify-between gap-3 py-3.5">
-                    <div>
-                      <p className="text-sm font-medium text-on-surface">{uiText("m7775a95698f6")}</p>
-                      <p className="bv-caption mt-0.5">{uiText("me7ec08fd87b4")}</p>
-                    </div>
-                    <button className="bv-btn bv-btn-danger bv-btn-sm shrink-0 whitespace-nowrap">{uiText("mb3ebf6fede5b")}</button>
-                  </div>
                 </div>
               </div>
             )}
@@ -1560,7 +1552,6 @@ function ForgeSaveBar({ onSave, saved }: { onSave: () => void; saved: boolean })
   const uiText = useLegacyTranslations("uiCopy");
   return (
     <div className="flex items-center justify-end gap-3 mt-7 pt-5 border-t border-outline-variant/15">
-      <button className="bv-btn bv-btn-ghost">{uiText("mef4c40cb137f")}</button>
       <button
         onClick={onSave}
         className="bv-btn bv-btn-primary"

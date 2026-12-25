@@ -25,7 +25,7 @@ const Lines = ({ items, none }: { items: ReactNode[]; none: string }) => items.l
 const Parts = ({ of }: { of: (string | null | undefined)[] }) => <>{of.filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}</>;
 
 /** Everything the signatures cover, to read. There is nothing to press in here: a signature needs the phone's key. */
-export default function ReviewBody({ review, t, format }: { review: ReviewView; t: T; format: Formats }) {
+export default function ReviewBody({ review, t, format, modeName }: { review: ReviewView; t: T; format: Formats; modeName?: (mode: string) => string | null }) {
   const { step, agent, models, input } = review;
   const value = (title: string, shown: Shown, from?: string) => (
     <Section title={title}>
@@ -39,7 +39,7 @@ export default function ReviewBody({ review, t, format }: { review: ReviewView; 
   const name = (p: { name: string | null }) => p.name ?? t("unknownPerson");
   const tools = Array.isArray(agent.tools) ? agent.tools.map(String) : [];
   const facts = [
-    ...(models.mode ? [models.mode] : []),
+    ...(models.mode ? [[modeName?.(models.mode), models.mode].filter(Boolean).join(" · ")] : []),
     ...(models.localEngine ? [t("modelsLocal")] : []),
     ...models.providers.map(p => [p.provider, p.model, p.endpoint].filter(Boolean).join(" · ")),
     ...(models.autoSelection ? [t("modelsAuto")] : []),
