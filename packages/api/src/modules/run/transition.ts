@@ -184,8 +184,8 @@ export async function transitionRun(
   if (nonExecutableRun(runId) && (to === "RESUMING" || to === "RUNNING")) {
     return { ok: false, reason: "illegal_transition", from, to };
   }
-  // A run that a person stopped hard is never started again, whoever asks (a yes, resume, takeover, retry). Its record decides.
-  if (to === "RESUMING" && await tx.activityLog?.findFirst?.({
+  // A run that a person stopped hard is never started again, whoever asks (a yes, resume, takeover, retry), nor paused. Its record decides.
+  if ((to === "RESUMING" || to === "PAUSED") && await tx.activityLog?.findFirst?.({
     where: { tenantId: opts.tenantId, resourceId: runId, action: "governance.hard_stop" }, select: { id: true },
   })) {
     return { ok: false, reason: "illegal_transition", from, to };

@@ -391,7 +391,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       expect(await run(over.id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
     }, LONG);
 
-    it.each(["false", "true"])("H5 nothing starts the run again: not a card made after the stop, resume, continue or retry (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
+    it.each(["false", "true"])("H5 nothing starts the run again: not a card made after the stop, pause and resume, or retry (JOB_STATE_DUAL_WRITE=%s)", async (dual) => {
       vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
       const id = await seedRun(db, seed, "RUNNING", "RUNNING");
       expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200);
@@ -402,9 +402,9 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       expect((await run(id)).status).toBe("FAILED");
       await db.approval.deleteMany({ where: { id: late.id } });
       expect((await call("POST", `/runs/${id}/retry`, {})).status).toBe(409);
-      await call("POST", `/runs/${id}/pause`, {}); // with the state graph off a finished run can still be paused
+      expect((await call("POST", `/runs/${id}/pause`, {})).status).toBe(409);
       expect((await call("POST", `/runs/${id}/resume`, {})).status).toBeGreaterThanOrEqual(400);
-      expect((await run(id)).status).not.toBe("RUNNING");
+      expect(await run(id)).toMatchObject({ status: "FAILED", error: "Hard stop: enough" });
       expect(await runQueue.getJobCounts()).toEqual(jobs);
     }, LONG);
 

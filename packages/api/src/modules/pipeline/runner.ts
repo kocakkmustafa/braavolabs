@@ -667,7 +667,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // Without a stop gate a run that FAILED in another way (a refused takeover beside a step at work) still gets its last write.
   const writeEnd = async (to: "FAILED" | "COMPLETED", extra: Parameters<typeof writeLifecycle>[3]): Promise<boolean> =>
     await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: [...STOPPABLE] }) ||
-    (!stopGateEnabled() && !(await (await import("../governance/engine")).hardStopped(tenantId, runId)) && await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: ["FAILED"] }));
+    (!stopGateEnabled() && !isJobStateDualWriteEnabled() && !(await (await import("../governance/engine")).hardStopped(tenantId, runId)) && await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: ["FAILED"] }));
 
   let globalStepIndex = 0;
 
