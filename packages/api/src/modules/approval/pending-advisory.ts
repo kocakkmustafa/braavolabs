@@ -31,6 +31,8 @@ export const PENDING_ADVISORY_VERSION = "pending-advisory.v1";
 type Tx = Prisma.TransactionClient;
 type Snapshot = approvalReviewer.Snapshot;
 type Restriction = Snapshot["facts"]["restriction"];
+/** The last moment a date can hold. */
+const NO_END_MS = 8_640_000_000_000_000;
 
 export type BudgetState = "within" | "over" | "call_cap" | "unknown" | "not_paid";
 export type AgentState = "limit_unset" | "limit_set" | "paid_off";
@@ -176,11 +178,11 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   const card = await tx.approval.findFirst({
     where: {
       id: approvalId, tenantId, status: "PENDING", consumedAt: null,
-      nonce: { not: null }, actionHash: { not: null }, expiresAt: { not: null },
+      nonce: { not: null }, actionHash: { not: null }, OR: [{ expiresAt: { not: null } }, { openEnded: true }],
       run: { status: "WAITING_APPROVAL", pipeline: { company: { tenantId, members: { some: { tenantId, userId } } } } },
     },
     select: {
-      id: true, type: true, metadata: true, amountUsd: true, nonce: true, actionHash: true, expiresAt: true,
+      id: true, type: true, metadata: true, amountUsd: true, nonce: true, actionHash: true, expiresAt: true, openEnded: true,
       run: { select: {
         id: true, budgetUsd: true, jobBudget: true, costUsd: true, ownerUserId: true,
         mcpActor: { select: { tenantId: true, userId: true } },
@@ -188,7 +190,10 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
       } },
     },
   });
-  if (!card?.nonce || !card.actionHash || !card.expiresAt || !reviewed.has(card.type)) return null;
+  if (!card?.nonce || !card.actionHash || !reviewed.has(card.type)) return null;
+  // A card that waits for a person (APPROVALS_WAIT) has no end: the advice over it is still read twice and compared.
+  const expiresAtMs = card.openEnded ? NO_END_MS : card.expiresAt?.getTime();
+  if (expiresAtMs === undefined) return null;
   const meta = asObj(card.metadata);
   const toolName = meta.toolName;
   if (typeof toolName !== "string") return null;
@@ -260,7 +265,7 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   const risk = typeof meta.riskLevel === "string" && risks.has(meta.riskLevel) ? meta.riskLevel : "high";
   const snapshot = {
     tenantId, agentId: agent.id, runId: card.run.id, approvalId: card.id, status: "PENDING" as const,
-    nonce: card.nonce, actionHash: card.actionHash, expiresAtMs: card.expiresAt.getTime(), policyRevision,
+    nonce: card.nonce, actionHash: card.actionHash, expiresAtMs, policyRevision,
     facts: {
       type: card.type as Snapshot["facts"]["type"],
       risk: risk as Snapshot["facts"]["risk"],

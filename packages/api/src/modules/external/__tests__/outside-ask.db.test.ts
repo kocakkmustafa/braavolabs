@@ -285,6 +285,46 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect((await flow({ op: "ask", request: randomUUID(), text: "One more?" })).status).toBe(201);
   }, 60_000);
 
+  it("waits until a person decides when the program names no time (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    try {
+      const { MAX_OPEN } = await import("../outside-ask");
+      const { runApprovalExpiry } = await import("../../approval/expiry-cron");
+      const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60_000);
+      const yes = await asked(), no = await asked(), back = await asked();
+      expect(yes.r.body).toEqual({ request: yes.request, status: "waiting", expiresAt: null, decidedAt: null });
+      expect(yes.card).toMatchObject({ openEnded: true, expiresAt: null });
+      // A time the program names is its own and ends the ask.
+      const request = randomUUID();
+      const timed = await flow({ op: "ask", request, text: "Until six?", expiresInSeconds: 600 });
+      const own = await cardOf(request);
+      expect(timed.body.expiresAt).toBe(own.expiresAt!.toISOString());
+      expect(own.expiresAt!.getTime() - Date.now()).toBeLessThanOrEqual(600_000);
+      await db.approval.updateMany({ where: { id: { in: [yes.card.id, no.card.id, back.card.id, own.id] } }, data: { createdAt: weekAgo } });
+      await db.approval.update({ where: { id: own.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await runApprovalExpiry();
+      expect(await status(request)).toBe("expired");
+      for (const r of [yes, no, back]) expect(await status(r.request)).toBe("waiting");
+      expect((await flow({ op: "ask", request: yes.request, text: "Send invoice 1042?" })).body.status).toBe("waiting");
+
+      expect(await decide(yes.card.id, "APPROVED")).toMatchObject({ status: 409, body: { code: "APPROVAL_OPEN_AGAIN" } });
+      const opened = await person("POST", `/api/approvals/${yes.card.id}/open`, {});
+      expect(opened.status, opened.text).toBe(200);
+      const said = await decide(yes.card.id, "APPROVED", { window: opened.body.window });
+      expect(said.status, said.text).toBe(200);
+      expect((await flow({ op: "answer", request: yes.request })).body).toEqual({ request: yes.request, status: "approved", expiresAt: null, decidedAt: expect.any(String) });
+      expect((await decide(no.card.id, "REJECTED")).status).toBe(200);
+      expect(await status(no.request)).toBe("refused");
+      expect((await flow({ op: "withdraw", request: back.request })).body.status).toBe("withdrawn");
+
+      // What waits counts as open, however old it is.
+      const { id: _i, nonce: _n, runId, metadata, ...row } = back.card;
+      const { run: _r, ...plain } = row;
+      await db.approval.createMany({ data: Array.from({ length: MAX_OPEN }, () => ({ ...plain, runId, status: "PENDING" as const, decidedAt: null, createdAt: weekAgo, metadata: metadata as object })) });
+      expect((await flow({ op: "ask", request: randomUUID(), text: "One more?" })).status).toBe(429);
+    } finally { delete process.env.APPROVALS_WAIT; }
+  }, 60_000);
+
   it("limits the calls of one connection and of one address", async () => {
     const statuses = [];
     for (let i = 0; i < 61; i++) statuses.push((await flow({ op: "answer", request: "x" })).status);

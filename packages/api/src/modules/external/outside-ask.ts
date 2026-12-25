@@ -14,6 +14,7 @@ import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { computeActionHash, generateNonce, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
+import { approvalsWait, waitingColumns } from "../approval/wait-switch";
 import { checkScopeLatch } from "../governance/scope-stop";
 import { OUTSIDE_TRIGGER } from "../run/anchor-run";
 import { lockApproval } from "../run/lock";
@@ -62,7 +63,7 @@ const askAction = (tenantId: string, companyId: string, runId: string, ask: Stor
   tenantId, runId, type: OUTSIDE_ASK, toolName: "outside_ask", input: { companyId, ...ask }, amountUsd: null,
 });
 
-const ASK_SELECT = { id: true, runId: true, status: true, metadata: true, expiresAt: true, decidedAt: true } as const;
+const ASK_SELECT = { id: true, runId: true, status: true, metadata: true, expiresAt: true, decidedAt: true, openEnded: true } as const;
 type AskRow = Prisma.ApprovalGetPayload<{ select: typeof ASK_SELECT }>;
 
 async function findAsk(tx: Tx, f: Flow, request: string): Promise<{ row: AskRow; ask: StoredAsk } | null> {
@@ -77,7 +78,8 @@ async function findAsk(tx: Tx, f: Flow, request: string): Promise<{ row: AskRow;
 
 function stateOf(row: AskRow, request: string, now: Date): AskState {
   const closedBy = (row.metadata as { closedBy?: unknown } | null)?.closedBy;
-  const over = row.status === "PENDING" && (!row.expiresAt || row.expiresAt <= now); // the sweep has not closed it yet
+  // The sweep has not closed it yet. One without a time of its own (APPROVALS_WAIT) waits until a person decides.
+  const over = row.status === "PENDING" && (row.expiresAt ? row.expiresAt <= now : !row.openEnded);
   const status = row.status === "APPROVED" ? "approved"
     : over || row.status === "EXPIRED" || closedBy === "system:expiry" ? "expired"
       : row.status === "PENDING" ? "waiting"
@@ -131,7 +133,7 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
     // An ask that slips in beside a new Stop gets no yes: the decision looks again (approval/router.ts).
     if (!open) throw new AppError(409, "Work of this company is stopped");
     const mine = { tenantId: f.tenantId, type: OUTSIDE_ASK, metadata: { path: ["outsideAsk", "connectionId"], equals: f.connectionId } } as const;
-    if (await tx.approval.count({ where: { ...mine, status: "PENDING", expiresAt: { gt: now } } }) >= MAX_OPEN) {
+    if (await tx.approval.count({ where: { ...mine, status: "PENDING", OR: [{ expiresAt: { gt: now } }, { expiresAt: null, openEnded: true }] } }) >= MAX_OPEN) {
       throw new AppError(429, "Too many open asks for this connection");
     }
     if (await tx.approval.count({ where: { ...mine, createdAt: { gt: new Date(now.getTime() - 60 * 60_000) } } }) >= MAX_PER_HOUR) {
@@ -154,7 +156,9 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
       data: {
         runId: run.id, type: OUTSIDE_ASK, status: "PENDING", description: describeAsk(stored), metadata: { outsideAsk: stored },
         tenantId: f.tenantId, nonce: generateNonce(), actionHash: computeActionHash(askAction(f.tenantId, f.companyId, run.id, stored)),
-        expiresAt: new Date(now.getTime() + (input.expiresInSeconds ?? DEFAULT_SECONDS) * 1000),
+        expiresAt: approvalsWait() && input.expiresInSeconds === undefined ? null
+          : new Date(now.getTime() + (input.expiresInSeconds ?? DEFAULT_SECONDS) * 1000),
+        ...waitingColumns(),
       },
       select: ASK_SELECT,
     });

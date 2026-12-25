@@ -156,10 +156,10 @@ describe("pendingBindingIn, MCP ask card", () => {
   const scope = (o: Record<string, string> = {}) => JSON.stringify([
     "mcp-ask.v1", o.agentId ?? "a1", o.companyId ?? "c1", o.runStepId ?? "s1", "inst1", o.rev ?? "rev1", "slug", "remote",
   ]);
-  const fakeTx = (o: { meta?: Record<string, unknown>; stepAgent?: string | null; actor?: { tenantId: string; userId: string } | null; owner?: string; tenant?: string; steps?: unknown; effect?: object; budgetUsd?: string; costUsd?: string } = {}) => ({
+  const fakeTx = (o: { meta?: Record<string, unknown>; stepAgent?: string | null; actor?: { tenantId: string; userId: string } | null; owner?: string; tenant?: string; steps?: unknown; effect?: object; budgetUsd?: string; costUsd?: string; end?: { expiresAt: Date | null; openEnded: boolean } } = {}) => ({
     approval: { findFirst: vi.fn(async () => ({
       id: "ap1", type: "SPEND", amountUsd: null, nonce: "n".repeat(32), actionHash: "v1:" + "0".repeat(64),
-      expiresAt: new Date(Date.now() + 60_000),
+      expiresAt: new Date(Date.now() + 60_000), openEnded: false, ...o.end,
       metadata: o.meta ?? { toolName: "mcp_slug_remote", input: { q: "one" }, riskLevel: "low", mcpAskScope: scope() },
       run: {
         id: "r1", budgetUsd: o.budgetUsd ?? null, jobBudget: null, costUsd: o.costUsd ?? null, ownerUserId: o.owner ?? "u-owner",
@@ -182,6 +182,14 @@ describe("pendingBindingIn, MCP ask card", () => {
   // Such a card only exists with exact approval on (tool-executor.ts, cannotAsk).
   beforeEach(() => { vi.stubEnv("EXACT_ACTION_APPROVAL", "true"); });
   afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("reads a card that waits for a person: no end, the same binding every time; without the mark a card needs its date", async () => {
+    const waits = fakeTx({ end: { expiresAt: null, openEnded: true } });
+    const first = await call(waits);
+    expect(first!.snapshot.expiresAtMs).toBeGreaterThan(Date.now());
+    expect(await call(waits)).toEqual(first);
+    expect(await call(fakeTx({ end: { expiresAt: null, openEnded: false } }))).toBeNull();
+  });
 
   it("says that the call is refused once exact approval is off", async () => {
     verdict.fn.mockResolvedValue({ authorizationRevision: "rev1", effect: "require-approval" });
