@@ -210,15 +210,14 @@ export async function play(kit: Kit, scenario: Scenario, breakAt: number): Promi
     if (w.queue.waiting.length) {
       quiet = 0;
       const worker = new Worker(broke || breakAt <= passed ? 0 : breakAt - passed);
-      // A second worker is never the one that breaks.
+      const before = passed;
       const beside = scenario.twice && w.started && w.queue.waiting.length > 1;
       const first = w.queue.work(kit.processor, worker);
-      const second = beside ? w.queue.work(kit.processor, new Worker()) : null;
-      const died = await first;
-      await second;
+      const second = beside ? w.queue.work(kit.processor, new Worker(broke || breakAt <= passed ? 0 : breakAt - passed, worker.passed)) : null;
+      const died = [await first, await second].includes(true);
       if (!broke) passed += worker.passed.length;
       if (died) {
-        broke = worker.passed.at(-1)!;
+        broke = worker.passed[breakAt - 1 - before]!;
         w.log.push(`BREAK ${broke}`);
         cut = (await db.runStep.findMany({ where: { runId: w.runId, status: "RUNNING" }, select: { agent: { select: { name: true } } } })).map((r) => r.agent?.name ?? "");
         // Its ownership runs out.
@@ -251,19 +250,21 @@ export async function play(kit: Kit, scenario: Scenario, breakAt: number): Promi
   }
   const last = await run(w);
   const unknown = /not known/i.test(last.error ?? "");
+  const startedOver = process.env.RUN_SINGLE_OWNER !== "true" && cut.length > 0;
   const again = (what: string) => process.env.RUN_SINGLE_OWNER !== "true" && cut.includes(what.split("_")[0]!);
-  for (const [what, times] of w.acted) if (times > (again(what) ? 2 : 1)) wrong.push(`${what} ran ${times} times`);
+  // Two jobs that both start a cut step over: that is what RUN_SINGLE_OWNER is for, without it nothing holds them apart.
+  const twoStartOver = !!scenario.twice && startedOver;
+  for (const [what, times] of w.acted) if (times > (again(what) ? 2 : 1) && !twoStartOver) wrong.push(`${what} ran ${times} times`);
   const refused = last.status === "FAILED" && !!scenario.ends?.test(last.error ?? "");
   if (!broke && last.status !== "COMPLETED" && !refused) wrong.push(`ended as ${last.status} without a break: ${last.error}`);
   if (broke && last.status === "FAILED" && !unknown && !refused) wrong.push(`failed after the break: ${last.error}`);
   if (scenario.written && last.status === "COMPLETED" && ![...w.heard.values()].some(Boolean)) wrong.push("what the person wrote was never shown to the model");
-  const startedOver = process.env.RUN_SINGLE_OWNER !== "true" && cut.length > 0;
   if (w.decided > (scenario.cards ?? 0) + (broke && (scenario.askedAgain || startedOver) ? 1 : 0)) wrong.push(`asked a person ${w.decided} times`);
   if ((await open(w)).length) wrong.push("a card is left on a finished run");
   const usd = Number(last.costUsd);
   const calls = usd / CALL_USD;
   if (calls > w.paid + 0.01) wrong.push(`on record ${calls.toFixed(2)} calls, paid ${w.paid}`);
-  if (calls < w.paid - (broke ? scenario.lanes : 0) - 0.01) wrong.push(`on record only ${calls.toFixed(2)} calls, paid ${w.paid}`);
+  if (calls < w.paid - (broke ? scenario.lanes : 0) - 0.01 && !twoStartOver) wrong.push(`on record only ${calls.toFixed(2)} calls, paid ${w.paid}`);
   if (scenario.check && !unknown) wrong.push(...await scenario.check(w));
   if (wrong.length) wrong.push(w.log.join(" | "), ...w.queue.errors.map((e) => e.split("\n").slice(0, 4).join(" ")));
   await db.run.delete({ where: { id: w.runId } }).catch(() => undefined);

@@ -14,9 +14,11 @@ import { TEST_DB_URL, TEST_RUNTIME_DB_URL } from "./db-harness";
 export class Worker {
   dead = false;
   /** Moments this worker has passed, with what was written. */
-  passed: string[] = [];
+  readonly passed: string[];
   private readonly end: { promise: Promise<"dead">; resolve: () => void };
-  constructor(private readonly breakAt = 0) {
+  /** Workers side by side share `passed`: the one that reaches the moment breaks. */
+  constructor(private readonly breakAt = 0, passed: string[] = []) {
+    this.passed = passed;
     let resolve!: (v: "dead") => void;
     const promise = new Promise<"dead">((r) => { resolve = r; });
     this.end = { promise, resolve: () => resolve("dead") };

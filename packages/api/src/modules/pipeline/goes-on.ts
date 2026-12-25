@@ -35,6 +35,11 @@ export function asksInTurns(messages: ReturnType<typeof readCheckpointMessages>)
   });
 }
 
+/** A step that starts over beside an attempt nobody will finish: what a person wrote and that attempt used is shown to the new one as well. */
+const hearAgain = (tenantId: string, runId: string, since: Date) => prisma.steeringMessage.updateMany({
+  where: { runId, run: ownRunStep(tenantId).run, consumedAt: { gte: since } }, data: { consumedAt: null },
+});
+
 /**
  * What the last attempt of a step means for the next one. Started over, a step would do a second time what its saved turns did, so
  *  - an attempt that was paused or cut after a saved turn goes on from there, on the same row;
@@ -78,9 +83,9 @@ export async function lastAttempt(input: {
   let approvalIds: string[];
   if (row.status === "RUNNING") {
     // Two jobs of one run: the claim on the row says whose it is. An attempt that never was parked carries none and is not told apart.
-    if (claims && !handoff) return { kind: "none" };
     const claim = readResumeClaim(row.output);
-    if (!claim) return { kind: "none" };
+    if (!claim && row.startedAt) await hearAgain(tenantId, runId, row.startedAt);
+    if (!claim || (claims && !handoff)) return { kind: "none" };
     if (!sameJob(claim.by, input.workerId)) return isFreshResumeClaim(row.output) ? { kind: "lost" } : { kind: "none" };
     approvalIds = claim.approvalIds ?? [];
   } else if (row.status === "PENDING") {
