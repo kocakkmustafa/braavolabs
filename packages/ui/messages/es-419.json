@@ -1075,7 +1075,7 @@
       "asksSecret": "La clave solo se muestra ahora. Guárdala en el almacén de credenciales de tu automatización.",
       "asksReplaceAsk": "La clave actual deja de funcionar de inmediato. Pon la nueva en tu flujo.",
       "asksRevokeAsk": "Este programa ya no podrá preguntar. Sus peticiones abiertas solo se podrán rechazar.",
-      "asksFailed": "No funcionó. No se cambió nada. Vuelve a cargar la página.",
+      "asksFailed": "No llegó la confirmación. Vuelve a cargar la página para ver cómo quedó.",
       "asksNone": "No hay ninguna empresa para la que preguntar."
     },
     "runsList": {

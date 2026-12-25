@@ -1075,7 +1075,7 @@
       "asksSecret": "Kunci hanya ditampilkan sekarang. Simpan di penyimpanan kredensial otomatisasi Anda.",
       "asksReplaceAsk": "Kunci saat ini langsung berhenti berfungsi. Pasang kunci baru di alur Anda.",
       "asksRevokeAsk": "Program ini tidak dapat meminta lagi. Permintaannya yang terbuka hanya dapat ditolak.",
-      "asksFailed": "Tidak berhasil. Tidak ada yang berubah. Muat ulang halaman.",
+      "asksFailed": "Tidak ada konfirmasi yang diterima. Muat ulang halaman untuk melihat keadaannya.",
       "asksNone": "Tidak ada perusahaan untuk dimintai persetujuan."
     },
     "runsList": {

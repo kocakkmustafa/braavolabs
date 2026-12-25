@@ -1075,7 +1075,7 @@
       "asksSecret": "Klucz widać tylko teraz. Przechowuj go w magazynie poświadczeń swojej automatyzacji.",
       "asksReplaceAsk": "Obecny klucz od razu przestanie działać. Wstaw nowy do swojego przepływu.",
       "asksRevokeAsk": "Ten program nie będzie już mógł prosić. Jego otwarte prośby można będzie tylko odrzucić.",
-      "asksFailed": "Nie udało się. Nic nie zmieniono. Wczytaj stronę ponownie.",
+      "asksFailed": "Nie nadeszło potwierdzenie. Odśwież stronę, aby zobaczyć aktualny stan.",
       "asksNone": "Brak firmy, dla której można prosić."
     },
     "runsList": {

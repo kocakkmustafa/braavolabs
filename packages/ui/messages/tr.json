@@ -1075,7 +1075,7 @@
       "asksSecret": "Anahtar yalnız şimdi gösterilir. Otomasyonunun kimlik bilgisi deposunda sakla.",
       "asksReplaceAsk": "Şimdiki anahtar hemen geçersiz olur. Yenisini akışına yerleştir.",
       "asksRevokeAsk": "Bu program artık onay isteyemez. Açık istekleri yalnız reddedilebilir.",
-      "asksFailed": "Olmadı. Hiçbir şey değişmedi. Sayfayı yeniden yükle.",
+      "asksFailed": "İşlemin olduğuna dair yanıt gelmedi. Son durumu görmek için sayfayı yeniden yükle.",
       "asksNone": "Onay istenecek şirket yok."
     },
     "runsList": {

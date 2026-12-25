@@ -1075,7 +1075,7 @@
       "asksSecret": "The key is shown only now. Keep it in the credential store of your automation.",
       "asksReplaceAsk": "The present key stops working at once. Put the new one into your flow.",
       "asksRevokeAsk": "This program can no longer ask. Its open asks can only be refused.",
-      "asksFailed": "That did not work. Nothing was changed. Load the page again.",
+      "asksFailed": "No answer that it worked. Load the page again to see where it stands.",
       "asksNone": "No company to ask for."
     },
     "runsList": {

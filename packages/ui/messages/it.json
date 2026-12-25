@@ -1075,7 +1075,7 @@
       "asksSecret": "La chiave viene mostrata solo ora. Conservala nell’archivio credenziali della tua automazione.",
       "asksReplaceAsk": "La chiave attuale smette subito di funzionare. Inserisci quella nuova nel tuo flusso.",
       "asksRevokeAsk": "Questo programma non potrà più chiedere. Le sue richieste aperte potranno solo essere rifiutate.",
-      "asksFailed": "Non ha funzionato. Non è cambiato nulla. Ricarica la pagina.",
+      "asksFailed": "Nessuna conferma ricevuta. Ricarica la pagina per vedere la situazione.",
       "asksNone": "Nessuna azienda per cui chiedere."
     },
     "runsList": {
