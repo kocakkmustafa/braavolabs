@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import jwt from "jsonwebtoken";
 
 const envMock = vi.hoisted(() => ({
@@ -143,5 +143,40 @@ describe("access JWT current membership boundary", () => {
       { kind: "tenant", tenantId: "tenant-a" },
       { kind: "tenant", tenantId: "tenant-b" },
     ]);
+  });
+
+  it.each(["refresh", "second_step", "", null, 1])("a token of the type %j is no session", async (typ) => {
+    const { res, next } = await invoke({ ...claims, typ });
+    expect(res.statusCode).toBe(401);
+    expect(next).not.toHaveBeenCalled();
+    expect(findUser).not.toHaveBeenCalled();
+  });
+
+  describe("with SIGN_OUT_EVERYWHERE", () => {
+    beforeEach(() => { vi.stubEnv("SIGN_OUT_EVERYWHERE", "true"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it("compares the number in the one read every request makes", async () => {
+      findUser.mockResolvedValue({ ...membership, tokenVersion: 3 });
+      const current = await invoke({ ...claims, tv: 3 });
+      expect(current.next).toHaveBeenCalledOnce();
+      expect(current.req.auth.tokenVersion).toBe(3);
+      expect(findUser).toHaveBeenCalledExactlyOnceWith({
+        where: { id: claims.userId, tenantId: claims.tenantId },
+        select: { id: true, tenantId: true, role: true, tokenVersion: true },
+      });
+      for (const old of [claims, { ...claims, tv: 2 }, { ...claims, tv: 4 }]) {
+        const { res, next } = await invoke(old);
+        expect(res).toMatchObject({ statusCode: 401, body: { error: "Invalid or expired token" } });
+        expect(next).not.toHaveBeenCalled();
+      }
+    });
+
+    it("is closed when the store does not answer", async () => {
+      findUser.mockRejectedValue(new Error("down"));
+      const { res, next } = await invoke({ ...claims, tv: 0 });
+      expect(res.statusCode).toBe(503);
+      expect(next).not.toHaveBeenCalled();
+    });
   });
 });

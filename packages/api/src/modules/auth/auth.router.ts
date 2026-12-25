@@ -4,14 +4,17 @@
  */
 
 import { Router, urlencoded } from "express";
-import type { Request, Response } from "express";
+import type { Request, RequestHandler, Response } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import jwt from "jsonwebtoken";
-import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, userIdFromRefreshToken, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
+import { register, login, getGoogleAuthUrl, googleCallback, getGitHubAuthUrl, githubCallback, requestPasswordReset, resetPassword, refreshTokens, revokeAllRefreshTokens, sessionFromRefreshToken, type SignedInAs, stashOAuthExchange, redeemOAuthExchange, appleMobileSignIn, googleMobileSignIn, googleMobileCodeSignIn, githubMobileSignIn, verifyEmail, resendVerifyEmail, getAppleWebAuthUrl, appleWebCallback } from "./auth.service";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { systemScope } from "../../middleware/system-scope";
+import { CLOSED_TOKEN_TYPE } from "../../lib/account-closure";
+import { endSessionsOf, sessionEnded, signOutEverywhereEnabled } from "../../lib/session-version";
+import { signOutEverywhere } from "./sign-out-everywhere";
 import { closedAccountPass } from "../../lib/account-closure-pass";
 import { setAuthCookies, clearAuthCookies, getCookieAccessToken, getCookieRefreshToken, csrfOkForCookieAuth, authResponseBody } from "../../lib/authCookies";
 import { validate } from "../../middleware/validate";
@@ -287,6 +290,16 @@ const logoutRateLimit = rateLimit({
   keyPrefix: "rl:auth:logout",
 });
 
+/** An access token has no type; the pass of a closed account has its own. */
+const isAccess = (p: Partial<SignedInAs> & { typ?: string }): p is SignedInAs =>
+  (p.typ === undefined || p.typ === CLOSED_TOKEN_TYPE) && typeof p.userId === "string";
+
+/** GUV-02: a session that was signed out before may not end the ones after it. Unreadable: go on, and fail later. */
+async function stillSignedIn(who: SignedInAs): Promise<boolean> {
+  if (typeof who.tenantId !== "string") return false;
+  return !await sessionEnded({ userId: who.userId, tenantId: who.tenantId, tokenVersion: who.tv as number | undefined }).catch(() => false);
+}
+
 // POST /api/v1/auth/logout — revoke ALL refresh tokens for the user.
 //
 // Auth-OPTIONAL by design (audit #1 / the original C3 hole). A valid access
@@ -307,7 +320,7 @@ const logoutRateLimit = rateLimit({
 // AUTH_COOKIE_MODE is enabled.
 authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (req, res, next) => {
   try {
-    let userId: string | null = null;
+    let who: SignedInAs | null = null;
 
     // 1) Access token — Bearer header first, then the httpOnly access cookie
     //    (null unless AUTH_COOKIE_MODE is on). Verify-only; never 401 here.
@@ -316,10 +329,10 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     let pushRefreshProof = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : undefined;
     if (header?.startsWith("Bearer ")) {
       try {
-        const p = jwt.verify(header.slice(7), env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string };
+        const p = jwt.verify(header.slice(7), env.JWT_SECRET, { algorithms: ["HS256"] }) as Partial<SignedInAs> & { typ?: string };
         // A refresh token in the bearer slot must NOT resolve here (typ guard,
         // mirrors authMiddleware) — it falls through to the refresh path below.
-        if (p.typ !== "refresh") userId = p.userId ?? null;
+        if (isAccess(p)) who = p;
       } catch { /* expired/invalid access token — fall through to the refresh path */ }
     } else {
       const cookieAccess = getCookieAccessToken(req);
@@ -330,15 +343,15 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
         }
         pushAccessProof = `Bearer ${cookieAccess}`;
         try {
-          const p = jwt.verify(cookieAccess, env.JWT_SECRET, { algorithms: ["HS256"] }) as { userId?: string; typ?: string };
-          if (p.typ !== "refresh") userId = p.userId ?? null;
+          const p = jwt.verify(cookieAccess, env.JWT_SECRET, { algorithms: ["HS256"] }) as Partial<SignedInAs> & { typ?: string };
+          if (isAccess(p)) who = p;
         } catch { /* fall through to the refresh path */ }
       }
     }
 
     // 2) Refresh token fallback — body keeps priority; a cookie-sourced token
     //    requires the CSRF header.
-    if (!userId) {
+    if (!who) {
       const bodyToken = typeof req.body?.refreshToken === "string" ? req.body.refreshToken : undefined;
       let refreshToken = bodyToken;
       if (!refreshToken) {
@@ -353,7 +366,7 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
       }
       if (refreshToken) {
         pushRefreshProof = refreshToken;
-        userId = userIdFromRefreshToken(refreshToken);
+        who = sessionFromRefreshToken(refreshToken);
       }
     }
 
@@ -362,13 +375,43 @@ authRouter.post("/logout", systemScope("route:auth"), logoutRateLimit, async (re
     //    the endpoint cannot be used as a token-validity oracle.
     // Cookie proof reaches the shared revoker only after this route's existing
     // CSRF gate. The public /devices/push-session endpoint remains cookie-free.
-    await cleanupPushSession({
+    const proof = {
       headers: pushAccessProof ? { authorization: pushAccessProof } : {},
       body: pushRefreshProof ? { refreshToken: pushRefreshProof } : {},
-    });
-    if (userId) await revokeAllRefreshTokens(userId);
+    };
+    if (!signOutEverywhereEnabled()) {
+      await cleanupPushSession(proof);
+      if (who) await revokeAllRefreshTokens(who.userId);
+    } else {
+      // Whatever fails below, this browser is signed out, and the refresh keys go before the answer is an error.
+      clearAuthCookies(res);
+      const cleanup = await cleanupPushSession(proof).then(() => null, (error: unknown) => ({ error }));
+      if (who && await stillSignedIn(who)) {
+        // The number last: until it is raised a failed sign-out can be asked for again.
+        await revokeAllRefreshTokens(who.userId);
+        await endSessionsOf({ userId: who.userId, tenantId: who.tenantId!, tokenVersion: who.tv as number | undefined });
+      }
+      if (cleanup) throw cleanup.error;
+    }
     clearAuthCookies(res);
     res.json({ message: "Logged out successfully." });
+  } catch (err) { next(err); }
+});
+
+// GUV-02 (docs/sign-in-security.md). While the switch is off the routes do not exist.
+const signOutEverywhereOnly: RequestHandler = (_req, _res, next) => (signOutEverywhereEnabled() ? next() : next("route"));
+
+// GET /api/v1/auth/security — which of these features this server offers
+authRouter.get("/security", signOutEverywhereOnly, authMiddleware, (_req, res) => {
+  res.json({ signOutEverywhere: true });
+});
+
+// POST /api/v1/auth/sign-out-everywhere — end every session of the caller, this one too
+authRouter.post("/sign-out-everywhere", signOutEverywhereOnly, logoutRateLimit, authMiddleware, async (req, res, next) => {
+  try {
+    await signOutEverywhere(req.auth!);
+    clearAuthCookies(res);
+    res.json({ message: "Signed out on all devices." });
   } catch (err) { next(err); }
 });
 

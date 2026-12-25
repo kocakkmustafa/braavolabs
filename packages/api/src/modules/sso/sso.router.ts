@@ -247,6 +247,7 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
       userId: signedIn.id,
       tenantId: signedIn.tenantId,
       role: signedIn.role,
+      tokenVersion: signedIn.tokenVersion,
     }).then((tokens) => ({
       token: tokens.token,
       refreshToken: tokens.refreshToken,

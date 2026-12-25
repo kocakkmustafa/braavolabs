@@ -2122,6 +2122,16 @@
       "server": "Serwer w chmurze",
       "computer": "Twój komputer",
       "unknown": "Miejsce wykonywania nieznane"
+    },
+    "signOutEverywhere": {
+      "title": "Wyloguj na wszystkich urządzeniach",
+      "note": "Kończy wszystkie sesje Twojego konta, także tę: w przeglądarkach, telefonach, komputerach i wierszu poleceń. Powiadomienia wrócą tam dopiero po ponownym zalogowaniu. Praca w chmurze trwa dalej.",
+      "button": "Wyloguj wszędzie",
+      "question": "Zakończyć teraz wszystkie sesje? Tutaj też trzeba będzie zalogować się ponownie.",
+      "confirm": "Tak, wyloguj wszędzie",
+      "cancel": "Anuluj",
+      "busy": "Wylogowywanie…",
+      "failed": "Serwer tego nie potwierdził. Spróbuj ponownie."
     }
   },
   "static": {
