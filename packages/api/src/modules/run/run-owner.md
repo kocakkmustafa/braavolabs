@@ -53,6 +53,16 @@ about ten minutes.
 
 An approval in a parallel group is continued when the other steps of that group have ended, not beside them.
 
+## Limits, with the switch on
+
+- A run can end as "not known" although nothing was lost: a step of the local command line saves no turns, a turn cut under `RUN_TOOL_LOOP`
+  is not saved, and an attempt that failed with its mark set counts also when a newer attempt of the step completed. It is the safe side: a
+  person looks and starts the run again.
+- A tool that timed out after its request had left is an ordinary error for the model; the saved turn clears the mark. The model may ask again.
+  A rerun of a step that ended as failed with its mark set does not stop a second rerun; a person asked for each of them.
+- A worker that lost the run can still add rows to `tool_calls`. They are kept on purpose: they say what really ran.
+- The budget is checked before a delegation with the cost on record. The turn of the manager and the delegates under way come on top.
+
 ## Turning it on
 
 Workers of an older version know no ownership. Migration first; then the new version everywhere with the switch off; stop every old worker; then
