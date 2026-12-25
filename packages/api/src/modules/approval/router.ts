@@ -28,6 +28,7 @@ import { notTheirComputer } from "../run/computer-task";
 import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { APPROVAL_LIST_SELECT } from "./list-select";
+import { againIfEnded } from "../../lib/deadlock";
 import { presentApprovals } from "./present";
 import { changedNow, checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
 import { approvalsWait } from "./wait-switch";
@@ -375,7 +376,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.type === OUTSIDE_ASK && decision === "APPROVED" && !await mayAsk(req.auth!.tenantId, approval.run.pipeline.companyId)) {
       throw new AppError(409, "Work of this company is stopped; this can only be refused");
     }
-    const result = await tenantTx(async (tx) => {
+    // OTO-02: the budget of the run is asked for inside, so a decision can meet a paid step of the same run and be the side the
+    // database ends. Everything in here is written by the transaction itself, so it is made again as if for the first time.
+    const once = approvalsWait() ? againIfEnded : <T>(decide: () => Promise<T>) => decide();
+    const result = await once(() => tenantTx(async (tx) => {
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
       // changes between decision and consumption. Keep the tenant-scoped CAS.
@@ -569,7 +573,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       }
 
       return { won: true as const, enqueue, from };
-    });
+    }));
 
     if (!result.won) {
       // Lost the claim. A human admin who decided leaves decided_by set; /stop and the expiry cron close an approval with

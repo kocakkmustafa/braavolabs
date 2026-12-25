@@ -208,6 +208,25 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
 
+  it("the database ends a decision that meets another worker: it is made again, and nothing of it happens twice", async () => {
+    const a = await card({ type: "INPUT", description: "Which colour?" });
+    const waiting = () => db.$queryRaw<Array<{ n: number }>>`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    let answer: ReturnType<typeof call>;
+    await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL deadlock_timeout = '20s'`; // the decision is the side that is ended
+      await tx.$queryRaw`SELECT id FROM runs WHERE id = ${a.runId} FOR UPDATE`;
+      answer = call(admin, `/${a.id}/decide`, { decision: "APPROVED", note: "blue" });
+      await vi.waitFor(async () => expect((await waiting())[0]!.n).toBeGreaterThan(0), { timeout: 5_000, interval: 20 });
+      await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${a.id} FOR UPDATE`;
+    }, { timeout: 30_000 });
+    expect(await answer!).toMatchObject({ status: 200, body: { success: true } });
+    expect((await row(a.id)).status).toBe("APPROVED");
+    expect(await db.steeringMessage.count({ where: { runId: a.runId } })).toBe(1);
+    expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: a.id, action: "approval.approved" } })).toBe(1);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  });
+
   it("the switch off again: nothing is opened, and a marked card has its old limit", async () => {
     vi.stubEnv("APPROVALS_WAIT", "false");
     const late = await card(old), early = await card();
