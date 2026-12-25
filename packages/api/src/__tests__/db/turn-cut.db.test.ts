@@ -91,6 +91,44 @@ describe.skipIf(!hasTestDb)("a turn that is cut, and the messages it used (real 
     expect(await results()).toEqual([{ sent: 1 }, { error: expect.stringContaining("not started") }]);
   });
 
+  /** The next `times` saves fail once they reach the database. */
+  const failSaves = (times: number) => ({ onCheckpoint: (c: unknown) => (times-- > 0 ? { broken: "\u0000" } : c) });
+
+  it("the save of a cut turn is tried once more, and the person is told what starting again may do", async () => {
+    const { ScopeStopError } = await import("../../modules/pipeline/scope-stop-guard");
+    model.mockResolvedValueOnce(reply(2));
+    await expect(loop({ hierarchical: "worker", ...failSaves(1), assertResumeClaim: stopOnce(() => new ScopeStopError("Global stop is engaged")) }))
+      .rejects.toThrow("Global stop is engaged. What was already done stays done; starting the run again may do parts of it a second time.");
+    expect(await results()).toEqual([{ sent: 1 }, { error: expect.stringContaining("not started") }]);
+  });
+
+  it("a stop before anything was done says nothing about doing it again", async () => {
+    const { ScopeStopError } = await import("../../modules/pipeline/scope-stop-guard");
+    model.mockResolvedValueOnce(reply(1));
+    let asked = 0;
+    await expect(loop({ hierarchical: "worker", assertResumeClaim: async () => { if (++asked >= 3) throw new ScopeStopError("Global stop is engaged"); } }))
+      .rejects.toThrow(/^Global stop is engaged$/);
+    expect(act).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("one owner per run, a cut turn: the note about an outside action stays while a result is missing (%s)", async (missing) => {
+    const { ScopeStopError } = await import("../../modules/pipeline/scope-stop-guard");
+    const { runAsOwner } = await import("../../modules/run/owner-context");
+    vi.stubEnv("RUN_SINGLE_OWNER", "true");
+    try {
+      await db.run.update({ where: { id: runId }, data: { ownerFence: 1, ownerUntil: new Date(Date.now() + 60_000) } });
+      const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId } });
+      await db.runStep.create({ data: { runId, agentId: agent.id, name: "manager:dispatch", stepIndex: 0, reasoning: "test", status: "RUNNING", startedAt } });
+      model.mockResolvedValueOnce(reply(2));
+      const stop = () => new ScopeStopError("Global stop is engaged");
+      if (missing) act.mockRejectedValue(stop());
+      await expect(runAsOwner({ tenantId: seed.tenantId, runId, fence: 1, takenOver: false },
+        () => loop({ hierarchical: "worker", assertResumeClaim: missing ? async () => {} : stopOnce(stop) }))).rejects.toThrow("Global stop");
+      expect(await results()).toEqual([missing ? { error: expect.stringContaining("not known") } : { sent: 1 }, { error: expect.stringContaining("not started") }]);
+      expect((await db.runStep.findUniqueOrThrow({ where: { id: stepId } })).outsideActionAt !== null).toBe(missing);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("a worker that lost its step saves nothing", async () => {
     const { ResumeClaimError } = await import("../../modules/agent/resume-claim");
     model.mockResolvedValueOnce(reply(2));
@@ -124,6 +162,23 @@ describe.skipIf(!hasTestDb)("a turn that is cut, and the messages it used (real 
     events.applied = async () => {};
     await loop({ hierarchical: "worker" }, await saved());
     expect(JSON.stringify(model.mock.calls[0]).split("the blue one")).toHaveLength(2);
+    expect(await used()).toEqual([true]);
+  });
+
+  it("the save of the turn that used a message fails: the next save of these turns uses it, also at a pause", async () => {
+    await say("STEER", "the blue one");
+    model.mockResolvedValueOnce(reply(1)).mockResolvedValue(reply(0));
+    act.mockImplementation(async () => { await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } }); return { sent: 1 }; });
+    await expect(loop(failSaves(1))).rejects.toMatchObject({ name: "HandoffInterrupt", runStatus: "PAUSED" });
+    expect(JSON.stringify(await saved())).toContain("the blue one");
+    expect(await used()).toEqual([true]);
+  });
+
+  it("a loop that ended well has used its messages even when its last turn could not be saved", async () => {
+    await say("INPUT", "the blue one");
+    model.mockResolvedValueOnce(reply(0));
+    await loop(failSaves(5));
+    expect(await saved()).toEqual([]);
     expect(await used()).toEqual([true]);
   });
 

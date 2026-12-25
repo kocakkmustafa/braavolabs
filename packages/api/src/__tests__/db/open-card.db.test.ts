@@ -86,7 +86,8 @@ describe.skipIf(!hasTestDb)("a card and its run (real PostgreSQL)", () => {
     for (const [now, dual] of [["RUNNING", "false"], ["WAITING_APPROVAL", "true"]] as const) {
       vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
       await db.run.update({ where: { id: runId }, data: { status: now, ownerFence: 5 } });
-      expect(await runAsOwner({ tenantId: seed.tenantId, runId, fence: 4, takenOver: false }, () => asWorker(() => openCard(runId, seed.tenantId, inside)))).toBeNull();
+      await expect(runAsOwner({ tenantId: seed.tenantId, runId, fence: 4, takenOver: false }, () => asWorker(() => openCard(runId, seed.tenantId, inside))))
+        .rejects.toMatchObject({ lost: true });
       expect(await status()).toBe(now);
     }
     expect(inside).not.toHaveBeenCalled();

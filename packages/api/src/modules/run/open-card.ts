@@ -1,7 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { ResumeClaimError } from "../agent/resume-claim";
 import { currentRunOwner } from "./owner-context";
+import { ownsRunIn } from "./run-owner";
 import { transitionRun } from "./transition";
 
 type Tx = Prisma.TransactionClient;
@@ -11,10 +13,12 @@ type Tx = Prisma.TransactionClient;
  * decided in between, and the run would then wait with nothing open; a worker that lost the run could leave a card nobody expects.
  * Only a run that is RUNNING, or already waits for the card of a parallel call, may ask: a /stop that landed while the model call was in
  * flight stays a stop, and "approve" cannot revive it. Null: the run may not ask, and no card was made.
+ * A worker that lost the run gets the error of a lost run.
  * `inside` runs with the run locked; it makes the card, or finds the open one that asks the same.
  */
 export function openCard<T>(runId: string, tenantId: string, inside: (tx: Tx) => Promise<T>): Promise<T | null> {
   return tenantTx(async (tx) => {
+    if (!await ownsRunIn(tx, runId)) throw new ResumeClaimError(true);
     if (await waitIn(tx, runId, tenantId)) return inside(tx);
     logger.warn({ runId }, "Approval gate: run could not enter WAITING_APPROVAL — no approval was made");
     return null;
