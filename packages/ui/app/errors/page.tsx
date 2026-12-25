@@ -147,7 +147,7 @@ export default function ErrorsPage() {
                       {formatDisplayDateTime(run.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
                     </p>
                     <p className="text-xs mt-0.5" style={{ color: "var(--color-outline)" }}>
-                      {run._count?.steps ?? 0} {t("app.errors.stepsLabel")}
+                      {t("app.runAudit.stepCount", { n: run._count?.steps ?? 0 })}
                     </p>
                   </div>
                 </div>
