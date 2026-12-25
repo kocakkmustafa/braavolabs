@@ -1343,7 +1343,7 @@
       "confirmRestore": "Restore the steps to this version? Your current steps are saved as a new revision first.",
       "latest": "Latest",
       "versionN": "Version {n}",
-      "stepCount": "{n} steps",
+      "stepCount": "{n, plural, one {# step} other {# steps}}",
       "restoreFailed": "This version could not be restored. Try again.",
       "restoreFrozen": "This pipeline is a playbook. Its steps are frozen, so no earlier version can be restored.",
       "restoreGone": "This version is no longer available. Close this window and open the history again.",

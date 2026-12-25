@@ -1343,7 +1343,7 @@
       "confirmRestore": "Restaurer les étapes à cette version ? Vos étapes actuelles sont d'abord enregistrées comme nouvelle révision.",
       "latest": "La plus récente",
       "versionN": "Version {n}",
-      "stepCount": "{n} étapes",
+      "stepCount": "{n, plural, one {# étape} other {# étapes}}",
       "restoreFailed": "Cette version n’a pas pu être restaurée. Réessayez.",
       "restoreFrozen": "Ce pipeline est un playbook. Ses étapes sont figées, aucune version antérieure ne peut donc être restaurée.",
       "restoreGone": "Cette version n’est plus disponible. Fermez cette fenêtre et rouvrez l’historique.",
