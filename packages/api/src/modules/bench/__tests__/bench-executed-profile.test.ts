@@ -99,6 +99,15 @@ describe("executed profile writer", () => {
     expect(rows[0]).not.toHaveProperty("reasoningEffort");
   });
 
+  it("keeps the judge's notes in a form the database takes, wherever they are cut", async () => {
+    const said = "a\0".repeat(3) + "b".repeat(393) + "😀 and more";
+    loop.mockImplementation(async (cfg: { aiConfigOverride?: { provider: string } }) => isJudge(cfg)
+      ? result({ finalContent: JSON.stringify({ score: 7, notes: said }), provider: "LMSTUDIO", model: "judge-local" })
+      : result({ provider: "OLLAMA", model: "qwen2.5:7b" }));
+    await runBenchSuite(LOCAL);
+    expect(db.create.mock.calls[0][0].data.scoresByTask[0].judgeNotes).toBe("aaa" + "b".repeat(393));
+  });
+
   it("records no role when none was executed", async () => {
     await runBenchSuite(LOCAL);
     expect(loop.mock.calls[0][0].systemPrompt).not.toContain("agent role");
