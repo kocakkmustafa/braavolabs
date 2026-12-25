@@ -176,7 +176,9 @@ export default function ConnectionsPage() {
   const openedOn = useRef<string | null>(null);
   useEffect(() => {
     if (!openedOn.current || opener.current?.isConnected || document.activeElement !== document.body) return;
-    document.getElementById(`control-said-${openedOn.current}`)?.focus();
+    const said = document.getElementById(`control-said-${openedOn.current}`);
+    if (!said) return;
+    said.focus();
     openedOn.current = null;
   }, [runs, workflows]);
 

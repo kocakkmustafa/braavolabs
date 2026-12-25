@@ -1608,7 +1608,7 @@
           "sourceApi": "Zależności zgłoszone dla każdego kroku.",
           "inconsistent": "Dane o zależnościach są niespójne; pominięto niektóre powiązania.",
           "truncated": "Pokazano pierwsze {shown} z {total} kroków.",
-          "summary": "{steps} kroków w {levels} etapach, zależności: {edges}",
+          "summary": "{steps, plural, one {# krok} few {# kroki} many {# kroków} other {# kroku}} w {levels, plural, one {# etapie} other {# etapach}}, zależności: {edges}",
           "scroll": "Wykres zależności kroków, przewijany",
           "listLabel": "Kroki wraz z zależnościami",
           "dependsOn": "Zależy od kroku: {steps}",

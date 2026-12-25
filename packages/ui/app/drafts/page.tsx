@@ -169,7 +169,9 @@ export default function DraftsPage() {
   const preview = !reading ? null : opened ? reading.text : previewDraftContent(activeDraft.content);
 
   return (
-    <div className="animate-fade-in" style={{ padding: "28px 32px", maxWidth: 1200, margin: "0 auto" }}>
+    <div className="animate-fade-in" style={{ padding: "28px clamp(16px, 4vw, 32px)", maxWidth: 1200, margin: "0 auto" }}>
+      {/* On a narrow page the draft stands below the list. */}
+      <style>{`@media (max-width: 1000px) { .draft-split { grid-template-columns: minmax(0, 1fr) !important; } .draft-shown { position: static !important; } }`}</style>
       {/* Page head */}
       <div className="bv-page-head" style={{ marginBottom: 24 }}>
         <div>
@@ -230,7 +232,7 @@ export default function DraftsPage() {
 
       {loading ? (
         /* Skeleton */
-        <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 20, alignItems: "start" }}>
+        <div className="draft-split" style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 20, alignItems: "start" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             {[1, 2, 3].map((i) => (
               <div key={i} className="animate-shimmer bv-glass" style={{ height: 96 }} />
@@ -262,6 +264,7 @@ export default function DraftsPage() {
       ) : (
         /* Two-column split: list ← → preview */
         <div
+          className="draft-split"
           style={{
             display: "grid",
             gridTemplateColumns: "340px 1fr",
@@ -342,8 +345,8 @@ export default function DraftsPage() {
 
           {/* Right: preview panel — sticky */}
           <div
-            className="bv-glass"
-            style={{ position: "sticky", top: 84, borderRadius: 16, overflow: "hidden" }}
+            className="bv-glass draft-shown"
+            style={{ position: "sticky", top: 84, borderRadius: 16, overflow: "hidden", minWidth: 0 }}
           >
             {activeDraft ? (
               <>

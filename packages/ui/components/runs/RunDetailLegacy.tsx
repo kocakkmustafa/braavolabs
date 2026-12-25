@@ -237,7 +237,9 @@ export default function RunDetailPage() {
                     onResumed={async () => {
                       const fresh = await api.getRun(token, run.id);
                       setRun(fresh);
-                      if (!waitsForCheck(fresh)) titleRef.current?.focus(); // the button is gone: the keyboard stays in this part of the page
+                      // The button goes: the keyboard stays in this part of the page, unless the person has moved on.
+                      const at = document.activeElement;
+                      if (!waitsForCheck(fresh) && (at === document.body || at?.matches("[data-testid=run-resume]"))) titleRef.current?.focus();
                     }}
                   />
                 )}
@@ -364,6 +366,7 @@ export default function RunDetailPage() {
 
             {/* ── Two-column layout: stream + rail ── */}
             <div
+              className="run-twocol"
               style={{
                 display: "grid",
                 gridTemplateColumns: "minmax(0, 1fr) 300px",
@@ -470,7 +473,7 @@ export default function RunDetailPage() {
               </div>
 
               {/* ─── Right: meta rail ─── */}
-              <div style={{ position: "sticky", top: 84 }}>
+              <div className="run-rail" style={{ position: "sticky", top: 84 }}>
                 <div className="bv-glass bv-panel" style={{ gap: 0 }}>
                   {/* Run meta section */}
                   <div className="bv-micro" style={{ marginBottom: 14 }}>{uiText("md4fdc87efd1b")}</div>
@@ -549,7 +552,7 @@ export default function RunDetailPage() {
       {/* Responsive overrides */}
       <style>{`
         @media (max-width: 1100px) {
-          .run-twocol { grid-template-columns: 1fr !important; }
+          .run-twocol { grid-template-columns: minmax(0, 1fr) !important; }
           .run-rail   { position: static !important; }
         }
       `}</style>
