@@ -18,7 +18,7 @@ import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDi
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
-import { goneKey, waitingLines } from "../../../../../lib/approvalOpen";
+import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpen";
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
@@ -229,7 +229,8 @@ export default function RunDetailPage() {
       setAnswerMsg(decision === "APPROVED" ? t("app.runDetail.answerSent") : null);
     } catch (e) {
       setAnswerOk(false);
-      setAnswerMsg(describeFailure(e, t("app.runDetail.answerFailed")));
+      const budget = budgetKey(e);
+      setAnswerMsg(budget ? t(budget) : describeFailure(e, t("app.runDetail.answerFailed")));
     }
     // Also after a refusal: the question can be decided elsewhere. A failed read says nothing about the answer.
     await api.getRun(token, run.id).then(setRun, () => undefined);

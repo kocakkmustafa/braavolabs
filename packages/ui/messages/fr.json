@@ -145,6 +145,7 @@
         "changed": "Cette demande a changé. Relisez-la, puis décidez. Rien n’a été envoyé.",
         "openAgain": "Rien n’a été envoyé. Relisez la demande et approuvez-la de nouveau.",
         "noRoom": "Le budget n’a pas de place pour cela en ce moment. La demande reste en attente ; augmentez la limite ou réessayez plus tard.",
+        "unreadable": "Le budget ne peut pas être lu en ce moment, rien n’a donc été envoyé. La demande reste en attente ; réessayez plus tard.",
         "run_over": "L’exécution est terminée. Plus personne n’a besoin de décider.",
         "workspace_gone": "L’entreprise est archivée. Plus personne n’a besoin de décider.",
         "connection_gone": "La connexion a été supprimée. Plus personne n’a besoin de décider.",
@@ -158,7 +159,7 @@
         "not_yours": "Seule la personne à qui la demande est adressée peut dire oui. Un non est possible.",
         "onlyNo": "Seul un non est possible maintenant.",
         "reminder": "Rappel quotidien",
-        "reminderDesc": "Une notification silencieuse par jour tant que quelque chose attend votre décision."
+        "reminderDesc": "Une fois par jour entre 9:00 et 18:00 à votre heure, sans son, tant que quelque chose attend votre décision."
       }
     },
     "companies": {

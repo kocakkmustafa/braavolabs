@@ -145,6 +145,7 @@
         "changed": "Bu değişti. Yeniden oku, sonra karar ver. Hiçbir şey gönderilmedi.",
         "openAgain": "Hiçbir şey gönderilmedi. Bir kez daha oku ve yeniden onayla.",
         "noRoom": "Bütçede şu anda bunun için yer yok. Beklemeye devam ediyor; sınırı yükselt ya da sonra dene.",
+        "unreadable": "Bütçe şu anda okunamıyor, bu yüzden hiçbir şey gönderilmedi. Beklemeye devam ediyor; sonra dene.",
         "run_over": "Koşu bitti. Artık kimsenin buna karar vermesi gerekmiyor.",
         "workspace_gone": "Şirket arşivlendi. Artık kimsenin buna karar vermesi gerekmiyor.",
         "connection_gone": "Bağlantı silindi. Artık kimsenin buna karar vermesi gerekmiyor.",
@@ -158,7 +159,7 @@
         "not_yours": "Buna yalnız sorulan kişi evet diyebilir. Hayır denebilir.",
         "onlyNo": "Artık yalnız hayır denebilir.",
         "reminder": "Günlük hatırlatma",
-        "reminderDesc": "Kararını bekleyen bir şey varken günde bir sessiz bildirim."
+        "reminderDesc": "Kararını bekleyen bir şey varken günde bir kez, kendi saatinle 9.00 ile 18.00 arasında, sessiz."
       }
     },
     "companies": {

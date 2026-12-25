@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
+import { captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 import {
   INBOX_TABS, actionErrorKey, mergeApprovalGroups, mergeById,
   type InboxApproval, type InboxApprovalGroup, type InboxRun,
@@ -11,7 +12,7 @@ import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, replaceApproval, refreshRunsFirstPage, startLoad, type Load,
 } from "../../lib/inboxState";
 import { actionOkKey, decideResult, decisionMessageKey, receiptFailureKind, refreshesLists, reviewToSend, trySend } from "../../lib/inboxActions";
-import { decideCard } from "../../lib/approvalOpen";
+import { decideCard, oneTap } from "../../lib/approvalOpen";
 import { contentCut } from "../../lib/approvalReading";
 import type { InboxBucket } from "@ai-company-os/core";
 import {
@@ -118,14 +119,19 @@ export default function InboxLegacy() {
     if (!r.ok) setReceipts((s) => s[run.id] ? { ...s, [run.id]: { status: receiptFailureKind(r.err) } } : s);
   };
 
+  /** False once the person left this page. */
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const decide = async (a: InboxApproval, decision: "APPROVED" | "REJECTED", note?: string) => {
     if (decision === "APPROVED" && contentCut(a)) return;
     if (!token || !approvalLock.current.acquire(a.id)) return;
     setBusyApprovals(approvalLock.current.snapshot());
     setApprovalErrors(({ [a.id]: _, ...rest }) => rest);
     setGone(null);
-    const res = await decideResult(() => decideCard(a, decision, (id, shown) => api.openApproval(token, id, shown), (card, window) =>
-      api.decideApproval(token, a.id, decision, note, reviewToSend(card, decision), window)), a);
+    const session = captureAuthSession();
+    const tap = oneTap(() => isAuthSessionCurrent(session) ? captureAuthSession().token : null, () => here.current);
+    const res = await decideResult(() => decideCard(a, decision, (id, shown) => api.openApproval(tap.token(), id, shown), (card, window) =>
+      api.decideApproval(tap.yes(), a.id, decision, note, reviewToSend(card, decision), window)), a);
     const run = (groups.status === "ready" ? groups.data.find((g) => g.runId === a.runId)?.runTitle : null) ?? a.runId;
     // Karar kaydedildi ama devir alınamadı: kullanıcı "onaylandı" sanmasın (kalıcı uyarı).
     if (res.kind === "claimFailed") setNotice(t("app.inbox.claimFailed", { run }));

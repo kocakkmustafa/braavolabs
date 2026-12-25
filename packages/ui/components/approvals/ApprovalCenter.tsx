@@ -20,7 +20,7 @@ import {
   approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsReplace, approvalsView, initialApprovalsLoad, startApprovalsLoad,
   type ApprovalsLoad,
 } from "../../lib/approvalsState";
-import { decideCard, waitingLines } from "../../lib/approvalOpen";
+import { decideCard, oneTap, waitingLines } from "../../lib/approvalOpen";
 import { approvalTitle } from "../../lib/approvalReading";
 import { isDangerous, parseAmount, toolName, type CenterApproval } from "../../lib/ux-approvals/approval";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
@@ -83,6 +83,9 @@ export default function ApprovalCenter() {
     else heading.current?.focus();
   }, [selectedId]);
 
+  /** False once the person left this page. */
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const decide = useApprovalDecision({
     scopeKey: sessionRevision,
     captureSession: captureAuthSession,
@@ -92,8 +95,10 @@ export default function ApprovalCenter() {
       try {
         if (!card) return { ran: false };
         const note = noteRef.current;
-        const answer = await decideCard(card, decision, (cardId, shown) => api.openApproval(token!, cardId, shown),
-          (now, window) => api.decideApproval(token!, id, decision, note, reviewToSend(now, decision), window));
+        const session = captureAuthSession();
+        const tap = oneTap(() => isAuthSessionCurrent(session) ? captureAuthSession().token : null, () => here.current);
+        const answer = await decideCard(card, decision, (cardId, shown) => api.openApproval(tap.token(), cardId, shown),
+          (now, window) => api.decideApproval(tap.yes(), id, decision, note, reviewToSend(now, decision), window));
         if (answer.kind === "sent") return { ran: true, result: answer.result };
         // Nothing was sent: the card is shown as it is now, and only another tap says yes to that.
         setLoad((prev) => approvalsReplace(prev, answer.card));

@@ -41,7 +41,7 @@ export type DecisionResult =
 /** Karar hatasını sınıflar (403 yetki, 404/409 bayat, diğer genel). Paylaşımlı: inbox ve onay sayfaları. */
 export function decisionErrorKind(err: unknown): "forbidden" | "takenBack" | "stale" | "error" {
   const { status, code } = (err ?? {}) as { status?: unknown; code?: unknown };
-  if (status === 409 && code === "RUN_NOT_READY") return "error"; // not saved, nobody decided: send it again
+  if (status === 409 && (code === "RUN_NOT_READY" || code === "RUN_BUDGET_UNREADABLE")) return "error"; // not saved, nobody decided: send it again
   if (status === 409 && code === "APPROVAL_TAKEN_BACK") return "takenBack";
   if (status === 403) return "forbidden";
   if (status === 404 || status === 409) return "stale";

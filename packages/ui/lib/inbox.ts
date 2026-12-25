@@ -3,6 +3,7 @@
  * Tipler `@ai-company-os/core`dan gelir (InboxBucket, JobState, JobReceipt);
  * kova hesabı sunucudadır (`GET /runs?bucket=`), burada yalnız görünüm kararı var.
  */
+import { budgetKey } from "./approvalOpen";
 import { INBOX_BUCKETS, JOB_STATES, type InboxBucket, type JobState } from "@ai-company-os/core";
 import type { ControlReview } from "./inboxActions";
 
@@ -146,6 +147,8 @@ export type ConflictCode = (typeof CONFLICT_CODES)[number];
 /** Eylem hatası → `app.inbox.*` mesaj anahtarı. 409 koduna göre; kodsuz 409 ve diğerleri genel. */
 export function actionErrorKey(err: unknown): string {
   const e = err as { status?: unknown; code?: unknown } | null;
+  const budget = budgetKey(err);
+  if (budget) return budget;
   if (e && typeof e === "object" && e.status === 409) {
     if (e.code === "cost-limit-not-enforced") return "app.runCost.limitLost"; // MAL-02
     if (typeof e.code === "string" && (CONFLICT_CODES as readonly string[]).includes(e.code)) return `app.inbox.conflict.${e.code}`;

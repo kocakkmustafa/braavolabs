@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { blockedKey, decideCard, goneKey, parseOpened, waitingLines, type OpenableCard } from "./approvalOpen";
+import { blockedKey, decideCard, goneKey, onlyNoOf, oneTap, parseOpened, waitingLines, type OpenableCard } from "./approvalOpen";
 import { screenHarness } from "./approval-handler-harness";
 import en from "../messages/en.json";
 
@@ -60,8 +60,12 @@ describe("OTO-02: a yes opens the card first", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it.each(["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone"])("%s: closed by the server, own sentence", async (blocked) => {
-    const { out, send } = await run(async () => answer({ window: null, blocked }));
+    const id = `gone-${blocked}`;
+    const { out, send } = await run(async () => ({ ...answer({ window: null, blocked }), card: { ...card, id } }), undefined, { ...card, id });
     expect(out).toMatchObject({ kind: "look", say: W + blocked, closed: true });
+    // Until the server took the card away it can come with the next list: it still says so and takes only a no.
+    expect(onlyNoOf({ id: "a" })).toBeNull();
+    expect(onlyNoOf({ id: `gone-${blocked}` })).toBe(blocked);
     expect(send).not.toHaveBeenCalled();
   });
   it.each([["plan_changed", "plan_changed"], ["connection_changed", "connection_changed"], ["asks_off", "asks_off"], ["not_yours", "not_yours"], ["something_new", "onlyNo"], ["constructor", "onlyNo"]])("%s: stays, only a no", async (blocked, key) => {
@@ -89,11 +93,19 @@ describe("OTO-02: a yes opens the card first", () => {
     expect(direct.out.kind).toBe("threw");
     expect(direct.opening).toHaveBeenCalledTimes(1);
   });
-  it("no room in the budget: still open, own sentence, not opened again", async () => {
-    const { out, opening, send } = await run(async () => answer(), vi.fn(async () => { throw fail(409, "RUN_BUDGET_NO_ROOM"); }));
-    expect(out).toMatchObject({ kind: "look", say: W + "noRoom", closed: false });
+  it.each([["RUN_BUDGET_NO_ROOM", "noRoom"], ["RUN_BUDGET_UNREADABLE", "unreadable"]])("%s: still open, own sentence, not opened again", async (code, key) => {
+    const { out, opening, send } = await run(async () => answer(), vi.fn(async () => { throw fail(409, code); }));
+    expect(out).toMatchObject({ kind: "look", say: W + key, closed: false });
     expect(opening).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("an answer the budget has no room for: still open, own sentence, sent once; anything else goes on as today", async () => {
+    const question = { ...card, type: "INPUT" };
+    const { out, opening, send } = await run(async () => answer(), vi.fn(async () => { throw fail(409, "RUN_BUDGET_NO_ROOM"); }), question);
+    expect(out).toEqual({ kind: "look", card: question, say: W + "noRoom", closed: false });
+    expect(opening).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await run(async () => answer(), vi.fn(async () => { throw fail(409); }), question)).out.kind).toBe("threw");
   });
   it("a no and an answer to a question are never opened first, however old or blocked", async () => {
     const no = await run(async () => answer(), undefined, { ...card, onlyNo: "plan_changed" }, "REJECTED");
@@ -105,6 +117,40 @@ describe("OTO-02: a yes opens the card first", () => {
   });
   it.each([null, {}, { card: null }, { card: { id: "b" }, changed: false }, { card: { id: "a" } }])("an answer that is not this card is refused: %j", (raw) => {
     expect(() => parseOpened(raw, "a")).toThrow();
+  });
+});
+
+describe("OTO-02: one tap", () => {
+  it("each request takes the token of its own moment", () => {
+    let now: string | null = "first";
+    const tap = oneTap(() => now, () => true);
+    expect(tap.token()).toBe("first");
+    now = "renewed";
+    expect(tap.yes()).toBe("renewed");
+    now = null; // another sign-in
+    expect(() => tap.token()).toThrow();
+    expect(() => tap.yes()).toThrow();
+  });
+  it("nothing leaves after the person left the page", async () => {
+    let here = true;
+    const tap = oneTap(() => "t", () => here), sent = vi.fn();
+    const { out } = await run(async () => { tap.token(); here = false; return answer(); }, vi.fn(async () => { sent(tap.yes()); }));
+    expect(out.kind).toBe("threw");
+    expect(sent).not.toHaveBeenCalled();
+  });
+  it.each([true, false])("an old tap sends nothing and asks for a new one (the server opens cards: %s)", async (opens) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const tap = oneTap(() => "t", () => true), sent = vi.fn();
+      const { out } = await run(async () => { vi.setSystemTime(Date.now() + 61_000); if (!opens) throw fail(404); return answer(); }, vi.fn(async () => { sent(tap.yes()); }));
+      expect(out).toMatchObject({ kind: "look", say: W + "openAgain" });
+      expect(sent).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it("work is stopped: only a no, from a server that opens cards; an older one reads as before", async () => {
+    const stopped = () => vi.fn(async () => { throw Object.assign(new Error("Work of this company is stopped; this can only be refused"), { status: 409 }); });
+    expect((await run(async () => answer(), stopped())).out).toMatchObject({ kind: "look", say: W + "onlyNo", card: { onlyNo: "onlyNo" } });
+    expect((await run(async () => { throw fail(404); }, stopped())).out.kind).toBe("threw");
   });
 });
 
@@ -124,7 +170,7 @@ describe("OTO-02: words and times", () => {
     const keys = [
       ...[...closed, "plan_changed", "connection_changed", "asks_off", "not_yours", "x"].map(blockedKey),
       ...[...closed, "program_deadline", "x"].map((gone) => goneKey({ gone })!),
-      ...["since", "programUntil", "changed", "openAgain", "noRoom"].map((k) => W + k),
+      ...["since", "programUntil", "changed", "openAgain", "noRoom", "unreadable"].map((k) => W + k),
     ];
     for (const key of keys) expect(words[key.slice(W.length)], key).toBeTruthy();
     expect([goneKey({}), goneKey({ gone: "" }), goneKey({ gone: null })]).toEqual([null, null, null]);
@@ -148,6 +194,20 @@ describe("OTO-02 on the approvals page", () => {
     expect(posts(h)[0].slice(2, 4)).toEqual([h.row.id, "APPROVED"]);
     expect(posts(h)[0].at(-1)).toBe(windowText);
     expect(h.rows()).toHaveLength(0);
+  });
+  it("OTO-02: a token renewed by the opening is the one the yes goes out with", async () => {
+    const h = await page();
+    const open = opened(h);
+    h.open = async (token: string, id: string) => { h.session.token = "renewed"; return open(token, id); };
+    await h.decide();
+    expect(posts(h)[0][1]).toBe("renewed");
+  });
+  it("OTO-02: left while it was opened: nothing is sent", async () => {
+    const h = await page();
+    const open = opened(h);
+    h.open = async (token: string, id: string) => { h.unmount(); return open(token, id); };
+    await h.decide();
+    expect(h.postCount()).toBe(0);
   });
   it("an older server: exactly the call of today", async () => {
     const h = await page({ openEnded: undefined, shown: undefined, expiresAt: "2026-12-30T00:00:00Z" });

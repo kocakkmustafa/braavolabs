@@ -145,6 +145,7 @@
         "changed": "Das hat sich geändert. Bitte noch einmal lesen, dann entscheiden. Es wurde nichts gesendet.",
         "openAgain": "Es wurde nichts gesendet. Bitte noch einmal lesen und erneut genehmigen.",
         "noRoom": "Im Budget ist dafür gerade kein Platz. Die Anfrage wartet weiter; Limit erhöhen oder später versuchen.",
+        "unreadable": "Das Budget lässt sich gerade nicht lesen, deshalb wurde nichts gesendet. Die Anfrage wartet weiter; später versuchen.",
         "run_over": "Der Lauf ist zu Ende. Hier muss niemand mehr entscheiden.",
         "workspace_gone": "Das Unternehmen ist archiviert. Hier muss niemand mehr entscheiden.",
         "connection_gone": "Die Verbindung wurde gelöscht. Hier muss niemand mehr entscheiden.",
@@ -158,7 +159,7 @@
         "not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
         "onlyNo": "Jetzt ist nur noch ein Nein möglich.",
         "reminder": "Tägliche Erinnerung",
-        "reminderDesc": "Eine stille Mitteilung am Tag, solange etwas auf eine Entscheidung wartet."
+        "reminderDesc": "Einmal am Tag zwischen 9:00 und 18:00 Uhr Ortszeit, ohne Ton, solange etwas auf eine Entscheidung wartet."
       }
     },
     "companies": {

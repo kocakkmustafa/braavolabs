@@ -145,6 +145,7 @@
         "changed": "To się zmieniło. Przeczytaj ponownie, potem zdecyduj. Nic nie wysłano.",
         "openAgain": "Nic nie wysłano. Przeczytaj jeszcze raz i zatwierdź ponownie.",
         "noRoom": "W budżecie nie ma teraz na to miejsca. Prośba nadal czeka; zwiększ limit lub spróbuj później.",
+        "unreadable": "Nie można teraz odczytać budżetu, więc nic nie zostało wysłane. Prośba nadal czeka; spróbuj później.",
         "run_over": "Uruchomienie się zakończyło. Nikt nie musi już o tym decydować.",
         "workspace_gone": "Firma jest zarchiwizowana. Nikt nie musi już o tym decydować.",
         "connection_gone": "Połączenie zostało usunięte. Nikt nie musi już o tym decydować.",
@@ -158,7 +159,7 @@
         "not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
         "onlyNo": "Teraz możliwa jest tylko odmowa.",
         "reminder": "Codzienne przypomnienie",
-        "reminderDesc": "Jedno ciche powiadomienie dziennie, dopóki coś czeka na Twoją decyzję."
+        "reminderDesc": "Raz dziennie między 9:00 a 18:00 Twojego czasu, bez dźwięku, dopóki coś czeka na Twoją decyzję."
       }
     },
     "companies": {

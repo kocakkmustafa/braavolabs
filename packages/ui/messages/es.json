@@ -145,6 +145,7 @@
         "changed": "Esto cambió. Léelo de nuevo y luego decide. No se envió nada.",
         "openAgain": "No se envió nada. Léelo una vez más y apruébalo de nuevo.",
         "noRoom": "Ahora no hay espacio en el presupuesto para esto. Sigue en espera; sube el límite o inténtalo más tarde.",
+        "unreadable": "Ahora no se puede leer el presupuesto, por eso no se envió nada. Sigue en espera; inténtalo más tarde.",
         "run_over": "La ejecución terminó. Ya nadie tiene que decidir sobre esto.",
         "workspace_gone": "La empresa está archivada. Ya nadie tiene que decidir sobre esto.",
         "connection_gone": "La conexión se eliminó. Ya nadie tiene que decidir sobre esto.",
@@ -158,7 +159,7 @@
         "not_yours": "Solo la persona a la que se le preguntó puede decir que sí. Es posible un no.",
         "onlyNo": "Ahora solo es posible un no.",
         "reminder": "Recordatorio diario",
-        "reminderDesc": "Una notificación silenciosa al día mientras algo espera tu decisión."
+        "reminderDesc": "Una vez al día entre las 9:00 y las 18:00 de tu hora, sin sonido, mientras algo espera tu decisión."
       }
     },
     "companies": {

@@ -145,6 +145,7 @@
         "changed": "Ini sudah berubah. Baca lagi, lalu putuskan. Tidak ada yang dikirim.",
         "openAgain": "Tidak ada yang dikirim. Baca sekali lagi dan setujui lagi.",
         "noRoom": "Saat ini tidak ada ruang dalam anggaran untuk ini. Permintaan tetap menunggu; naikkan batas atau coba nanti.",
+        "unreadable": "Anggaran tidak dapat dibaca saat ini, jadi tidak ada yang dikirim. Permintaan tetap menunggu; coba nanti.",
         "run_over": "Prosesnya sudah selesai. Tidak ada lagi yang perlu memutuskan ini.",
         "workspace_gone": "Perusahaan ini diarsipkan. Tidak ada lagi yang perlu memutuskan ini.",
         "connection_gone": "Koneksinya dihapus. Tidak ada lagi yang perlu memutuskan ini.",
@@ -158,7 +159,7 @@
         "not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
         "onlyNo": "Sekarang hanya bisa menjawab tidak.",
         "reminder": "Pengingat harian",
-        "reminderDesc": "Satu notifikasi senyap per hari selama ada yang menunggu keputusan Anda."
+        "reminderDesc": "Sekali sehari antara pukul 9.00 dan 18.00 waktu Anda, tanpa suara, selama ada yang menunggu keputusan Anda."
       }
     },
     "companies": {
