@@ -28,6 +28,8 @@ import { z } from "zod";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { APPROVAL_LIST_SELECT } from "./list-select";
 import { presentApprovals } from "./present";
+import { checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
+import { approvalsWait } from "./wait-switch";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
 import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text";
@@ -282,12 +284,23 @@ const decideSchema = z.object({
   // Optional operator note. For INPUT approvals (agent ask_user), an APPROVED
   // note is required for bounded questions. For SPEND it is audit-only.
   note: z.string().max(4000).optional(),
+  // OTO-02: from /open. A yes with it is for the state that was opened.
+  window: z.string().min(1).max(400).optional(),
 });
 
 // EK2-03: what the ordered rules say about a waiting connector card now (ORDERED_RULES_READ with MCP_AUTHORITY_READ, OFF = 404).
 approvalRouter.get("/:id/ordered", requirePermission("approval:decide"), async (req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   try { res.json(await readOrderedCard(req.auth!, req.params.id)); } catch (err) { next(err); }
+});
+
+// OTO-02 (APPROVALS_WAIT, OFF = 404): opens a waiting card: its state read again, and five minutes to say yes to exactly that (open-ended.ts).
+approvalRouter.post("/:id/open", requirePermission("approval:decide"), async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  try {
+    const { shown } = z.strictObject({ shown: z.string().regex(/^[a-f0-9]{64}$/).optional() }).parse(req.body ?? {});
+    res.json(await openCard(req.auth!, req.params.id, shown));
+  } catch (err) { next(err); }
 });
 
 // POST /api/v1/approvals/:id/decide
@@ -305,7 +318,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ("envelope" in req.body || "signature" in req.body || "protocol" in req.body || "confirmed" in req.body || "payload" in req.body))) {
       throw new AppError(400, "Use the paired decision protocol");
     }
-    const { decision, note, reason, controlReview: review, client } = decideSchema.parse(req.body);
+    const { decision, note, reason, controlReview: review, client, window } = decideSchema.parse(req.body);
     const auditReason = reason?.trim();
 
     const approval = await prisma.approval.findUnique({
@@ -318,6 +331,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (approval.status !== "PENDING") {
       throw new AppError(409, "Approval already decided", undefined, takenBack(approval) ? TAKEN_BACK : undefined);
     }
+    // Before every other check of a yes: what changed since the opening is said as such.
+    const opened = window !== undefined && decision === "APPROVED" && approval.openEnded === true && approvalsWait()
+      ? { window, shown: await shownNow(req.auth!, approval.id) } : null;
     const prevMeta =
       approval.metadata && typeof approval.metadata === "object" && !Array.isArray(approval.metadata)
         ? (approval.metadata as Record<string, unknown>)
@@ -366,9 +382,10 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // BRA-343: paid reservation measures the use window against PostgreSQL.
       // Take the same clock after acquiring the row, even if the rollout flag
       // changes between decision and consumption. Keep the tenant-scoped CAS.
-      const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null }>>`
+      const [locked] = await tx.$queryRaw<Array<{ now: Date; expiresAt: Date | null; openEnded?: boolean }>>`
         WITH pending AS MATERIALIZED (
-          SELECT CASE
+          SELECT a.open_ended, CASE
+            WHEN a.open_ended THEN a.expires_at
             WHEN a.expires_at IS NULL AND (a.action_hash IS NOT NULL OR a.nonce IS NOT NULL) THEN NULL
             ELSE LEAST(a.expires_at, a.created_at + interval '24 hours')
           END AS deadline
@@ -381,19 +398,32 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
             AND a.status = 'PENDING'
           FOR UPDATE OF a
         )
-        SELECT clock_timestamp() AS now, deadline AS "expiresAt" FROM pending
+        SELECT clock_timestamp() AS now, deadline AS "expiresAt", open_ended AS "openEnded" FROM pending
       `;
       if (!locked) return { won: false as const, notReady: false, enqueue: false, from: "NEEDS_APPROVAL" as JobState };
       // ENT-10: two pinned controls of one run decided at the same moment go one after the other, before either is
       // claimed: the second then finds the run already resumed by the first instead of losing a race for it (409).
       // Approval first, then run: the order of /stop and of every other path that takes both.
-      if (review) await lockRun(tx, approval.runId, req.auth!.tenantId);
+      if (review || opened) await lockRun(tx, approval.runId, req.auth!.tenantId);
       const { now: decidedAt, expiresAt } = locked;
+      const waits = locked.openEnded === true;
       if (!(decidedAt instanceof Date) || !Number.isFinite(decidedAt.getTime()) ||
-          !(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())) {
+          (!(waits && expiresAt === null) && (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())))) {
         throw new AppError(503, "Approval timing unavailable");
       }
-      if (expiresAt <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
+      if (waits) {
+        // OTO-02: only the date its own program set ends it. Any other date is the signing time of a phone and says nothing about this answer.
+        if (approval.type === OUTSIDE_ASK) {
+          if (expiresAt && expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+        } else if (expiresAt) {
+          await tx.approval.updateMany({ where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } }, data: { expiresAt: null } });
+        }
+        if (opened) await checkWindow(tx, req.auth!, approval.id, opened.window, opened.shown, decidedAt);
+        // An answer to a question (INPUT) is not a signature: it needs no window and is never late while the card waits.
+        else if (decision === "APPROVED" && !(approval.type === "INPUT" && approvalsWait()) && oldLimit(approval) <= decidedAt.getTime()) {
+          throw approvalsWait() ? openAgain() : new AppError(409, "Approval expired");
+        }
+      } else if (expiresAt! <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;
       const stamp = supplied ? await verifyDecisionClient(tx, req.auth!,
@@ -406,7 +436,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
         where: { id: approval.id, status: "PENDING",
-          ...(review ? { consumedAt: null, expiresAt: { gt: decidedAt } } : {}),
+          ...(review ? { consumedAt: null, ...(waits ? {} : { expiresAt: { gt: decidedAt } }) } : {}),
           ...(external ? { type: approval.type, runId: approval.runId, metadata: { equals: prevMeta as import("@prisma/client").Prisma.InputJsonObject } } : {}),
           run: {
             ...(review ? { OR: [
@@ -417,7 +447,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
                 approvals: { some: { id: { not: approval.id }, status: "APPROVED" as const, type: { not: "HANDOFF" as const },
                   // Decided while this request was open: an older approval of the run is not a parallel one. Both times are
                   // the database clock's (a pinned request always has a deadline, one window after it was made).
-                  decidedAt: { gte: approval.expiresAt ? new Date(approval.expiresAt.getTime() - REVIEW_WINDOW_MS) : approval.createdAt } } } }]),
+                  decidedAt: { gte: approval.expiresAt && !waits ? new Date(approval.expiresAt.getTime() - REVIEW_WINDOW_MS) : approval.createdAt } } } }]),
             ] } : {}),
             pipeline: { company: { ...memberCompany(req.auth!), ...(review ? { id: companyId } : {}) } },
           },
@@ -426,6 +456,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           status: decision,
           decidedBy: req.auth!.userId,
           decidedAt,
+          ...(waits && decision === "APPROVED" ? useUntil(approval, decidedAt) : {}),
           ...(stamp ? { decidedChannel: stamp.channel, decidedClientId: stamp.clientId } : {}),
         },
       });

@@ -208,6 +208,8 @@ services:
       # "true" turns it on; every one stays OFF until the host .env sets it.
       # (The API runs its queue workers in-process unless the optional worker service is on.)
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      # OTO-02: an approval waits until a person decides. Default OFF; the same value in the API and the worker.
+      APPROVALS_WAIT: ${APPROVALS_WAIT:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       # Provision on all API replicas before enabling issuance. Retain for logout.
       PAIRING_DATABASE_URL: ${PAIRING_DATABASE_URL:-}
@@ -550,6 +552,8 @@ services:
       GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-llama-3.3-70b-versatile}
       # Run-time feature flags read by the pipeline runner (same defaults as the api).
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      # OTO-02: an approval waits until a person decides. Default OFF; the same value in the API and the worker.
+      APPROVALS_WAIT: ${APPROVALS_WAIT:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.

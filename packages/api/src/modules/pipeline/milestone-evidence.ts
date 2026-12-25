@@ -28,6 +28,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { canonicalize } from "../approval/exact-action";
@@ -154,17 +155,20 @@ export function milestonePinId(tenantId: string, runId: string): string {
   return `mpin_${createHash("sha256").update(JSON.stringify(["milestone-plan-pin-v1", tenantId, runId])).digest("hex")}`;
 }
 
+/** The pinned plan of a run, null when it has none. */
+export async function pinnedPlanIn(tx: Prisma.TransactionClient, runId: string, tenantId: string): Promise<string | null> {
+  const rows = await tx.activityLog.findMany({ where: { tenantId, resource: "run", resourceId: runId, action: PIN_ACTION }, select: { details: true } });
+  if (!rows.length) return null;
+  const hashes = new Set(rows.map((r) => (r.details as { planSha256?: unknown } | null)?.planSha256));
+  const [hash] = hashes;
+  return hashes.size === 1 && typeof hash === "string" ? hash : "unreadable";
+}
+
 async function pinnedRunPlan(runId: string, tenantId: string, candidate: string | null): Promise<string | null> {
   // ReadCommitted: after waiting on another first pin, the re-read must see the winner's row.
   return tenantTx(async (tx) => {
     const where = { tenantId, resource: "run", resourceId: runId, action: PIN_ACTION };
-    const read = async () => {
-      const rows = await tx.activityLog.findMany({ where, select: { details: true } });
-      if (!rows.length) return null;
-      const hashes = new Set(rows.map((r) => (r.details as { planSha256?: unknown } | null)?.planSha256));
-      const [hash] = hashes;
-      return hashes.size === 1 && typeof hash === "string" ? hash : "unreadable";
-    };
+    const read = () => pinnedPlanIn(tx, runId, tenantId);
     const pinned = await read();
     if (pinned !== null || candidate === null) return pinned;
     const started = await tx.runStep.findFirst({ where: { runId, run: { pipeline: { company: { tenantId } } } }, select: { id: true } });
