@@ -25,6 +25,8 @@ export interface CenterApproval {
   /** `lib/approvalReading.ts`: the agent's words of a sandbox escape; a question that is longer than what was sent. */
   additionalText?: string | null;
   descriptionCut?: boolean;
+  /** OTO-02: an outside program asks, no agent. */
+  outsideAsk?: { program: string; platform: string; text: string } | null;
   /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
   controlReview?: ControlReview | null;
   run?: { pipeline?: { name?: string | null; company?: { name?: string | null } | null } | null } | null;

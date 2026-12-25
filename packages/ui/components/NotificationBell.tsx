@@ -9,8 +9,9 @@ import { useWaiting } from "./inbox/WaitingCountProvider";
 import { badgeText, type WaitingState } from "../lib/ux-inbox/waiting-count";
 import { jumpTab, nothingWaiting, waitingTotal } from "../lib/ux-inbox/waiting";
 import type { T } from "./inbox/InboxParts";
+import { approvalTitle, outsideAsk } from "../lib/approvalReading";
 
-type Approval = { id: string; description?: string; action?: string; amountUsd?: number | string | null };
+type Approval = { id: string; type?: string; outsideAsk?: unknown; description?: string; action?: string; amountUsd?: number | string | null };
 /**
  * BRA-240 PR-B2 — bayrak `NEXT_PUBLIC_UX_INBOX` AÇIKken zil: sayı sunucudan (tüm şirketler; kenar çubuğu rozeti ve gelen kutusu
  * şeridiyle AYNI kaynak), satırlar ilgili `/inbox` sekmesine gider. Eski zilin "hepsi harcama" etiketi ve `/approvals`
@@ -91,6 +92,7 @@ export function UnifiedBellView({ state, t, locale, open, panelId, titleId, onTo
 function LegacyNotificationBell() {
   const t = useTranslations("app.notifications");
   const copy = useTranslations("surface");
+  const all = useTranslations() as unknown as T;
   const locale = useLocale();
   const token = useAppStore(s => s.token);
   const revision = useAppStore(s => s.sessionRevision);
@@ -152,8 +154,8 @@ function LegacyNotificationBell() {
             {data?.failed ? copy("loadFailed") : count === null ? copy("loading") : count === 0 ? t("clear") : t("pending", { count })}
           </p>
           {data?.items?.slice(0, 5).map(item => <a key={item.id} href="/approvals" style={{ display: "block", padding: "12px 16px", borderTop: "1px solid var(--color-outline-variant)", color: "var(--color-on-surface)", textDecoration: "none", overflowWrap: "anywhere" }}>
-            <p style={{ fontSize: 12, fontWeight: 600, margin: "0 0 4px" }}>{t("spend")}</p>
-            <p style={{ fontSize: 12, margin: 0, color: "var(--color-on-surface-variant)" }}>{item.description ?? item.action}</p>
+            <p style={{ fontSize: 12, fontWeight: 600, margin: "0 0 4px" }}>{outsideAsk(item) ? all("app.approvalCenter.type.OUTSIDE_ASK") : t("spend")}</p>
+            <p style={{ fontSize: 12, margin: 0, color: "var(--color-on-surface-variant)" }}>{outsideAsk(item) ? approvalTitle(item, all) : item.description ?? item.action}</p>
             {item.amountUsd != null && item.amountUsd !== "" && <p style={{ fontSize: 12, margin: "4px 0 0" }}>{formatCurrency(item.amountUsd, "USD", locale)}</p>}
           </a>)}
           <div style={{ padding: 12 }}><a href="/approvals" className="bv-btn bv-btn-ghost" style={{ display: "flex", justifyContent: "center" }}>{t("viewAll")}</a></div>

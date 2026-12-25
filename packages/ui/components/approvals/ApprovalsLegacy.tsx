@@ -21,7 +21,7 @@ import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, appr
 import { controlRefused, decisionErrorKind, decisionMessageKey, needsStopReason, refreshesLists, reviewToSend } from "../../lib/inboxActions";
 import BrandMotion from "../BrandMotion";
 import { approvalMotion } from "../../lib/brandMotion";
-import { contentCut, ownContent } from "../../lib/approvalReading";
+import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "./ApprovalReading";
 
 export default function ApprovalsLegacy() {
@@ -171,7 +171,7 @@ export default function ApprovalsLegacy() {
                 className="bv-title mb-1"
                 style={{ fontSize: 17 }}
               >
-                {a.description}
+                {approvalTitle(a, t)}
               </p>
 
               {/* Details row: amount + run link */}

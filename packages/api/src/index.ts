@@ -69,6 +69,7 @@ import { growthRouter } from "./modules/growth/router";
 import { authRouter } from "./modules/auth/auth.router";
 import { ssoConfigRouter, ssoAuthRouter } from "./modules/sso/sso.router";
 import { voiceRouter, voiceWebhookRouter } from "./modules/voice/voice.router";
+import { outsideAskRouter } from "./modules/external/outside-ask-routes";
 import { researchRouter } from "./modules/research/research.router";
 import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
@@ -235,6 +236,8 @@ app.use(pinoHttp({
 // provider-specific HMAC; mounted before the json parser AND before the
 // broader /hooks mounts below.
 app.use("/hooks/voice", voiceWebhookRouter);
+// OTO-02: an outside flow asks for an approval. Three segments, so it is never the two of a company's own hook below.
+app.use("/hooks/outside/asks", outsideAskRouter);
 app.use("/hooks", stripeWebhookRouter);
 // Generic external webhook router — uses raw body + per-company HMAC for
 // signature verification (key/whitespace mutations on a parsed body would

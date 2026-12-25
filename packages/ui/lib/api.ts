@@ -279,6 +279,7 @@ export interface TeamSeats {
   members?: { id: string; name: string | null; email: string; seat: "active" | "suspended" | "none"; purchaser: boolean }[];
 }
 
+export interface OutsideAskCompany { companyId: string; name: string; path: string; active: boolean; grantedAt: string | null }
 export type ReviewedControl = "PAUSE" | "RESUME" | "RETRY" | "STOP";
 export interface ExternalControlReview {
   reviewId: string;
@@ -1136,6 +1137,13 @@ export const api = {
       `/external-connections/${id}/workflows`,
       { token },
     ),
+  // OTO-02: the key with which the outside program of a connection asks for approvals. It comes back once, with `grantOutsideAsks`.
+  outsideAsks: (token: string, id: string) =>
+    apiFetch<{ source: string; companies: OutsideAskCompany[] }>(`/external-connections/${id}/asks`, { token }),
+  grantOutsideAsks: (token: string, id: string, companyId: string) =>
+    apiFetch<{ source: string; path: string; secret: string }>(`/external-connections/${id}/asks`, { method: "POST", body: JSON.stringify({ companyId }), token }),
+  revokeOutsideAsks: (token: string, id: string, companyId: string) =>
+    apiFetch<{ revoked: true }>(`/external-connections/${id}/asks/revoke`, { method: "POST", body: JSON.stringify({ companyId }), token }),
   // OTO-03: what a pause, resume, retry or stop would do. Sends nothing; the answer is confirmed with its reviewId.
   reviewExternalControl: (token: string, id: string, body: { type: ReviewedControl; targetId: string }) =>
     apiFetch<ExternalControlReview>(`/external-connections/${id}/control/review`, { method: "POST", body: JSON.stringify(body), token }),
