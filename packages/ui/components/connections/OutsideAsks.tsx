@@ -55,7 +55,7 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
 
   async function change({ kind, company }: Change) {
     if (busy) return;
-    answer.current = kind === "grant" ? "[data-testid=outside-asks-shown]" : `[data-testid=${JSON.stringify(`outside-asks-${company.companyId}`)}] button`;
+    answer.current = kind === "grant" ? "[data-testid=outside-asks-shown]" : `[data-testid=${JSON.stringify(`outside-asks-${company.companyId}`)}] p`;
     setAsked(null); setBusy(true); setFailed(null); setShown(null);
     try {
       if (kind === "grant") setShown({ companyId: company.companyId, key: (await api.grantOutsideAsks(session.current, connectionId, company.companyId)).secret });
@@ -72,7 +72,7 @@ export function OutsideAsks({ token, connectionId }: { token: string; connection
       {state?.companies.length === 0 && <p style={text}>{t("asksNone")}</p>}
       {state?.companies.map((company) => (
         <div key={company.companyId} data-testid={`outside-asks-${company.companyId}`} style={{ display: "grid", gap: 6 }}>
-          <p style={text}><bdi style={{ fontWeight: 600 }}>{company.name}</bdi> · {t(company.active ? "asksActive" : "asksInactive")}</p>
+          <p tabIndex={-1} style={text}><bdi style={{ fontWeight: 600 }}>{company.name}</bdi> · {t(company.active ? "asksActive" : "asksInactive")}</p>
           {company.active && (
             <>
               <p style={text}>{t("asksAddress")}: <bdi dir="ltr" style={mono}>{new URL(API_BASE).origin}{company.path}</bdi></p>

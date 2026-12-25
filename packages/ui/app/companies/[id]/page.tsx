@@ -439,7 +439,6 @@ export default function CompanyDetailPage() {
                 fontWeight: 500,
                 border: "none",
                 borderBottom: active ? "2px solid #3B82F6" : "2px solid transparent",
-                marginBottom: -1,
                 background: "transparent",
                 color: active ? "var(--color-on-surface)" : "var(--color-on-surface-variant)",
                 cursor: "pointer",

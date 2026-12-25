@@ -199,7 +199,7 @@ export default function RunDetailPage() {
             <div className="bv-page-head bv-rise" style={{ marginBottom: 28 }}>
               <div>
                 <div className="bv-micro" style={{ marginBottom: 8 }}>{t("app.runAudit.auditTrail")}</div>
-                <h1 ref={titleRef} tabIndex={-1} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
+                <h1 ref={titleRef} className="bv-display" style={{ margin: 0, fontSize: 26 }}>
                   <span className="bv-grad-text">
                     {run.pipeline?.name ?? t("app.runAudit.pipelineFallback")}
                   </span>
@@ -240,7 +240,10 @@ export default function RunDetailPage() {
                       setRun(fresh);
                       // The button goes: the keyboard stays in this part of the page, unless the person has moved on.
                       const at = document.activeElement;
-                      if (!waitsForCheck(fresh) && (at === document.body || at?.matches("[data-testid=run-resume]"))) titleRef.current?.focus();
+                      if (waitsForCheck(fresh) || !titleRef.current || !(at === document.body || at?.matches("[data-testid=run-resume]"))) return;
+                      // The title takes focus only now, so the page of a run that never waited is the page it was before.
+                      titleRef.current.tabIndex = -1;
+                      titleRef.current.focus();
                     }}
                   />
                 )}

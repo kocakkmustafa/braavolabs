@@ -1,4 +1,5 @@
-/** "Export trail" on the page of a run: a file with what that page shows. What the tools were given and gave back is not in it. */
+/** "Export trail" on the page of a run: a file with its steps, costs and decisions. What the tools were given and gave back is not in it. */
+import { wholeQuestion } from "./approvalReading";
 import { downloadJsonFile } from "./pilot-entry/export";
 
 const pick = (from: unknown, names: readonly string[]) => {
@@ -17,7 +18,12 @@ export function runTrail(run: unknown) {
       ...pick(step, ["stepIndex", "name", "agentRole", "status", "startedAt", "completedAt", "costUsd", "error", "reasoning"]),
       toolCalls: list((step as { toolCalls?: unknown } | null)?.toolCalls).map((call) => pick(call, ["toolName", "status", "durationMs", "error"])),
     })),
-    approvals: list(all?.approvals).map((approval) => pick(approval, ["type", "status", "description", "createdAt", "decidedAt"])),
+    approvals: list(all?.approvals).map((approval) => {
+      const row = (approval ?? {}) as { type?: unknown; description?: string | null; metadata?: unknown };
+      // The words of an outside program stay on the approval itself.
+      const description = row.type === "OUTSIDE_ASK" ? undefined : wholeQuestion(row);
+      return { ...pick(approval, ["type", "status", "createdAt", "decidedAt"]), ...(description ? { description } : {}) };
+    }),
   };
 }
 

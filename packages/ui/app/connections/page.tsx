@@ -115,9 +115,10 @@ export default function ConnectionsPage() {
     { validated: boolean; recentRuns?: number; error?: string } | null
   >(null);
 
+  const gone = useRef(new Set<string>()); // a list that was asked for before a delete can arrive after it
   function load() {
     if (!token) return;
-    api.listExternalConnections(token).then(setConns).catch(() => {}).finally(() => setLoading(false));
+    api.listExternalConnections(token).then((list) => setConns(list.filter((c: any) => !gone.current.has(c.id)))).catch(() => {}).finally(() => setLoading(false));
   }
   useEffect(() => {
     if (hydrated && token) load();
@@ -251,7 +252,7 @@ export default function ConnectionsPage() {
       load();
       if (expanded === id) await loadRuns(id);
     } catch { /* ignore */ }
-    setBusy(null);
+    setBusy((now) => (now === id ? null : now)); // another card may be at work
   }
 
   // Taking a connection away deletes its key and its runs here, so it asks first.
@@ -277,11 +278,12 @@ export default function ConnectionsPage() {
     setBusy(id);
     try {
       await api.deleteExternalConnection(token, id);
+      gone.current.add(id);
       removed.current = true;
       setConns((p) => p.filter((c) => c.id !== id));
       setRuns(({ [id]: _gone, ...rest }) => rest);
     } catch { setNotRemoved(id); }
-    setBusy(null);
+    setBusy((now) => (now === id ? null : now)); // another card may be at work
   }
 
   if (!hydrated || !token) {

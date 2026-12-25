@@ -53,6 +53,9 @@ describe("the page of one run: resume when the check is done (AJS-09)", () => {
   it("on the page: one press sends one request, and the button goes with the wait", async () => {
     const h = await open({ status: "RUNNING", waitingFor: undefined });
     expect(h.has("run-resume")).toBe(1);
+    const title = () => h.all((n) => n.type === "h1")[0];
+    // The page of a run stays the golden page (e2e/ux-workspace.spec.ts): the title takes focus only when it is needed.
+    expect(title().props).not.toHaveProperty("tabIndex");
     await h.resume({ status: 200, body: { success: true } });
     expect(h.sent()).toEqual(["/runs/r1/resume"]);
     expect(h.has("run-resume")).toBe(0);

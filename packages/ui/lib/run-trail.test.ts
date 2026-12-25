@@ -10,7 +10,7 @@ const PAGES = ["components/runs/RunDetailLegacy.tsx", "app/companies/[id]/runs/[
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the file of a run", () => {
-  it("holds what the page shows, not what the tools were given or gave back", () => {
+  it("holds the steps, costs and decisions, not what the tools were given or gave back", () => {
     const trail = runTrail({
       id: "r1", status: "COMPLETED", costUsd: "0.42", pipeline: { name: "Offer", config: { own: "hidden" }, company: { name: "Atelier", taxNumber: "hidden" } },
       steps: [{ id: "s1", stepIndex: 0, name: "Read", status: "COMPLETED", reasoning: "Reads the request", input: "hidden", output: "hidden", toolCalls: [{ toolName: "web.read", status: "ok", durationMs: 12, input: "hidden", output: "hidden" }] }],
@@ -22,6 +22,15 @@ describe("the file of a run", () => {
       approvals: [{ type: "SPEND", status: "APPROVED", description: "Send it" }],
     });
     expect(JSON.stringify(trail)).not.toContain("hidden");
+  });
+
+  it("holds a long question whole, and not the words of an outside program", () => {
+    const question = "Which one? ".repeat(300);
+    const { approvals } = runTrail({ approvals: [
+      { type: "INPUT", description: question.slice(0, 2000), metadata: { question } },
+      { type: "OUTSIDE_ASK", status: "PENDING", description: "raw words" },
+    ] });
+    expect(approvals).toEqual([{ type: "INPUT", description: question }, { type: "OUTSIDE_ASK", status: "PENDING" }]);
   });
 
   it("can be written for a run with nothing in it", () => {
@@ -61,6 +70,14 @@ describe("a connection is taken away", () => {
     expect([h.has("disconnect-dialog"), h.sent]).toEqual([1, []]);
     await h.press("Cancel");
     expect([h.has("disconnect-dialog"), h.sent]).toEqual([0, []]);
+  });
+
+  it("and the card stays away, also when an older list arrives after it", async () => {
+    const h = await open();
+    await h.press("delete");
+    await h.press("Disconnect");
+    expect([h.sent, h.has("disconnect-dialog"), h.alerts()]).toEqual([["/external-connections/k1"], 0, 0]);
+    expect(h.all((n) => n.children?.includes?.("Workshop")).length).toBe(0);
   });
 
   it("and a refusal is said", async () => {
