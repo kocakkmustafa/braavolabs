@@ -166,20 +166,32 @@ export type CallBound = Readonly<{
   messageCount: number;
   /** The max output tokens the request carries (includes reasoning tokens). */
   maxOutputTokens: number;
+  /** Upper bound for the pictures it carries; absent without any. */
+  imageTokens?: number;
 }>;
 
 export function validBound(bound: unknown): bound is CallBound {
   const b = bound as CallBound | null;
-  return !!b && [b.inputBytes, b.messageCount, b.maxOutputTokens]
+  return !!b && [b.inputBytes, b.messageCount, b.maxOutputTokens, ...(b.imageTokens === undefined ? [] : [b.imageTokens])]
     .every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0) && b.maxOutputTokens > 0;
+}
+
+/** BIL-02: half as much again as the larger of the two published ways to count a picture. */
+function pictureTokens(message: unknown): number {
+  const facts = (message as { image?: { facts?: { width: number; height: number } } } | null)?.image?.facts;
+  if (!facts) return 0;
+  const { width, height } = facts;
+  return Math.ceil(1.5 * Math.max((width * height) / 750, (Math.ceil(width / 28) + 1) * (Math.ceil(height / 28) + 1)));
 }
 
 /** Measure a request without keeping any of it. */
 export function measureCall(payload: { system: string; messages: readonly unknown[]; tools?: unknown; maxOutputTokens: number }): CallBound {
-  // EK1-06: what is sent, that is with marks instead of personal data while that switch is on.
+  // EK1-06: what is sent, that is with marks instead of personal data while that switch is on. A picture stays at its message.
   const sent = modelText(payload.system, payload.messages as ChatMessage[]);
   const bytes = Buffer.byteLength(JSON.stringify([sent.system, sent.messages, payload.tools ?? null]), "utf8");
-  return Object.freeze({ inputBytes: bytes, messageCount: payload.messages.length, maxOutputTokens: payload.maxOutputTokens });
+  const imageTokens = sent.messages.reduce<number>((sum, m) => sum + pictureTokens(m), 0);
+  return Object.freeze({ inputBytes: bytes, messageCount: payload.messages.length, maxOutputTokens: payload.maxOutputTokens,
+    ...(imageTokens ? { imageTokens } : {}) });
 }
 
 /**
@@ -191,7 +203,7 @@ export function worstCaseMicros(model: string, bound: CallBound): bigint | null 
   if (!validBound(bound)) return null;
   const price = worstPrice(model);
   if (!price) return null;
-  const inputTokens = BigInt(bound.inputBytes) + BigInt(bound.messageCount * FRAME_TOKENS_PER_MESSAGE + FRAME_TOKENS_FIXED);
+  const inputTokens = BigInt(bound.inputBytes) + BigInt(bound.messageCount * FRAME_TOKENS_PER_MESSAGE + FRAME_TOKENS_FIXED) + BigInt(bound.imageTokens ?? 0);
   const total = cost(inputTokens, price.input) + cost(BigInt(bound.maxOutputTokens), price.output);
   return total > 0n ? total : null;
 }

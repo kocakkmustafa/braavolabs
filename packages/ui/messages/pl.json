@@ -914,6 +914,8 @@
       "computer": "Komputer",
       "choose": "Wybierz komputer",
       "gone": "Komputer, który nie jest już połączony",
+      "look": "Agent może też oglądać te aplikacje",
+      "lookNote": "Tylko aplikacja otwarta jako próba na Twoim komputerze i tylko jej okno. Najpierw zobaczysz pytanie na komputerze. Obrazy trafiają przez nasz serwer do firmy, która obsługuje model tego kroku (na razie tylko Anthropic). Pola haseł i znane formaty kluczy są zaczerniane; imiona, wiadomości i inne prywatne teksty nie są rozpoznawane. Gdy to jest włączone, agent musi spojrzeć przed każdym działaniem.",
       "save": "Zapisz",
       "remove": "Usuń",
       "saved": "Zapisano.",

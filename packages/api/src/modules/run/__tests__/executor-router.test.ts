@@ -106,7 +106,11 @@ describe("executor router", () => {
     m.offers.mockResolvedValue([{ ...offer, about }]);
     const offers = await call("GET", "/offers?runId=run-1");
     expect(await offers.json()).toEqual({ offers: [{ ...offer, about, attempt: attempt.toISOString() }] });
-    expect(m.offers).toHaveBeenCalledWith({ tenantId: T, userId: U }, "run-1");
+    // BIL-02: a client that does not ask for looks gets a list without them; only the exact value asks.
+    expect(m.offers).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, "run-1", false);
+    expect((await call("GET", "/offers?runId=run-1&looks=1")).status).toBe(200);
+    expect(m.offers).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, "run-1", true);
+    expect((await call("GET", "/offers?runId=run-1&looks=true")).status).toBe(409);
     expect((await call("GET", "/offers?runId=run-1&x=1")).status).toBe(409);
 
     m.claim.mockResolvedValue(A);
@@ -116,6 +120,8 @@ describe("executor router", () => {
     const res = await call("POST", "/claims", { runId: "run-1", stepId: "step-1", ...signed });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ assignmentId: A });
+    // The step to claim is named, so the lookup covers looks too.
+    expect(m.offers).toHaveBeenLastCalledWith({ tenantId: T, userId: U }, "run-1", true);
     expect(m.claim).toHaveBeenCalledWith({ tenantId: T, userId: U }, { tenantId: T, userId: U, ...offer }, signed);
     m.claim.mockClear();
     expect((await call("POST", "/claims", { runId: "run-1", stepId: "step-2", ...signed })).status).toBe(409);
