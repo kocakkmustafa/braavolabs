@@ -17,7 +17,7 @@ vi.mock("../../middleware/auth", () => ({ authMiddleware: (_req: unknown, _res: 
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
 vi.mock("./auth.service", () => ({
   revokeAllRefreshTokens: revokeAll,
-  userIdFromRefreshToken: refreshIdentity,
+  sessionFromRefreshToken: refreshIdentity,
   register: vi.fn(), login: vi.fn(), getGoogleAuthUrl: vi.fn(), googleCallback: vi.fn(),
   getGitHubAuthUrl: vi.fn(), githubCallback: vi.fn(), requestPasswordReset: vi.fn(),
   resetPassword: vi.fn(), refreshTokens: vi.fn(), stashOAuthExchange: vi.fn(), redeemOAuthExchange: vi.fn(),
@@ -57,7 +57,7 @@ beforeEach(() => {
   refreshIdentity.mockImplementation((token: string) => {
     try {
       const payload = jwt.verify(token, envMock.JWT_SECRET, { algorithms: ["HS256"] }) as JwtPayload;
-      return payload.typ === "refresh" && payload.jti && typeof payload.userId === "string" ? payload.userId : null;
+      return payload.typ === "refresh" && payload.jti && typeof payload.userId === "string" ? payload : null;
     } catch { return null; }
   });
   retire.mockImplementation(async (actor: typeof actorA) => {

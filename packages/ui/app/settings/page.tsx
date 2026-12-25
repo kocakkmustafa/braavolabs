@@ -20,6 +20,7 @@ import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
 import EgressRulesCard from "../../components/EgressRulesCard";
+import SignOutEverywhereCard from "../../components/SignOutEverywhereCard";
 import EmailNotVerified from "../../components/EmailNotVerified";
 
 interface BillingUsage {
@@ -1444,6 +1445,7 @@ function SettingsContent() {
                 <p className="bv-caption mb-5">{uiText("mcde607c76c72")}</p>
 
                 <div>
+                  <SignOutEverywhereCard token={token ?? ""} onSignedOut={() => { useAppStore.getState().clearAuth(); router.replace("/login"); }}>
                   <div className="flex items-center justify-between py-3.5 border-b border-error/10">
                     <div>
                       <p className="text-sm font-medium text-on-surface">{uiText("m6efdb34e5814")}</p>
@@ -1454,6 +1456,7 @@ function SettingsContent() {
                       className="bv-btn bv-btn-ghost bv-btn-sm"
                     >{uiText("m9bdeb5968503")}</button>
                   </div>
+                  </SignOutEverywhereCard>
                   <div className="flex items-center justify-between py-3.5">
                     <div>
                       <p className="text-sm font-medium text-on-surface">{uiText("m7775a95698f6")}</p>

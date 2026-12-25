@@ -105,8 +105,8 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
       error => { if (error instanceof ZodError) notFound(res); else tryAgain(res); });
   });
 
-  phone("/link", async (_req, pairing, actor) => {
-    const issued = await issueLinkCode(botId, pairing, actor);
+  phone("/link", async (req, pairing, actor) => {
+    const issued = await issueLinkCode(botId, pairing, actor, req.auth?.tokenVersion);
     if (!issued) return null;
     // The person's own fact, told only to their live phone session.
     if (issued === "company") return { status: 409, body: { error: "one_company_required" } };

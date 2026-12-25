@@ -28,6 +28,8 @@ const digest = (values: unknown[]) => createHash("sha256").update(JSON.stringify
 // account. Never allow a CLI, manifest, model or tenant API to mint a binding.
 // Use a single repeatable-read snapshot. Tuple versions invalidate old pins even
 // on disable/re-enable and role reversals. Unrelated updates can require reissue.
+// The person's row has its own version, which every change raises except a bare
+// sign-out (raise_authority_version, docs/sign-in-security.md).
 export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> {
   const { tenantId, accountId, companyId, agentId, installationId, toolName } = target;
   const parsed = parseConnectorToolName(toolName);
@@ -41,7 +43,7 @@ export async function observeMcpTarget(tx: Tx, target: Target): Promise<string> 
         tenant.xmin::text, tenant.plan,
         (SELECT jsonb_agg(jsonb_build_array(e.id, e.xmin::text) ORDER BY e.id)
            FROM entitlement_events e WHERE e.tenant_id = u.tenant_id),
-        u.xmin::text, m.xmin::text, co.xmin::text, a.xmin::text, c.xmin::text, i.xmin::text,
+        COALESCE(u.authority_version, 0), m.xmin::text, co.xmin::text, a.xmin::text, c.xmin::text, i.xmin::text,
         u.role, m.id, m.role, a.role, a.autonomy, a.tools, c.id, c.slug, c.version,
         c.mcp_server_url, c.auth_method, i.encrypted_credentials, i.audience, i.scopes, i.cached_tools_manifest
       )::text, 'UTF8')), 'hex') AS pin

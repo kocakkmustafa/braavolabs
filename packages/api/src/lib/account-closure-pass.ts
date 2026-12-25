@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import { AppError } from "../middleware/error";
 import { CLOSED_TOKEN_TYPE, isAccountClosed } from "./account-closure";
+import { signOutEverywhereEnabled } from "./session-version";
 import { ACCOUNT_CLOSED, accountClosedMessage } from "./account-closure-copy";
 
 export type ClosedAccountPass = { closedAccountToken: string };
@@ -31,10 +32,11 @@ export function closedAccountPass(err: unknown): ClosedAccountPass {
  * Called where a session would be issued, so after the person proved who they are. A closed account gets no
  * session; the refusal carries a short pass that opens only the routes marked with `closedAccountMay`.
  */
-export async function refuseSessionOfClosedAccount(user: { userId: string; tenantId: string; role: string }): Promise<void> {
+export async function refuseSessionOfClosedAccount(user: { userId: string; tenantId: string; role: string; tokenVersion?: number | null }): Promise<void> {
   if (!await isAccountClosed(user.tenantId, user.userId)) return;
   throw accountClosedError(jwt.sign(
-    { userId: user.userId, tenantId: user.tenantId, role: user.role, typ: CLOSED_TOKEN_TYPE },
+    { userId: user.userId, tenantId: user.tenantId, role: user.role, typ: CLOSED_TOKEN_TYPE,
+      ...(signOutEverywhereEnabled() ? { tv: user.tokenVersion ?? 0 } : {}) },
     env.JWT_SECRET,
     { algorithm: "HS256", expiresIn: CLOSED_TOKEN_TTL },
   ));

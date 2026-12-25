@@ -2122,6 +2122,16 @@
       "server": "Serveur cloud",
       "computer": "Votre ordinateur",
       "unknown": "Lieu d’exécution inconnu"
+    },
+    "signOutEverywhere": {
+      "title": "Se déconnecter de tous les appareils",
+      "note": "Met fin à toutes les sessions de votre compte, y compris celle-ci : navigateurs, téléphones, ordinateurs et ligne de commande. Les notifications s’arrêtent jusqu’à votre prochaine connexion sur ces appareils. Le travail dans le cloud continue.",
+      "button": "Se déconnecter partout",
+      "question": "Mettre fin à toutes les sessions maintenant ? Vous devrez aussi vous reconnecter ici.",
+      "confirm": "Oui, se déconnecter partout",
+      "cancel": "Annuler",
+      "busy": "Déconnexion…",
+      "failed": "Le serveur ne l’a pas confirmé. Veuillez réessayer."
     }
   },
   "static": {

@@ -4,7 +4,7 @@
 BEGIN;
 GRANT USAGE ON SCHEMA public TO aicos_mcp_issuer;
 GRANT SELECT (id, xmin, plan) ON tenants TO aicos_mcp_issuer;
-GRANT SELECT (id, xmin, tenant_id, role) ON users TO aicos_mcp_issuer;
+GRANT SELECT (id, xmin, authority_version, tenant_id, role) ON users TO aicos_mcp_issuer;
 GRANT SELECT (id, xmin, tenant_id, role, company_id, user_id) ON company_members TO aicos_mcp_issuer;
 GRANT SELECT (id, xmin, tenant_id, status) ON companies TO aicos_mcp_issuer;
 GRANT SELECT (id, xmin, company_id, role, tools, autonomy) ON agents TO aicos_mcp_issuer;
