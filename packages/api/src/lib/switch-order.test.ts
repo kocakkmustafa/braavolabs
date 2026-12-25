@@ -26,6 +26,12 @@ describe("switches that only work together", () => {
     expect(notes[0]).toMatch(/^PROVIDER_SPEND_CAP is on and EXACT_ACTION_APPROVAL is off: /);
   });
 
+  it("says nothing about approvals while the loop guard makes the step wait", () => {
+    expect(switchOrderNotes({ PROVIDER_SPEND_CAP: "true", RUN_TOOL_LOOP: "true" })).toEqual([]);
+    expect(switchOrderNotes({ PROVIDER_SPEND_CAP: "true", RUN_TOOL_LOOP: "false" })).toHaveLength(1);
+    expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", RUN_TOOL_LOOP: "true" })).toHaveLength(1);
+  });
+
   it.each(["", "TRUE", "1", "false", undefined])("counts only the literal true as on: %s", (value) => {
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: value })).toEqual([]);
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", PROVIDER_SPEND_CAP: value })).toHaveLength(1);
