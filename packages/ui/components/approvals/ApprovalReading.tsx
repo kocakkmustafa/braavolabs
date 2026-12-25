@@ -1,5 +1,5 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
-import { contentCut, escapeTexts, hiddenFields, ownContent, type ReadableApproval } from "../../lib/approvalReading";
+import { contentCut, escapeTexts, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
 const text: React.CSSProperties = { margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--color-on-surface)" };
@@ -12,10 +12,19 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
   const hidden = hiddenFields(approval);
   const cut = contentCut(approval);
   const replay = isMakeReplay(approval);
-  if (!target && !agentText && !hidden && !cut && !replay) return null;
+  const outside = outsideAsk(approval);
+  if (!outside && !target && !agentText && !hidden && !cut && !replay) return null;
   const say = (key: string, values?: Record<string, string | number>) => t(`app.approvals.reading.${key}`, values);
   return (
     <div data-testid="approval-reading" style={{ display: "grid", gap: 8, margin: "10px 0" }}>
+      {outside && (
+        <div data-testid="approval-outside" style={{ display: "grid", gap: 6 }}>
+          <p role="note" style={note}>{say("outsideBy", { program: outside.program, platform: outside.platform })}</p>
+          <p style={label}>{say("outsideText")}</p>
+          <blockquote dir="auto" data-testid="approval-outside-text" style={{ ...text, paddingInlineStart: 10, borderInlineStart: "3px solid var(--color-outline-variant)" }}>{outside.text}</blockquote>
+          <p style={text}>{say("outsideEffect")}</p>
+        </div>
+      )}
       {replay && <p role="note" data-testid="approval-make-replay" style={note}>{say("makeReplay")}</p>}
       {target && <div><p style={label}>{say("target")}</p><p dir="ltr" style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}>{target}</p></div>}
       {agentText && <div><p style={label}>{say("agentText")}</p><p dir="auto" style={text}>{agentText}</p></div>}

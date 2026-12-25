@@ -665,8 +665,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     memoryKey: stepDef.writeMemoryKey,
   });
 
-  // ONY-05: a step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
-  const keepOwnEnd = () => (stopGateEnabled() ? { onlyIfStatus: [...STOPPABLE] } : undefined);
+  // A step can still be at work in a run that is already over (a hard stop); that run keeps its own end and its own reason.
+  // Without a stop gate a run that FAILED in another way (a refused takeover beside a step at work) still gets its last write.
+  const writeEnd = async (to: "FAILED" | "COMPLETED", extra: Parameters<typeof writeLifecycle>[3]): Promise<boolean> =>
+    await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: [...STOPPABLE] }) ||
+    (!stopGateEnabled() && !isJobStateDualWriteEnabled() && !(await (await import("../governance/engine")).hardStopped(tenantId, runId)) && await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: ["FAILED"] }));
 
   let globalStepIndex = 0;
 
@@ -685,7 +688,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
         "Run timed out — wall-clock limit exceeded",
       );
       if (
-        !(await writeLifecycle(runId, tenantId, "FAILED", {
+        !(await writeEnd("FAILED", {
           error: `Run timed out after ${Math.round(elapsed / 1000)}s (limit: ${Math.round(MAX_RUN_DURATION_MS / 1000)}s).`,
           costUsd: totalCost,
           completedAt: new Date(),
@@ -733,11 +736,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       logger.warn({ runId, reason: governance.reason }, "Governance stop triggered");
 
       if (
-        !(await writeLifecycle(runId, tenantId, "FAILED", {
+        !(await writeEnd("FAILED", {
           error: governance.reason,
           costUsd: totalCost,
           completedAt: new Date(),
-        }, keepOwnEnd()))
+        }))
       ) {
         return;
       }
@@ -1047,7 +1050,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
 
   // Finalize run
   if (
-    !(await writeLifecycle(runId, tenantId, failed ? "FAILED" : "COMPLETED", {
+    !(await writeEnd(failed ? "FAILED" : "COMPLETED", {
       output: { lastStepOutput: previousOutput } as any,
       costUsd: totalCost,
       // Surface the first failed step's reasoning at run-level. Without this,
@@ -1056,7 +1059,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       // stop messages tend to fit; full step output stays in run_steps.error.
       error: failed ? (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500) : null,
       completedAt: new Date(),
-    }, keepOwnEnd()))
+    }))
   ) {
     // Run was paused/cancelled/moved from outside: no completion side effects.
     return;

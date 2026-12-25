@@ -13,12 +13,15 @@ export const questionAnchor = (runId: string) => runId.startsWith(executionAncho
 export const nonExecutableRun = (runId: string) => runId.startsWith("pr16_") || questionAnchor(runId) ||
   runId.startsWith(proposalPrefix);
 
+/** `trigger` of the run that holds the ask of an outside program (OTO-02, external/outside-ask.ts). It has no steps and only a person's yes ends it. */
+export const OUTSIDE_TRIGGER = "outside";
+
 const noneOf = (...prefixes: string[]) => ({ NOT: prefixes.map(startsWith => ({ id: { startsWith } })) });
 /** A question to the phone and a draft being read there are approvals of their own; their anchors are no run a person started, so lists and
  *  counts leave them out. It fills the `NOT` of a filter: beside a further `NOT`, put it into an `AND`. */
 export const notAnchorRun = noneOf(executionAnchorPrefix, draftAnchorPrefix);
-/** Runs a person or a schedule started: no anchor, and not one action on a computer (BIL-02) either. */
-export const ordinaryRuns = noneOf(executionAnchorPrefix, draftAnchorPrefix, proposalPrefix);
+/** Runs a person or a schedule started: no anchor, not one action on a computer (BIL-02) and no ask of an outside program (OTO-02) either. */
+export const ordinaryRuns = { NOT: [...noneOf(executionAnchorPrefix, draftAnchorPrefix, proposalPrefix).NOT, { trigger: OUTSIDE_TRIGGER }] };
 
 /**
  * Closes this pipeline's `pex_` anchors whose deadline passed. Nobody can sign for

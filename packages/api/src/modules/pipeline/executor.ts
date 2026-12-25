@@ -1067,6 +1067,8 @@ export async function executeStep(
             parkedTurns = turns;
             return stopParked = await scopeStop.covers();
           } } : {}),
+          ...(delivery?.rerunOf === undefined ? { hardStopped: async () =>
+            (await import("../governance/engine")).hardStopped(run.pipeline.company.tenantId, runId) } : {}),
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -1261,7 +1263,9 @@ export async function executeStep(
       };
     }
 
-    if (err instanceof HandoffInterrupt) {
+    // Cut because its run was stopped hard: nobody goes on with it, so it ends as a failed step (a person can repeat it).
+    const cutByStop = err instanceof HandoffInterrupt && err.runStatus === "FAILED" && !err.handoffLedgerId && !toolGuard;
+    if (err instanceof HandoffInterrupt && !cutByStop) {
       const interruptNote = stopParked
         ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
         : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -1329,7 +1333,7 @@ export async function executeStep(
       };
     }
 
-    const errorMsg = err instanceof Error ? err.message : String(err);
+    const errorMsg = cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
 
     await flushExitCost();
     if (!await finishOwned({

@@ -21,6 +21,7 @@ import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
 initTelemetry();
 
 import { logger } from "./lib/logger";
+import { logSwitchOrder } from "./lib/switch-order";
 // Registers agent tools, exactly like the API entry does.
 import "./modules/agent/registry";
 import { startupSchedulePolicy } from "./modules/pipeline/schedule-policy";
@@ -54,6 +55,7 @@ bootstrapWorkerPairing().then((pairing) => {
     return;
   }
   logger.info("Run worker process started");
+  logSwitchOrder();
 }, () => {
   // Never log the error or its message: a connection error may carry a host or user.
   logger.fatal("Run worker refused to start (execution grants need the pairing executor)");
