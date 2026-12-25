@@ -135,33 +135,23 @@ export async function resumedTurnBase(scope: {
 
 const usd = (micros: bigint) => String(Number(micros) / 1e6);
 
-/**
- * Why a run's own USD limit refuses a call: the limit, the most the call can cost and an amount that is enough for it.
- * Steps that run side by side share what is left, so each of them needs its part of a raise. Undefined when the run has
- * no such limit (something else was too small).
- */
-async function limitTooSmall(tx: Prisma.TransactionClient, at: {
-  runId: string; companyId: string; tenantId: string; maximum: bigint; left: bigint; alone: boolean;
-}): Promise<string | undefined> {
-  const run = await tx.run.findFirst({
-    where: { id: at.runId, pipeline: { companyId: at.companyId, company: { tenantId: at.tenantId } } },
-    select: { budgetUsd: true, jobBudget: true, _count: { select: { steps: { where: { status: "RUNNING" } } } } },
-  });
-  const { modelAllowanceMicros } = await import("../modules/pipeline/loop-budget");
-  const limit = run ? modelAllowanceMicros(run.budgetUsd, run.jobBudget) : 0;
-  if (!run || !(limit > 0) || limit === Infinity) return undefined;
-  const sharing = BigInt(at.alone ? 1 : Math.max(1, run._count.steps));
-  const needed = BigInt(limit) + (at.maximum - at.left) * sharing;
-  const cents = needed / 10_000n + 1n; // the next whole cent
-  return `the run's limit of ${usd(BigInt(limit))} USD is too small. This call can cost up to ${usd(at.maximum)} USD and ` +
-    `${usd(at.left)} USD is left for it. Set the limit to at least ${usd(cents * 10_000n)} USD.`;
+/** The USD limit of the run behind an allowance, and how many steps share what is left of it. */
+export type RunLimit = Readonly<{ micros: number; sharing: number }>;
+
+/** Why a run's own USD limit refuses a call: the limit, the most the call can cost and an amount that is enough for it. */
+function limitTooSmall({ micros, sharing }: RunLimit, maximum: bigint, left: bigint): string {
+  // Each step that runs side by side gets its part of a raise only.
+  const cents = (BigInt(micros) + (maximum - left) * BigInt(sharing)) / 10_000n + 1n; // the next whole cent
+  return `the run's limit of ${usd(BigInt(micros))} USD is too small. This call can cost up to ${usd(maximum)} USD and ` +
+    `${usd(left)} USD is left for it. Set the limit to at least ${usd(cents * 10_000n)} USD.`;
 }
 
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[];
-    bound?: CallBound },
+    bound?: CallBound;
+    /** Set only when `remaining` comes from the run's own limit and nothing narrower. */ runLimit?: RunLimit },
   beforeSend?: () => Promise<void>,
 ) {
   const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
@@ -169,7 +159,7 @@ export async function reservedProviderCall(
   const { provider, model, source, turn } = request;
   if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
   if (source === "trial") throw new SpendBlocked("trial unsupported");
-  // Founder spending policy: the platform key is OFF here too, not only in the production authority.
+  // Spending policy: the platform key is OFF here too, not only in the production authority.
   if (source !== "byok-default" && source !== "byok-fallback" && source !== "member-key") throw new SpendBlocked("platform-off");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
@@ -202,7 +192,7 @@ export async function reservedProviderCall(
       if (request.remaining !== Infinity) {
         const left = BigInt(Math.floor(request.remaining * 1e6));
         if (a.maximum > left) {
-          tooSmall = await limitTooSmall(tx, { runId, companyId, tenantId, maximum: a.maximum, left, alone: !!scope.hierarchical });
+          tooSmall = request.runLimit && limitTooSmall(request.runLimit, a.maximum, left);
           return null;
         }
       }

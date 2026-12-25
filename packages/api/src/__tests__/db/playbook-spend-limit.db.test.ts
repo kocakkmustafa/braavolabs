@@ -25,7 +25,7 @@ async function setup(limitUsd?: number, companyBudgetUsd?: number) {
   const seed = await seedTenant(db, "playbook-limit");
   const { tenantId, companyId, pipelineId } = seed;
   const { capturePlaybook, playbookReplayBudget } = await import("../../modules/templates/playbook");
-  const { stepAllowanceMicros } = await import("../../modules/pipeline/loop-budget");
+  const { runLimitOf, stepAllowanceMicros } = await import("../../modules/pipeline/loop-budget");
   const { runAgentLoop } = await import("../../modules/agent/claude");
   const { tenantKeyProviderAuthority } = await import("../../lib/provider-authority");
   const owner = randomUUID();
@@ -43,19 +43,20 @@ async function setup(limitUsd?: number, companyBudgetUsd?: number) {
   const playbook = await db.pipeline.findUniqueOrThrow({ where: { id: saved.pipelineId } });
   const budget = (requested: { maxUsd: number; warnRatio: number } | null) => playbookReplayBudget(playbook, requested, tenantId);
   /** The first step of a new replay, with the allowance the executor gives it. */
-  const step = async (jobBudget: object | null, beside = 0) => {
+  const step = async (jobBudget: object | null, beside = 0, capUsd = Infinity) => {
     const run = await db.run.create({ data: { pipelineId: playbook.id, tenantId, workspaceId: companyId, status: "RUNNING", trigger: "manual", ownerUserId: owner,
       ...(jobBudget ? { jobBudget } : {}) } });
     const startedAt = new Date();
     const row = (stepIndex: number) => db.runStep.create({ data: { runId: run.id, agentId: agent.id, stepIndex, name: "Draft", reasoning: "", status: "RUNNING", startedAt } });
-    const { id } = await row(0);
-    for (let i = 1; i <= beside; i++) await row(i);
+    const { id } = await row(0); // the steps beside it need not run yet: they have their part already
     const group = beside ? { spentUsd: 0, counted: new Map<string, number>(), activeSteps: beside + 1 } : undefined;
+    const allowance = stepAllowanceMicros(run, group, id, 0) / 1e6;
     return runWithoutTenant("worker:pipeline-runs", () => runAgentLoop({
       systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: 20_000,
-      budgetUsd: stepAllowanceMicros(run, group, id, 0) / 1e6,
+      budgetUsd: Math.min(allowance, capUsd),
       aiConfigOverride: { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: "synthetic" }, overrideSource: "byok-default",
-      govContext: { tenantId, companyId, runId: run.id, runStepId: id, claimStartedAt: startedAt, providerAuthority: tenantKeyProviderAuthority() },
+      govContext: { tenantId, companyId, runId: run.id, runStepId: id, claimStartedAt: startedAt, providerAuthority: tenantKeyProviderAuthority(),
+        runLimit: runLimitOf(run, group, allowance) },
     }));
   };
   return { db, saved, budget, step, holds: () => db.spendHold.count({ where: { tenantId } }),
@@ -80,7 +81,7 @@ describe.skipIf(!hasTestDb)("a playbook under the spending limit", () => {
   }, 120_000);
 
   it("still stops at the company's own limit", async () => {
-    const f = await setup(undefined, 0.002);
+    const f = await setup(undefined, 0.01); // whole cents; the source run already used a part
     try {
       expect(await messageOf(f.step(await f.budget(null)))).toBe("Provider spend blocked: company");
       expect(dispatch).not.toHaveBeenCalled();
@@ -108,6 +109,8 @@ describe.skipIf(!hasTestDb)("a playbook under the spending limit", () => {
         await f.step({ maxUsd: amount, warnRatio: 0.8 }, beside);
       }
       expect(dispatch).toHaveBeenCalledTimes(2);
+      // An agent's own cap is not the run's limit: the refusal does not ask for a higher one.
+      expect(await messageOf(f.step({ maxUsd: 50, warnRatio: 0.8 }, 0, 0.001))).toBe("Provider spend blocked: forbidden");
     } finally { await f.dispose(); }
   }, 120_000);
 });
