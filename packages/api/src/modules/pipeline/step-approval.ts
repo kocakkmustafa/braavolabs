@@ -214,7 +214,11 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   if (!card) return { proceed: false, reason: "gate_unavailable", message: "Run is no longer active; step approval was not requested" };
   const { id: approvalId, existing } = card;
 
-  if (!existing) {
+  // GUV-03: the worker that made the card may have stopped before it told anybody.
+  const told = existing && (!currentRunOwner(input.runId) || await prisma.activityLog.count({
+    where: { tenantId: input.tenantId, action: "approval.requested", details: { path: ["approvalId"], equals: approvalId } },
+  }) > 0);
+  if (!told) {
     await prisma.activityLog.create({
       data: {
         tenantId: input.tenantId,

@@ -49,7 +49,7 @@ vi.mock("../../../lib/db", () => {
         };
       },
     },
-    runStep: { create: (...a: unknown[]) => h.runStepCreate(...a), update: (...a: unknown[]) => h.runStepUpdate(...a) },
+    runStep: { findFirst: async () => null, create: (...a: unknown[]) => h.runStepCreate(...a), update: (...a: unknown[]) => h.runStepUpdate(...a) },
     handoffLedger: { findFirst: async () => null },
     activityLog: { create: async ({ data }: any) => { h.activity.push(data); return {}; } },
     approval: {
