@@ -61,6 +61,7 @@ import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
+import { inTurns, steerText } from "./steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
@@ -422,6 +423,25 @@ function cutTurnResults(calls: ChatToolCall[], progress: TurnProgress): AgentTur
       : call.name === "delegate" ? "The run was stopped before this delegation ended; its result is not known. If it was only waiting, asking for the same task again continues it"
         : "The run was stopped before this call ended; its result is not known",
   });
+}
+
+/**
+ * True while a begun call has no known result. A delegation whose own step waits to go on is no such call: that step carries what is
+ * unknown in it, and goes on when the same task is asked for again.
+ */
+async function unknownResult(gov: AgentGovContext, calls: ChatToolCall[], progress: TurnProgress): Promise<boolean> {
+  const open = [...progress.begun].filter((i) => !progress.done.has(i)).map((i) => calls[i]);
+  if (open.length === 0) return false;
+  if (open.some((c) => c.name !== "delegate")) return true;
+  try {
+    const waiting = await prisma.runStep.findMany({
+      where: { runId: gov.runId, status: "PENDING", name: { startsWith: "delegate:" }, ...ownRunStep(gov.tenantId) }, select: { agentId: true, input: true },
+    });
+    return !open.every((c) => {
+      const asked = parseToolArgs(c.argumentsJson) as { agentId?: unknown; task?: unknown } | null;
+      return waiting.some((w) => w.agentId === asked?.agentId && (w.input as { task?: unknown } | null)?.task === asked?.task);
+    });
+  } catch { return true; }
 }
 
 /**
@@ -989,11 +1009,7 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
     if (pending.length === 0) return null;
     if (drained) for (const m of pending) drained.push({ kind: m.kind, content: m.content });
     const text = pending
-      .map((m) =>
-        m.kind === "INPUT"
-          ? `[Human-in-the-loop answer]: ${m.content}`
-          : `[Operator steering${m.targetAgentId ? ` for agent ${m.targetAgentId}` : ""}]: ${m.content}`,
-      )
+      .map(steerText)
       .join("\n\n");
     for (const m of pending) {
       await publishRunEvent(govContext.runId, {
@@ -1010,6 +1026,23 @@ async function drainSteeringText(govContext?: AgentGovContext, drained?: Drained
     );
     return null;
   }
+}
+
+/** Chat messages an earlier leg took in and saved, for the answer this one gives. One that was answered is not answered again (chat-reply.ts). */
+async function steersInTurns(govContext: AgentGovContext, messages: ChatMessage[]): Promise<DrainedSteer[]> {
+  if (!messages.some((m) => m.role === "user" && String(m.content).includes("[Operator steering"))) return [];
+  const used = await prisma.steeringMessage.findMany({
+    where: { runId: govContext.runId, run: { pipeline: { company: { tenantId: govContext.tenantId } } }, kind: "STEER", consumedAt: { not: null } },
+    orderBy: { createdAt: "asc" }, select: { kind: true, content: true, targetAgentId: true },
+  }).catch(() => []);
+  return used.filter((m) => inTurns(messages, m)).map(({ kind, content }) => ({ kind, content }));
+}
+
+/** A turn that could not be saved: is the step still this worker's? If not, the one that has it answers. */
+async function stillOurStep({ runStepId, tenantId, claimStartedAt }: AgentGovContext): Promise<boolean> {
+  return prisma.runStep.count({
+    where: { id: runStepId, ...ownRunStep(tenantId), status: "RUNNING", ...(claimStartedAt ? { startedAt: claimStartedAt } : {}) },
+  }).then((n) => n > 0, () => false);
 }
 
 /** Inject steering guidance into the canonical transcript. Merges into a
@@ -1494,7 +1527,7 @@ async function runProviderAgentLoopInner(
   govContext?.sight?.begin();
   let sessionCallIdUsed = false;
   // BRA-UX-API-05b: chat steers consumed so far and not yet answered (carried across tool turns until the tool-free final turn).
-  const pendingReplySteers: DrainedSteer[] = [];
+  const pendingReplySteers: DrainedSteer[] = govContext && config.resumeMessages?.length ? await steersInTurns(govContext, config.resumeMessages) : [];
   for (let turn = 0; turn < effectiveMaxTurns && totalCost < budgetUsd; turn++) {
     // E3/T2 (§2.3a-2): turn-boundary interrupt check — same point as the
     // steering drain. PAUSED/CANCELLED run or an OPEN handoff ledger →
@@ -1785,7 +1818,8 @@ async function runProviderAgentLoopInner(
           { role: "assistant", content: result.content, toolCalls: requestedCalls },
           ...toToolMessages(cutTurnResults(requestedCalls, progress)),
         ], turnBase + turns.length + 1, toolUseMode, totalCost + costUsd, systemPromptHash);
-        const save = () => persistTurnCheckpoint(govContext, cut, undefined, taken, progress.done.size < progress.begun.size);
+        const unknown = await unknownResult(govContext, requestedCalls, progress);
+        const save = () => persistTurnCheckpoint(govContext, cut, undefined, taken, unknown);
         if (!await save()) await save();
       }
       throw err;
@@ -1804,23 +1838,6 @@ async function runProviderAgentLoopInner(
     });
     totalCost += costUsd;
 
-    // BRA-UX-API-05b: ONE ASSISTANT reply, only from the tool-free final turn's own text (no mid-run narration),
-    // bound to every steer accumulated so far. Tool turns / errors / PENDING_APPROVAL / over budget → no write
-    // (steers stay pending for a later tool-free turn). No new LLM call; failure is non-fatal.
-    if (
-      govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
-      !toolCallResults.some((tc) => tc.error)
-    ) {
-      try {
-        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
-        await recordAssistantReply(tenantTxDb, {
-          tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
-        });
-      } catch (err) {
-        logger.warn({ runId: govContext.runId, err }, "assistant chat reply failed (non-fatal)");
-      }
-    }
-
     // Append the assistant turn + tool results to the canonical transcript —
     // exactly as in E2: ONLY when the loop continues (the live array is what
     // the next turn projects from; a final-turn append would change its
@@ -1838,6 +1855,7 @@ async function runProviderAgentLoopInner(
     // FINAL turn (budget stop / no tool calls) the closing assistant message
     // is folded into a checkpoint-only COPY, keeping the live transcript's
     // E2 shape untouched.
+    let saved = true;
     if (govContext) {
       const checkpointMessages = continuing
         ? messages
@@ -1858,11 +1876,29 @@ async function runProviderAgentLoopInner(
         !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
         taken,
       );
-      let saved = await save();
+      saved = await save();
       // GUV-03: with a run owner a turn that acted must be on record before anything goes on; else a resume could repeat it.
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) saved = await save();
       if (!saved && requestedCalls.length > 0 && currentRunOwner(govContext.runId)) throw await unsavedTurn(govContext.runId);
       if (!saved && govContext.toolGuard) throw new ResumeClaimError(false);
+    }
+
+    // BRA-UX-API-05b: ONE ASSISTANT reply, only from the tool-free final turn's own text (no mid-run narration),
+    // bound to every steer accumulated so far. Tool turns / errors / PENDING_APPROVAL / over budget → no write
+    // (steers stay pending for a later tool-free turn). No new LLM call; failure is non-fatal. After the save: a worker that
+    // lost the run leaves no answer behind, and one that goes away in between is followed by one that answers.
+    if (
+      govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
+      !toolCallResults.some((tc) => tc.error) && (saved || await stillOurStep(govContext))
+    ) {
+      try {
+        // tenantTxDb (BRA-204 F3): advisory lock + JobMessage + idempotency ActivityLog are ONE unit on one bound connection.
+        await recordAssistantReply(tenantTxDb, {
+          tenantId: govContext.tenantId, runId: govContext.runId, steers: pendingReplySteers.splice(0), content: result.content ?? "",
+        });
+      } catch (err) {
+        logger.warn({ runId: govContext.runId, err }, "assistant chat reply failed (non-fatal)");
+      }
     }
 
     if (govContext?.toolGuard?.paused) throw new HandoffInterrupt(govContext.runId,"PAUSED",null,totalCost);

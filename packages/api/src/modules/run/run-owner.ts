@@ -67,7 +67,7 @@ function onComputer(steps: unknown, stepIndex: number): boolean {
 }
 
 /** Approvals the last saved turn asked for: the worker may have stopped between that save and the one that parks the step for them. */
-function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): string[] {
+export function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): string[] {
   const ids: string[] = [];
   for (const m of [...(messages ?? [])].reverse()) {
     if (m.role !== "tool") break;
@@ -83,15 +83,16 @@ function askedInLastTurn(messages: ReturnType<typeof readCheckpointMessages>): s
 /**
  * Nobody works on the RUNNING steps of a run that is free: whoever did is gone, or lost it. They stop being RUNNING in the same
  * transaction that gives the run away, so every later write by the old worker (`status RUNNING` + its `startedAt`) finds no row.
- * Returns false when one of them was cut off inside an outside action.
+ * Returns false when an outside action of a step that did not end well has no known result: the worker was cut off inside it, or the
+ * step was stopped or failed before its turn could be saved. A person who starts the run again after that knows it (the note is gone then).
  */
 async function parkSteps(tx: Tx, tenantId: string, runId: string, row: Row): Promise<boolean> {
   const rows = await tx.runStep.findMany({
     where: { runId, status: "RUNNING", ...ownRunStep(tenantId) },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    select: { id: true, stepIndex: true, name: true, output: true, transcript: true, outsideActionAt: true },
+    select: { id: true, stepIndex: true, name: true, output: true, transcript: true },
   });
-  if (rows.some((r) => r.outsideActionAt)) return false;
+  if (await tx.runStep.count({ where: { runId, status: { not: "COMPLETED" }, outsideActionAt: { not: null }, ...ownRunStep(tenantId) } })) return false;
   const seen = new Set<number>();
   for (const r of rows) {
     // The manager's own row carries its queue job; recordManagerDispatch decides about it.
@@ -120,6 +121,11 @@ const failSteps = (tx: Tx, tenantId: string, runId: string, error: string) => tx
   where: { runId, status: "RUNNING", ...ownRunStep(tenantId) }, data: { status: "FAILED", error, completedAt: new Date() },
 });
 
+/** The person is told in this same transaction; what they start after it may act again. */
+const forgetUnknown = (tx: Tx, tenantId: string, runId: string) => tx.runStep.updateMany({
+  where: { runId, outsideActionAt: { not: null }, ...ownRunStep(tenantId) }, data: { outsideActionAt: null },
+});
+
 /** What the run has cost by its rows: the run's own figure is only written when a step ends, a manager's when it closes. */
 async function costSoFar(tx: Tx, tenantId: string, runId: string, recorded: number): Promise<number> {
   const rows = await tx.runStep.findMany({ where: { runId, ...ownRunStep(tenantId) }, select: { costUsd: true, name: true, status: true, transcript: true } });
@@ -137,6 +143,7 @@ async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: 
   });
   if (!o.ok || o.noop) return null;
   await failSteps(tx, tenantId, runId, error);
+  if (error === OUTSIDE_UNKNOWN) await forgetUnknown(tx, tenantId, runId);
   await tx.run.updateMany({
     where: { id: runId, pipeline: { company: { tenantId } } }, data: { ownerFence: { increment: 1 }, ownerUntil: null, ownerSweeps: 0 },
   });
@@ -284,6 +291,11 @@ export async function noteOutsideAction(
     });
     if ((await mark({ id: stepId ?? "" })).count !== 1) throw new ResumeClaimError(true);
     if (delegated && (await mark({ stepIndex: 0, name: "manager:dispatch" })).count !== 1) throw new ResumeClaimError(true);
+  }).catch((err) => {
+    if (err instanceof ResumeClaimError) throw err;
+    // Not a tool error the model may answer by asking again: what came before in this turn may have run and is not saved yet.
+    logger.error({ runId: o.runId, tool, err: (err as Error)?.name }, "Run owner: the note before an outside action could not be written");
+    throw new ResumeClaimError(false);
   });
 }
 
@@ -312,6 +324,7 @@ export async function rerunAsOwner<T>(tenantId: string, runId: string, fn: () =>
       const unknown = await tx.runStep.count({ where: { runId, status: "RUNNING", outsideActionAt: { not: null }, ...ownRunStep(tenantId) } });
       await failSteps(tx, tenantId, runId, unknown ? RERUN_UNKNOWN : "The rerun was cut off.");
       if (unknown) {
+        await forgetUnknown(tx, tenantId, runId);
         await tx.run.updateMany({ where: { id: runId, pipeline: { company: { tenantId } } }, data: { ownerFence: { increment: 1 }, ownerUntil: null } });
         return null;
       }

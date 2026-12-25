@@ -7,7 +7,7 @@ import { notifyUser } from "../../services/push";
 import { DEFAULT_GRANT_TTL_MS, hasOpenApproval, isExactActionApprovalEnabled } from "../approval/exact-action";
 import { endQuestions } from "../approval/open-gate";
 import { ResumeClaimError } from "../agent/resume-claim";
-import { ownsRunIn } from "../run/run-owner";
+import { lostRunRefusal, ownsRunIn } from "../run/run-owner";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
 import { isFreshResumeClaim, PARK_WAIT, readApprovalPauseMarker, safeCost } from "./approval-resume";
 import { consumeOrderedReview, continueOrderedReview, deny, type Executing, isOrderedReviewGateEnabled, isSpent, issuedReviews, latestIssue,
@@ -361,8 +361,11 @@ export async function passOrderedReview(input: StepGateInput): Promise<StepGateR
     try {
       // The worker is system-scoped; bind the run's tenant for the whole unit.
       outcome = await runWithTenant(input.tenantId, () => tenantTx(async tx => {
-        if (!await ownsRunIn(tx, input.runId)) throw new ResumeClaimError(true); // GUV-03: only the owner spends signatures
-        return settle(tx, input);
+        // GUV-03: only the owner spends signatures. Locked last (approvals before the run, as everywhere); a refusal undoes the rest.
+        if (await lostRunRefusal(tx, input.runId)) throw new ResumeClaimError(true);
+        const settled = await settle(tx, input);
+        if (!await ownsRunIn(tx, input.runId)) throw new ResumeClaimError(true);
+        return settled;
       }));
     } catch (err) {
       if (err instanceof AttemptMoved) outcome = { kind: "elsewhere" };

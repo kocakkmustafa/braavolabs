@@ -13,8 +13,12 @@
  * the unpinned case below, and the outcome depended on timing. A gate around the fresh-start claim guarantees both jobs read PENDING:
  * (a) holds the second job's claim until the first has finished its own, which exercises the `onlyIfStatus` guard deterministically;
  * (c) releases both claims together, which exercises the concurrent compare-and-set.
+ *
+ * With RUN_SINGLE_OWNER on (GUV-03, run-owner.md) the guard is one step earlier: "exactly one worker works on a run at a time" and "a job
+ * that meets a held run waits in the queue". So only ONE job ever reaches the claim, the other finds the run finished. Everything a
+ * person or a bill can see is the same in both states, and each case runs in both.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, beforeEach, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
@@ -165,6 +169,7 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
 
   async function twoJobs(steps: Array<{ name: string; order: number }>, status: "PENDING" | "RUNNING", mode: GateMode = "sequential") {
     gate.reset(mode);
+    if (process.env.RUN_SINGLE_OWNER === "true") gate.resolveBoth(); // no second job will come: do not wait for it
     await db.pipeline.update({ where: { id: seed.pipelineId, company: { tenantId: seed.tenantId } }, data: { steps: steps.map((s) => ({ ...s, agentRole: "worker" })) as never } });
     const runId = await seedRun(db, seed, status);
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1, input: { task: "do it" } } });
@@ -178,7 +183,8 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
   async function expectOnce(runId: string, names: string[], paidStep: string, paidCost: number) {
     await waitFor(async () => (await db.run.findUniqueOrThrow({ where: { id: runId, tenantId: seed.tenantId } })).status === "COMPLETED", "run COMPLETED");
     await new Promise((r) => setTimeout(r, 1500)); // a second executor, if any, would act now
-    expect(gate.arrivals, "both jobs read the run as PENDING and reached the single-winner claim").toBe(2);
+    if (process.env.RUN_SINGLE_OWNER === "true") expect(gate.arrivals, "only the owner of the run reached the claim").toBe(1);
+    else expect(gate.arrivals, "both jobs read the run as PENDING and reached the single-winner claim").toBe(2);
     expect(gate.wins, "exactly one job won the claim").toBe(1);
     for (const n of names) {
       expect(stepsRun.filter((s) => s === n), `handler of step ${n}`).toHaveLength(1);
@@ -196,7 +202,10 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
     expect(stepCost).toBeCloseTo(paidCost, 6);
   }
 
-  it("(a) sequential pipeline, PENDING run, two jobs at once: each step handler, the paid call and the tool_calls row run once; the run COMPLETES once", async () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each(["false", "true"])("(a) sequential pipeline, PENDING run, two jobs at once (RUN_SINGLE_OWNER %s): each step handler, the paid call and the tool_calls row run once; the run COMPLETES once", async (single) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", single);
     const runId = await twoJobs([{ name: "fetch", order: 0 }, { name: "buy", order: 1 }, { name: "report", order: 2 }], "PENDING");
     await expectOnce(runId, ["fetch", "buy", "report"], "buy", 0.01);
   }, 90_000);
@@ -205,7 +214,8 @@ dRedis("BRA-211: two concurrent jobs for one run execute every step once (step-c
   // (run-total-seed.db.test.ts pins that a redelivery opens a new row over a crashed RUNNING row), so only the PENDING start is a
   // single-winner claim.
 
-  it("(c) parallel group {A, B} then report, two jobs at once: every group step runs once", async () => {
+  it.each(["false", "true"])("(c) parallel group {A, B} then report, two jobs at once (RUN_SINGLE_OWNER %s): every group step runs once", async (single) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", single);
     const runId = await twoJobs([{ name: "A", order: 0 }, { name: "B", order: 0 }, { name: "report", order: 1 }], "PENDING", "together");
     await expectOnce(runId, ["A", "B", "report"], "B", 0.01);
   }, 90_000);

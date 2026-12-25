@@ -1,7 +1,7 @@
 /** Ownership failures must bypass both provider failover and replay fallback. */
 export class ResumeClaimError extends Error {
   constructor(readonly lost: boolean) {
-    super(lost ? "Resume claim was replaced" : "Could not verify resume claim");
+    super(lost ? "Resume claim was replaced" : "The work could not be saved, so the run stopped. Look whether its last action happened before you start it again.");
   }
 }
 
