@@ -8,7 +8,7 @@ import { signedApproval } from "@braavo/core";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 import { enrollPhoneKey, type Enrolled } from "./enroll-phone-key";
 
@@ -1009,7 +1009,12 @@ d("ordered review in a real sequential run", () => {
     }
   }, 90_000);
 
-  it.each([["alone", 1], ["in a parallel group", 0]])("a second job of the run leaves a step finished by the first alone: %s", async (_name, order) => {
+  // With one owner per run (run-owner.md) "a job that meets a held run waits in the queue and uses up no attempt": it never comes to the
+  // step while the first job has the run, and ends once the run has. What the run did is the same in both states.
+  it.each([["alone", 1, "false"], ["in a parallel group", 0, "false"], ["alone", 1, "true"], ["in a parallel group", 0, "true"]] as const)("a second job of the run leaves a step finished by the first alone: %s (order %s, RUN_SINGLE_OWNER %s)", async (_name, order, single) => {
+    vi.stubEnv("RUN_SINGLE_OWNER", single);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const state = async (id: string) => (await queue.runQueue.getJob(id))?.getState();
     await steps([{ name: "draft", agentRole: "writer", order: 0 }, { name: "publish", agentRole: "writer", order, config: reviewed([first]) },
       { name: "report", agentRole: "writer", order: 2 }]);
     const runId = await start();
@@ -1017,13 +1022,17 @@ d("ordered review in a real sequential run", () => {
     during.publish = async () => {
       wait.maxMs = 20_000;
       other = await runWithTenant(seed.tenantId, () => runner.enqueueRun(runId, { jobId: `second-${runId}` }));
-      await vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("active"), { timeout: 10_000, interval: 50 });
+      await vi.waitFor(async () => expect(await state(other)).toBe(single === "true" ? "delayed" : "active"), { timeout: 10_000, interval: 50 });
       await new Promise(r => setTimeout(r, 1_000));
     };
-    // The run goes on until the second job has ended, so that job meets the finished step and not a finished run.
-    during.report = () => vi.waitFor(async () => expect(await (await queue.runQueue.getJob(other))?.getState()).toBe("completed"), { timeout: 15_000, interval: 50 });
+    // OFF: the run goes on until the second job has ended, so that job meets the finished step and not a finished run.
+    during.report = async () => {
+      if (single === "true") expect(await state(other)).not.toBe("completed");
+      else await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 15_000, interval: 50 });
+    };
     await decide(first, runId);
     await ended(runId, "COMPLETED");
+    await vi.waitFor(async () => expect(await state(other)).toBe("completed"), { timeout: 40_000, interval: 100 });
     expect((await stepRows(runId, 1)).map(r => r.status)).toEqual(["COMPLETED"]);
     expect(ran).toEqual(["draft", "publish", "report"]);
   }, 90_000);
