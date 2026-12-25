@@ -185,6 +185,16 @@ vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn(async () => undef
       expect((await post(`/runs/${paused.id}/resume`, {})).status).toBe(200);
     });
 
+    it("a no that lets the run go on is never held back", async () => {
+      const waiting = await run({ budgetUsd: 15 });
+      await run({ budgetUsd: 10, status: "RUNNING" });
+      const c = await db.approval.create({ data: { tenantId: seed.tenantId, runId: waiting.id, type: "SANDBOX_ESCAPE", status: "PENDING",
+        description: "Leave the sandbox", openEnded: true } });
+      expect((await post(`/approvals/${c.id}/decide`, { decision: "REJECTED" })).status).toBe(200);
+      expect((await db.approval.findUniqueOrThrow({ where: { id: c.id } })).status).toBe("REJECTED");
+      expect(await statusOf(waiting.id)).toBe("RUNNING");
+    });
+
     it("what cannot be read lets nothing go on", async () => {
       const c = await card((await run({ budgetUsd: 4 })).id);
       await db.pipeline.update({ where: { id: seed.pipelineId }, data: { config: { monthlyBudgetUsd: 500 } } }); // not what its audited setter wrote

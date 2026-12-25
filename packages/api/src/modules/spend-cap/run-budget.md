@@ -35,8 +35,9 @@ tool call is refused with "no budget is defined for this run", on every origin.
 has used. When it goes on (a decision, a resume, a retry; also from a pause, because it may have been paused while it waited)
 `admitWaitingRun` takes the tenant's fence in that same transaction and counts the run with its whole budget again. Every limit must
 still hold, a room of exactly 0 is enough. Otherwise `409 RUN_BUDGET_NO_ROOM` with the scope (`409 RUN_BUDGET_UNREADABLE` when it
-cannot be read): nothing is saved, the card stays open and can be decided again once there is room, or refused. A "no" to a sandbox
-escape lets the run go on, so it needs room as well; the run can always be cancelled. The decision holds the card and the run before
+cannot be read): nothing is saved, the card stays open and can be decided again once there is room, or refused. A "no" is
+never held back: one to a sandbox escape lets the run go on without this question, and `checkMonth` below then stands before each step
+and paid tool of it. The decision holds the card and the run before
 it takes the fence, a paid reservation takes the fence before its own run. The two meet only on one and the same run; the database then
 ends one of them, and both sides roll back whole.
 
