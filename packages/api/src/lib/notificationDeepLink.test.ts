@@ -26,6 +26,11 @@ describe("notification deep link contract", () => {
     expect(deepLinkDataFor({ kind: "run", id: "r", pipelineId: "p1" })).toEqual({ data: { v: 1, kind: "run", id: "r" }, dropped: ["pipelineId"] });
     expect(() => buildDeepLink({ kind: "draft", id: "d", pipelineId: "p" })).toThrow();
   });
+  it("lets only the run link name a question", () => {
+    expect(deepLinkDataFor({ kind: "run", id: "r", question: "q1" })).toEqual({ data: { v: 1, kind: "run", id: "r", question: "q1" }, dropped: [] });
+    expect(deepLinkDataFor({ kind: "run", id: "r", question: "a b" })).toEqual({ data: { v: 1, kind: "run", id: "r" }, dropped: ["question"] });
+    expect(deepLinkDataFor({ kind: "approval", id: "a", question: "q1" }).data).toEqual({ v: 1, kind: "approval", id: "a" });
+  });
   it("accepts every kind with and without ids and adds v:1", () => {
     for (const kind of DEEP_LINK_KINDS) {
       expect(buildDeepLink({ kind })).toEqual({ v: 1, kind });

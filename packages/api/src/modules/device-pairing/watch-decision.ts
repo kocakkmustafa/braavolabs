@@ -312,6 +312,24 @@ export async function decideWithWatch(transaction: AuthorityTransaction, actor: 
   return receipt?.receiptId === receiptId ? receipt : null;
 }
 
+/**
+ * Why a grant or a decision was refused, told only to the phone session that had received this approval:
+ * it was decided before. Never for a decision of the very grant that was sent, whose own record is read instead.
+ */
+export function decidedBefore(transaction: AuthorityTransaction, actor: Scope, body: unknown): Promise<boolean> {
+  const asked = z.object({ approvalId, envelope: z.object({ payload: z.object({ grantId }) }).optional() }).safeParse(body).data;
+  if (!asked) return Promise.resolve(false);
+  return refuseOnError(() => transaction(async tx => {
+    const paired = await tx.pairedApproval.count({ where: { approvalId: asked.approvalId, tenantId: actor.tenantId,
+      recipientUserId: actor.userId, phoneSessionId: actor.sessionId, claimedAt: { not: null } } });
+    if (paired !== 1) return false;
+    const own = asked.envelope ? await tx.watchDecision.count({ where: { approvalId: asked.approvalId, tenantId: actor.tenantId,
+      grantId: asked.envelope.payload.grantId } }) : 0;
+    return own === 0 && await tx.approval.count({ where: { id: asked.approvalId, tenantId: actor.tenantId,
+      status: { in: ["APPROVED", "REJECTED"] }, decidedAt: { not: null } } }) === 1;
+  })).then(found => found === true);
+}
+
 /** The recorded Watch decision for an approval of this user, via this phone session's Watch. */
 export function readWatchReceipt(transaction: AuthorityTransaction, actor: Scope, body: unknown) {
   const input = receiptSchema.safeParse(body).data;

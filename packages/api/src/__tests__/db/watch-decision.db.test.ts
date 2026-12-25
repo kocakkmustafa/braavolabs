@@ -12,7 +12,7 @@ const pairingUrl = process.env.TEST_PAIRING_DATABASE_URL;
 // Pairing facts are seeded as the owner with triggers off; nothing else is faked.
 it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verified decision, receipt", async () => {
   const {
-    enrollWatchKey, issueWatchGrant, decideWithWatch, readWatchReceipt, revokeWatchKey, watchInput,
+    decidedBefore, enrollWatchKey, issueWatchGrant, decideWithWatch, readWatchReceipt, revokeWatchKey, watchInput,
   } = await import("../../modules/device-pairing/watch-decision");
   const { enrollmentInput, possessionInput } = await import("../../modules/device-pairing/watch-enrollment");
   const db = makeClient();
@@ -155,6 +155,20 @@ it.skipIf(!hasTestDb || !pairingUrl)("MOB-12: Watch key, single-use grant, verif
     // The approval itself is untouched (this schema only records).
     const approval = await db.approval.findUniqueOrThrow({ where: { id: approvalId } });
     expect(approval).toMatchObject({ status: "PENDING", decidedAt: null });
+
+    // "Decided before" is told only to the phone that had received it, never while it is open, and never for the grant's own record.
+    const before = (who: typeof actor, body: unknown) => decidedBefore(transaction, who, body);
+    expect(await before(actor, { approvalId, watchKeyId })).toBe(false);
+    const decide = (status: string | null) => db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.$executeRaw`UPDATE approvals SET status = ${status ?? "PENDING"}::"ApprovalStatus", decided_at = ${status ? new Date() : null} WHERE id = ${approvalId}`]);
+    await decide("APPROVED");
+    expect(await before(actor, { approvalId, watchKeyId })).toBe(true);
+    expect(await before(actor, { approvalId, envelope: await envelope(first, "REJECTED") })).toBe(true);
+    expect(await before(actor, { approvalId, envelope: no })).toBe(false);
+    expect(await before(stranger, { approvalId, watchKeyId })).toBe(false);
+    expect(await before({ ...actor, userId: randomUUID() }, { approvalId, watchKeyId })).toBe(false);
+    expect(await before(actor, { approvalId: "p16_" + randomUUID() })).toBe(false);
+    await decide(null);
 
     // Revocation is one way and only through the enrolling phone session.
     expect(await revokeWatchKey(transaction, stranger, { watchKeyId, confirmed: true })).toBeNull();
