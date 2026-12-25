@@ -381,6 +381,33 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
     } finally { await f.dispose(); }
   });
 
+  it("continues a step paused before its first request, and only while nothing was reserved", async () => {
+    const f = await setup();
+    try {
+      const { resumedTurnBase } = await import("../../lib/provider-reservation");
+      const { tenantId } = f;
+      const { runId, stepId, claimAt, projectId, companyId, agentId, model, keySource, payer } = f.admissions[0];
+      const claimStartedAt = new Date(claimAt.getTime() + 10);
+      const base = () => runWithTenant(tenantId, () => resumedTurnBase({ tenantId, runId, runStepId: stepId, claimStartedAt }));
+      const transcript = (turn: number) => f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimStartedAt, transcript: { turn } } });
+      await transcript(0);
+      await expect(base()).resolves.toBe(0);
+      const unpriced = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+        action: "model.cost.unknown", details: { runStepId: stepId } } });
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+      await f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: randomUUID() } } });
+      await expect(base()).resolves.toBe(0);
+      await transcript(-1);
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+      await f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimAt } });
+      const callId = createHash("sha256").update(JSON.stringify(["provider.v1", tenantId, runId, stepId, 0])).digest("hex");
+      await f.db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId, stepId,
+        companyId, agentId, projectId, claimAt, model, keySource, payer, maximum: 100n, state: "open" } });
+      await transcript(0);
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+    } finally { await f.dispose(); }
+  });
+
   it("does not burn the next loop receipt before the previous settlement arrives", async () => {
     const f = await setup();
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
