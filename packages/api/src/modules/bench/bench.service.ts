@@ -17,7 +17,7 @@
  * `GROQ_API_KEY`, generic `<PROVIDER>_API_KEY`). A cloud combination
  * without any key is SKIPPED with a report — not an error.
  *
- * GOZ-10 (founder spending policy 2026-12-20): those environment keys are
+ * GOZ-10 (spending policy): those environment keys are
  * platform keys, so a cloud candidate or judge is now refused (SKIPPED,
  * PLATFORM_SPEND_OFF) before any call; only local endpoints run. Each task
  * records the executed profile (served provider/model, role, applied effort,
@@ -287,7 +287,7 @@ export async function runBenchSuite(opts: RunBenchOptions): Promise<RunBenchResu
   }
   const judgeTarget = opts.judge ?? { provider: opts.provider, model: opts.model };
 
-  // GOZ-10 — founder spending policy 2026-12-20: paid calls on our (platform)
+  // GOZ-10 — spending policy: paid calls on our (platform)
   // keys are OFF. Bench is tenant-less, so every cloud key it could use is a
   // platform/environment key: a cloud candidate OR judge is refused before a
   // single token is sent, whatever the flags. Local endpoints only.

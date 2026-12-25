@@ -142,8 +142,8 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
 
 /**
  * OTO-02: a rejection signed on a phone is committed before its run is cancelled. What a process that died in between
- * left behind is cancelled here, as the decide route does it at once. A run that moved on or asked something new since
- * is left alone. Returns how many runs were cancelled.
+ * left behind is cancelled here, as the decide route does it at once, also when a step beside it asked something since.
+ * A run that a person continued since is left alone: every pickup of a run rewrites its start. Returns how many runs were cancelled.
  */
 export async function sweepLostRejections(opts: { now?: number; tenantId?: string } = {}): Promise<number> {
   const now = opts.now ?? Date.now();
@@ -165,13 +165,13 @@ export async function sweepLostRejections(opts: { now?: number; tenantId?: strin
         const scope = { pipeline: { company: { tenantId } } };
         const mark = await tx.activityLog.findFirst({ where: { tenantId, resource: "approval", resourceId: id,
           details: { path: ["cancel"], equals: RESUME_OPEN } }, select: { id: true } });
-        const still = await tx.run.findFirst({ where: { id: runId, status: "WAITING_APPROVAL", ...scope }, select: { id: true } });
+        const still = await tx.run.findFirst({ where: { id: runId, status: "WAITING_APPROVAL", ...scope }, select: { startedAt: true } });
         if (!mark || !still) return 0;
-        const newer = await tx.approval.findFirst({ where: { runId, createdAt: { gt: decidedAt! }, run: scope }, select: { id: true } });
-        if (!newer) assertTransitioned(await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: ["WAITING_APPROVAL"], extra: { completedAt: new Date() } }),
+        const wentOn = !!still.startedAt && still.startedAt > decidedAt!;
+        if (!wentOn) assertTransitioned(await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: ["WAITING_APPROVAL"], extra: { completedAt: new Date() } }),
           { status: 409, message: "Run cannot be cancelled from its current state" });
-        await closeResume(tx, id, tenantId, newer ? "not_waiting" : "swept", "cancel");
-        return newer ? 0 : 1;
+        await closeResume(tx, id, tenantId, wentOn ? "not_waiting" : "swept", "cancel");
+        return wentOn ? 0 : 1;
       }));
     } catch (err) {
       logger.warn({ runId, err: (err as Error)?.name }, "Rejected on the phone: run could not be cancelled, next tick tries again");

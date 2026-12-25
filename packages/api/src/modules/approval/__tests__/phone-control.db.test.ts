@@ -324,7 +324,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect((await run(died.runId)).status).toBe("RUNNING");
       expect(enqueue).toHaveBeenCalledTimes(1);
 
-      // A rejection in the same gap: the sweeper cancels the run, and only once nothing newer was asked.
+      // A rejection in the same gap: the sweeper cancels the run, also when a step beside it asked something since, but not a run that was continued.
       reset();
       const lostNo = await waiting();
       await commitOnly(await open(lostNo.id) as string, "REJECTED");
@@ -337,9 +337,14 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await sweepNo(at)).toBe(1);
       expect((await run(lostNo.runId)).status).toBe("CANCELLED");
       expect(await sweepNo(at)).toBe(0);
+      const beside = await waiting();
+      await commitOnly(await open(beside.id) as string, "REJECTED");
+      await db.approval.create({ data: { runId: beside.runId, type: "INPUT", status: "PENDING", description: "a step beside it", createdAt: new Date(Date.now() + 1000) } });
+      expect(await sweepNo(at)).toBe(1);
+      expect((await run(beside.runId)).status).toBe("CANCELLED");
       const movedOn = await waiting();
       await commitOnly(await open(movedOn.id) as string, "REJECTED");
-      await db.approval.create({ data: { runId: movedOn.runId, type: "INPUT", status: "PENDING", description: "a newer question", createdAt: new Date(Date.now() + 1000) } });
+      await db.run.update({ where: { id: movedOn.runId }, data: { startedAt: new Date(Date.now() + 1000) } }); // picked up again, now waiting at a later step
       expect(await sweepNo(at)).toBe(0);
       expect((await run(movedOn.runId)).status).toBe("WAITING_APPROVAL");
       expect(enqueue).not.toHaveBeenCalled();
