@@ -10,6 +10,7 @@ import { ResumeClaimError } from "../agent/resume-claim";
 import { buildApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "../pipeline/approval-resume";
 import { currentRunOwner, runAsOwner, type RunOwner } from "./owner-context";
 import { ownRunStep } from "./own-run-step";
+import { closeCardsOf, lockOpenCards } from "./ended-cards";
 import { transitionRun } from "./transition";
 
 export const runSingleOwnerEnabled = () => process.env.RUN_SINGLE_OWNER === "true";
@@ -136,6 +137,7 @@ async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: 
     tenantId, legacyUnchecked: true, onlyIfStatus: ["PENDING", "RUNNING"], extra: { error, completedAt: new Date(), costUsd },
   });
   if (!o.ok || o.noop) return null;
+  await closeCardsOf(tx, tenantId, runId, "FAILED");
   await failSteps(tx, tenantId, runId, error);
   await tx.run.updateMany({
     where: { id: runId, pipeline: { company: { tenantId } } }, data: { ownerFence: { increment: 1 }, ownerUntil: null, ownerSweeps: 0 },
@@ -147,6 +149,7 @@ async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: 
 /** Takes a run for one worker: of several at once exactly one gets it. */
 export function takeRun(tenantId: string, runId: string): Promise<TakeResult> {
   return runWithTenant(tenantId, () => tenantTx(async (tx): Promise<TakeResult> => {
+    await lockOpenCards(tx, tenantId, runId); // it may end the run below; approval before run, as a decision does
     const row = await lockRun(tx, tenantId, runId);
     if (!row || (row.status !== "PENDING" && row.status !== "RUNNING")) return { kind: "idle" };
     if (row.waitMs > 0) return { kind: "held", waitMs: row.waitMs };
@@ -162,6 +165,7 @@ export function takeRun(tenantId: string, runId: string): Promise<TakeResult> {
 /** Ends a run the sweep queued again and again in vain, and returns its cost. Null: it changed meanwhile (`still` no longer fits). */
 export function endOrphan(tenantId: string, runId: string, fence: number, still: Prisma.RunWhereInput, error: string): Promise<number | null> {
   return runWithTenant(tenantId, () => tenantTx(async (tx) => {
+    await lockOpenCards(tx, tenantId, runId);
     const row = await lockRun(tx, tenantId, runId);
     if (!row || row.fence !== fence || row.waitMs > 0) return null;
     if (!await tx.run.count({ where: { ...still, id: runId, pipeline: { company: { tenantId } } } })) return null;

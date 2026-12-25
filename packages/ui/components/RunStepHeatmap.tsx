@@ -95,6 +95,7 @@ export function RunStepHeatmap({
   const stateLabel = (value?: string) => { const state = value?.toLowerCase() === "succeeded" ? "completed" : value?.toLowerCase(); return stateCopy(["running", "completed", "paused", "failed", "cancelled", "waiting_approval", "pending", "queued"].includes(state ?? "") ? state! : "unknown"); };
   const runtimeCopy = useRuntimeTranslations("runtime");
   const uiText = useLegacyTranslations("uiCopy");
+  const t = useLegacyTranslations();
   const [metric, setMetric] = useState<Metric>("cost");
   const [hoverId, setHoverId] = useState<string | null>(null);
 
@@ -159,7 +160,7 @@ export function RunStepHeatmap({
     >
       <header className="flex items-start justify-between gap-3 flex-wrap mb-3">
         <div>
-          <div className="bv-micro" style={{ marginBottom: 4 }}>{uiText("md157b491332a")}{" "}{enriched.steps.length}{" "}{uiText("m4f7017581fe7")}{enriched.steps.length === 1 ? "" : "s"}
+          <div className="bv-micro" style={{ marginBottom: 4 }}>{uiText("md157b491332a")}{" "}{t("app.runAudit.stepCount", { n: enriched.steps.length })}
           </div>
           <h3 className="text-base font-semibold" style={{ color: "var(--color-on-surface)", margin: 0 }}>{uiText("m1bfba96b1e61")}</h3>
         </div>
@@ -290,7 +291,7 @@ export function RunStepHeatmap({
 
       {/* Legend */}
       <div
-        className="mt-3 flex items-center justify-between text-[10.5px]"
+        className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[10.5px]"
         style={{ color: "var(--color-outline)" }}
       >
         <span>{uiText("m85e4a839e0c6")}</span>
@@ -303,9 +304,9 @@ export function RunStepHeatmap({
                 "linear-gradient(90deg, rgba(0,209,255,0.10) 0%, rgba(0,209,255,0.65) 100%)",
             }}
           />
-          <span>{uiText("m66114b892e7f")}{" "}{metric}</span>
+          <span>{uiText("m66114b892e7f")}</span>
         </div>
-        <span>{uiText("m4f7017581fe7")}{" "}{enriched.steps.length} →</span>
+        <span>{uiText("m4f7017581fe7")}{" "}{enriched.steps.length} <span aria-hidden="true" className="inline-block rtl:-scale-x-100">→</span></span>
       </div>
     </section>
   );

@@ -9,16 +9,18 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import type { Scope } from "./contract";
 import { takePairingHandle } from "./handle";
 import {
-  decideWithWatch, enrollWatchKey, issueWatchGrant, readWatchReceipt, revokeWatchKey, watchDecisionsEnabled,
+  decidedBefore, decideWithWatch, enrollWatchKey, issueWatchGrant, readWatchReceipt, revokeWatchKey, watchDecisionsEnabled,
 } from "./watch-decision";
 
 // MOB-12, mounted at /api/v1/watch-decisions/v1. Phone side only: the owner's
 // access token plus the phone's pairing handle (bound to the live phone
 // session). The Watch never calls the server; the phone relays its envelope
 // unchanged. 404 for everything while WATCH_DECISIONS (and the paired approval
-// executor it needs) is off, and one generic 404 for every refusal.
+// executor it needs) is off, and one generic 404 for every refusal. Only a
+// request that this phone had received and that was decided before answers 409.
 type Op = (transaction: AuthorityTransaction, actor: Scope, body: unknown) => Promise<unknown>;
 
+const decided = Symbol("decided");
 const notFound = (res: Response) => res.status(404).json({ error: "Not found" });
 
 export function watchDecisionRouter() {
@@ -38,9 +40,10 @@ export function watchDecisionRouter() {
       if (!secret || !await bindPairingRequest(verified, req, "phone", secret)) return null;
       const actor = verified.get(req);
       if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
-      return op(transaction, actor, req.body);
+      return await op(transaction, actor, req.body) ??
+        ((op === issueWatchGrant || op === decideWithWatch) && await decidedBefore(transaction, actor, req.body) ? decided : null);
     })().then(
-      out => (out ? res.status(created ? 201 : 200).json(out) : notFound(res)),
+      out => out === decided ? res.status(409).json({ error: "Already decided" }) : (out ? res.status(created ? 201 : 200).json(out) : notFound(res)),
       () => notFound(res),
     );
   });

@@ -95,6 +95,7 @@ export default function Breadcrumb() {
           ) : (
             <Link
               href={crumb.href}
+              className="inline-flex items-center"
               style={{ color: "var(--color-on-surface-variant)", textDecoration: "none" }}
               onMouseEnter={(e) => { e.currentTarget.style.color = "#00d1ff"; }}
               onMouseLeave={(e) => { e.currentTarget.style.color = "var(--color-on-surface-variant)"; }}

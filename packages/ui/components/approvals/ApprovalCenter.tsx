@@ -95,7 +95,7 @@ export default function ApprovalCenter() {
         const status = (err as { status?: number } | null)?.status;
         if (status === 409 || status === 403) {
           setError({ id, text: controlRefused(card, err) ? t("app.inbox.controlRefused")
-            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
+            : decisionErrorKind(err) === "error" ? t("app.inbox.approvalFailed") : decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack") : cn(status === 409 ? "alreadyDecided" : "forbidden") });
           loadApprovals();
         } else setError({ id, text: describeFailure(err) });
         throw err;
@@ -152,7 +152,7 @@ export default function ApprovalCenter() {
       </p>
 
       {error && error.id !== selected?.id && (
-        <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", borderWidth: 1, borderStyle: "solid", borderColor: "rgba(255,77,77,0.22)", color: "#FF8A8A" }}>
+        <div role="alert" className="mb-5 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", borderWidth: 1, borderStyle: "solid", borderColor: "rgba(255,77,77,0.22)", color: "var(--bv-status-failed)" }}>
           {error.text}
         </div>
       )}
@@ -181,7 +181,7 @@ export default function ApprovalCenter() {
                   <span style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                     <span style={chip}>{typeLabel(a.type)}</span>
                     {tool && <span style={{ ...chip, fontFamily: "var(--font-mono, monospace)" }}>{tool}</span>}
-                    {danger && <span style={{ ...chip, background: "rgba(255,77,77,0.12)", color: "#FF8A8A" }}>{cn("danger.tag")}</span>}
+                    {danger && <span style={{ ...chip, background: "rgba(255,77,77,0.12)", color: "var(--bv-status-failed)" }}>{cn("danger.tag")}</span>}
                   </span>
                   <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{approvalTitle(a, t)}</span>
                   <span style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline", ...muted }}>

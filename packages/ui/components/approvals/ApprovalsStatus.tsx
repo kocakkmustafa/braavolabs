@@ -14,7 +14,7 @@ export function ApprovalsLoadError({ t, inline, busy, onRetry }: { t: T; inline?
       role="alert"
       tabIndex={-1}
       className="mb-5 flex items-center gap-3 px-4 py-3 rounded-xl text-sm"
-      style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.22)", color: "#FF8A8A", flexWrap: "wrap" }}
+      style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.22)", color: "var(--bv-status-failed)", flexWrap: "wrap" }}
     >
       <span className="material-symbols-outlined" aria-hidden="true" style={{ fontSize: 18, color: "#FF4D4D" }}>error</span>
       <div style={{ flex: "1 1 220px" }}>

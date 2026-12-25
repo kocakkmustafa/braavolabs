@@ -184,10 +184,10 @@ export default function ComparePanel({ companyId }: { companyId: string }) {
               </select>
             </label>
             {unsupported && !view.loading && <p className="text-sm" role="status">{t("unavailable")}</p>}
-            <div className="flex gap-2">
-              <button type="button" aria-label={`${t("up")} ${row.provider} / ${row.model}`} disabled={view.busy || i === 0} onClick={() => move(key, -1)}>{t("up")}</button>
-              <button type="button" aria-label={`${t("down")} ${row.provider} / ${row.model}`} disabled={view.busy || i === view.selections.length - 1} onClick={() => move(key, 1)}>{t("down")}</button>
-              <button type="button" aria-label={`${t("remove")} ${row.provider} / ${row.model}`} disabled={view.busy} onClick={() => remove(key)}>{t("remove")}</button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" aria-label={`${t("up")} ${row.provider} / ${row.model}`} disabled={view.busy || i === 0} onClick={() => move(key, -1)}>{t("up")}</button>
+              <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" aria-label={`${t("down")} ${row.provider} / ${row.model}`} disabled={view.busy || i === view.selections.length - 1} onClick={() => move(key, 1)}>{t("down")}</button>
+              <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" aria-label={`${t("remove")} ${row.provider} / ${row.model}`} disabled={view.busy} onClick={() => remove(key)}>{t("remove")}</button>
             </div>
           </li>;
         })}
@@ -195,9 +195,9 @@ export default function ComparePanel({ companyId }: { companyId: string }) {
       {view.loading && <p role="status">{t("loading")}</p>}
       {!view.loading && view.options?.selections.length === 0 && <p role="status">{t("noModels")}</p>}
       {view.error && <p role="alert" className="text-sm" style={{color: "var(--bv-status-failed)"}}>{view.error}</p>}
-      <div className="flex gap-3">
-        <button type="button" disabled={view.busy || view.loading} onClick={() => void loadOptions()} className="bv-btn-secondary">{t("refresh")}</button>
-        <button type="submit" disabled={view.busy || view.loading || !valid || view.query.trim().length < 5} className="bv-btn-primary">{view.busy ? t("running") : t("start")}</button>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" disabled={view.busy || view.loading} onClick={() => void loadOptions()} className="bv-btn bv-btn-ghost disabled:opacity-50">{t("refresh")}</button>
+        <button type="submit" disabled={view.busy || view.loading || !valid || view.query.trim().length < 5} className="bv-btn bv-btn-primary disabled:opacity-50">{view.busy ? t("running") : t("start")}</button>
       </div>
       {view.busy && <p role="status">{t("running")}</p>}
     </form>

@@ -197,7 +197,7 @@ function Scene({
         {cta && (
           <Link href={cta.href} className="btn-primary glow-cyan text-sm font-semibold no-underline">
             {cta.label}
-            <span className="material-symbols-outlined" style={{ fontSize: 18 }}>
+            <span className="material-symbols-outlined bv-dir" style={{ fontSize: 18 }}>
               arrow_forward
             </span>
           </Link>
