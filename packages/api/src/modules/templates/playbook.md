@@ -62,10 +62,12 @@ is copied: a replay asks for its own approvals.
 - Why not the ONY-06 policy epoch: it is one counter for the whole tenant and moves when any member joins or an agent of
   any workspace is edited, so every playbook would end each time. The digests cover the same inputs for one workspace.
 - Cap: the run's `jobBudget` limits, `budgetUsd` as `maxUsd` when lower (0 means no
-  budget), the observed step count as `maxSteps` when the run had no step limit, and
-  the observed settled cost as `maxUsd` when the run had no USD limit and spent
-  something (`capSource` says `inherited` or `observed`). A run that spent nothing and
-  had no USD limit leaves `maxUsd` open (a 0 limit would stop before the first step).
+  budget), and the observed step count as `maxSteps` when the run had no step limit
+  (`capSource` says `inherited` or `observed`). A run without a USD limit leaves `maxUsd`
+  open: a cost is not a limit anybody set, and it is always below the highest possible price
+  that `PROVIDER_SPEND_CAP` sets aside for a call, so such a replay could not start. The plan's,
+  the company's and the other budgets hold for a replay as for any run. A `maxUsd` that an earlier
+  capture marked `observed` is not applied.
 
 ## Replay limit
 
@@ -107,8 +109,7 @@ first). The cap and the start by hand are held at every start. Its steps can be 
 instructions; saving its first good run freezes them. With the flag off an import with a cap is refused (409 `playbooks_off`). A damaged playbook is not exported (409). Older clients refuse
 a file with a cap instead of dropping it; update clients first.
 
-A published template shows its cap to whoever may read the template. When the source run had no USD limit, that is the
-cost the run was observed to have.
+A published template shows its cap to whoever may read the template.
 
 ## Not covered
 

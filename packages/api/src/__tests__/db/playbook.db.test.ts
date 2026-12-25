@@ -175,7 +175,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("captures a playbook only f
     // An admin may capture another owner's run; a run with no budget inherits the observed step count.
     const noBudget = await capture(await makeRun({ jobBudget: null }), admin);
     expect(noBudget.status).toBe(201);
-    expect((await noBudget.json() as { cap: object }).cap).toEqual({ maxSteps: 2, maxUsd: 0.5, warnRatio: 0.8 });
+    expect((await noBudget.json() as { cap: object }).cap).toEqual({ maxSteps: 2, warnRatio: 0.8 });
 
     const inTime = await capture(await makeRun({ jobBudget: timed, legMs: 59_000 }));
     expect(inTime.status).toBe(201);

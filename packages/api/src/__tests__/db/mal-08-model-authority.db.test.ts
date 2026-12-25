@@ -230,6 +230,19 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect(log.details).toEqual({ modelMode: { from: null, to: "CASCADE" } });
   });
 
+  it("an agent that goes back to the mode of its company is judged like one that turns CASCADE on", async () => {
+    await db.company.update({ where: { id: seed.companyId }, data: { config: { modelMode: "CASCADE" } } });
+    await db.agent.update({ where: { id: agentId }, data: { model: A, modelMode: "DIRECT" } });
+    const back = () => call("PATCH", agentPath(), member, { modelMode: null });
+    vi.stubEnv("TEAM_MODEL_POLICIES", JSON.stringify([
+      { tenantId: seed.tenantId, companyId: seed.companyId, allowed: [{ provider: "ANTHROPIC", model: A }] }]));
+    expect(await back()).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
+    expect((await db.agent.findUniqueOrThrow({ where: { id: agentId } })).modelMode).toBe("DIRECT");
+    // A company that answers directly derives nothing.
+    await db.company.update({ where: { id: seed.companyId }, data: { config: { modelMode: "DIRECT" } } });
+    expect((await back()).status).toBe(200);
+  });
+
   it("a change approved against another model or level is refused as a conflict and writes nothing", async () => {
     const change = (expected: unknown) => call("PATCH", agentPath(), admin, { model: A, expected });
     expect(await change({ model: B })).toMatchObject({ status: 409, body: { code: "AGENT_CHANGED" } });

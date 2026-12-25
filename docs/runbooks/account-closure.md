@@ -19,7 +19,7 @@ The same list opens more than this page. Name only people who may do all of it:
 | Bench | start a run, which calls paid models |
 | Operations switches | read whether `JOB_STATE_DUAL_WRITE`, `EXACT_ACTION_APPROVAL` and `STEP_APPROVAL_GATE` are on; nothing can be switched there |
 
-The connector marketplace and the bench compare only the address, not whether it is verified. So list an address only after its account exists and is verified, and take it off the list before that account is deleted.
+Every area asks for a verified address. List an address only after its account exists and is verified, and take it off the list before that account is deleted.
 
 ## What is checked first
 
