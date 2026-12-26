@@ -76,7 +76,7 @@ OFF: `/open`, `/withdraw` and `/approvals/:id/paired/site` are 404 and no answer
 - `POST /withdraw {decisionId}` gives `{ "withdrawn": boolean }`: the computer cancelled the question or ends.
 - `/claim` can add `over: true` to `refused` (nobody refused: the run is over, or the minutes of the yes ended before the run went on) and `granted: { actionHash, expiresAt, principal }` to `claimed`.
 - **Phone:** `POST /approvals/:id/paired/site` with `{}` and the phone's pairing handle gives `{ approvalId }`, a new `p16_` grant to review and sign, or the same one while it can still be signed. 404 for every refusal, also when the computer has not asked `/claim` for a minute: a yes would reach nobody. No push.
-- In the approval list the row carries `siteQuestion: { surface, mine }` without the site; `POST /approvals/:id/open` answers `blocked: "other_device"`: there it can only be refused.
+- In the approval list the row has the type `SITE_PERMISSION` (also in the run detail) and `siteQuestion: { surface, mine }`, without the site; `POST /approvals/:id/open` answers `blocked: "other_device"`: there it can only be refused.
 - Nothing is held meanwhile: no run, no lock, no budget. The hourly look closes a question whose run is over.
 
 ## Phone decisions (`phone-permission.ts`)

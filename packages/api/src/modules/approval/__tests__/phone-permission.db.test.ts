@@ -678,6 +678,10 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const text = await get.text();
       expect(text).not.toContain("example.org");
       expect(text).toContain('"siteQuestion":{"surface":"desktop","mine":true}');
+      // On the run's own page it is no question of the agent either: nobody is offered a field for words.
+      const typeOf = (rows: { id: string; type: string }[]) => rows.find(r => r.id === listed3.decisionId)?.type;
+      const detail = await fetch(base + "/runs/" + runId, { headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "ADMIN" }, process.env.JWT_SECRET!) } });
+      expect([typeOf(JSON.parse(text)), typeOf((await detail.json() as { approvals: [] }).approvals)]).toEqual(["SITE_PERMISSION", "SITE_PERMISSION"]);
       const card3 = await request(`/approvals/${listed3.decisionId}/open`, "", {});
       expect([card3.status, await card3.json()]).toMatchObject([200, { blocked: "other_device", window: null }]);
       // Switched OFF again while it waits: the old rule ends it.
