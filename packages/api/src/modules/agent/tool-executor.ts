@@ -1488,13 +1488,21 @@ export async function executeTool(
   }
 
   // GUV-03, no-op without a run owner. Nothing was sent yet: what was reserved for the call is given back.
-  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool, context.hierarchical === "worker").catch(async (err) => {
+  // With it goes the "already requested" mark; if that fails it stays: the safe side.
+  const giveBack = async () => {
+    const where = paidEffect;
+    if (where) await import("../../lib/task-effects").then((m) => m.releaseEffect(where))
+      .catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) await settlePaidSpend(context, paidReservation, "failed", undefined, true);
+  };
+  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool, context.hierarchical === "worker").catch(async (err) => {
+    await giveBack();
     throw err;
   });
   if (guard && event) {
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
-    if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
+    if (!await toolScope(tenantId,()=>beginTool(event)).catch(async () => { await giveBack(); throw new ResumeClaimError(false); })) {
+      await giveBack();
       guard.paused = true;
       return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
     }

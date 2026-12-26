@@ -192,6 +192,9 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       }
       await record(approvalId, outcome, true);
     };
+    // Unreadable counts as used: the safe side.
+    const stillUnused = () => prisma.approval.findFirst({ where: { id: approvalId, runId, run: runScope }, select: { consumedAt: true } })
+      .then((now) => !!now && now.consumedAt === null, () => false);
     const idx = pausedToolMessageIndex(messages, approvalId);
     if (row.type !== "SPEND" || !toolName || meta.gate === "step" || meta.input === undefined) {
       await finish("NOT_RUN", "not a replayable tool call", undefined, idx);
@@ -311,6 +314,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
         else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        // The run was paused before the approval was spent: it is still good, and the next pass runs the action.
+        else if (res.refused === "later" && !res.paidRefused && await stillUnused()) await finish("NOT_RUN", res.error, undefined, idx, res.toolCallId, true);
         else if (res.refused === "later" && !res.paidRefused) {
           await finish("NOT_RUN", (res.error ?? "refused") + ". Nothing was sent; a new request needs a new approval", undefined, idx, res.toolCallId, false, false, true);
           messages[idx] = { ...messages[idx], content: JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." }) };
