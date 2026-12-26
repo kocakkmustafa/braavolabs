@@ -452,6 +452,14 @@ calls of the loop. Steering and chat messages from other members, and agent
 prompt edits, reach a member-paid run; they are logged and bounded by the
 budgets.
 
+## Pause and rerun
+
+- **A pause around a reservation is a pause.** When the run went to `PAUSED` or `WAITING_APPROVAL` before the call was sent, nothing is sent, an
+  open reservation is given back and the step is parked; after the resume it reserves again under a new call id. A stop, a cancel or a used-up
+  limit stays a refusal and ends the step. Each reservation given back uses one of the turns a run may take.
+- **The rerun of a step on a run that is over is refused** ("Provider spend blocked: forbidden"): nothing is sent, held or done, and the step
+  says `FAILED`. The database accepts a reservation only for a run on `RUNNING` (`guard_spend_hold`); starting the whole run again works.
+
 ## Remaining gaps (recorded, not done here)
 
 1. **Hierarchical loops** (manager / worker) still run with the loop's
