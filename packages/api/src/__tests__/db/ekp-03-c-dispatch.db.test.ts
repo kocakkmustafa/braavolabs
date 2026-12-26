@@ -361,10 +361,10 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
 
       // Every link lost: the step ends with the provider's failure, and each send is on record.
       dispatch.mockReset().mockImplementation(lost);
-      const before = rows.length;
       await expect(f.step()).rejects.toThrow();
-      expect(await f.log("model.cost.unknown")).toHaveLength(before + f.sent().length);
-      expect(f.sent().length).toBeGreaterThan(0);
+      expect(f.sent()).toEqual([f.keys.company, fallback, f.keys.company, fallback]);
+      expect((await f.log("model.cost.unknown")).map(r => (r.details as { answered?: false }).answered === false).sort())
+        .toEqual([false, true, true, true]);
     } finally { await f.dispose(); }
   }, 300_000);
 
