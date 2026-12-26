@@ -41,6 +41,10 @@ export const CONFIRM_MS = 10 * 60_000;
 /** Jobs one process may be creating at once; see createTelegramJob. */
 export const MAX_STARTING = 2;
 let starting = 0;
+/** The messages this process is making a job of. The row itself is locked only after the person and their phone were checked. */
+const underWay = new Map<string, number>();
+const messageKey = (tenantId: string, updateId: string) => JSON.stringify([tenantId, updateId]);
+export const startsNow = (tenantId: string, updateId: string) => underWay.has(messageKey(tenantId, updateId));
 
 /** What became of a consumed update; stored once in telegram_updates.outcome. */
 export type TelegramOutcome = "authority_refused" | "started" | "start_replayed" | "start_refused" | "start_ambiguous";
@@ -86,6 +90,8 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
   // before take, so a busy process never spends a consent on a starved start.
   if (starting >= MAX_STARTING) throw new NotTried();
   starting++;
+  const key = messageKey(tenantId, updateId);
+  underWay.set(key, (underWay.get(key) ?? 0) + 1);
   try {
     return await source.transaction(async tx => {
       const began = Date.now();
@@ -101,6 +107,8 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
     return false;
   } finally {
     starting--;
+    const others = underWay.get(key)! - 1;
+    if (others) underWay.set(key, others); else underWay.delete(key);
   }
 }
 

@@ -134,7 +134,7 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
       const consent = consentWithStart(botId, pairing, actor, yes);
       let given: boolean | undefined;
       try {
-        const created = await untried(botId, actor, yes.updateId, () => createTelegramJob(telegramJobStore({
+        const created = await untried(botId, actor, yes.updateId, true, () => createTelegramJob(telegramJobStore({
           botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
           consent: async tx => given = await consent(tx),
         }), yes.updateId));
@@ -150,7 +150,7 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     if (!updateId) return null;
     // The consent is already stored, so from here the answer is about the job
     // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist.
-    const created = await untried(botId, actor, updateId, () => createTelegramJob(telegramJobStore({
+    const created = await untried(botId, actor, updateId, false, () => createTelegramJob(telegramJobStore({
       botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
     }), updateId));
     if (created === "open") return stillOpen;
