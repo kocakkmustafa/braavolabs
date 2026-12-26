@@ -93,6 +93,12 @@ type Say = (key: string, values?: Record<string, string>) => string;
 
 const CONTROL_TITLES: Record<string, string> = { PAUSE: "askPause", RESUME: "askResume", RETRY: "askRetry", STOP: "askStop", TRIGGER: "trigger" };
 
+/** The ids behind a name that somebody gave: two connections can have the same name. */
+function idsOf(a: ReadableApproval): string {
+  const s = isObj(a.details) ? a.details.dataTransferStructured : null;
+  return isObj(s) && s.kind === "external_control" ? [s.connectionId, s.targetId].filter((id) => typeof id === "string" && id).map((id) => ` · ${id}`).join("") : "";
+}
+
 /**
  * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
  * webhook id", 'PAUSE MAKE automation "name"'). Null for every other approval and for a form this version does not know:
@@ -102,7 +108,8 @@ export function externalControl(a: Described): { action: string; platform: strin
   if (a.type !== "EXTERNAL_CONTROL" || typeof a.description !== "string") return null;
   const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
   if (!rest || !Object.hasOwn(CONTROL_TITLES, action!) || !Object.hasOwn(PLATFORMS, platform!)) return null;
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
+  const label = /^automation (".+")$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? (label && label + idsOf(a));
   return target ? { action: action!, platform: PLATFORMS[platform!]!, target, webhook: rest.startsWith("webhook ") } : null;
 }
 

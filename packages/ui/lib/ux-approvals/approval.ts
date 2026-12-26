@@ -1,5 +1,6 @@
 /** BRA-UX-05i — onay merkezi saf yardımcıları (jsdom'suz test edilir). Kaynak yoksa (null) "Bilgi yok"; ASLA uydurulmaz. */
 
+import { ownContent } from "../approvalReading";
 import type { ControlReview } from "../inboxActions";
 
 export type ApprovalRisk = "low" | "medium" | "high";
@@ -85,10 +86,17 @@ export function isDangerous(a: Pick<CenterApproval, "amountUsd" | "details">): b
 
 /** Onay cümlesi eşleşmesi: büyük/küçük harf ve baştaki/sondaki boşluk duyarsız (iç boşluklar tek boşluğa indirilir). */
 export function phraseMatches(input: string, phrase: string, locale?: string): boolean {
-  const norm = (s: string) => s.normalize("NFC").trim().replace(/\s+/g, " ").toLocaleLowerCase(locale).normalize("NFC");
+  // A keyboard may write the other apostrophe.
+  const norm = (s: string) => s.normalize("NFC").replace(/[\u2018\u2019]/g, "'").trim().replace(/\s+/g, " ").toLocaleLowerCase(locale).normalize("NFC");
   const want = norm(phrase);
   return want !== "" && norm(input) === want;
 }
+
+/** What a person types as the yes: "sending" only where the message to be sent is on the card. Checked here alone, never sent. */
+export const phraseKey = (a: Pick<CenterApproval, "artifact">): string => {
+  const kind = ownContent(a.artifact)?.kind;
+  return `app.approvalCenter.danger.${kind === "email" || kind === "message" || kind === "social_post" ? "phrase" : "phraseAction"}`;
+};
 
 /** "Onayla" açık mı: tehlikesizde her zaman; tehlikelide cümle eşleşince. */
 export function canApprove(dangerous: boolean, typed: string, phrase: string, locale?: string): boolean {

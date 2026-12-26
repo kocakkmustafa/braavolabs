@@ -1714,6 +1714,7 @@
         "body": "Spende denaro, è ad alto rischio o non si può annullare.",
         "phraseLabel": "Scrivi «{phrase}» per attivare Approva",
         "phrase": "Approvo l'invio",
+        "phraseAction": "Approvo questa azione",
         "reasonLabel": "Motivo (salvato con la tua decisione)"
       },
       "oneByOne": "Ogni approvazione si decide una per una.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Il budget dell’attività",
       "budgetNote": "non è un limite garantito",
       "noLimit": "Nessun limite massimo",
+      "limitOf": {
+        "tenant": "È il limite dell’intera area di lavoro.",
+        "company": "È il limite dell’azienda.",
+        "project": "È il limite del progetto.",
+        "agent": "È il limite dell’agente.",
+        "run": "È il limite di questa esecuzione.",
+        "job": "È il budget dell’attività."
+      },
       "unboundedBody": "Non è impostato un budget dell’attività, quindi nulla limita quanto questa esecuzione può spendere con le tue chiavi del provider.",
       "reasonsHead": "Perché non è verificato",
       "reason": {

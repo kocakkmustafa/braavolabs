@@ -9,13 +9,22 @@ const t = (key: string) => key;
 describe("the error of a run in words", () => {
   it("a reached limit is a sentence, on the run and on its step", () => {
     for (const scope of ["tenant", "company", "project", "agent", "run", "job"]) {
-      expect(runErrorText(`Step failed: Provider spend blocked: ${scope}`, t)).toBe("app.runCost.limitReached");
-      expect(runErrorText(`Provider spend blocked: ${scope}`, t)).toBe("app.runCost.limitReached");
+      expect(runErrorText(`Step failed: Provider spend blocked: ${scope}`, t)).toBe(`app.runCost.limitReached app.runCost.limitOf.${scope}`);
+      expect(runErrorText(`Provider spend blocked: ${scope}`, t)).toBe(`app.runCost.limitReached app.runCost.limitOf.${scope}`);
+    }
+  });
+  it("says whose limit in every language, with no gap behind a full-width stop", () => {
+    for (const l of locales) {
+      const runCost = JSON.parse(readFileSync(resolve(__dirname, `../../messages/${l}.json`), "utf8")).app.runCost;
+      const say = (key: string) => key.replace("app.runCost.", "").split(".").reduce((o: any, k) => o?.[k], runCost) as string;
+      const texts = ["tenant", "company", "project", "agent", "run", "job"].map(s => runErrorText(`Provider spend blocked: ${s}`, say));
+      expect(new Set(texts).size, l).toBe(6);
+      for (const text of texts) { expect(text).not.toContain("undefined"); expect(text).not.toMatch(/。 | {2}/); }
     }
   });
   it("a step names the limit without saying that the run ended: a refused worker does not end it", () => {
     for (const say of [stepErrorText, stepNoteText]) {
-      expect(say("Step failed: Provider spend blocked: agent", t)).toBe("app.runCost.stepLimitReached");
+      expect(say("Step failed: Provider spend blocked: agent", t)).toBe("app.runCost.stepLimitReached app.runCost.limitOf.agent");
       expect(say("I read the report.", t)).toBe("I read the report.");
     }
     expect(stepErrorText("cost-limit-not-enforced: x", t)).toBe("app.runCost.limitLost");

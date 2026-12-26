@@ -1714,6 +1714,7 @@
         "body": "Gasta dinheiro, é de alto risco ou não pode ser desfeita.",
         "phraseLabel": "Digite “{phrase}” para ativar Aprovar",
         "phrase": "Aprovo o envio",
+        "phraseAction": "Aprovo esta ação",
         "reasonLabel": "Motivo (salvo com a sua decisão)"
       },
       "oneByOne": "Cada aprovação é decidida uma a uma.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Seu orçamento de tarefa",
       "budgetNote": "não é um limite garantido",
       "noLimit": "Sem limite superior",
+      "limitOf": {
+        "tenant": "É o limite de todo o espaço de trabalho.",
+        "company": "É o limite da empresa.",
+        "project": "É o limite do projeto.",
+        "agent": "É o limite do agente.",
+        "run": "É o limite desta execução.",
+        "job": "É o orçamento da tarefa."
+      },
       "unboundedBody": "Não há orçamento de tarefa definido, então nada limita o que esta execução pode gastar nas suas chaves de provedor.",
       "reasonsHead": "Por que não foi verificado",
       "reason": {

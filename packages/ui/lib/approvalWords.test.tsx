@@ -33,6 +33,13 @@ describe("the title of a control", () => {
     expect(externalControl(row({ description: "PAUSE N8N webhook abc" }))?.target).toBe("abc");
     expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"'); // a name somebody gave, not an id
   });
+  it("a name that somebody gave is told apart by the ids behind it", () => {
+    const named = (connectionId: unknown) => row({ description: 'TRIGGER MAKE automation "My Make"', details: { dataTransferStructured: { kind: "external_control", connectionId, targetId: "9" } } });
+    expect(externalControl(named("c1"))?.target).toBe('"My Make" · c1 · 9');
+    expect(lineInWords(named("c1"), t)).not.toBe(lineInWords(named("c2"), t));
+    expect(externalControl(named(7))?.target).toBe('"My Make" · 9');
+    expect(sheet(named("c1")).split("c1 · 9").length - 1).toBe(1);
+  });
   it("one line that stands alone tells two controls apart", () => {
     expect(lineInWords(row(), t)).toBe("app.connections.askPause · n8n · conn-1 · wf-7");
     expect(lineInWords(row({ description: "PAUSE N8N · conn-1 · wf-8 · r1" }), t)).not.toBe(lineInWords(row(), t));
@@ -54,6 +61,13 @@ describe("the title of a control", () => {
       expect(html).toContain("conn-1 · wf-7");
     }
     expect(renderToStaticMarkup(<ApprovalReading approval={row({ type: "TOOL" })} t={t} />)).toBe("");
+  });
+  it("says the target once: the line of the data goes only where it is the same", () => {
+    const withTarget = (targetId: string) => sheet(row({ details: { dataTransferStructured: { kind: "external_control", connectionId: "conn-1", targetId } } }));
+    expect(withTarget("wf-7").split("conn-1 · wf-7").length - 1).toBe(1);
+    expect(withTarget("wf-7")).not.toContain("app.approvalCenter.field.data");
+    expect(withTarget("wf-8")).toContain("conn-1 · wf-8");
+    expect(sheet(row({ details: null }))).toContain("app.approvalCenter.field.data");
   });
   it("stands wherever an outside ask already had its own title", () => {
     for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx", "components/approvals/ApprovalCenter.tsx"]) {

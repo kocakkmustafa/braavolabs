@@ -27,7 +27,7 @@ describe("BRA-240 — onay güvencesi (#386 Ş1): bayrak açıkken İşler'deki 
     const html = render(approval({ amountUsd: "12.50" }), true);
     expect(html).toContain('data-testid="approval-danger"');
     expect(html).toContain('data-testid="approval-confirm-input"');
-    expect(html).toContain("app.approvalCenter.danger.phraseLabel:app.approvalCenter.danger.phrase");
+    expect(html).toContain("app.approvalCenter.danger.phraseLabel:app.approvalCenter.danger.phraseAction");
     expect(approveDisabled(html)).toBe(true);
   });
   it("a disabled Approve looks disabled, an open one does not", () => {
