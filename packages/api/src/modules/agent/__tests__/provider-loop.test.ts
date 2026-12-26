@@ -48,7 +48,7 @@ const benchRunCreate = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/db", () => ({
   prisma: {
     run: { findFirst: runRead },
-    runStep: { updateMany: checkpointWrite, findMany: vi.fn().mockResolvedValue([]) },
+    runStep: { updateMany: checkpointWrite, findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(1) },
     handoffLedger: { updateMany: freezeLedger, update: legacyFreeze },
     steeringMessage: {
       findMany: (...a: unknown[]) => steeringFindMany(...a),
@@ -308,6 +308,22 @@ describe("unified loop — native tool-use on non-Anthropic provider", () => {
     // Real modelPricing cost (llama-3.3-70b @ $0.59/$0.79 per M) — not $2/$8
     const expected = (220 / 1_000_000) * 0.59 + (80 / 1_000_000) * 0.79;
     expect(result.totalCostUsd).toBeCloseTo(expected, 9);
+  });
+
+  it("a long GPT-6 prompt costs the higher rate, a short one the base rate", async () => {
+    const cost = async (inputTokens: number) => {
+      chatCompletionMock.mockResolvedValueOnce(completion({ content: "ok", provider: "OPENAI", model: "gpt-6-sol", inputTokens, outputTokens: 1000 }));
+      return (await runProviderAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [] },
+        { ...GROQ_CONFIG, provider: "OPENAI", model: "gpt-6-sol" })).totalCostUsd;
+    };
+    expect(await cost(272_000)).toBeCloseTo(0.554, 9);
+    expect(await cost(300_000)).toBeCloseTo(1.215, 9);
+  });
+
+  it("an answer that was held back without a text says so instead of ending empty", async () => {
+    chatCompletionMock.mockResolvedValueOnce(completion({ content: "", stopReason: "refused" }));
+    const result = await runProviderAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [] }, GROQ_CONFIG);
+    expect(result.finalContent).toBe("[The provider held the answer back and gave no text.]");
   });
 });
 
@@ -683,9 +699,9 @@ describe("resolveModelForProvider — Agent.model > tenant model > provider defa
 
   it("falls to the provider default when neither agent nor tenant model applies", () => {
     expect(resolveModelForProvider("DEEPSEEK", "claude-sonnet-4-20250514", undefined)).toBe(
-      "deepseek-chat",
+      "deepseek-flash",
     );
-    expect(resolveModelForProvider("GROQ", undefined, null)).toBe("llama-3.3-70b-versatile");
+    expect(resolveModelForProvider("GROQ", undefined, null)).toBe("openai/gpt-oss-120b");
   });
 
   it("accepts legacy claude ids on ANTHROPIC and honours the tenant model otherwise", () => {

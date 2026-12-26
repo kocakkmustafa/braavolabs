@@ -62,7 +62,7 @@ export type ProviderErrorClass = "TRANSIENT" | "FAILOVER" | "FATAL";
 
 const FAILOVER_STATUS = new Set([401, 402, 403]);
 const TRANSIENT_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529]);
-const FATAL_STATUS = new Set([400, 404, 405, 413, 415, 422]);
+const FATAL_STATUS = new Set([400, 404, 405, 410, 413, 415, 422]);
 
 const FAILOVER_TOKENS =
   /insufficient[_\s-]?quota|quota[_\s-]?exceeded|credit|billing|invalid[_\s-]?api[_\s-]?key|api[_\s-]?key[_\s-]?(?:invalid|expired|revoked)|authentication|unauthorized|permission[_\s-]?denied|access[_\s-]?terminated/i;

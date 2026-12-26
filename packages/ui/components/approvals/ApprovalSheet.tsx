@@ -33,9 +33,9 @@ const field: React.CSSProperties = {
 };
 const RISK_COLOR = { low: "var(--color-on-surface-variant)", medium: "var(--bv-status-running)", high: "var(--bv-status-failed)" } as const;
 
-export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when, busy, error, onDecide, onClose }: {
+export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when, busy, error, times = null, onDecide, onClose }: {
   approval: CenterApproval; t: T; legacyT: LegacyT; locale: string; usd: (n: number) => string; when: string | null;
-  busy: boolean; error: string | null;
+  busy: boolean; error: string | null; times?: string[] | null;
   onDecide: (id: string, decision: "APPROVED" | "REJECTED", note: string | undefined) => void; onClose: () => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -44,6 +44,8 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   const [typed, setTyped] = useState("");
   const [reason, setReason] = useState("");
   const [answer, setAnswer] = useState("");
+  // What was typed as a yes belongs to the text it was typed under.
+  useEffect(() => { setTyped(""); }, [approval.shown]);
   const isInput = approval.type === "INPUT";
   const stopReason = needsStopReason(approval);
 
@@ -127,10 +129,10 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
             <dt style={label}>{cn("field.draft")}</dt>
             <dd style={{ ...value, margin: 0 }}>{content ? <ArtifactCard artifact={content} t={legacyT} /> : unknown}</dd>
           </div>
-          {when && (
+          {(times ? times.length > 0 : when) && (
             <div style={{ display: "grid", gap: 2 }}>
               <dt style={label}>{cn("field.requested")}</dt>
-              <dd style={{ ...value, margin: 0 }}>{when}</dd>
+              <dd style={{ ...value, margin: 0 }}>{times ? times.map((line) => <div key={line}>{line}</div>) : when}</dd>
             </div>
           )}
         </dl>

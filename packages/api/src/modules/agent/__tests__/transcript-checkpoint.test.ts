@@ -72,6 +72,7 @@ vi.mock("../../../lib/db", () => ({
       updateMany: async (a: { where: unknown; data: unknown }) => { runUpdate({ where: a.where, data: a.data }); return { count: 1 }; },
     },
     runStep: {
+      findFirst: async () => null,
       create: (...a: unknown[]) => runStepCreate(...a),
       update: (...a: unknown[]) => runStepUpdate(...a),
       // the turn checkpoint is a tenant-bound updateMany (BRA-225); recorded on the same spy

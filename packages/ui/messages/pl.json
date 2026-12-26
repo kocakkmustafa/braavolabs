@@ -138,6 +138,28 @@
         "outsideBy": "To nie jest krok agenta. Pochodzi z zewnętrznego programu {program} ({platform}).",
         "outsideText": "Jego własne słowa, niesprawdzone",
         "outsideEffect": "Tutaj nic się nie dzieje. Program odczyta Twoją odpowiedź i sam będzie działać dalej."
+      },
+      "waiting": {
+        "since": "Czeka od: {value}",
+        "programUntil": "Program czeka do: {value}",
+        "changed": "To się zmieniło. Przeczytaj ponownie, potem zdecyduj. Nic nie wysłano.",
+        "openAgain": "Nic nie wysłano. Przeczytaj jeszcze raz i zatwierdź ponownie.",
+        "noRoom": "W budżecie nie ma teraz na to miejsca. Prośba nadal czeka; zwiększ limit lub spróbuj później.",
+        "unreadable": "Nie można teraz odczytać budżetu, więc nic nie zostało wysłane. Prośba nadal czeka; spróbuj później.",
+        "run_over": "Uruchomienie się zakończyło. Nikt nie musi już o tym decydować.",
+        "workspace_gone": "Firma jest zarchiwizowana. Nikt nie musi już o tym decydować.",
+        "connection_gone": "Połączenie zostało usunięte. Nikt nie musi już o tym decydować.",
+        "step_gone": "Tego kroku nie ma już w planie. Nikt nie musi już o tym decydować.",
+        "takeover_gone": "Przejęcie nie jest już możliwe. Nikt nie musi już o tym decydować.",
+        "program_deadline": "Program przestał czekać. Nikt nie musi już o tym decydować.",
+        "goneOther": "To, czego dotyczyło pytanie, już nie istnieje. Nikt nie musi już o tym decydować.",
+        "plan_changed": "Plan zmienił się od czasu pytania. Teraz możliwa jest tylko odmowa.",
+        "connection_changed": "Połączenie lub jego uprawnienia zmieniły się od czasu pytania. Teraz możliwa jest tylko odmowa.",
+        "asks_off": "Prośby programów zewnętrznych są wyłączone. Teraz możliwa jest tylko odmowa.",
+        "not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
+        "onlyNo": "Teraz możliwa jest tylko odmowa.",
+        "reminder": "Codzienne przypomnienie",
+        "reminderDesc": "Raz dziennie między 9:00 a 18:00 Twojego czasu, bez dźwięku, dopóki coś czeka na Twoją decyzję."
       }
     },
     "companies": {
@@ -333,6 +355,7 @@
       "aiModelsRefresh": "Odśwież modele",
       "aiModelsRefreshing": "Odświeżanie…",
       "aiModelsLive": "Aktualna lista od dostawcy",
+      "aiModelRetired": "Ten model nie jest już oferowany. Wybierz inny.",
       "aiModelsStatic": "Wbudowany katalog (zapasowy)",
       "aiUnknownError": "Nieznany błąd",
       "aiSaveFailed": "Nie udało się zapisać",
@@ -3876,7 +3899,8 @@
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
       "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
-      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony."
+      "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony.",
+      "modelEnded": "Ten model nie jest już oferowany. Wybierz inny."
     },
     "forecast": {
       "loadFailed": "Nie udało się wczytać prognozy. Spróbuj ponownie.",

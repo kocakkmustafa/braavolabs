@@ -1,5 +1,6 @@
 /** BRA-261 — NL-edit never proposes a tool name the registry does not have. Pure: no DB, no network. */
 import { describe, it, expect } from "vitest";
+import { PROVIDER_MODELS } from "../../../services/ai-client";
 import { applyNaturalLanguageEdit, TOOL_ALIASES, type AgentConfig } from "../nl-editor";
 import { registeredNames } from "../tool-policy";
 
@@ -204,5 +205,13 @@ describe("BRA-266 D2: short sentences that are not tool requests, and several to
     const t = edit("add linkedin posting tool and make the tone more formal", []);
     expect(t.updatedConfig.tools).toEqual(["social_create_post"]);
     expect(t.droppedTools).toEqual([]);
+  });
+});
+
+describe("a model by its short name", () => {
+  const model = (text: string) => applyNaturalLanguageEdit({ instruction: text, currentConfig: { ...base, model: "claude-sonnet-5-5" }, registeredTools: registered }).updatedConfig.model;
+  it.each([["switch to gpt-6-sol", "gpt-6-sol"], ["switch to gpt-6-luna", "gpt-6-luna"], ["switch to gpt-4o", "gpt-6-sol"]])("%s", (text, expected) => {
+    expect(model(text)).toBe(expected);
+    expect(PROVIDER_MODELS.OPENAI).toContain(expected);
   });
 });

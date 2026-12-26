@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parseCompareOptions, parseCompareSession } from "./compare";
+import * as modelLists from "./model-lists";
 
 export function deferred<T = any>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -40,6 +41,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
   const store = Object.assign((selector: any) => selector(state()), {getState: state});
   const current = (owner: any) => owner.revision === h.session.revision && owner.tenantId === h.session.tenantId;
   const api = {
+    getAIConfig: async (...args: any[]) => { h.calls.push(["ai", ...args]); return await h.aiConfig; },
     compareOptions: async (...args: any[]) => { h.calls.push(["options", ...args]); return parseCompareOptions(await (h.pendingOptions?.promise ?? h.options), args[1]); },
     startSelectedCompare: async (...args: any[]) => { h.calls.push(["post", args[0], JSON.parse(JSON.stringify(args[1])), args[2]]);
       const value = await (h.pendingStart?.promise ?? h.start);
@@ -69,6 +71,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
       if (name.endsWith("/Toast")) return {useToast: () => ({toast: (...args: any[]) => { h.toasts.push(args); }})};
       if (name.endsWith("/api")) return {api, SessionChangedError};
       if (name.endsWith("/store")) return {useAppStore: store, captureAuthSession: () => ({...h.session}), isAuthSessionCurrent: current};
+      if (name.endsWith("/model-lists")) return modelLists;
       if (name.endsWith("/compare")) return load(resolve(dirname(path), name + ".ts"));
       return {default: () => null};
     };
@@ -91,6 +94,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
   h.render = (commitEffects = true) => { stateCursor = refCursor = memoCursor = effectCursor = 0; h.tree = Component({companyId: h.companyId}); if (commitEffects) h.flushEffects(); return h.tree; };
   h.mount = async () => { h.render(); await settle(); h.render(); h.writes = []; };
   h.find = (type: string, label?: string) => { const node = walk(h.tree, n => n.type === type && (!label || n.props["aria-label"] === label || n.props.children === label)); if (!node) throw new Error(`Missing actual ${type}: ${label}`); return node; };
+  h.where = (test: (node: any) => boolean) => walk(h.tree, test);
   h.change = (type: string, label: string, value: string) => { h.find(type, label).props.onChange({target: {value}}); h.render(); };
   h.click = (label: string) => { const result = h.find("button", label).props.onClick(); h.render(); return result; };
   h.query = (value = "Synthetic question for comparison") => h.change("textarea", "query", value);

@@ -30,6 +30,11 @@ export function approvalsRemove<T extends { id: string }>(prev: ApprovalsLoad<T>
   return prev.status === "ready" ? { ...prev, data: prev.data.filter((a) => a.id !== id) } : prev;
 }
 
+/** The card as the server has it now takes the place of the one on the screen. */
+export function approvalsReplace<T extends { id: string }>(prev: ApprovalsLoad<T>, card: T): ApprovalsLoad<T> {
+  return prev.status === "ready" ? { ...prev, data: prev.data.map((a) => (a.id === card.id ? card : a)) } : prev;
+}
+
 /** Boş liste + yenileme hatası "Her şey temiz" DEĞİL, hata görünümüdür. */
 export function approvalsView<T>(s: ApprovalsLoad<T>): ApprovalsView {
   if (s.status === "loading") return "loading";

@@ -35,7 +35,10 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
   const current = (snap: any) => snap.revision === h.session.revision && snap.generation === h.session.generation && snap.tenantId === h.session.tenantId && snap.userId === h.session.userId;
   const store = Object.assign((selector: any) => selector(state()), { getState: state });
   const api: any = {
-    decideApproval: async (...args: any[]) => { h.calls.push(["post", ...args]); if (h.reject) throw h.reject; return await (h.pending ?? h.response); },
+    decideApproval: async (...args: any[]) => { // The window of the opening is the sixth value; a call without one reads as it always did.
+      h.calls.push(["post", ...(args.length === 6 && args[5] === undefined ? args.slice(0, 5) : args)]); if (h.reject) throw h.reject; return await (h.pending ?? h.response); },
+    // An older server has no such way; `h.open` stands for one that has.
+    openApproval: async (...args: any[]) => { h.calls.push(["open", ...args]); if (h.open) return h.open(...args); throw Object.assign(new Error("Not found"), { status: 404 }); },
     listApprovals: () => {
       h.listCalls = (h.listCalls ?? 0) + 1;
       const queued = h.listQueue?.shift();
@@ -74,7 +77,7 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
       if (name.endsWith("/theme")) return { radii: {} };
       // These are production decision modules, deliberately NOT mocked.
       if (/(^\.\/|\/components\/approvals\/)ApprovalsStatus$/.test(name)) return load(resolve(dirname(path), name + ".tsx"));
-      if (/\/(approvalDecision|useApprovalDecision|approvalsState|inboxActions|approvalReading|draftReading|draftWorkflow)$/.test(name)) {
+      if (/\/(approvalDecision|useApprovalDecision|approvalsState|inboxActions|approvalReading|approvalOpen|draftReading|draftWorkflow)$/.test(name)) {
         const absolute = resolve(dirname(path), name + ".ts");
         if (!existsSync(absolute)) throw new Error("Missing production helper: " + absolute);
         return load(absolute);

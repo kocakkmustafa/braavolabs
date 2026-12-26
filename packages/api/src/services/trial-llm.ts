@@ -5,7 +5,7 @@
  *
  * Why Groq, not OpenAI/Anthropic free tiers?
  *   • Groq has the cheapest aggregate per-token cost on its current free
- *     tier (llama-3.3-70b-versatile is genuinely competent).
+ *     tier (openai/gpt-oss-120b, with tool use).
  *   • Inference is fast (~500 tok/s), so trial users see results in
  *     seconds — strongest demo-to-conversion signal we have.
  *   • Switching providers later is a 1-line change: GROQ_TRIAL_MODEL.
@@ -83,7 +83,7 @@ import {
 /**
  * Reservation ceiling for ONE trial-llm-served unit of work (a full
  * multi-turn pipeline run, capped at TRIAL_MAX_TURNS turns, or a single
- * completion). Sized from real GROQ llama-3.3-70b-versatile pricing
+ * completion). Sized from GROQ pricing of the first trial model
  * ($0.59/$0.79 per M tokens) against a worst-case heavy-tool-use turn —
  * deliberately generous headroom over a typical run's real cost (usually
  * ~$0.01-0.03), not a tight estimate, so settling almost never needs to
@@ -176,7 +176,7 @@ export async function tryConsumeTrialRun(tenantId: string): Promise<TrialDecisio
   }
 
   const trialKey = process.env.GROQ_API_KEY!;
-  const trialModel = process.env.GROQ_TRIAL_MODEL || "llama-3.3-70b-versatile";
+  const trialModel = process.env.GROQ_TRIAL_MODEL || "openai/gpt-oss-120b";
 
   return {
     config: {
@@ -284,4 +284,4 @@ export async function getTrialStatus(tenantId: string): Promise<{
 }
 
 // Cheap re-export so executor can avoid importing env directly.
-export const trialModel = () => env.GROQ_TRIAL_MODEL || "llama-3.3-70b-versatile";
+export const trialModel = () => env.GROQ_TRIAL_MODEL || "openai/gpt-oss-120b";

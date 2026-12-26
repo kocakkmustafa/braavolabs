@@ -16,6 +16,7 @@
  * template costs ZERO trial Groq runs — those are saved for the actual
  * pipeline executions that show value.
  */
+import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import { starterDemo } from "./starter-demo";
 import { Router } from "express";
 import { z } from "zod";
@@ -183,11 +184,10 @@ starterRouter.post("/:id/clone", authMiddleware, async (req, res, next) => {
             role: agentDef.role,
             systemPrompt: agentDef.systemPrompt,
             tools: assertSystemToolsRegistered(agentDef.tools, "starter.create") as unknown as object,
-            // model + maxTokens use the schema defaults (sonnet-4 + 4096),
-            // but the trial path overrides at execution time to route
-            // through Groq llama-3.3-70b-versatile. So we don't need to
-            // hard-code model on the agent row — keeps the template
-            // portable (BYOK users get their own model on the same agent).
+            // The trial path overrides the model at execution time to route
+            // through the Groq trial model, and a BYOK user of another
+            // provider gets their own model on the same agent.
+            model: NEW_AGENT_MODEL,
           },
         });
         roleToAgentId.set(agentDef.role, agent.id);

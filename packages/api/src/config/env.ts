@@ -66,8 +66,8 @@ const envShape = z.object({
   AUTH_COOKIE_MODE: z.string().optional().default("false").transform((v) => v === "true"),
   LLM_PROVIDER: z.enum(["local", "api"]).default("api"),
   ANTHROPIC_API_KEY: z.string().optional(),
-  // Default to Sonnet 4.5 (best price/perf for typical agent workloads). Override
-  // via env for callers that need Opus 4 or Haiku 4.5. Validate against the
+  // Default to Sonnet 5.5 (best price/perf for typical agent workloads). Override
+  // via env for callers that need Opus or Haiku. Validate against the
   // PROVIDER_MODELS list in services/ai-client.ts before changing the default.
   CLAUDE_MODEL: z.string().default("claude-sonnet-5-5"),
   STRIPE_SECRET_KEY: z.string().optional(),
@@ -202,7 +202,7 @@ const envShape = z.object({
   // Empty = trial system off (older tenants or self-hosted deployments
   // where the operator doesn't want to pay for LLM trials).
   GROQ_API_KEY: z.string().optional(),
-  GROQ_TRIAL_MODEL: z.string().default("llama-3.3-70b-versatile"),
+  GROQ_TRIAL_MODEL: z.string().default("openai/gpt-oss-120b"),
   CEREBRAS_API_KEY: z.string().optional(),
   ZHIPU_API_KEY: z.string().optional(),
   // ── Forge onboarding trial-credit cap (FAZ1-1C) ──

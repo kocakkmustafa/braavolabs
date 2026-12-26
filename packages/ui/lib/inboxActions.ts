@@ -1,5 +1,6 @@
 /** BRA-P0-04e — onay kararı / makbuz / gönderim sonuçlarının saf sınıflandırması. */
 import type { ApprovalDecision, ApprovalDecisionOutcome } from "./approvalDecision";
+import type { YesOutcome } from "./approvalOpen";
 
 /**
  * ENT-10: the review the list pins to a waiting n8n or Make control. The server accepts an approval only with exactly these
@@ -40,25 +41,28 @@ export type DecisionResult =
 /** Karar hatasını sınıflar (403 yetki, 404/409 bayat, diğer genel). Paylaşımlı: inbox ve onay sayfaları. */
 export function decisionErrorKind(err: unknown): "forbidden" | "takenBack" | "stale" | "error" {
   const { status, code } = (err ?? {}) as { status?: unknown; code?: unknown };
-  if (status === 409 && code === "RUN_NOT_READY") return "error"; // not saved, nobody decided: send it again
+  if (status === 409 && (code === "RUN_NOT_READY" || code === "RUN_BUDGET_UNREADABLE")) return "error"; // not saved, nobody decided: send it again
   if (status === 409 && code === "APPROVAL_TAKEN_BACK") return "takenBack";
   if (status === 403) return "forbidden";
   if (status === 404 || status === 409) return "stale";
   return "error";
 }
 
-export async function decideResult(
-  send: () => Promise<ApprovalDecisionOutcome>, a?: Card,
-): Promise<DecisionResult> {
+/** `look` (`lib/approvalOpen.ts`): nothing was sent, the card is to be read again. */
+export async function decideResult<C extends Card = Card>(
+  send: () => Promise<ApprovalDecisionOutcome | YesOutcome<C, ApprovalDecisionOutcome>>, a?: Card,
+): Promise<DecisionResult | Extract<YesOutcome<C, never>, { kind: "look" }>> {
   try {
-    const r = await send();
+    const answer = await send();
+    if ("kind" in answer && answer.kind === "look") return answer;
+    const r = "kind" in answer ? answer.result : answer;
     return r.claimFailed === true ? { kind: "claimFailed" } : { kind: "ok" };
   } catch (err) {
     return { kind: controlRefused(a, err) ? "controlRefused" : decisionErrorKind(err) };
   }
 }
 
-export function decisionMessageKey(k: DecisionResult["kind"]): string | null {
+export function decisionMessageKey(k: DecisionResult["kind"] | "look"): string | null {
   switch (k) {
     case "forbidden": return "app.inbox.approvalForbidden";
     case "takenBack": return "app.inbox.takenBack";
@@ -70,7 +74,7 @@ export function decisionMessageKey(k: DecisionResult["kind"]): string | null {
 }
 
 /** Karar sonrası listeler yenilenmeli mi? (403/genel hatada kart olduğu gibi kalır.) */
-export const refreshesLists = (k: DecisionResult["kind"]) => k === "ok" || k === "claimFailed" || k === "stale" || k === "takenBack" || k === "controlRefused";
+export const refreshesLists = (k: DecisionResult["kind"] | "look") => k === "ok" || k === "claimFailed" || k === "stale" || k === "takenBack" || k === "controlRefused";
 
 /** Makbuz: yalnız sunucunun `receipt_not_found` 404'ü "makbuz yok"; koşu bulunamadı vb. hata. */
 export function receiptFailureKind(err: unknown): "none" | "error" {

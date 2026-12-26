@@ -57,6 +57,7 @@ async function main() {
     create: {
       id: "agent-content-creator",
       companyId: company.id,
+      model: "claude-sonnet-5-5",
       name: "Content Creator",
       role: "content_creator",
       systemPrompt:
@@ -75,6 +76,7 @@ async function main() {
     create: {
       id: "agent-analytics",
       companyId: company.id,
+      model: "claude-sonnet-5-5",
       name: "Analytics Agent",
       role: "analytics",
       systemPrompt:
@@ -90,6 +92,7 @@ async function main() {
     create: {
       id: "pipeline-daily-content",
       companyId: company.id,
+      model: "claude-sonnet-5-5",
       name: "Daily Content Pipeline",
       description: "Generate and publish daily social media content",
       trigger: "SCHEDULED",

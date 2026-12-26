@@ -223,8 +223,8 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     const create = () => call("POST", `/companies/${seed.companyId}/agents`, member, { name: "n", role: "r", modelMode: "CASCADE" });
     expect(await create()).toMatchObject({ status: 422, body: { details: { reason: "policy" } } });
     vi.stubEnv("TEAM_MODEL_POLICIES", undefined);
-    // The model the route judges a new agent from is the one the database gives it.
-    expect(await create()).toMatchObject({ status: 201, body: { model: "claude-sonnet-4-20250514" } });
+    // The model the route judges a new agent from is the one written with its row.
+    expect(await create()).toMatchObject({ status: 201, body: { model: "claude-sonnet-5-5" } });
     expect((await on()).status).toBe(200);
     const log = await db.activityLog.findFirstOrThrow({ where: { resourceId: agentId, action: "agent.update" } });
     expect(log.details).toEqual({ modelMode: { from: null, to: "CASCADE" } });
@@ -378,8 +378,7 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       expect((await set(member, { reasoningEffort: "high" })).status).toBe(403);
       expect((await set(admin, { model: FAST, reasoningEffort: "high" })).status).toBe(200);
       expect((await options()).body).toMatchObject({
-        options: expect.arrayContaining([
-          { model: FAST, refusal: null, reasoningEfforts: ["low", "medium", "high"] }, { model: PLAIN, refusal: null, reasoningEfforts: [] }]),
+        options: [{ model: FAST, refusal: null, reasoningEfforts: ["low", "medium", "high"] }], // PLAIN is stored only
         agents: [{ id: agentId, model: FAST, reasoningEffort: "high" }],
       });
       expect(await step()).toMatchObject({ model: FAST, reasoning_effort: "high" });

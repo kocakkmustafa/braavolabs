@@ -73,7 +73,7 @@ describe("env parse (zod 4)", () => {
   it("coerces numbers and applies defaults", async () => {
     let env = await loadEnv();
     expect(env.API_PORT).toBe(8080);
-    expect(env.GROQ_TRIAL_MODEL).toBe("llama-3.3-70b-versatile");
+    expect(env.GROQ_TRIAL_MODEL).toBe("openai/gpt-oss-120b");
     env = await loadEnv({ API_PORT: "5360", SENTRY_TRACES_SAMPLE_RATE: "0.2", TRUST_PROXY_HOPS: "2" });
     expect(env.API_PORT).toBe(5360);
     expect(env.SENTRY_TRACES_SAMPLE_RATE).toBe(0.2);

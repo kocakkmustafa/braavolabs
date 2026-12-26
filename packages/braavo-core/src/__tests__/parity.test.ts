@@ -22,4 +22,16 @@ describe("parity with packages/api", () => {
     const urls = Object.fromEntries([...block.matchAll(/([A-Z]+):\s*"([^"]*)"/g)].map(m => [m[1], m[2]]));
     expect(urls).toEqual({ ...PROVIDER_BASE_URLS });
   });
+
+  it("the rules by model match ai-client.ts", () => {
+    const core = readFileSync(join(__dirname, "../model-wire.ts"), "utf8");
+    const part = (source: string, start: string, first: string, end: string) => {
+      const from = source.indexOf(first, source.indexOf(start));
+      expect(source.includes(start) && from > -1).toBe(true);
+      return source.slice(from, source.indexOf(end, from));
+    };
+    for (const [start, first, end] of [["function modelFields(", "  const m =", "\n}\n"], ["const REPLAYED_FIELDS", "\n", "\n};\n"]]) {
+      expect(part(core, start, first, end)).toBe(part(api("services/ai-client.ts"), start, first, end));
+    }
+  });
 });

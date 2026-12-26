@@ -17,9 +17,10 @@ import { useLocalizedFailure } from "../../lib/localized-error";
 import { useDisplayFormats } from "../../lib/useDisplayFormats";
 import { formatDateTime, currentTimeZone } from "../../i18n/locales";
 import {
-  approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsView, initialApprovalsLoad, startApprovalsLoad,
+  approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsReplace, approvalsView, initialApprovalsLoad, startApprovalsLoad,
   type ApprovalsLoad,
 } from "../../lib/approvalsState";
+import { decideCard, oneTap, waitingLines } from "../../lib/approvalOpen";
 import { approvalTitle } from "../../lib/approvalReading";
 import { isDangerous, parseAmount, toolName, type CenterApproval } from "../../lib/ux-approvals/approval";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
@@ -82,6 +83,9 @@ export default function ApprovalCenter() {
     else heading.current?.focus();
   }, [selectedId]);
 
+  /** False once the person left this page. */
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const decide = useApprovalDecision({
     scopeKey: sessionRevision,
     captureSession: captureAuthSession,
@@ -89,7 +93,18 @@ export default function ApprovalCenter() {
     request: async (id, decision) => {
       const card = approvals.find((a) => a.id === id);
       try {
-        return { ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current, reviewToSend(card, decision)) };
+        if (!card) return { ran: false };
+        const note = noteRef.current;
+        const session = captureAuthSession();
+        const tap = oneTap(() => isAuthSessionCurrent(session) ? captureAuthSession().token : null, () => here.current);
+        const answer = await decideCard(card, decision, (cardId, shown) => api.openApproval(tap.token(), cardId, shown),
+          (now, window) => api.decideApproval(tap.yes(), id, decision, note, reviewToSend(now, decision), window));
+        if (answer.kind === "sent") return { ran: true, result: answer.result };
+        // Nothing was sent: the card is shown as it is now, and only another tap says yes to that.
+        setLoad((prev) => approvalsReplace(prev, answer.card));
+        if (answer.closed || !answer.card.onlyNo) setError({ id, text: t(answer.say) });
+        if (answer.closed) loadApprovals();
+        return { ran: false };
       } catch (err) {
         // 409 (zaten karara bağlanmış) / 403 (yetki yok): dürüst mesaj + bayat satır kalmasın diye liste yeniden yüklenir.
         const status = (err as { status?: number } | null)?.status;
@@ -130,6 +145,7 @@ export default function ApprovalCenter() {
   const selected = approvals.find((a) => a.id === selectedId) ?? null;
   selectedRef.current = selected ? selected.id : null;
   const when = (v?: string) => (v ? formatDateTime(v, locale, { timeZone: currentTimeZone(), dateStyle: "medium", timeStyle: "short" }) : null);
+  const times = (a: CenterApproval) => waitingLines(a, when, t);
   const typeLabel = (type?: string | null) => cn(`type.${(TYPES as readonly string[]).includes(type ?? "") ? type : "other"}`);
 
   return (
@@ -187,7 +203,7 @@ export default function ApprovalCenter() {
                   <span style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline", ...muted }}>
                     {parseAmount(a.amountUsd) !== null && <span className="bv-numeric" style={{ fontSize: 18, color: "var(--bv-status-running)" }}>{displayFormat.usd(parseAmount(a.amountUsd) as number)}</span>}
                     {a.run?.pipeline?.company?.name && <span>{a.run.pipeline.company.name}</span>}
-                    {a.createdAt && <span>{when(a.createdAt)}</span>}
+                    {(times(a) ?? (a.createdAt ? [when(a.createdAt)] : [])).map((line) => <span key={line}>{line}</span>)}
                   </span>
                 </button>
               </li>
@@ -198,7 +214,7 @@ export default function ApprovalCenter() {
 
       {selected && (
         <ApprovalSheet
-          key={selected.id} approval={selected} t={t} legacyT={t} locale={locale} usd={displayFormat.usd} when={when(selected.createdAt)}
+          key={selected.id} approval={selected} t={t} legacyT={t} locale={locale} usd={displayFormat.usd} when={when(selected.createdAt)} times={times(selected)}
           busy={busyIds.has(selected.id)} error={error && error.id === selected.id ? error.text : null}
           onDecide={(id, decision, note) => { noteRef.current = note; void decide(id, decision); }}
           onClose={closeSheet}

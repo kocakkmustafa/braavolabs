@@ -1,6 +1,7 @@
 // ENT-06 e (BRA-489): what a step rerun (POST /runs/steps/:id/rerun) must do about money. The route runs the step
 // outside the runner, so nobody else asks the monthly limits or adds the cost to the run. Behind RUN_BUDGET_SOURCE
 // (default OFF: both functions return at once, the route behaves as before). See run-budget.md, "Step reruns".
+import { ownerWhere } from "../run/owner-context";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
@@ -44,7 +45,8 @@ export async function addRerunCost(
   if (!Number.isFinite(paid) || paid <= 0) return;
   try {
     // An unset cost is 0 here: NULL + x stays NULL in the database.
-    const where = { id: runId, pipeline: { company: { tenantId } } };
+    // A worker that took the run meanwhile has counted the step's row.
+    const where = { id: runId, pipeline: { company: { tenantId } }, ...ownerWhere(runId) };
     await tenantTx(async tx => {
       const { count } = await tx.run.updateMany({ where: { ...where, costUsd: null }, data: { costUsd: paid } });
       if (count === 0) await tx.run.updateMany({ where, data: { costUsd: { increment: paid } } });

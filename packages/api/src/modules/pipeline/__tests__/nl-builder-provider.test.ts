@@ -18,6 +18,7 @@
  * Router handlers are exercised directly (same zero-network harness as
  * pipeline-router-schedule.test.ts).
  */
+import { retiredModelMessage } from "../../../lib/retired-models";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Router } from "express";
 
@@ -204,6 +205,14 @@ describe("POST /pipelines/from-natural-language — D-013 provider resolution", 
     expect(chatCompletionMock.mock.invocationCallOrder[0]).toBeLessThan(
       commitTrialCompletionMock.mock.invocationCallOrder[0],
     );
+  });
+
+  it("a model that is no longer offered is passed on after the refund, not called unreachable", async () => {
+    resolveTenantCompletionLinkMock.mockResolvedValue({ provider: "OPENAI", source: "byok-default", config: { provider: "OPENAI", model: "gpt-4o" } });
+    const ended = Object.assign(new Error(retiredModelMessage("OPENAI", "gpt-4o")), { name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o", costSoFarUsd: 0 });
+    chatCompletionMock.mockRejectedValue(ended);
+    expect((await invoke(handler, { body })).nextErr).toBe(ended);
+    expect(refundTrialCompletionMock).toHaveBeenCalledOnce();
   });
 
   it("REFUND: provider call throws → 502 and the trial counter is NEVER committed", async () => {

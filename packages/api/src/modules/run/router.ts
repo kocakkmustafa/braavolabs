@@ -21,6 +21,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { tenantTxDb } from "../../lib/tenant-tx-db";
 import { AppError } from "../../middleware/error";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { isRetiredRefusal } from "../../lib/retired-models";
 import { scopeStopEnabled } from "../governance/scope-stop";
 import { rateLimit } from "../../middleware/rateLimit";
 import { logger } from "../../lib/logger";
@@ -366,7 +367,7 @@ runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
       // Refund an unused hosted-trial cost reservation before rethrowing —
       // symmetric with the commit below (exactly one of the two must fire).
       await refundTrialCompletion(req.auth!.tenantId, link.source);
-      if (err instanceof ScopeStopError) throw err;
+      if (err instanceof ScopeStopError || isRetiredRefusal(err)) throw err;
       throw new AppError(502, "Couldn't reach your AI provider to generate an explanation. Try again shortly.");
     }
     // Count the trial slot only after a successful serve (D-009/D-013 parity).

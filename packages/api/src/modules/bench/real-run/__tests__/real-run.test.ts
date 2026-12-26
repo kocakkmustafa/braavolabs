@@ -11,7 +11,7 @@ import { SCORING_FINGERPRINT, SCORING_VERSION, scoreAnswer } from "../scoring";
 import { parseArgs, runCli } from "../cli";
 import { createLiveProvider } from "../live-provider";
 
-const PINNED_HASH = "3c1d08ceb9ca78efbfd73070856050ab345e0c9f93daaebcd197308be4f8883a";
+const PINNED_HASH = "cfae40076b4a28058896ace4da98fd80cdebff8d03c1156f0e537a5fb1236ab5";
 const TARGETS: Target[] = [
   { provider: "ANTHROPIC", model: "claude-sonnet-5-5" },
   { provider: "OPENAI", model: "gpt-4o" },
@@ -381,7 +381,7 @@ describe("CLI parsing", () => {
     expect(parseArgs([]).targets.map((t) => t.provider)).toEqual(["ANTHROPIC", "OPENAI"]);
     expect(() => parseArgs(["--providers", "ANTHROPIC,GOOGLE"])).toThrow(/--model-GOOGLE/);
     const t = parseArgs(["--model-google", "gemini-x"]).targets;
-    expect(t.map((x) => `${x.provider}/${x.model}`)).toEqual(["ANTHROPIC/claude-sonnet-5-5", "OPENAI/gpt-4o", "GOOGLE/gemini-x"]);
+    expect(t.map((x) => `${x.provider}/${x.model}`)).toEqual(["ANTHROPIC/claude-sonnet-5-5", "OPENAI/gpt-6-sol", "GOOGLE/gemini-x"]);
   });
   it("--model-<provider> is case-insensitive, both forms", () => {
     expect(parseArgs(["--model-openai=gpt-4o-mini"]).targets[1]).toEqual({ provider: "OPENAI", model: "gpt-4o-mini" });
@@ -495,7 +495,7 @@ describe("CLI", () => {
     expect(r.exitCode).toBe(0);
     expect(r.report?.mode).toBe("live");
     expect(r.report?.targets).toHaveLength(3);
-    expect(s.lines[0]).toContain("ANTHROPIC/claude-sonnet-5-5, OPENAI/gpt-4o, GOOGLE/gemini-1.5-pro");
+    expect(s.lines[0]).toContain("ANTHROPIC/claude-sonnet-5-5, OPENAI/gpt-6-sol, GOOGLE/gemini-1.5-pro");
     expect(s.lines.join("\n")).toMatch(/prices not verified/);
     const all = [s.lines.join("\n"), readFileSync(join(d2, "bench-real-run.json"), "utf8"), readFileSync(join(d2, "bench-real-run.md"), "utf8")].join("\n");
     expect(all).not.toContain("SENTINEL");

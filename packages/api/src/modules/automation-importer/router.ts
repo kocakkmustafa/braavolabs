@@ -1,3 +1,4 @@
+import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import { memberCompany } from "../../lib/company-scope";
 /**
  * External automation importer.
@@ -193,6 +194,7 @@ automationImporterRouter.post("/", async (req, res, next) => {
               name: spec.name,
               role: spec.role,
               systemPrompt: spec.systemPrompt,
+              model: NEW_AGENT_MODEL,
             },
           });
         }

@@ -185,7 +185,7 @@ export async function composeAgent(
   } catch (err) {
     logger.warn({ tenantId, replyLen: result.content.length }, "Composer JSON extract failed");
     throw new Error(
-      `LLM did not return valid JSON. The provider may not support strict JSON output — try Claude or GPT-4o instead. (${err instanceof Error ? err.message : "parse error"})`,
+      `LLM did not return valid JSON. The provider may not support strict JSON output — try Claude or GPT-6 instead. (${err instanceof Error ? err.message : "parse error"})`,
     );
   }
 
