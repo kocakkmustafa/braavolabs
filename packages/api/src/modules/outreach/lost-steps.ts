@@ -62,7 +62,7 @@ async function nextStep(tenantId: string, row: Enrollment): Promise<{ step: numb
   return { step: at, dueAt: at < steps.length ? since.getTime() + steps[at]!.delayMs : null };
 }
 
-const record = (db: Pick<Prisma.TransactionClient, "activityLog">, tenantId: string, id: string, action: string, details: Prisma.InputJsonObject, actor = "system") =>
+const record = (db: Prisma.TransactionClient, tenantId: string, id: string, action: string, details: Prisma.InputJsonObject, actor = "system") =>
   db.activityLog.create({ data: { tenantId, actor, action, resource: "outreach_enrollment", resourceId: id, details } });
 
 export async function sweepLostSteps(opts: { tenantId?: string; now?: number } = {}): Promise<{ queued: number; paused: number }> {
@@ -115,7 +115,7 @@ export async function sweepLostSteps(opts: { tenantId?: string; now?: number } =
         }
         await scheduleStep({ tenantId, enrollmentId: id, step }, Math.max(0, (dueAt ?? now) - now), true);
         result.queued++;
-        await record(prisma, tenantId, id, "outreach.requeued", { step, reason: JOB_LOST });
+        await tenantTx((tx) => record(tx, tenantId, id, "outreach.requeued", { step, reason: JOB_LOST }));
       });
     } catch (err) {
       logger.error({ err, enrollmentId: id }, "Outreach sweep: enrollment failed, going on with the rest");
