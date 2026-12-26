@@ -268,7 +268,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
         await expect(attempt()).rejects.toThrow(/loop requires spend authority/);
         vi.stubEnv("PROVIDER_SPEND_CAP", "true");
         vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "0");
-        await expect(attempt()).rejects.toThrow(/loop agentMessages/);
+        await expect(attempt()).rejects.toThrow(/the run's limit of messages between agents is reached\. Start the job as a new run/);
         expect((await f.read()).holds).toHaveLength(0);
         expect(observed).toEqual([]);
         vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
