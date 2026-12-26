@@ -523,14 +523,14 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const metGrant = await open(met.id) as string;
       const metYes = await signed(metGrant, "APPROVED");
       const lock = (tx: Pick<typeof db, "$queryRaw">, id: string) => tx.$queryRaw`SELECT id FROM approvals WHERE id = ${id} FOR UPDATE`;
-      const waits = async () => (await db.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'`)[0]!.n;
+      const waits = async (tx: Pick<typeof db, "$queryRaw">) => (await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)[0]!.n;
       const began = Date.now();
       let answered: Promise<number> | undefined;
       const deleting = await db.$transaction(async tx => {
         await lock(tx, met.id);
         answered = decide(metGrant, metYes);
-        await vi.waitFor(async () => expect(await waits()).toBe(1), { timeout: 10_000, interval: 20 });
+        await vi.waitFor(async () => expect(await waits(tx)).toBe(1), { timeout: 10_000, interval: 20 });
         await lock(tx, metGrant);
       }, { timeout: 60_000 }).then(() => "done", () => "ended");
       const metStatus = await answered!;
