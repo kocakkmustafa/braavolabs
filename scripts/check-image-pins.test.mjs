@@ -140,6 +140,45 @@ test("workflow and shell scripts: docker run, pull and create need a digest", ()
   assert.deepEqual(refused({ "scripts/x.sh": "docker create --name y alpine:3\n" }), ["scripts/x.sh:1"]);
 });
 
+const step = (script) => refused(job(`    steps:\n      - run: |\n${script.replace(/^/gm, "          ")}`));
+const at5 = [".github/workflows/ci.yml:5"];
+
+test("workflow: the image of a build driver in a block under its key", () => {
+  const block = (head, ref) => refused(job(`    with:\n      ${head}\n        network=host\n        image=${ref}`));
+  for (const head of ["driver-opts: |", "driver-opts: >-", "driver-opts: |- # note", '"driver-opts": |']) {
+    assert.deepEqual(block(head, "moby/buildkit:latest"), [".github/workflows/ci.yml:6"], head);
+    assert.deepEqual(block(head, `moby/buildkit:v1@${A}`), [], head);
+  }
+  assert.deepEqual(step('echo "image=$X" >> "$GITHUB_OUTPUT"'), []);
+});
+
+test("docker run: an unquoted variable or a list before the image does not hide it", () => {
+  for (const before of ["$OPTS", "${OPTS}", "${OPTS:-}", "$(opts)", "--rm $OPTS -p 1:2", "$A $B", '"$@"', '"${args[@]}"', "${{ env.OPTS }}"]) {
+    assert.deepEqual(step(`docker run ${before} redis:7 true`), at5, before);
+    assert.deepEqual(step(`docker run ${before} redis:7@${A} true`), [], before);
+    assert.deepEqual(step(`docker run ${before} "$image" true`), [], before);
+  }
+  // The image itself in a variable: quoted, or the last word. Unquoted with a command behind it cannot be told apart.
+  assert.deepEqual(step('docker run --rm "$image" sh -c true'), []);
+  assert.deepEqual(step("docker run --rm $image"), []);
+  assert.deepEqual(step("docker pull $image || exit 1"), []);
+  assert.deepEqual(step("docker run --rm $image sh"), at5);
+  assert.deepEqual(step("docker run $OPTS --new-flag redis:7"), at5);
+});
+
+test("docker: options before the command do not hide it", () => {
+  for (const o of ["-D", "--debug", "--context x", "--context=x", "-c x", "-H tcp://h:1 --tls", '--config "a b"', "-l debug -D", "$OPTS", '"${args[@]}"', "--context $X"]) {
+    assert.deepEqual(step(`docker ${o} run --rm redis:7`), at5, o);
+    assert.deepEqual(step(`docker ${o} image pull redis:7`), at5, o);
+    assert.deepEqual(step(`docker ${o} run --rm redis:7@${A}`), [], o);
+    assert.deepEqual(step(`docker ${o} compose run api sh`), [], o);
+  }
+  assert.deepEqual(step("docker --context x build -t mine:1 .\ndocker --context x run mine:1"), []);
+  const start = Date.now();
+  step(`docker ${"-c $X a ".repeat(2000)}`);
+  assert.ok(Date.now() - start < 5000, "a long line is read in bounded time");
+});
+
 test("Dockerfile: base images, copied-from images, mounts and the syntax line", () => {
   const file = (text) => refused({ "x/Dockerfile.web": text });
   const at = (line) => [`x/Dockerfile.web:${line}`];

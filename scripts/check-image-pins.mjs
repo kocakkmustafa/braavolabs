@@ -5,6 +5,8 @@
 // `image=` of a build driver, and `docker run|pull|create` in workflow scripts and in every *.sh file. Zero dependencies, no network.
 // Not read: a reference held in a shell variable or in the output of a step (the deploy script checks those digests
 // itself), image names in documents, devcontainer features (packages, not images), and the image a tool picks by itself.
+// An unquoted variable or a list ("${args[@]}") before the image can hold options, so the word after it is read as the
+// image. A variable that is itself the image stands in quotes: `docker run "$image" sh`.
 // Exempt: our own api and ui images in ENV/compose.prod.yaml; the release replaces them with the digest it built.
 // Fail closed: a form this reader does not understand is refused, and so is a tree without one of the three main kinds.
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
@@ -77,15 +79,27 @@ const BARE_FLAGS = new Set(
 );
 const isBareFlag = (w) => w.includes("=") || BARE_FLAGS.has(w) || (/^-\w/.test(w) && !/^-[dqitPa]*[a-zA-Z]$/.test(w)) || /^-[dqitP]+$/.test(w);
 
+const WORD = String.raw`(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s;|&<>"'])+`;
+const BARE_GLOBAL = String.raw`(?:-D|--debug|--tls|--tlsverify|--[\w-]+=${WORD})\s+`;
+/** `docker` with its own options before the command: `-D`, `--context x`, `--host=x`, or a variable that holds them. */
+const DOCKER = String.raw`\bdocker\s+(?:${BARE_GLOBAL}|(?!${BARE_GLOBAL})-${WORD}\s+(?:(?!-|["']?\$)${WORD}\s+)?|(?=["']?\$)${WORD}\s+)*`;
+const DOCKER_IMAGE = new RegExp(String.raw`${DOCKER}(?:(?:container|image)\s+)?(?:run|pull|create)\s+((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&<>"'])*)`, "g");
+const DOCKER_BUILD = new RegExp(String.raw`${DOCKER}(?:buildx\s+|image\s+)?build\b`);
+/** A word the shell can turn into several words or none: `$opts`, `${opts}`, `$(opts)`, `"$@"`, `"${args[@]}"`. */
+const canBeOptions = (w) => /^\$(?:\w+|@|\*|\{[^}]*\}|\([^)]*\))$/.test(w) || /^"\$(?:@|\{@\}|\{\w+\[@\]\})"$/.test(w);
+
 /** Images of `docker run|pull|create`. An image the same file builds has no digest yet and needs none. */
 function shellImages(lines, first, built) {
   const found = [];
   for (const { line, text } of logicalLines(lines, first)) {
-    for (const m of flatten(text).replace(/\s#[^"']*$/, "").matchAll(/\bdocker\s+(?:(?:container|image)\s+)?(?:run|pull|create)\s+((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^;|&<>"'])*)/g)) {
+    for (const m of flatten(text).replace(/\s#[^"']*$/, "").matchAll(DOCKER_IMAGE)) {
       if (/\b(?:echo|printf)\b(?:(?!\$\()[^;|&`])*$/.test(flatten(text).slice(0, m.index))) continue; // words about docker, not a call
       const rest = words(m[1]);
       let i = 0;
-      while (i < rest.length && rest[i].startsWith("-")) i += isBareFlag(rest[i]) ? 1 : 2;
+      // The last word is the image, also when it is a variable.
+      while (i < rest.length && (rest[i].startsWith("-") || (canBeOptions(rest[i]) && i + 1 < rest.length))) {
+        i += canBeOptions(rest[i]) || isBareFlag(rest[i]) ? 1 : 2;
+      }
       const ref = unquote(rest[i] ?? "");
       if (ref.startsWith("$") || built.has(ref)) continue;
       found.push({ line, ref: ref || `<no image found> ${m[0].trim()}` });
@@ -101,7 +115,7 @@ function builtImages(text) {
     for (const tag of m[2].trim().split(/\s+/)) built.add(tag);
   }
   for (const { text: line } of logicalLines(flatten(text).split(NEWLINE))) {
-    if (/\bdocker\s+(?:buildx\s+|image\s+)?build\b/.test(line)) {
+    if (DOCKER_BUILD.test(line)) {
       for (const m of line.matchAll(/\s(?:-t|--tag)(?:\s+|=)(\S+)/g)) built.add(unquote(m[1]));
     }
     const tags = /^\s*tags:\s+(\S+)\s*$/.exec(line);
@@ -132,6 +146,12 @@ function parentKey(lines, i, col) {
   return "";
 }
 
+/** `image=` of a build driver (`driver-opts:`), on the line of the key or in the block under it. */
+function driverImage(text, line) {
+  const ref = /(?:^|[\s"',])image=([^\s"',]+)/.exec(text)?.[1];
+  return ref ? [{ line, ref }] : [];
+}
+
 function yamlImages(text, withScripts) {
   const lines = text.split(NEWLINE);
   const keys = withScripts ? "image|container" : "image";
@@ -139,9 +159,10 @@ function yamlImages(text, withScripts) {
   const otherForm = new RegExp(`(?:[{,]\\s*|\\?\\s+)(["']?)(?:${keys})\\1\\s*(?::|$)`);
   const built = builtImages(text);
   const found = [];
-  let block = null; // { col, first, body } while inside `key: |`
+  let block = null; // { col, first, body, code } while inside `key: |`
   const close = () => {
     if (block && withScripts) found.push(...shellImages(block.body, block.first, built));
+    if (block && withScripts && !block.code) block.body.forEach((l, n) => found.push(...driverImage(l, block.first + n)));
     block = null;
   };
   lines.forEach((line, i) => {
@@ -155,7 +176,10 @@ function yamlImages(text, withScripts) {
     if (/^\s*(?:#|$)/.test(line)) return;
     const prefix = /^\s*(?:-\s+)*/.exec(line)[0];
     const header = /(:|^\s*(?:-\s+)*-)\s+(?:[!&]\S+\s+)*[|>][0-9+-]*\s*(?:#.*)?$/.exec(line);
-    if (header) block = { col: header[1] === ":" ? prefix.length : prefix.trimEnd().length - 1, first: i + 2, body: [] };
+    if (header) {
+      const code = /^(["']?)(?:run|script)\1\s*:/.test(line.slice(prefix.length));
+      block = { col: header[1] === ":" ? prefix.length : prefix.trimEnd().length - 1, first: i + 2, body: [], code };
+    }
     const key = ownLine.exec(line);
     if (key) {
       const ref = scalar(key[3] ?? "");
@@ -169,8 +193,8 @@ function yamlImages(text, withScripts) {
       found.push({ line: i + 1, ref: ref || "<no value on this line>" });
     } else if (otherForm.test(line.replace(/\s#.*$/, ""))) {
       found.push({ line: i + 1, ref: `<write the image on a line of its own> ${line.trim()}` });
-    } else if (withScripts && !/^\s*(?:-\s+)*run:/.test(line) && /(?:^|[\s"',])image=\S/.test(line)) {
-      found.push({ line: i + 1, ref: /image=([^\s"',]+)/.exec(line)[1] });
+    } else if (withScripts && !/^\s*(?:-\s+)*run:/.test(line) && driverImage(line, i + 1).length > 0) {
+      found.push(...driverImage(line, i + 1));
     } else if (withScripts) {
       const run = /^\s*(?:-\s+)*run:\s+(.+)$/.exec(line);
       if (run) found.push(...shellImages([run[1]], i + 1, built));
