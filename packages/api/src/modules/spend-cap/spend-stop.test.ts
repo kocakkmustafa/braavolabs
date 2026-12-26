@@ -7,7 +7,7 @@ import { SpendBlocked } from "../../lib/provider-reservation";
 import { PlatformSpendOff } from "./route-policy";
 import { errorHandler, AppError } from "../../middleware/error";
 import { scopes } from "./reservation";
-import { SPEND_BLOCKED_PREFIX, runSpendStop, spendStopScope, spendStopScopeOfError, spendStopScopeOfStepError } from "./spend-stop";
+import { SPEND_BLOCKED_PREFIX, loopRefusal, runSpendStop, spendStopScope, spendStopScopeOfError, spendStopScopeOfStepError } from "./spend-stop";
 
 function handle(err: Error) {
   const res: any = { statusCode: 200, body: undefined, status(c: number) { this.statusCode = c; return this; }, json(p: unknown) { this.body = p; return this; } };
@@ -27,6 +27,13 @@ describe("MAL-04 p spend stop", () => {
     expect(spendStopScope(scope)).toBe(scope);
     expect(spendStopScopeOfError(new SpendBlocked(scope))).toBe(scope);
     expect(spendStopScopeOfStepError(new SpendBlocked(scope).message)).toBe(scope);
+  });
+
+  it("a used-up ceiling of the run is said in words and is no spend stop: raising a money limit would not help", () => {
+    expect(loopRefusal("turns")).toBe("the run's limit of AI turns is reached. Start the job as a new run to go on.");
+    expect(loopRefusal("agentMessages")).toBe("the run's limit of messages between agents is reached. Start the job as a new run to go on.");
+    expect(loopRefusal("unknown")).toBe("loop unknown");
+    expect(spendStopScopeOfStepError(new SpendBlocked(loopRefusal("turns")).message)).toBeNull();
   });
 
   it.each(["platform-off", "price-unknown", "unbounded", "stopped", "loop turn", "unavailable", "forbidden", "conflict", "duplicate", "incomplete", "Company", " company", "company "])(

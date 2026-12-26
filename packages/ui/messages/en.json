@@ -2160,6 +2160,7 @@
       "limitLost": "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.",
       "limitReached": "This run stopped because a spending limit was reached.",
       "stepLimitReached": "A spending limit was reached.",
+      "loopLimitReached": "The limit on how much the agents may do in one run was reached. To go on, start the job as a new run.",
       "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
       "noticeTitle": "Problem starting the run",
       "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",
