@@ -121,9 +121,10 @@ describe.skipIf(!hasTestDb)("a turn that is cut, and the messages it used (real 
       await db.runStep.create({ data: { runId, agentId: agent.id, name: "manager:dispatch", stepIndex: 0, reasoning: "test", status: "RUNNING", startedAt } });
       model.mockResolvedValueOnce(reply(2));
       const stop = () => new ScopeStopError("Global stop is engaged");
-      if (missing) act.mockRejectedValue(stop());
+      const { ResumeClaimError } = await import("../../modules/agent/resume-claim");
+      if (missing) act.mockRejectedValue(new ResumeClaimError(false));
       await expect(runAsOwner({ tenantId: seed.tenantId, runId, fence: 1, takenOver: false },
-        () => loop({ hierarchical: "worker", assertResumeClaim: missing ? async () => {} : stopOnce(stop) }))).rejects.toThrow("Global stop");
+        () => loop({ hierarchical: "worker", assertResumeClaim: missing ? async () => {} : stopOnce(stop) }))).rejects.toMatchObject({ lost: false });
       expect(await results()).toEqual([missing ? { error: expect.stringContaining("not known") } : { sent: 1 }, { error: expect.stringContaining("not started") }]);
       expect((await db.runStep.findUniqueOrThrow({ where: { id: stepId } })).outsideActionAt !== null).toBe(missing);
     } finally { vi.unstubAllEnvs(); }

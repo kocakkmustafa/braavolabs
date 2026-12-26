@@ -493,6 +493,7 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
 
 import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
+import { ScopeStopError } from "../pipeline/scope-stop-guard";
 
 export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean };
 export async function executeTool(
@@ -1557,8 +1558,9 @@ export async function executeTool(
     if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
-    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again.
-    if (err instanceof ResumeClaimError && currentRunOwner(context.runId)) throw err;
+    // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again. A global stop
+    // is one: the manager's turn is saved with it, so a run paused at that moment does not begin again from nothing.
+    if (err instanceof ResumeClaimError && !(err instanceof ScopeStopError) && currentRunOwner(context.runId)) throw err;
     const error = err instanceof Error ? err.message : String(err);
     const durationMs = Date.now() - start;
     if (ran) {

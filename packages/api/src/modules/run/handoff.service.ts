@@ -87,7 +87,8 @@ async function loadLatestStep(runId: string, tenantId: string): Promise<{
 } | null> {
   const step = await prisma.runStep.findFirst({
     where: { runId, ...ownRunStep(tenantId) }, // BRA-225: the run's own tenant (loadRunContext) is part of the read
-    orderBy: { stepIndex: "desc" },
+    // A step can have several attempts: the newest one is the one being handed over.
+    orderBy: [{ stepIndex: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     select: { id: true, stepIndex: true, transcript: true },
   });
   if (!step) return null;
