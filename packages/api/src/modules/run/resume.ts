@@ -5,6 +5,7 @@
 import { AppError } from "../../middleware/error";
 import { transitionRun, isJobStateDualWriteEnabled, type RunTransitionClient, type TransitionOptions, type TransitionOutcome } from "./transition";
 import type { JobState } from "./job-state";
+import { approvalsWait } from "../approval/wait-switch";
 
 /** 409 for a decision that was not saved because the run was moving: the same decision can be sent again. */
 export const RUN_NOT_READY = "RUN_NOT_READY";
@@ -47,6 +48,7 @@ export async function resumeToRunning(
   if (opts.rejectIfAlreadyRunning && first.ok && (first.from === "RUNNING" || first.from === "RESUMING")) {
     throw new AlreadyRunningError();
   }
+  if (first.ok) await askForBudget(tx, { tenantId, runId }, first.from);
   if ("runToolCompletion" in tx) {
     const db = tx as import("@prisma/client").Prisma.TransactionClient;
     const where = {tenantId,runId,reason:"repeated_tool",resumed:false};
@@ -66,6 +68,16 @@ export async function resumeToRunning(
     if (cleared && first.ok) return { from: first.from, cleared };
   }
   return { from: first.ok ? first.from : "PAUSED" };
+}
+
+/**
+ * OTO-02 (APPROVALS_WAIT with RUN_BUDGET_SOURCE, both default OFF): a run that waited kept no unused budget (spend-cap/run-budget.ts),
+ * so it asks for it here, after its move and in the same transaction. A paused run asks too: it may have been paused while it waited.
+ */
+export async function askForBudget(tx: unknown, at: { tenantId: string; runId: string }, from: JobState): Promise<void> {
+  if (!approvalsWait() || process.env.RUN_BUDGET_SOURCE !== "true" || (from !== "NEEDS_APPROVAL" && from !== "PAUSED")) return;
+  const { admitWaitingRun } = await import("../spend-cap/run-budget");
+  await admitWaitingRun(tx as import("@prisma/client").Prisma.TransactionClient, at);
 }
 
 /** The end time a new start is about to clear, for the undo. Only after this transaction has written the run (row lock). */

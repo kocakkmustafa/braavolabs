@@ -156,6 +156,7 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("push.expo", "push", "https://exp.host", "/--/api/v2/push", ["POST"]),
   svc("email.sendgrid", "email", "https://api.sendgrid.com", "/v3/mail/send", ["POST"]),
   svc("email.resend", "email", "https://api.resend.com", "/emails", ["POST"]),
+  svc("email.gmail", "email", "https://gmail.googleapis.com", "/gmail/v1/users/me/messages/send", ["POST"]),
   svc("email.postmark", "email", "https://api.postmarkapp.com", "/email", ["POST"]),
   // Store billing verification (modules/billing/iap).
   svc("billing.apple", "billing", "https://api.storekit.itunes.apple.com", "/inApps/v1", ["GET"]),

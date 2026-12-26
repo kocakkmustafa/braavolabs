@@ -2,9 +2,11 @@
 
 Five mails belong to an account: welcome, address check, password reset, the code that connects a computer (`ENROLLMENT_CODE`, off) and the word that the second step was switched on or off (`SECOND_STEP_SIGN_IN`, off). `integrations/account-mail.ts` sends all five.
 
+Every other mail is contact mail: written by a customer or an agent, to somebody else. `sendEmail` in `integrations/email.ts` is the one way out for both, and its table of kinds alone decides the way. A mail without a kind, a kind that does not fit its sender (contact mail needs a workspace, account mail has none) and account mail asked for from inside a tool call that carries its run are refused. No tool of an agent sends mail; that refusal is a second lock, and it does not see tools that are called without a run. `integrations/__tests__/mail-callers.test.ts` lists every caller; a new one stops there until somebody has decided its kind.
+
 ## When a mail does not leave
 
-- The server log holds an error `Account mail was not sent` with the kind and a reason: `http_<status>`, `timeout`, `no_key`, `unknown_provider`, `no_confirmation` or a network error name. Never the address, the subject or the provider's text.
+- The server log holds an error `Account mail was not sent` with the kind and a reason: `http_<status>`, `timeout`, `no_key`, `unknown_provider`, `no_confirmation`, `no_kind`, `wrong_kind`, `agent_call` or a network error name. Google adds the reasons below. Never the address, the subject or the provider's text.
 - `GET /api/v1/ops/flags` (platform administrators) shows `accountMail`: `state`, `provider`, `keySet`, counts per kind, the times of the last sent and last refused mail and the last reason.
 - `/health` and `/ready` show `accountMail` with the probe key only: `none-yet`, `ok` or `failing`. It never changes the status, because the site works without mail.
 - With telemetry on: the counter `aicos.account_mail.failed`, with the kind only.
@@ -17,6 +19,28 @@ Five mails belong to an account: welcome, address check, password reset, the cod
 - Password reset keeps one sentence for everybody, so that it tells no stranger who has an account. Below it, also for everybody, stands the support address.
 - A sign-up is never stopped by a mail that fails.
 
+## Account mail through Google Workspace
+
+Off by default. `ACCOUNT_MAIL_PROVIDER` empty keeps the service of all mail (below); `google` sends the account mails through the Gmail API; any other name sends nothing. Contact mail never goes this way.
+
+| setting | |
+|---|---|
+| `ACCOUNT_MAIL_PROVIDER` | empty or `google` |
+| `ACCOUNT_MAIL_GOOGLE_KEY` | the key file of a service account, as base64 in one line. The API only: the worker gets the name of the provider, never the key, so account mail is refused there |
+| `ACCOUNT_MAIL_GOOGLE_USER` | the mailbox it sends as |
+| `ACCOUNT_MAIL_GOOGLE_FROM` | the address people see: this mailbox or an alias of it. No default |
+| `ACCOUNT_MAIL_DAILY_CAP` | mails in any 24 hours, 1 to 1000; empty or unusable means 200 |
+
+The service account has domain-wide delegation for one permission, `https://www.googleapis.com/auth/gmail.send`. It can send, and read nothing. Google does not tie it to one mailbox: whoever holds the key can send as every user of the Workspace. A lost key is deleted at Google at once.
+
+- **No other way when it fails.** One attempt; a refused mail is logged and counted as above and handed to no other service.
+- **The daily number.** Google counts the mails of a mailbox over 24 hours, and a mailbox over its limit cannot send for a while, by hand either. The number here stays below it. Anybody can repeat a sign-up or a reset, so welcome and address check mails may fill the day up to 60 %, resets up to 85 %; the rest is for people who are signed in. One address gets each of these three at most ten times in 24 hours. A reset refused by a count leaves the link sent before valid. The number lives in Redis; while Redis is away nothing is sent.
+- **Reasons:** `bad_settings` (a setting is there but unusable), `token_...` (Google gave no access: `token_http_401` often means that the delegation or the permission is missing), `http_403` (often the Gmail API is off), `bad_address`, `daily_cap`, `address_cap`, `cap_unknown`, `egress_denied`, `no_answer`.
+- **For the operator:** `accountMail` in `GET /api/v1/ops/flags` also names missing and unusable settings and shows the daily number and what is used.
+- **The sender people see:** if `ACCOUNT_MAIL_GOOGLE_FROM` is not an address of the mailbox, Gmail may send all the same and show the address of the mailbox instead. Look at the sender of the first mail that arrives.
+- **The welcome mail** goes to an address somebody typed. Through Google it repeats no name they typed; it greets with the first letters of the address.
+- **Way back:** empty `ACCOUNT_MAIL_PROVIDER` and restart. Then delete the key at Google.
+
 ## Another mail service
 
 `sendEmail` serves account mail and contact mail. The service is one setting:
@@ -27,7 +51,7 @@ Five mails belong to an account: welcome, address check, password reset, the cod
 | `resend` | `EMAIL_API_KEY` | |
 | `postmark` | `EMAIL_API_KEY` | |
 
-Any other name sends nothing. `SENDGRID_FROM_EMAIL` is the sender for all of them. The hosts are in the list of allowed destinations (`lib/egress-rules.ts`).
+Any other name sends nothing, also `google`: that sender is for account mail only. `SENDGRID_FROM_EMAIL` is the sender for all of them. The hosts are in the list of allowed destinations (`lib/egress-rules.ts`).
 
 Before a change:
 

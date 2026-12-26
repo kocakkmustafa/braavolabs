@@ -208,6 +208,8 @@ services:
       # "true" turns it on; every one stays OFF until the host .env sets it.
       # (The API runs its queue workers in-process unless the optional worker service is on.)
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      # OTO-02: an approval waits until a person decides. Default OFF; the same value in the API and the worker.
+      APPROVALS_WAIT: ${APPROVALS_WAIT:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       # Provision on all API replicas before enabling issuance. Retain for logout.
       PAIRING_DATABASE_URL: ${PAIRING_DATABASE_URL:-}
@@ -368,6 +370,11 @@ services:
       EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      ACCOUNT_MAIL_PROVIDER: ${ACCOUNT_MAIL_PROVIDER:-}
+      ACCOUNT_MAIL_GOOGLE_KEY: ${ACCOUNT_MAIL_GOOGLE_KEY:-}
+      ACCOUNT_MAIL_GOOGLE_USER: ${ACCOUNT_MAIL_GOOGLE_USER:-}
+      ACCOUNT_MAIL_GOOGLE_FROM: ${ACCOUNT_MAIL_GOOGLE_FROM:-}
+      ACCOUNT_MAIL_DAILY_CAP: ${ACCOUNT_MAIL_DAILY_CAP:-}
       # Sentry — wired in lib/sentry.ts. SDK is no-op when SENTRY_DSN unset.
       # In production, leaving this blank means uncaught exceptions die in
       # the log stream instead of paging on-call.
@@ -551,6 +558,8 @@ services:
       GROQ_TRIAL_MODEL: ${GROQ_TRIAL_MODEL:-openai/gpt-oss-120b}
       # Run-time feature flags read by the pipeline runner (same defaults as the api).
       EXACT_ACTION_APPROVAL: ${EXACT_ACTION_APPROVAL:-false}
+      # OTO-02: an approval waits until a person decides. Default OFF; the same value in the API and the worker.
+      APPROVALS_WAIT: ${APPROVALS_WAIT:-false}
       STEP_APPROVAL_GATE: ${STEP_APPROVAL_GATE:-false}
       JOB_STATE_DUAL_WRITE: ${JOB_STATE_DUAL_WRITE:-false}
       # EKP-08 ordered step reviews; needs JOB_STATE_DUAL_WRITE. Same value on api and worker.
@@ -625,6 +634,8 @@ services:
       EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      # The name only, never the key: account mail leaves from the API; here it is refused instead of going another way.
+      ACCOUNT_MAIL_PROVIDER: ${ACCOUNT_MAIL_PROVIDER:-}
       # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this
       # process), so they must equal the api's literals. They enable nothing by themselves; the
       # OUTBOUND_EMAIL_ENABLED / OUTREACH_SEQUENCES_ENABLED / VOICE_AGENT_ENABLED gates stay unset (off).

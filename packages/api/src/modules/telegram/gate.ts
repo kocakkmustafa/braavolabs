@@ -11,6 +11,7 @@ import { phonePermissionTool } from "../approval/phone-permission";
 import type { ExactAction } from "../approval/exact-action";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { clickTool, needsReadableScreen, screenShows } from "../run/effect-review";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { CONFIRM_MS } from "./jobs";
 
 const id = scopeSchema.shape.userId;
@@ -152,7 +153,9 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
         .catch((err: Error) => logger.error({ approvalId: answer.approvalId, err: err?.name }, "phone control not carried out"));
     }
     return answer;
-  } catch {
+  } catch (err) {
+    // OTO-02, as in phoneDecision: no budget for the run. Nothing was written, the message and the card stay open, and the phone is told why.
+    if (isBudgetRefusal(err)) throw err;
     return null;
   }
 }

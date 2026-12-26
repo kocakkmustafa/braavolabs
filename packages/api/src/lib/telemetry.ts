@@ -128,7 +128,7 @@ export const clientErrorCounter = counter("aicos.http.client_errors", ({ status 
 }));
 
 export const accountMailFailedCounter = counter("aicos.account_mail.failed", ({ kind }) => ({
-  kind: kind === "welcome" || kind === "verify" || kind === "reset" || kind === "connect" ? kind : "unknown",
+  kind: kind === "welcome" || kind === "verify" || kind === "reset" || kind === "connect" || kind === "second-step" ? kind : "unknown",
 }));
 
 const scopeCodes = [

@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from "express";
+import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { z, ZodError } from "zod";
 import { tenantTx } from "../../lib/db";
 import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
@@ -91,7 +92,7 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
   // The owner's access token plus the phone's pairing handle, bound to the live
   // phone session. One generic 404 for every refusal, 503 for a failure.
   type Op = (req: Request, pairing: AuthorityTransaction, actor: Scope) => Promise<{ status: number; body: unknown } | null>;
-  const phone = (path: string, op: Op) => r.post(path, (req, res) => {
+  const phone = (path: string, op: Op) => r.post(path, (req, res, next) => {
     (async () => {
       const pairing = pairingAuthority();
       const handle = takePairingHandle(req);
@@ -102,7 +103,7 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
       if (!actor || actor.userId !== req.auth.userId || actor.tenantId !== req.auth.tenantId) return null;
       return op(req, pairing, actor);
     })().then(out => { if (out) res.status(out.status).json(out.body); else notFound(res); },
-      error => { if (error instanceof ZodError) notFound(res); else tryAgain(res); });
+      error => { if (error instanceof ZodError) notFound(res); else if (isBudgetRefusal(error)) next(error); else tryAgain(res); });
   });
 
   phone("/link", async (req, pairing, actor) => {

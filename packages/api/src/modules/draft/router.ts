@@ -11,6 +11,7 @@ import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
 import { hasOptedOut } from "../../lib/email-suppression";
 import { appendLegalFooter } from "../../lib/outbound-footer";
+import { contactMailProblem } from "../../integrations/email-providers";
 
 export const draftRouter = Router();
 draftRouter.use(authMiddleware);
@@ -274,6 +275,11 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
       throw new AppError(422, "Publishing non-email drafts is unavailable until delivery is configured.");
     }
 
+    // No mail service for contact mail: said before the claim, so the draft stays as it is.
+    if (send && contactMailProblem()) {
+      throw new AppError(503, "No mail service is set up for contact email. Nothing was sent.", undefined, "EMAIL_NOT_SET_UP");
+    }
+
     // Body with the legal footer (opt-out link + sender address). Built before the
     // claim: missing legal config answers 422 LEGAL_CONFIG_MISSING with no state change.
     let outboundBody = "";
@@ -349,6 +355,7 @@ draftRouter.post("/:id/approve", async (req, res, next) => {
       try {
         const { sendEmail } = await import("../../integrations/email");
         const receipt = await sendEmail({
+          kind: "contact",
           to: content.to as string,
           subject: content.subject as string,
           body: outboundBody,
