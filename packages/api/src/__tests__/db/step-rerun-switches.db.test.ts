@@ -83,11 +83,11 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/runs`;
   });
   beforeEach(() => {
-    wire.sent = []; wire.turns = []; wire.during = undefined; wire.refuse = false;
+    wire.sent = []; wire.turns = []; wire.during = undefined;
     at.beforeReserve = at.reserved = at.chain = undefined;
     act.mockReset().mockResolvedValue({ ok: true });
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => { vi.unstubAllEnvs(); wire.refuse = false; });
   afterAll(async () => {
     await new Promise<void>(done => server.close(() => done()));
     await dropTenants(db, tenants);
