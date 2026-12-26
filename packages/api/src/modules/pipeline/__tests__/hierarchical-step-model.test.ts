@@ -13,7 +13,7 @@ const store = vi.hoisted(() => ({ rows: [] as any[], seq: 0 }));
 const prismaMock = vi.hoisted(() => ({
   agent: { findUnique: vi.fn() },
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
-  runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
+  runStep: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
   activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
   toolCall: { findMany: vi.fn().mockResolvedValue([]) },

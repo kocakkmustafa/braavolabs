@@ -22,16 +22,16 @@ export async function auditPairing(tx: Prisma.TransactionClient, scope: Scope, c
 }
 
 /**
- * Ending a phone and signing out write their log row first. The row holds the workspace, and only then the person is locked: the
- * order of closing an account (user/account-closure.ts), so neither waits for the other. This error takes the row back
- * when there was nothing to end.
+ * Every step of a pairing writes its log row first. The row holds the workspace, and only then the person is locked: the
+ * order of closing an account (user/account-closure.ts), so neither waits for the other. The pairing role needs no right on
+ * the workspace for it. This error takes the row back when the step did nothing.
  */
-export class NothingEnded extends Error {}
+export class NothingDone extends Error {}
 export async function undone<T>(work: () => Promise<T>, nothing: T): Promise<T> {
   try {
     return await work();
   } catch (err) {
-    if (err instanceof NothingEnded) return nothing;
+    if (err instanceof NothingDone) return nothing;
     throw err;
   }
 }
@@ -43,6 +43,9 @@ const active = { enrolledAt: { not: null }, revokedAt: null };
 // origin (or delegation) and authenticated phone session, never from scan data.
 // Session liveness must also be enforced by that authority at activation.
 export type AuthorityTransaction = <T>(action: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
+/** Locks the person itself, after `first`. */
+export type ActorTransaction = <T>(action: (tx: Prisma.TransactionClient) => Promise<T>,
+  first?: (tx: Prisma.TransactionClient) => Promise<void>) => Promise<T>;
 
 let configured: AuthorityTransaction | undefined;
 export async function requirePairingActor(tx: Prisma.TransactionClient, actor: Scope) {
@@ -65,7 +68,7 @@ export function pairingAuthority(): AuthorityTransaction | undefined {
 }
 
 export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string,
-  delegation?: { id: string; transaction: AuthorityTransaction }, transaction?: AuthorityTransaction): PairingStore & {
+  delegation?: { id: string; transaction: ActorTransaction }, transaction?: AuthorityTransaction): PairingStore & {
   // Proof preflight only. Decision writes must independently lock/recheck the key.
   activeKey(scope: Scope, binding: Binding): Promise<PublicKey | null>;
 } {
@@ -80,11 +83,12 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
     first?: (tx: Prisma.TransactionClient) => Promise<void>) {
     if (currentTenantId() !== tenantId || scope.tenantId !== tenantId ||
         scope.userId !== userId || scope.sessionId !== sessionId) throw new Error("Invalid pairing scope");
-    return (delegation?.transaction ?? transaction ?? configured ?? tenantTx)(async tx => {
+    if (delegation) return delegation.transaction(work, first);
+    return (transaction ?? configured ?? tenantTx)(async tx => {
       const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { id: true } });
       if (!user) throw new Error("Invalid pairing owner");
       await first?.(tx);
-      if (configured && !delegation) {
+      if (configured) {
         const [live] = await tx.$queryRaw<{ id: string }[]>`
           SELECT s.id FROM pairing_sessions s JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
           WHERE s.id = ${sessionId} AND s.user_id = ${userId} AND s.tenant_id = ${tenantId}
@@ -105,8 +109,7 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
         issuedAt: new Date(record.issuedAtMs), expiresAt: new Date(record.expiresAtMs) };
       await scoped(record, async tx => {
         await tx.pairingChallenge.create({ data });
-        await auditPairing(tx, owner, data.challengeHash, "issue");
-      });
+      }, tx => auditPairing(tx, owner, data.challengeHash, "issue"));
     },
     async find(scope, challengeHash) {
       if (typeof challengeHash !== "string" || !digest.test(challengeHash)) return null;
@@ -133,12 +136,12 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
         issuedAt: new Date(record.issuedAtMs), expiresAt: new Date(record.expiresAtMs), consumedAt: null };
       const where = { ...owner, ...bindingSchema.parse(binding), publicKey, phoneSession,
         challengeHash: challenge.challengeHash, delegationId: delegation?.id ?? null, enrolledAt: null, revokedAt: null };
-      return scoped(record, async tx => {
-        if (!await tx.pairingChallenge.findFirst({ where: challenge, select: { challengeHash: true } })) return false;
+      return undone(() => scoped(record, async tx => {
+        if (!await tx.pairingChallenge.findFirst({ where: challenge, select: { challengeHash: true } })) throw new NothingDone();
         // The DB trigger consumes the immutable challenge and stamps both rows
         // after locking them. Expiry or a lost race suppresses the UPDATE.
         const result = await tx.deviceCredential.updateMany({ where, data: { enrolledAt: new Date() } });
-        if (result.count !== 1) return false;
+        if (result.count !== 1) throw new NothingDone();
         // A schema-only installation without the trigger must roll back too.
         const consumed = await tx.pairingChallenge.findFirst({
           where: { ...challenge, consumedAt: { not: null } }, select: { consumedAt: true },
@@ -148,9 +151,8 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
           where: { ...owner, id: delegation.id, publicKey, phoneSession, challengeHash: challenge.challengeHash,
             decision: "APPROVE", claimedAt: { not: null } }, select: { id: true },
         })) throw new Error("Missing delegation claim");
-        await auditPairing(tx, owner, challenge.challengeHash, "enroll");
         return true;
-      });
+      }, tx => auditPairing(tx, owner, challenge.challengeHash, "enroll")), false);
     },
     async list(scope) {
       return scoped(scope, tx => tx.deviceCredential.findMany({
@@ -165,7 +167,7 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
         const result = await tx.deviceCredential.updateMany({
           where: { ...where, challengeHash }, data: { revokedAt: new Date() },
         });
-        if (result.count !== 1) throw new NothingEnded();
+        if (result.count !== 1) throw new NothingDone();
         return true;
       }, async tx => {
         const row = await tx.deviceCredential.findFirst({ where, select: { challengeHash: true } });
