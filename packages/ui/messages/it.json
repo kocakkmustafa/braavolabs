@@ -2158,6 +2158,8 @@
       "close": "Chiudi",
       "stale": "Il limite è cambiato o l'offerta è scaduta e non è stato avviato nulla. Controlla la nuova offerta.",
       "limitLost": "Il limite di costo che hai approvato non può più essere garantito, quindi non è stato speso altro. Avvia di nuovo l'esecuzione per vedere il limite attuale.",
+      "limitReached": "Questa esecuzione si è fermata perché è stato raggiunto un limite di spesa.",
+      "stepLimitReached": "È stato raggiunto un limite di spesa.",
       "expired": "Questa offerta è scaduta e non è stato avviato nulla. Chiudi questa finestra e avvia di nuovo per riceverne un’altra.",
       "noticeTitle": "Problema nell’avvio dell’esecuzione",
       "malformed": "Non è stato possibile leggere il limite di costo di questa esecuzione. Non è stato avviato nulla. Ricarica la pagina e riprova.",

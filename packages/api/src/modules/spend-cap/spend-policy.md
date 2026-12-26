@@ -389,6 +389,37 @@ activity row and the newest one counts, in the month and the scopes of the
 report. Readers get `costSource: "corrected"`. An unreadable correction refuses
 metered calls instead of being skipped.
 
+`GET /api/v1/spend/usage-reports/unusual-cache?after=<id>` (ADMIN): calls whose
+client said practically the whole prompt was read from the cache, newest first,
+100 per page: call id, person, `source` (`report`, or `hold` for the close of a
+session hold; a call that did both can stand there twice), model, counts,
+`costMicros` and `withoutCacheMicros`. Rule (`unusualCacheRead`): from 1,024
+input tokens on, fewer than 8 of them not read, and the call costs less for it.
+The mark is a `usage.cache-read.unusual` activity row with ids and counts; the
+call is stored, priced and answered as any other. The amounts are those of that
+moment: a later correction, or a report that took the hold's place, does not
+change the row. An administrator who doubts a report can correct it (above); a
+hold closed without a report cannot be corrected, only the budget raised.
+
+A share alone would not do. The next turn of a chat adds the last answer and a
+new message, and only that is not read:
+
+| Prompt | New in this turn | Read | Marked |
+|---|---|---|---|
+| 20,000 | 300 | 98.5% | no |
+| 200,000 | 300 | 99.85% | no |
+| 400,000 | 60 (a small tool step) | 99.985% | no |
+| any, from 1,024 on | fewer than 8 | up to 100% | yes |
+
+Counted in `route-policy.test.ts`, with whole blocks of 64 or 128 tokens read: a
+chat of 400 turns (to more than 400,000 tokens) and 3,000 small tool steps (to
+more than 300,000), at least 40 new tokens in each: none marked, while most were
+read to 99% and more, so a rule by share would have marked them. The very
+same prompt sent again is marked when it ends just behind a block: 1 in 16
+(blocks of 128) or 1 in 8 (blocks of 64). So a mark is a reason to look, not a
+proof; and a client that leaves a few tokens more unread, or reports fewer
+tokens, is not found by it.
+
 `GET /api/v1/spend/usage-reports/refused?after=<id>` (ADMIN): reports a cap
 turned away (`usage.report.refused` activity rows): call id, person, provider,
 model, tokens, `reason` (`tenant-daily`, `member-daily`, `open-unknown`,

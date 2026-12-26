@@ -12,10 +12,10 @@ import { createHash } from "node:crypto";
 import { Prisma, type SpendSessionHold } from "@prisma/client";
 import { z } from "zod";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
-import { settledMicros, worstCaseMicros } from "../modules/spend-cap/route-policy";
+import { cacheTokens, settledMicros, worstCaseMicros, type CacheTokens } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { platformExposure } from "../modules/jobs/goal-budget-check";
-import { clientUsage, MEMBER_MAX_TOKENS, takeFence, type Reporter } from "./usage-report-store";
+import { clientUsage, markUnusualCache, MEMBER_MAX_TOKENS, takeFence, type Reporter } from "./usage-report-store";
 import { HOLD_ACTION, HOLD_RESOURCE, holdResourceId } from "./session-hold-ledger";
 import { tenantTx } from "./db";
 import { runWithTenant } from "./tenant-context";
@@ -181,14 +181,24 @@ async function ownHold(tx: Tx, tenantId: string, userId: string, callId: string)
   return { at, row: row && row.sessionKind === "code" && row.userId === userId ? row : null };
 }
 
-/** Close an open hold: `actual` null cancels it. Under the tenant's fence. */
-export async function closeHold(tx: Tx, row: SpendSessionHold, at: Date, actor: string, action: string, actual: bigint | null) {
+/** The counts an amount was settled from. */
+export type UsedTokens = Readonly<{ inputTokens: number; outputTokens: number; answeredModel?: string } & CacheTokens>;
+
+/**
+ * Close an open hold: `actual` null cancels it. Under the tenant's fence.
+ * `used`: the counts the caller knows; its audit row keeps them with the cache
+ * parts, so that the amount can be explained later. A part nobody named is absent, never zero.
+ */
+export async function closeHold(tx: Tx, row: SpendSessionHold, at: Date, actor: string, action: string, actual: bigint | null,
+    used?: UsedTokens) {
   const { tenantId, callId, companyId, sessionId, model } = row;
   await tx.spendSessionHold.update({ where: { tenantId_callId: { tenantId, callId }, state: "open" },
     data: actual === null ? { state: "cancelled", closedAt: at } : { state: "settled", actual, closedAt: at } });
   const overrun = actual !== null && actual > row.maximum;
   const entry = { tenantId, actor, resource: HOLD_RESOURCE, resourceId: holdResourceId(callId), createdAt: at,
-    details: { companyId, sessionId, model, maximumMicros: row.maximum.toString(), actualMicros: actual?.toString() ?? null, overrun } };
+    details: { companyId, sessionId, model, maximumMicros: row.maximum.toString(), actualMicros: actual?.toString() ?? null, overrun,
+      ...(used ? { inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...cacheTokens(used),
+        ...(used.answeredModel ? { answeredModel: used.answeredModel } : {}) } : {}) } };
   await tx.activityLog.create({ data: { ...entry, action } });
   if (overrun) await tx.activityLog.create({ data: { ...entry, actor: "system", action: HOLD_ACTION.overrun } });
 }
@@ -212,7 +222,9 @@ export async function settleSessionHold(tx: Tx, tenantId: string, person: Report
   }
   // The held amount bounds a real call, so a MEMBER cannot reserve next to nothing and then state a fortune.
   if (person.reach !== "tenant" && actual > MEMBER_OVERRUN * row.maximum) return { status: "invalid" };
-  await closeHold(tx, row, at, userId, HOLD_ACTION.settle, actual);
+  await closeHold(tx, row, at, userId, HOLD_ACTION.settle, actual, parsed.data);
+  await markUnusualCache(tx, tenantId, userId, at, "hold", { ...parsed.data, callId, companyId: row.companyId, provider: hold.provider,
+    model: row.model }, actual);
   return { status: "settled", actualMicros: actual.toString() };
 }
 

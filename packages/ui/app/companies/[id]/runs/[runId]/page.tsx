@@ -23,6 +23,7 @@ import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
+import { runErrorText, stepErrorText, stepNoteText } from "../../../../../lib/run-cost/runError";
 
 interface RunStep {
   id: string;
@@ -249,7 +250,7 @@ export default function RunDetailPage() {
         style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.25)" }}
       >
         <span className="material-symbols-outlined flex-shrink-0 mt-0.5" style={{ fontSize: 18, color: "var(--bv-status-failed)" }}>error</span>
-        <span className="bv-body" style={{ color: "#fecaca" }}>{error}</span>
+        <span className="bv-body" style={{ color: "var(--color-on-surface)" }}>{error}</span>
       </div>
     </div>
   );
@@ -361,8 +362,8 @@ export default function RunDetailPage() {
             <p className="bv-micro mb-1" style={{ color: "var(--bv-status-failed)" }}>
               {t("app.runDetail.runFailed")}
             </p>
-            <p className="text-sm whitespace-pre-wrap break-words" style={{ color: "#fecaca" }}>
-              {isLimitLost(run.error) ? t("app.runCost.limitLost") : run.error}
+            <p className="text-sm whitespace-pre-wrap break-words" style={{ color: "var(--color-on-surface)" }}>
+              {runErrorText(run.error, t)}
             </p>
             {run.error.toLowerCase().includes("api") && run.error.toLowerCase().includes("key") && (
               <a href="/settings#ai_provider" className="inline-block mt-3 bv-micro underline" style={{ color: "var(--color-error)" }}>
@@ -528,7 +529,7 @@ export default function RunDetailPage() {
                               className="text-sm"
                               style={{ color: "var(--color-on-surface)", lineHeight: 1.55 }}
                             >
-                              {step.reasoning}
+                              {stepNoteText(step.reasoning, t)}
                               {isRunning && (
                                 <span
                                   className="inline-block animate-blink"
@@ -582,7 +583,7 @@ export default function RunDetailPage() {
                                   lineHeight: 1.6,
                                 }}
                               >
-                                {step.reasoning}
+                                {stepNoteText(step.reasoning, t)}
                               </p>
                             </div>
                           )}
@@ -599,7 +600,7 @@ export default function RunDetailPage() {
                                   border: "1px solid rgba(255,77,77,0.20)",
                                 }}
                               >
-                                {step.error}
+                                {stepErrorText(step.error, t)}
                               </p>
                             </div>
                           )}

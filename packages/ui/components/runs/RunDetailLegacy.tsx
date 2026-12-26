@@ -33,10 +33,11 @@ import { WaitingForLine } from "../pipelines/StageGates";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
-import { approvalTitle, askTakenBack, outsideAsk, wholeQuestion } from "../../lib/approvalReading";
+import { askTakenBack, lineInWords, wholeQuestion } from "../../lib/approvalReading";
 import RunPlace from "../RunPlace";
 import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
+import { runErrorText, stepNoteText } from "../../lib/run-cost/runError";
 
 interface RunDetail {
   id: string;
@@ -264,7 +265,7 @@ export default function RunDetailPage() {
                   className="bv-mono"
                   style={{ margin: 0, whiteSpace: "pre-wrap", color: "var(--color-on-surface-variant)", fontSize: 12 }}
                 >
-                  {isLimitLost(run.error) ? t("app.runCost.limitLost") : run.error}
+                  {runErrorText(run.error, t)}
                 </pre>
 
                 {/* Action row: AI explain (D2) + fix-in-editor */}
@@ -458,7 +459,7 @@ export default function RunDetailPage() {
                           </span>
                           <div style={{ minWidth: 0 }}>
                             <div className="bv-approval-title">
-                              {(outsideAsk(a) ? approvalTitle(a, t) : wholeQuestion(a)) ?? a.type ?? t("app.runAudit.approvalFallback")}
+                              {lineInWords(a, t) ?? wholeQuestion(a) ?? a.type ?? t("app.runAudit.approvalFallback")}
                             </div>
                             <div className="bv-approval-meta bv-mono">{askTakenBack(a) ? t("app.inbox.takenBack") : a.status}</div>
                           </div>
@@ -685,7 +686,7 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
               marginBottom: s.toolCalls && s.toolCalls.length > 0 ? 10 : 0,
             }}
           >
-            {s.reasoning}
+            {stepNoteText(s.reasoning, t)}
           </p>
         )}
 

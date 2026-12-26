@@ -47,10 +47,16 @@ export function readDetails(a: Pick<CenterApproval, "details">): CenterDetails {
     const out = v.filter((x): x is string => typeof x === "string" && x.trim() !== "");
     return out.length ? out : null;
   };
+  // The server's sentence has words of one language: the fields behind it say the same to everybody.
+  const s = (d as { dataTransferStructured?: unknown }).dataTransferStructured as Record<string, unknown> | null | undefined;
+  const pair = (a: unknown, b: unknown, between: string) => typeof a === "string" && a ? [typeof b === "string" && b ? a + between + b : a] : null;
+  const fields = s?.kind === "input_fields" ? list(s.fields) : null;
+  const structured = fields ? [fields.join(", ")] : s?.kind === "external_control" ? pair(s.connectionId, s.targetId, " · ")
+    : s?.kind === "handoff" ? pair(s.provider, s.model, " / ") : null;
   return {
     risk: typeof d.risk === "string" && RISKS.includes(d.risk) ? (d.risk as ApprovalRisk) : null,
     permissions: list(d.permissions),
-    dataTransfer: list(d.dataTransfer),
+    dataTransfer: structured ?? list(d.dataTransfer),
     reversible: typeof d.reversible === "boolean" ? d.reversible : null,
   };
 }

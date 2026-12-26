@@ -34,7 +34,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
-import { approvalTitle, outsideAsk } from "../../lib/approvalReading";
+import { outsideAsk, lineInWords } from "../../lib/approvalReading";
 import { bidiIsolate, formatCurrency, formatNumber } from "../../i18n/locales";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
@@ -591,9 +591,9 @@ function ActivityFeed({
 
     approvals.slice(0, 2).forEach((a) => {
       all.push({
-        text: outsideAsk(a) ? approvalTitle(a, words) : runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
+        text: lineInWords(a, words) ?? runtimeCopy("m7a54036ca778", { value0: a.description ?? stateLabel("pending") }),
         time: timeAgo(a.createdAt, relativeLocale),
-        icon: outsideAsk(a) ? "approval" : "paid",
+        icon: lineInWords(a, words) ? "approval" : "paid",
         iconColor: "var(--bv-status-running)",
       });
     });
@@ -743,7 +743,7 @@ function ApprovalsPanel({
               </span>
               <div style={{ minWidth: 0 }}>
                 <div className="bv-approval-title">
-                  {outsideAsk(a) ? approvalTitle(a, t) : a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
+                  {lineInWords(a, t) ?? a.description ?? a.metadata?.toolName ??uiText("m7fd8a8fd26df")}
                 </div>
                 <div className="bv-approval-meta">
                   {typeof a.amountUsd === "number" ? (
