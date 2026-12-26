@@ -84,6 +84,9 @@ With the switch off again, `/open` and `/decline` answer 404 and older messages 
 
 ## Locks and time limits
 
+A yes to a question that waits also holds the agents of the company (`FOR SHARE`) until its job is made, so an
+edit of an agent waits that long.
+
 Every transaction locks tenant, company, membership and user first and then link, update
 and consent. Deleting an account and changing the members of a company go the same way. The
 company lock also makes a new `OWNER` row wait, because each way to add one locks the company.
