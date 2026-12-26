@@ -1,5 +1,5 @@
 /**
- * MAL-01: `run_steps.rerun_claim` and the trigger of the model ledger (guard_spend_hold), asked directly, past all server code.
+ * MAL-01: `run_steps.rerun_claim` and the triggers of the model ledger (guard_spend_hold) and of the turn counter (guard_run_loop_receipt), asked directly, past all server code.
  * Runs as the role of the server when there is one (aicos_app), else as the owner.
  */
 import { randomUUID } from "node:crypto";
@@ -88,6 +88,51 @@ describe.skipIf(!hasTestDb)("run_steps.rerun_claim", () => {
     await expect(reserve(good, { tenantId: other.tenantId }, "UTC", other.tenantId)).rejects.toThrow(REFUSED);
     expect(await db.spendHold.count({ where: { tenantId: other.tenantId } })).toBe(0);
     if (TEST_RUNTIME_DB_URL) await expect(reserve(good, {}, "UTC", other.tenantId)).rejects.toThrow();
+  });
+
+  describe("the turn counter takes a receipt in the same stand", () => {
+    const LOOP_REFUSED = /invalid loop receipt/;
+    const count = (runId: string, over: Partial<Prisma.RunLoopReceiptUncheckedCreateInput> = {}, zone = "UTC", tenant = own.tenantId) =>
+      app.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenant}, true), set_config('TimeZone', ${zone}, true)`;
+        return tx.runLoopReceipt.create({ data: { tenantId: own.tenantId, runId, eventId: "1".repeat(64), binding: "a".repeat(64), kind: "turn", sequence: 1n,
+          turns: 1n, agentMessages: 0n, maxTurns: 2n, maxAgentMessages: 1n, ...over } });
+      }, { timeout: 30_000, maxWait: 30_000 });
+
+    it.each(STATUSES)("a run on %s", async (status) => {
+      const over = status === "FAILED" || status === "COMPLETED", works = status === "RUNNING";
+      for (const [mark, taken] of [[null, works], [new Date(at.getTime() - 1), works], [at, works || over]] as const) {
+        const asked = count((await attempt(status, mark)).runId);
+        if (taken) await expect(asked, String(mark)).resolves.toMatchObject({ turns: 1n });
+        else await expect(asked, String(mark)).rejects.toThrow(LOOP_REFUSED);
+      }
+      await expect(count((await attempt(status, at)).runId, {}, "Asia/Kolkata").then(() => true, () => false)).resolves.toBe(works || over);
+    });
+
+    it("a mark counts only while its attempt works, in an active company of the same tenant", async () => {
+      for (const status of ["PENDING", "COMPLETED", "FAILED", "ROLLED_BACK"] as const) {
+        await expect(count((await attempt("FAILED", at, { status })).runId), status).rejects.toThrow(LOOP_REFUSED);
+      }
+      const { runId } = await attempt("FAILED", at);
+      await expect(count(runId, { tenantId: other.tenantId }, "UTC", other.tenantId)).rejects.toThrow(LOOP_REFUSED);
+      await db.company.update({ where: { id: own.companyId }, data: { status: "PAUSED" } });
+      await expect(count(runId)).rejects.toThrow(LOOP_REFUSED);
+      await db.company.update({ where: { id: own.companyId }, data: { status: "ACTIVE" } });
+      await expect(count(runId)).resolves.toMatchObject({ turns: 1n });
+      // The counter goes on by one, under the same ceilings, up to them and never beyond; nothing is changed or taken back.
+      const second = { eventId: "2".repeat(64), sequence: 2n, turns: 2n };
+      await expect(count(runId, { ...second, maxTurns: 9n })).rejects.toThrow(/invalid loop predecessor/);
+      await expect(count(runId, { ...second, turns: 1n, agentMessages: 1n })).rejects.toThrow(/invalid loop counters/);
+      await expect(count(runId, second)).resolves.toMatchObject({ turns: 2n });
+      await expect(count(runId, { eventId: "3".repeat(64), sequence: 3n, turns: 3n })).rejects.toThrow();
+      const where = { runId };
+      const as = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => app.$transaction(async tx => {
+        await tx.$queryRaw`SELECT set_config('app.tenant_id', ${own.tenantId}, true)`;
+        return work(tx);
+      });
+      await expect(as(tx => tx.runLoopReceipt.updateMany({ where, data: { turns: 1n } }))).rejects.toThrow(LOOP_REFUSED);
+      await expect(as(tx => tx.runLoopReceipt.deleteMany({ where }))).rejects.toThrow(/retained loop receipt/);
+    });
   });
 
   it("a reservation is closed once, also after the mark is gone", async () => {

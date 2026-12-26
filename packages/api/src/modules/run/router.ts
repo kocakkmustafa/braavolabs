@@ -1659,7 +1659,7 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
       // Never hides the step's own answer or error.
       await putBack().catch((err) => logger.error({ stepId: step.id, err }, "step rerun: the row could not be put back"));
     }
-    await addRerunCost(req.auth!.tenantId, step.runId, result);
+    await addRerunCost(req.auth!.tenantId, step.runId, result, rerunStand(step.run), budget.spentUsd - costs.totalUsd);
 
     await prisma.activityLog.create({
       data: {
