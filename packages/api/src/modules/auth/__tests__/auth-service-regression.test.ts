@@ -66,9 +66,9 @@ vi.mock("jose", () => ({
 
 import {
   appleMobileSignIn, appleWebCallback, githubCallback, githubMobileSignIn,
-  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange, resendVerifyEmail,
+  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange, requestPasswordReset, resendVerifyEmail,
 } from "../auth.service";
-import { sendVerifyEmail } from "../../../integrations/email-templates";
+import { sendPasswordResetEmail, sendVerifyEmail } from "../../../integrations/email-templates";
 import { EmailSendError } from "../../../integrations/email-providers";
 
 type UserRow = {
@@ -365,6 +365,16 @@ describe("password reset single-use boundary", () => {
     });
     await expect(resetPassword(resetToken, "NewPassword1")).rejects.toMatchObject(DEAD_LINK);
     expect(users[0].passwordHash).toBe("old-password-hash");
+  });
+
+  it.each([
+    ["daily_cap", true], ["address_cap", true], ["cap_unknown", true], ["http_401", false], ["timeout", false],
+  ])("a new link refused with %s: the earlier link stays valid = %s", async (reason, stays) => {
+    const earlier = { hash: users[0].resetTokenHash, until: users[0].resetTokenExpiresAt };
+    vi.mocked(sendPasswordResetEmail).mockRejectedValue(new EmailSendError(reason, "synthetic refusal"));
+    await requestPasswordReset(users[0].email);
+    await vi.waitFor(() => expect(users[0].resetTokenHash === earlier.hash).toBe(stays));
+    expect(users[0].resetTokenExpiresAt === earlier.until).toBe(stays);
   });
 
   it("rejects a link superseded during hashing and preserves the newer token", async () => {

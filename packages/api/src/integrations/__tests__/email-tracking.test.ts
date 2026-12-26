@@ -31,7 +31,9 @@ it("retains the existing outreach tracking default", async () => {
   vi.stubEnv("SENDGRID_API_KEY", "synthetic-sendgrid-key");
   const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
   vi.stubGlobal("fetch", fetch);
-  await sendEmail({ to: "synthetic@example.test", subject: "Outreach", body: "Synthetic outreach" });
+  vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "Test Street 1, Test City");
+  vi.stubEnv("OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "Opt out: {url}");
+  await sendEmail({ kind: "contact", to: "synthetic@example.test", subject: "Outreach", body: "Synthetic outreach", outbound: { tenantId: "tenant-1" } });
   expect(JSON.parse(fetch.mock.calls[0][1].body).tracking_settings.click_tracking).toEqual({ enable: true });
 });
 

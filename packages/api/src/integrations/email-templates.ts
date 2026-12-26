@@ -1,5 +1,7 @@
 /** Transactional copy is local, escaped and selected per triggering request. */
 import { sendAccountEmail } from "./account-mail";
+import { accountMailProviderName } from "./email-providers";
+import { namesFromAddress } from "./google-mail";
 import { notificationText, type NotificationCopyKey, type NotificationParameters } from "../lib/notificationCopy";
 import { resolveNotificationLocale, type NotificationLocale } from "../lib/notificationLocale";
 
@@ -42,7 +44,7 @@ export async function sendWelcomeEmail(params: {
   const locale = resolveNotificationLocale(params.locale);
   const text = escapedCopy(locale);
   const firstName = name.split(/\s+/)[0] ?? name;
-  const values = { firstName, tenantName };
+  const values = accountMailProviderName() === "google" ? namesFromAddress(to) : { firstName, tenantName };
   const items = [
     ["welcome.providerTitle", "welcome.providerBody"],
     ["welcome.reviewTitle", "welcome.reviewBody"],
