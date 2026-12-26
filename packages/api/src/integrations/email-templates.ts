@@ -59,12 +59,12 @@ export async function sendWelcomeEmail(params: {
 }
 
 /** Existing token remains single-use with a one-hour server-side expiry. */
-export async function sendPasswordResetEmail(params: { to: string; resetUrl: string; locale?: string }): Promise<void> {
+export async function sendPasswordResetEmail(params: { to: string; resetUrl: string; locale?: string; beforeSend?: () => Promise<unknown> }): Promise<void> {
   const locale = resolveNotificationLocale(params.locale);
   const text = escapedCopy(locale);
   const content = heading(text("reset.heading")) + paragraph(text("reset.body"))
     + button(params.resetUrl, notificationText(locale, "reset.cta")) + paragraph(text("reset.expiry")) + fallbackUrl(params.resetUrl, locale);
-  await sendAccountEmail("reset", { to: params.to, subject: notificationText(locale, "reset.subject"), body: shell(content, notificationText(locale, "reset.preheader"), locale) });
+  await sendAccountEmail("reset", { to: params.to, beforeSend: params.beforeSend, subject: notificationText(locale, "reset.subject"), body: shell(content, notificationText(locale, "reset.preheader"), locale) });
 }
 
 /** Existing verification callback and seven-day server-side expiry are preserved. False: only noted in the log. */

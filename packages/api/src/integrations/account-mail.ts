@@ -34,9 +34,9 @@ function reasonOf(err: unknown): string {
   return typeof word === "string" && /^[A-Za-z0-9_]{1,40}$/.test(word) ? word : "unknown";
 }
 
-/** After a failed send: did our own count refuse it? Only the Google sender counts. */
-export function accountMailWasCapped(err: unknown): boolean {
-  return ["daily_cap", "address_cap", "cap_unknown"].includes(reasonOf(err));
+/** Does the sender in use count its mails and refuse some of them? Then `beforeSend` says when a mail really goes out. */
+export function accountMailIsCounted(): boolean {
+  return accountMailProviderName() === "google";
 }
 
 /** After a failed send: could the mail arrive all the same (no answer in time, an unclear one)? */
@@ -50,15 +50,16 @@ export function accountMailMayArrive(err: unknown): boolean {
  */
 export async function sendAccountEmail(
   kind: AccountMailKind,
-  mail: { to: string; subject: string; body: string },
+  mail: { to: string; subject: string; body: string; beforeSend?: () => Promise<unknown> },
 ): Promise<boolean> {
   try {
-    const { messageId } = await sendEmail({ kind, to: mail.to, subject: mail.subject, body: mail.body, tracking: false, timeoutMs: TIMEOUT_MS });
+    const { messageId } = await sendEmail({ kind, to: mail.to, subject: mail.subject, body: mail.body, tracking: false, timeoutMs: TIMEOUT_MS, beforeSend: mail.beforeSend });
     if (messageId.startsWith("dev_")) return false;
   } catch (err) {
     const reason = reasonOf(err);
     counts[kind].failed++;
-    last = "failing";
+    // An address that asks too often is refused as intended: the sender itself is not failing.
+    if (reason !== "address_cap") last = "failing";
     lastFailedAt = new Date().toISOString();
     lastReason = reason;
     accountMailFailedCounter.add(1, { kind });
