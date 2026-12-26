@@ -27,6 +27,23 @@ owned, nothing is swept and no owner column is written; what holds with the swit
 - The step rerun route owns the run as well: `409 RUN_BUSY` while a worker has it, `409 RUN_RECOVERING` while it waits for recovery,
   and once `409 RERUN_UNKNOWN` after a rerun that was cut off inside an outside action.
 
+## A rerun of a step on a run that is over
+
+The run keeps the state it ended in: a rerun never makes it look running, to the owner check or to anybody else. What says "this step works,
+asked for by a person" is the rerun's stand (`rerun-stand.ts`): the state and the end time the route found the run in. The turn boundary, the
+tool journal (`RUN_TOOL_LOOP`) and the effect mark (`RUN_TASK_EFFECTS`) let the step work as long as the run still stands exactly so.
+A cancel, a stop, a retry of the run or a rolled back attempt ends that. When the run was started again meanwhile, the rerun's attempt ends
+as `ROLLED_BACK`, because the run then does the step itself.
+
+The protection against doing an action twice is the same as in a run. The limit of the same tool in a row counts for the rerun alone: the
+step fails with a text that says so. `PROVIDER_SPEND_CAP` still refuses the rerun of an ended run before anything is sent (see
+`../spend-cap/spend-policy.md`).
+
+With `RUN_TASK_EFFECTS` on, a step whose action was not allowed to start does not end as `COMPLETED`, for every caller. The mark stands on the
+saved result of the call (`agent/action-refused.ts`), so it is still there after a pause, an approval or a change of worker. When the run was
+only waiting, the model is asked to call again with exactly the same input; if it does not, or words the call differently, the step ends
+`FAILED`.
+
 ## Outside actions
 
 Directly before a tool runs that may leave a trace, `run_steps.outside_action_at` is set; saving the turn with its results clears it in

@@ -55,6 +55,7 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
+import type { RerunStand } from "../run/rerun-stand";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -192,6 +193,8 @@ export interface StepDelivery {
   budget?: GroupBudget;
   /** The row a manual rerun set RUNNING while this call works (run/router.ts): it is not another worker's attempt to wait for. */
   rerunOf?: string;
+  /** The run as the person found it who asked for the rerun; only when it was over (run/rerun-stand.ts). */
+  rerunStand?: RerunStand;
   /** The runner passed the approval of this step's stage in this job, or the stage needs none (stage-approval.ts). */
   stageApproved?: boolean;
   workerId?: string;
@@ -338,7 +341,8 @@ async function claimPausedStepRow(
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
   const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0,
-    only !== null && marker.approvalIds.length === 0 && asksInTurns(messages));
+    only !== null && marker.approvalIds.length === 0 && asksInTurns(messages))
+    + (messages.some((m) => m.refused === "later") ? " A result above that says the action was not started is not finished: if it is still needed, call it again with exactly the same input." : "");
   return {
     kind: "resume",
     rowId: row.id,
@@ -1064,6 +1068,7 @@ export async function executeStep(
           companyId: run.pipeline.company.id,
           runId: run.id,
           runStepId: runStep.id,
+          ...(delivery.rerunStand ? { rerun: delivery.rerunStand } : {}),
           claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority(), runLimit: runLimitOf(run, delivery.budget, remaining / 1_000_000) } : {}),
@@ -1275,7 +1280,10 @@ export async function executeStep(
 
     // Cut because its run was stopped hard: nobody goes on with it, so it ends as a failed step (a person can repeat it).
     const cutByStop = err instanceof HandoffInterrupt && err.runStatus === "FAILED" && !err.handoffLedgerId && !toolGuard;
-    if (err instanceof HandoffInterrupt && !cutByStop) {
+    // The run a person repeated this step on was started again or ended anew: that run does the step itself, nobody goes on with this one.
+    const cutByChange = !!delivery.rerunStand && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
+      ["RUNNING", "FAILED", "COMPLETED"].includes(err.runStatus);
+    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange) {
       const interruptNote = stopParked
         ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
         : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -1343,11 +1351,16 @@ export async function executeStep(
       };
     }
 
-    const errorMsg = cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
+    const errorMsg = cutByChange ? "The run changed while this step was being repeated." : cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
 
+    // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A
+    // FAILED row newer than their retry would end it at once (goes-on.ts), so this attempt is put aside like one that was rolled back.
+    const startedAgain = !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || process.env.RUN_TASK_EFFECTS === "true") &&
+      ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
+        .catch(() => null))?.status ?? "");
     await flushExitCost();
     if (!await finishOwned({
-      status: "FAILED",
+      status: startedAgain ? "ROLLED_BACK" : "FAILED",
       reasoning: `Step failed: ${errorMsg}`,
       error: errorMsg,
       completedAt: new Date(),

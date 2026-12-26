@@ -9,7 +9,7 @@ import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
-import { resumedTurnBase, reservedProviderCall, SpendBlocked, type ProviderAuthority } from "../../lib/provider-reservation";
+import { resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority } from "../../lib/provider-reservation";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
@@ -65,6 +65,8 @@ import { recordAssistantReply, type DrainedSteer } from "../run/chat-reply";
 import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { inTurns, steerText } from "./steer-text";
 import { ownRunStep } from "../run/own-run-step";
+import { mayWork, type RerunStand } from "../run/rerun-stand";
+import { ActionRefusedError, actionNotDone, type Refusal } from "./action-refused";
 import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
 import { createPaidSpend, type PaidSpend } from "../approval/paid-spend";
@@ -86,6 +88,8 @@ export interface AgentGovContext {
   runStepId: string;
   /** Present for pipeline steps. A stale turn cannot replace a newer transcript. */
   claimStartedAt?: Date;
+  /** A step a person asked to repeat, on a run that is over: it works while the run stands as it was found (run/rerun-stand.ts). */
+  rerun?: RerunStand;
   /** The run's own USD limit and the part of it this step got (loop-budget.ts, runLimitOf). Only names the limit in a refusal. */
   runLimit?: { micros: number; sharing: number; stepUsd: number };
   /** Only approval resumes can be taken over on the same running row. */
@@ -272,6 +276,8 @@ export interface AgentTurnResult extends CacheTokens {
     output: unknown;
     durationMs: number;
     error?: string;
+    /** The platform did not start this action (action-refused.ts). */
+    refused?: Refusal;
     /** The tool_calls row executeTool already wrote for this call (governed path): the pipeline executor must not write it again. */
     toolCallId?: string;
   }>;
@@ -414,13 +420,16 @@ function parseToolArgs(argumentsJson: string): unknown {
   }
 }
 
+const REPEATED_TOOL = "The same tool was called too many times in a row, so the step was stopped.";
+
 /** What a turn has done so far, readable when it is cut in the middle: `begun` calls reached the executor, `done` ones have a result. */
 interface TurnProgress { begun: Set<number>; done: Map<number, AgentTurnResult["toolCalls"][number]> }
 
 const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
   role: "tool" as const,
   toolCallId: tc.id,
-  content: tc.error ? JSON.stringify({ error: tc.error }) : JSON.stringify(tc.output ?? {}),
+  content: tc.error ? JSON.stringify({ error: tc.refused === "later" ? tc.error + ". The run was waiting. Call it again with exactly the same input if it is still needed" : tc.error }) : JSON.stringify(tc.output ?? {}),
+  ...(tc.refused ? { refused: tc.refused } : {}),
 }));
 
 /** Every call of a cut turn with a result, so that the turn can be saved and the next leg does not repeat what ran. */
@@ -501,7 +510,7 @@ async function executeToolCalls(
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
       if (govContext.toolGuard?.paused || govContext.toolGuard?.waiting) {
-        return {id:call.id,name:call.name,input,output:null,durationMs:0,error:"Deferred by tool loop pause"};
+        return {id:call.id,name:call.name,input,output:null,durationMs:0,error:"Deferred by tool loop pause",...(process.env.RUN_TASK_EFFECTS === "true" ? {refused:"later" as const} : {})};
       }
       if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
       // BRA-209: the decision can restore RUNNING before this queued call starts.
@@ -533,6 +542,7 @@ async function executeToolCalls(
         output: result.output,
         durationMs: result.durationMs,
         ...(errorMsg ? { error: errorMsg } : {}),
+        ...(result.refused ? { refused: result.refused } : {}),
         ...(result.toolCallId ? { toolCallId: result.toolCallId } : {}),
       };
     }
@@ -757,6 +767,7 @@ async function readHierarchicalRun(ctx: AgentGovContext) {
       where: { id: ctx.runId, pipeline: { company: { tenantId: ctx.tenantId } } },
       select: {
         status: true,
+        completedAt: true,
         handoffs: {
           where: { tenantId: ctx.tenantId, status: "OPEN" }, take: 1,
           select: { id: true, runStepId: true, checkpoint: true },
@@ -766,6 +777,7 @@ async function readHierarchicalRun(ctx: AgentGovContext) {
     if (!run?.status) throw new Error("Hierarchical run unavailable");
     return {
       status: run.status === "RUNNING" ? ctx.approvalStop?.status ?? run.status : run.status,
+      completedAt: run.completedAt,
       handoff: run.handoffs?.[0] ?? null,
     };
   } catch {
@@ -839,13 +851,20 @@ async function checkTurnBoundaryInterrupt(
   govContext: AgentGovContext | undefined,
   buildCheckpoint: () => TranscriptCheckpoint,
   taken?: TakenMessages,
+  /**
+   * Work of this turn was not let start. A run that waits for an approval is then a reason to stop here too. `status`: the run
+   * was seen waiting, so the step stops even if the run goes on again by now; the next pass continues it.
+   */
+  refused?: { status?: string },
 ): Promise<void> {
   if (!govContext) return;
   let runStatus: string | undefined;
+  let works = false;
   let openLedger: { id: string; runStepId?: string | null; checkpoint: unknown } | null = null;
   if (govContext.hierarchical || govContext.toolGuard) {
     const run = await readHierarchicalRun(govContext);
     runStatus = run.status;
+    works = mayWork(govContext.rerun, run);
     openLedger = run.handoff;
   } else {
     try {
@@ -866,14 +885,16 @@ async function checkTurnBoundaryInterrupt(
         { runId: govContext.runId, err },
         "turn-boundary interrupt check failed (non-fatal — continuing the turn)",
       );
-      return;
+      if (!refused?.status) return;
     }
   }
 
-  const interrupted = openLedger !== null || (govContext.hierarchical || govContext.toolGuard
-    ? runStatus !== "RUNNING"
+  if (refused?.status && (!runStatus || runStatus === "RUNNING")) runStatus = refused.status;
+  const interrupted = openLedger !== null || !!refused?.status || (govContext.hierarchical || govContext.toolGuard
+    ? !works
     : runStatus === "PAUSED" || runStatus === "CANCELLED" ||
       (runStatus === "FAILED" && await govContext.hardStopped?.() === true) ||
+      (runStatus === "WAITING_APPROVAL" && !!refused) ||
       (runStatus === "WAITING_APPROVAL" && await govContext.scopeStopped?.(buildCheckpoint().turn) === true));
   if (!interrupted) return;
 
@@ -1511,7 +1532,11 @@ async function runProviderAgentLoopInner(
     throw new SpendBlocked("offline route unavailable");
   }
   const turnBase = govContext && capped && !offlineLocal && config.resumeMessages?.length
-    ? await resumedTurnBase(govContext) : 0;
+    ? await resumedTurnBase(govContext).catch((err) => {
+      // Paused again before its first request: the saved turns stay as they are.
+      if (err instanceof SpendWaits) throw new HandoffInterrupt(govContext.runId, err.runStatus, null, 0);
+      throw err;
+    }) : 0;
   // While a turn is under way: the messages before the steering it took in, which only its answer uses.
   let beforeSteering: ChatMessage[] | null = null;
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1532,6 +1557,13 @@ async function runProviderAgentLoopInner(
     pendingLinks.some((l) => !isProviderTripped(cbTenant, l.provider))
   ) {
     await switchToNextProvider("circuit breaker open (3 failures / 5min)", 0);
+  }
+
+  // The turn that was refused also asked for an approval or was paused, or an approved call was refused just now: nothing is asked any more.
+  const leftOpen = govContext ? actionNotDone(messages) : null;
+  if (leftOpen?.by === "refused") {
+    await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, undefined, {});
+    throw new ActionRefusedError(leftOpen.error);
   }
 
   govContext?.sight?.begin();
@@ -1726,6 +1758,7 @@ async function runProviderAgentLoopInner(
       } catch (err) {
         // A failed request hands its picture to nobody: no other link, no handoff.
         govContext?.sight?.drop();
+        if (err instanceof SpendWaits) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, { status: err.runStatus });
         if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
@@ -1858,12 +1891,17 @@ async function runProviderAgentLoopInner(
     // exactly as in E2: ONLY when the loop continues (the live array is what
     // the next turn projects from; a final-turn append would change its
     // observable shape).
-    const continuing = totalCost < budgetUsd && requestedCalls.length > 0;
+    const refusedNow = toolCallResults.some((tc) => tc.refused);
+    const continuing = (totalCost < budgetUsd || refusedNow) && requestedCalls.length > 0;
     const toolMessages = toToolMessages(toolCallResults);
     if (continuing) {
       messages.push({ role: "assistant", content: result.content, toolCalls: requestedCalls });
       messages.push(...toolMessages);
     }
+
+    // RUN_TASK_EFFECTS: an action the platform did not let start is not done, whatever the model writes next.
+    const notDone = actionNotDone(continuing || requestedCalls.length === 0 ? messages
+      : [...messages, { role: "assistant", content: result.content, toolCalls: requestedCalls }, ...toolMessages]);
 
     // E3/T2 (§2.2-1): live checkpoint — the crash carrier. Written at the
     // END of every governed turn, tool results INCLUDED: if the process dies
@@ -1889,7 +1927,7 @@ async function runProviderAgentLoopInner(
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
-        !govContext.toolGuard?.paused && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
+        !govContext.toolGuard?.paused && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
         taken,
       );
       saved = await save();
@@ -1904,7 +1942,7 @@ async function runProviderAgentLoopInner(
     // (steers stay pending for a later tool-free turn). No new LLM call; failure is non-fatal. After the save: a worker that
     // lost the run leaves no answer behind, and one that goes away in between is followed by one that answers.
     if (
-      govContext && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
+      govContext && !notDone && pendingReplySteers.length > 0 && requestedCalls.length === 0 && totalCost <= budgetUsd &&
       !toolCallResults.some((tc) => tc.error) && (saved || await stillOurStep(govContext))
     ) {
       try {
@@ -1917,6 +1955,12 @@ async function runProviderAgentLoopInner(
       }
     }
 
+    if (govContext?.toolGuard?.limit) throw new Error(REPEATED_TOOL);
+    // The run of a rerun is over and was not paused: say what became of it, and never park a step that nobody would take up.
+    if (govContext?.toolGuard?.paused && govContext.rerun) {
+      await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken);
+      throw new ActionRefusedError(notDone?.error ?? "A tool call of this step was not started, so the step was stopped.");
+    }
     if (govContext?.toolGuard?.paused) throw new HandoffInterrupt(govContext.runId,"PAUSED",null,totalCost);
     // BRA-209: a manager can open a gate itself or receive an interrupted delegation
     // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
@@ -1937,6 +1981,13 @@ async function runProviderAgentLoopInner(
       if (pausedIds.length > 0) {
         throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
       }
+    }
+
+    // A run that waits takes the step up again. A call that only came at the wrong moment may be asked for again, while turns are left.
+    if (govContext && refusedNow) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, {});
+    if (govContext && notDone &&
+        (notDone.by === "refused" || requestedCalls.length === 0 || totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
+      throw new ActionRefusedError(notDone.error);
     }
 
     // Budget check

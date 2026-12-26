@@ -233,7 +233,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         if (resultNotKept) {
           // say that it ran, never leave "waiting"; FAILED goes in the error field, like a fresh FAILED result does
           messages[idx] = {
-            ...messages[idx],
+            ...messages[idx], refused: undefined,
             content: execution.state === "FAILED"
               ? JSON.stringify({ error: `The approved action was run by the platform and failed: ${error ?? "unknown error"}` })
               : JSON.stringify({ result: "The approved action was already run by the platform exactly once; its result was not kept in this checkpoint. Do not repeat it." }),
@@ -265,6 +265,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     try {
       const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
       if (run?.status !== "RUNNING") {
+        if (process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
         await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx, undefined, true);
         continue;
       }
@@ -299,6 +300,9 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         });
         // PR-4b (D-5): a paid call that was SENT but whose outcome is unknown (timeout, dropped connection): the approval was spent and the estimate
         // counts; reported "result unknown, do not repeat" (never "ran and failed", never "not run"); this approval never runs again
+        // RUN_TASK_EFFECTS: the mark stays on the saved result, so that the step does not end COMPLETED without this action
+        const { refused: _before, ...message } = messages[idx];
+        messages[idx] = { ...message, ...(res.refused ? { refused: res.refused } : {}) };
         if (res.outcomeUnknown || (res.status === "FAILED" && toolName.startsWith("mcp_") && isMcpRecovery(res.error))) await finish("UNKNOWN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
         else if (res.grantClockUnavailable) await finish("NOT_RUN", res.error, undefined, idx, undefined, true);
         else if (res.replayUnavailable) await finish("NOT_RUN", res.error ?? "tool unavailable", undefined, idx);
@@ -307,6 +311,12 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
         else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        else if (res.refused === "later" && !res.paidRefused) {
+          await finish("NOT_RUN", (res.error ?? "refused") + ". Nothing was sent; a new request needs a new approval", undefined, idx, res.toolCallId, false, false, true);
+          messages[idx] = { ...messages[idx], content: JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." }) };
+          await persist();
+        }
+        else if (res.refused && !res.paidRefused) await finish("NOT_RUN", `${res.error ?? "refused"}. Nothing was sent; a new request needs a new approval`, undefined, idx, res.toolCallId, false, false, true);
         else if (res.notSent) await finish("NOT_RUN", `${res.error ?? "refused"}. Nothing was sent; a new request needs a new approval`, undefined, idx, res.toolCallId, false, false, true); // SW-5
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {

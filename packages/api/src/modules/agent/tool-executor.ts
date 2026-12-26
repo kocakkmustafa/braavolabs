@@ -98,6 +98,8 @@ export interface ToolExecResult {
   outcomeUnknown?: true;
   /** SW-5: the egress rules refused the call before it was sent. A spent approval stays spent; the same action may be asked for again. */
   notSent?: true;
+  /** RUN_TASK_EFFECTS only: the platform did not start the action. The step it belongs to must not end as COMPLETED. */
+  refused?: Refusal;
   /**
    * Id of the tool_calls row THIS execution wrote (an executed call, completed or failed, and the deploy/merge refusal). The loop
    * carries it on the call so the pipeline executor does not write the same call a second time (BRA-291); the approved-call replay
@@ -322,12 +324,20 @@ export async function guardUngovernedTenantScope(
   return null;
 }
 
-function gateTransitionFailed(start: number): ToolExecResult {
+/** RUN_TASK_EFFECTS: a call was not started because its run was not at work. A run that waits, or goes on already, may ask again. */
+async function runNotAtWork({ tenantId, runId }: { tenantId: string; runId?: string }): Promise<{ refused?: Refusal }> {
+  if (process.env.RUN_TASK_EFFECTS !== "true") return {};
+  const run = runId ? await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }).catch(() => null) : null;
+  return { refused: run && ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes(run.status) ? "later" : "refused" };
+}
+
+async function gateTransitionFailed(start: number, context: { tenantId: string; runId?: string }): Promise<ToolExecResult> {
   return {
     output: null,
     status: "FAILED",
     durationMs: Date.now() - start,
     error: "Run is no longer active; approval was not requested",
+    ...await runNotAtWork(context),
   };
 }
 
@@ -497,7 +507,11 @@ import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
 
-export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean };
+import type { Refusal } from "./action-refused";
+import type { RerunStand } from "../run/rerun-stand";
+
+/** `limit`: a rerun met the limit of one tool in a row; its run is over and cannot be paused, so the step ends. */
+export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean; limit?:boolean };
 export async function executeTool(
   toolName: string,
   input: unknown,
@@ -505,6 +519,8 @@ export async function executeTool(
     toolGuard?: ToolGuard;
     toolOrdinal?: string;
     claimStartedAt?: Date;
+    /** A step a person asked to repeat, on a run that is over (run/rerun-stand.ts). */
+    rerun?: RerunStand;
     runId?: string;
     runStepId?: string;
     companyId: string;
@@ -559,7 +575,7 @@ export async function executeTool(
   const guard = context.toolGuard;
   const {tenantId, companyId, runId, runStepId, claimStartedAt} = context;
   const event = guard && runId && runStepId && claimStartedAt && context.toolOrdinal ? {
-    tenantId,companyId,runId,runStepId,claimStartedAt,agentId:guard.agentId,eventId:createHash("sha256")
+    tenantId,companyId,runId,runStepId,claimStartedAt,...(context.rerun ? {rerun:context.rerun} : {}),agentId:guard.agentId,eventId:createHash("sha256")
       .update(JSON.stringify([runStepId,claimStartedAt,context.toolOrdinal])).digest("hex"),tool:toolName,
   } : null;
   if (guard) {
@@ -567,7 +583,7 @@ export async function executeTool(
     const {checkDispatch,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>checkDispatch(event)).catch(() => { throw new ResumeClaimError(false); })) {
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
     }
   }
   // Request-scoped connector tools take precedence over the global registry.
@@ -695,6 +711,7 @@ export async function executeTool(
         status: "FAILED",
         durationMs: Date.now() - start,
         error: `Deferred: ${reason}; "${toolName}" was not started`,
+        ...(process.env.RUN_TASK_EFFECTS === "true" ? { refused: "later" as const } : {}),
       };
     }
   }
@@ -848,7 +865,7 @@ export async function executeTool(
         return { output: null, status: "FAILED", durationMs: Date.now() - start,
           error: "Agent question limit reached for this run. Do not ask again." };
       }
-      if (!gate) return gateTransitionFailed(start);
+      if (!gate) return gateTransitionFailed(start, context);
       approval = gate;
     } else {
       const { runId } = context;
@@ -864,7 +881,7 @@ export async function executeTool(
           status: "PENDING",
         },
       }));
-      if (!approval) return gateTransitionFailed(start);
+      if (!approval) return gateTransitionFailed(start, context);
 
       await prisma.activityLog.create({
         data: {
@@ -997,7 +1014,7 @@ export async function executeTool(
         status: "PENDING",
       },
     }));
-    if (!approval) return gateTransitionFailed(start);
+    if (!approval) return gateTransitionFailed(start, context);
 
     await prisma.activityLog.create({
       data: {
@@ -1200,7 +1217,7 @@ export async function executeTool(
         }
         if (!gates.ok) {
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
-          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true, ...(gates.gate === "run_state" ? await runNotAtWork(context) : {}) };
         }
         // ENT-06 e: the monthly limits as they are now, so that no card asks for a call they refuse; the binding check is in the reservation.
         monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
@@ -1252,8 +1269,9 @@ export async function executeTool(
         if (protectEffects && paidTool) {
           const { runEffectKey } = await import("../../lib/task-effects");
           paidEffect = { tenantId, runId: context.runId, effectKey: runEffectKey(toolName, scopedInput) };
-          if (await prisma.taskEffect.findFirst({ where: paidEffect })) {
-            return { output: null, status: "FAILED", durationMs: Date.now() - start, paidRefused: true,
+          const asked = await prisma.taskEffect.findFirst({ where: paidEffect });
+          if (asked) {
+            return { output: null, status: "FAILED", durationMs: Date.now() - start, paidRefused: true, ...(asked.completed ? {} : { refused: "refused" as const }),
               error: "Paid action already requested. Check the external result before retrying." };
           }
         }
@@ -1298,7 +1316,7 @@ export async function executeTool(
             } else if (reserved.kind === "refused") {
               // refused inside the transaction: nothing written, the grant is intact. Temporary ("not run"), never "ran and failed".
               logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused inside the reservation transaction");
-              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true };
+              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");
@@ -1430,7 +1448,7 @@ export async function executeTool(
 
       // The run waits from the same moment on, so the next step-group iteration in the runner sees a non-RUNNING status and exits
       // cleanly. Without this the BullMQ job kept iterating and the run completed normally while the card sat orphaned (ISS-022).
-      if (!approval) return gateTransitionFailed(start);
+      if (!approval) return gateTransitionFailed(start, context);
 
       await prisma.activityLog.create({
         data: {
@@ -1478,13 +1496,14 @@ export async function executeTool(
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
     }
   }
   // --- Execute with tenant-scoped input ---
   // Set once the handler has RETURNED: from then on the action has run, whatever later fails (settle / record write).
   let ran: { output: unknown; paidBase: "completed" | "failed" | "unknown"; paidError?: string } | null = null;
   let uncertain = false;
+  let refused: Refusal | undefined;
   let release: (() => Promise<unknown>) | undefined;
   const callContext: ToolCallContext = { runId: context.runId, runStepId: context.runStepId, tenantId: context.tenantId, companyId: context.companyId,
     ...(paidReservation ? { reservedMicros: paidReservation.estimateMicros } : {}) };
@@ -1504,11 +1523,15 @@ export async function executeTool(
       uncertain = true;
     } else if (protectEffects && runId && !repeatable) {
       if (!runStepId) throw new Error("Missing task step");
-      const { claimEffect } = await import("../../lib/task-effects");
-      const claim = await claimEffect({ tenantId, companyId, runId, runStepId, claimStartedAt, hierarchical: context.hierarchical }, toolName, scopedInput)
-        .catch(() => { throw new Error("Task dispatch unavailable"); });
+      const { claimEffect, TaskUnavailable } = await import("../../lib/task-effects");
+      const claim = await claimEffect({ tenantId, companyId, runId, runStepId, claimStartedAt, hierarchical: context.hierarchical, rerun: context.rerun }, toolName, scopedInput)
+        .catch((err) => {
+          refused = err instanceof TaskUnavailable && err.waiting ? "later" : "refused";
+          throw new Error("Task dispatch unavailable; the action was not started");
+        });
       if (claim === "completed") throw new Error("Action already completed. Do not repeat.");
       uncertain = true;
+      if (claim === "unknown") refused = "refused";
       if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
       ({ acknowledge, release } = claim);
     }
@@ -1616,7 +1639,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(refused ? { refused } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");
@@ -1624,7 +1647,8 @@ export async function executeTool(
       // after commit returns the original disposition under the run lock.
       const record = () => toolScope(tenantId, () => finishTool(event, ran?.paidBase === "completed" ? "success" : "failure"));
       const action = await record().catch(record).catch(() => { throw new ResumeClaimError(false); });
-      if (action === "pause" || action === "drain") guard.paused = true;
+      if (action !== "continue" && action !== "duplicate") guard.paused = true;
+      if (action === "limit") guard.limit = true;
       if (action === "pause") {
         const {deliverToolNotice} = await import("../governance/tool-notice");
         await deliverToolNotice(event.tenantId,event.runId).catch(() => logger.warn({runId},"Pending tool notice"));
