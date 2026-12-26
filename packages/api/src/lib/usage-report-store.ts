@@ -562,7 +562,8 @@ export async function listUnusualCache(tx: Tx, tenantId: string, after?: string)
   const rows = await tx.activityLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: UNKNOWN_PAGE + 1,
     ...(after ? { cursor: { id: after }, skip: 1 } : {}) });
   const page = rows.slice(0, UNKNOWN_PAGE);
-  type Details = Omit<UnusualCacheCall, "id" | "markedAt" | "reportedBy" | "source">;
+  // A part the client did not name is absent in the row.
+  type Details = Omit<UnusualCacheCall, "id" | "markedAt" | "reportedBy" | "source" | "cacheWriteTokens"> & { cacheWriteTokens?: number };
   return {
     calls: page.map(r => ({ cacheWriteTokens: 0, ...(r.details as unknown as Details), id: r.id, markedAt: r.createdAt.toISOString(),
       reportedBy: r.actor, source: r.resource === HOLD_RESOURCE ? "hold" as const : "report" as const })),
