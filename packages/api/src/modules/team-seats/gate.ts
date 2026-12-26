@@ -11,10 +11,11 @@ const refused = (to: string) =>
 /**
  * Starting work in a Team workspace needs a seat. Reading, exporting, deleting and managing seats never do.
  * Nobody is refused while the plan is not Team (other checks speak then) or while the bought number is unknown.
+ * `tx`: inside the caller's tenant transaction, so that a refusal undoes it.
  */
-export async function assertSeat(tenantId: string, userId: string): Promise<void> {
+export async function assertSeat(tenantId: string, userId: string, tx?: Tx): Promise<void> {
   if (!teamSeatsEnabled()) return;
-  if (maySit(await readSeats(tenantId), userId)) return;
+  if (maySit(await (tx ? loadSeats(tx, tenantId) : readSeats(tenantId)), userId)) return;
   throw refused("start work");
 }
 

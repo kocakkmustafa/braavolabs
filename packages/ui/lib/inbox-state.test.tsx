@@ -8,6 +8,7 @@ import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "./inboxState";
 import { actionErrorKey, allowedActions, mergeById } from "./inbox";
+import { locales } from "../i18n/locales";
 import { ApprovalGroups, type T } from "../components/inbox/InboxParts";
 
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a href={href} {...p}>{children}</a> }));
@@ -68,10 +69,22 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
       expect(source.match(/setNotice\(/g), page).toHaveLength(2); // the lasting warning is never written over
     }
     for (const kind of ["takenBack", "stale", "controlRefused"] as const) { expect(refreshesLists(kind)).toBe(true); expect(decisionMessageKey(kind)).not.toBeNull(); }
-    for (const kind of ["forbidden", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it
+    for (const kind of ["forbidden", "seat", "error"] as const) expect(refreshesLists(kind)).toBe(false); // the card stays, and its message in it
     // The approval center has one place for every answer, above its list.
     expect(readFileSync(new URL("../components/approvals/ApprovalCenter.tsx", import.meta.url), "utf8")).toContain('decisionErrorKind(err) === "takenBack" ? t("app.inbox.takenBack")');
     expect(decisionErrorKind({ status: 409, code: "APPROVAL_TAKEN_BACK" })).toBe("takenBack");
+  });
+  it("EK4-04: a refused yes to a takeover says that the seat is missing, in every language, and not that the person may not decide", async () => {
+    const r = await decideResult(async () => { throw { status: 403, code: "SEAT_REQUIRED" }; });
+    expect(r).toEqual({ kind: "seat" });
+    expect(decisionMessageKey("seat")).toBe("surface.error.seat");
+    expect(decisionErrorKind({ status: 403 })).toBe("forbidden");
+    expect(locales.length).toBeGreaterThan(10);
+    for (const locale of locales) {
+      const { surface } = JSON.parse(readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), "utf8"));
+      expect(surface.error.seat, locale).toMatch(/\S/);
+    }
+    expect(readFileSync(new URL("../components/approvals/ApprovalCenter.tsx", import.meta.url), "utf8")).toContain('decisionErrorKind(err) === "seat" ? describeFailure(err)');
   });
   it("ENT-10: every web page that decides an approval sends the pinned review back", () => {
     for (const page of ["inbox/InboxLegacy", "inbox/JobsInbox", "approvals/ApprovalsLegacy", "approvals/ApprovalCenter"]) {
