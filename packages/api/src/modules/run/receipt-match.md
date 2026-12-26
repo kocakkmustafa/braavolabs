@@ -90,7 +90,7 @@ without a hold) is therefore visible, and coverage counts it as outside.
   rows prove its receipts is read as that step's lost row write. An unrelated
   run-level cost of exactly that amount would be hidden in coverage (`match`
   and `causes` still show the gap).
-- A step rerun while `RUN_BUDGET_SOURCE` is off adds its cost to the step but not
+- A step rerun while `RUN_BUDGET_SOURCE` and `PROVIDER_SPEND_CAP` are off adds its cost to the step but not
   to the run (`addRerunCost`): `causes` says `unexplained`. The gap is real. The
   same is left when that write fails or is skipped with the switch on. If other
   run-only cost of the same amount stands beside it, the two cancel out in the

@@ -4,6 +4,7 @@ import { currentTenantId } from "./tenant-context";
 import { validateBudgetInput } from "../modules/company/budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { parseJobBudget } from "../modules/run/job-budget";
+import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 import { thresholdCrossing } from "../modules/spend-cap/report";
 import { authorizedScopeLimits } from "../modules/spend-cap/scope-limits";
 import { money, scopes, type Balances, type Call, type Hold, type Scope, type SpendStore } from "../modules/spend-cap/reservation";
@@ -22,6 +23,8 @@ export type Admission = {
       tenantId: string; scope: K; scopeId: string; periodStartMs: number;
     };
   }) | null;
+  /** The step is a person's rerun on a run that is over (run/rerun-stand.ts). Absent: only a RUNNING run may reserve. */
+  rerun?: RerunStand;
 };
 export interface SpendAuthority {
   target(call: Call): string | null;
@@ -121,12 +124,12 @@ async function overrunAlerts(tx: Tx, row: SpendHold, outside: Admission["outside
 async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   const { runId, stepId, claimAt, agentId, companyId, projectId } = a;
   const run = await tx.run.findFirst({
-    where: { id: runId, status: "RUNNING", pipelineId: projectId,
+    where: { id: runId, pipelineId: projectId,
       pipeline: { companyId, company: { tenantId, status: "ACTIVE" } },
       steps: { some: { id: stepId, agentId, agent: { companyId }, status: "RUNNING", startedAt: claimAt } } },
-    select: { budgetUsd: true, jobBudget: true, pipeline: { select: { company: { select: { config: true } } } } },
+    select: { status: true, completedAt: true, budgetUsd: true, jobBudget: true, pipeline: { select: { company: { select: { config: true } } } } },
   });
-  if (!run) return null;
+  if (!run || !mayWork(a.rerun, run)) return null;
   const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
   const config = run.pipeline.company.config as Record<string, unknown> | null;
   const company = config?.monthlyBudgetUsd == null ? null : validateBudgetInput(config.monthlyBudgetUsd);

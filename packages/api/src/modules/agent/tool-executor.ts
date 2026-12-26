@@ -98,6 +98,8 @@ export interface ToolExecResult {
   outcomeUnknown?: true;
   /** SW-5: the egress rules refused the call before it was sent. A spent approval stays spent; the same action may be asked for again. */
   notSent?: true;
+  /** The run was not at work in the moment before the call: nothing was sent, whatever the switches say. */
+  notStarted?: true;
   /** RUN_TASK_EFFECTS only: the platform did not start the action. The step it belongs to must not end as COMPLETED. */
   refused?: Refusal;
   /**
@@ -583,7 +585,7 @@ export async function executeTool(
     const {checkDispatch,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>checkDispatch(event)).catch(() => { throw new ResumeClaimError(false); })) {
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,notStarted:true,...await runNotAtWork(context)};
     }
   }
   // Request-scoped connector tools take precedence over the global registry.
@@ -1488,15 +1490,23 @@ export async function executeTool(
   }
 
   // GUV-03, no-op without a run owner. Nothing was sent yet: what was reserved for the call is given back.
-  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool, context.hierarchical === "worker").catch(async (err) => {
+  // With it goes the "already requested" mark; if that fails it stays: the safe side.
+  const giveBack = async () => {
+    const where = paidEffect;
+    if (where) await import("../../lib/task-effects").then((m) => m.releaseEffect(where))
+      .catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) await settlePaidSpend(context, paidReservation, "failed", undefined, true);
+  };
+  await noteOutsideAction(context.runId, context.runStepId, toolName, !!dynamicTool, context.hierarchical === "worker").catch(async (err) => {
+    await giveBack();
     throw err;
   });
   if (guard && event) {
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
-    if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
+    if (!await toolScope(tenantId,()=>beginTool(event)).catch(async () => { await giveBack(); throw new ResumeClaimError(false); })) {
+      await giveBack();
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,notStarted:true,...await runNotAtWork(context)};
     }
   }
   // --- Execute with tenant-scoped input ---
