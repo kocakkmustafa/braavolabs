@@ -158,6 +158,17 @@ async function settledPrefix(
 
 // Only a persisted, settled checkpoint of a previous claim can advance
 // the attempt sequence. An old, truncated or modified prompt is not a counter.
+/**
+ * A request of unknown price that was answered, or that ended the step. One that failed on the company's key is on record
+ * too (`stepContinues`): the loop itself goes on after it with the next send, and so may a resume.
+ */
+async function unpricedEnded(tx: Prisma.TransactionClient, tenantId: string, runId: string, stepId: string) {
+  const step = { details: { path: ["runStepId"], equals: stepId } };
+  const count = (...and: Prisma.ActivityLogWhereInput[]) => tx.activityLog.count({
+    where: { tenantId, resource: "run", resourceId: runId, action: "model.cost.unknown", AND: [step, ...and] } });
+  return await count() > await count({ details: { path: ["stepContinues"], equals: true } });
+}
+
 // Turn 0 (paused before the first request) counts only while the step has no hold at all
 // and no request of unknown price on record: such a request is sent without a hold.
 export async function resumedTurnBase(scope: {
@@ -179,8 +190,7 @@ export async function resumedTurnBase(scope: {
     if (!step?.agentId || !mayWork(rerun, step.run) || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
         !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
           projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt, claimStartedAt) ||
-        (turn === 0 && await tx.activityLog.findFirst({ where: { tenantId, resource: "run", resourceId: runId,
-          action: "model.cost.unknown", details: { path: ["runStepId"], equals: stepId } }, select: { id: true } }))) {
+        (turn === 0 && await unpricedEnded(tx, tenantId, runId, stepId))) {
       return null;
     }
     return turn;

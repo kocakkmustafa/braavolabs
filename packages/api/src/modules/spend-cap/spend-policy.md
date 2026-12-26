@@ -84,7 +84,11 @@ written whole, the dearest case for the prompt it reported.
 Maintaining the table is our job: a new model is unpriced until an exact entry
 is added. Unpriced on the customer's own key is allowed only when no customer
 budget applies (cost recorded as `model.cost.unknown`), and stops
-(`price-unknown`) when one does.
+(`price-unknown`) when one does. A send that failed but may have been charged
+(no answer in time, a 5xx) is recorded the same way with `answered: false`, on
+the company's key and on a member's. A definite refusal is not: it costs nothing.
+On the company's key the step goes on after it (`stepContinues`), so the row does
+not stop a step from being resumed before its first answer.
 
 ## Production authority (`lib/provider-authority.ts`)
 
@@ -494,7 +498,7 @@ the first one off nothing below is read or written.
   existed (a company without a provider row has none, so the run fails); a run
   bound before the pipeline was disabled stops until it is enabled again.
 - **Trace.** A failed unpriced send that may have been charged writes
-  `model.cost.unknown`; when that write fails too, the server log carries it
+  `model.cost.unknown` with `answered: false`, as on the company's key; when that write fails too, the server log carries it
   with ids only. Run cost attribution v1 (`RUN_COST_ATTRIBUTION`) names such
   turns `keySource: member`, `payer: member`.
 - **Budgets.** The hold counts in tenant, company, project, agent, run and job
