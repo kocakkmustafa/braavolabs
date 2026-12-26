@@ -17,6 +17,7 @@ import type { Call } from "../modules/spend-cap/reservation";
 import { cacheTokens, isMeteredRoute, routeOf, validBound, worstCaseMicros, settledMicros, type CacheTokens, type CallBound } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
+import { mayWork } from "../modules/run/rerun-stand";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { clientUsage, type ClientUsage } from "./usage-report-store";
 
@@ -219,10 +220,10 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       if (maximum === null) return null;
       const step = await tx.runStep.findFirst({
         where: { id: stepId, runId, status: "RUNNING",
-          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-        select: { agentId: true, startedAt: true, run: { select: { pipelineId: true, ownerUserId: true, pipeline: { select: { config: true } } } } },
+          run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+        select: { agentId: true, startedAt: true, run: { select: { status: true, completedAt: true, pipelineId: true, ownerUserId: true, pipeline: { select: { config: true } } } } },
       });
-      if (!step?.agentId || !step.startedAt) return null;
+      if (!step?.agentId || !step.startedAt || !mayWork(attempt.rerun, step.run)) return null;
       // The credential of exactly this route must exist, neither stands in for the other. The key itself is never read here.
       const owner = step.run.ownerUserId;
       const credential = route === "member-key" ? owner && await tx.memberProviderKey.findFirst({

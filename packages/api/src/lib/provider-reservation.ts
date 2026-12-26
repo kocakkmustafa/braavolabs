@@ -6,6 +6,7 @@ import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservatio
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
+import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
@@ -47,6 +48,8 @@ export type Attempt = Readonly<Call & {
   source: ProviderChainSource | undefined;
   /** Size metadata for the worst-case price. Never content or credentials. */
   bound?: CallBound;
+  /** A step a person asked to repeat, on a run that is over (run/rerun-stand.ts). */
+  rerun?: RerunStand;
 }>;
 type Permit = Readonly<Attempt & { maximum: bigint; expiresAt: number }>;
 type Terminal = Call & { outside: Admission["outside"] } & (
@@ -158,22 +161,22 @@ async function settledPrefix(
 // Turn 0 (paused before the first request) counts only while the step has no hold at all
 // and no request of unknown price on record: such a request is sent without a hold.
 export async function resumedTurnBase(scope: {
-  tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date;
+  tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date; rerun?: RerunStand;
 }) {
-  const { tenantId, runId, runStepId: stepId, claimStartedAt } = scope;
+  const { tenantId, runId, runStepId: stepId, claimStartedAt, rerun } = scope;
   const context = currentTenantContext();
   if (!claimStartedAt || !context || (context.kind === "tenant" ? context.tenantId !== tenantId
     : context.reason !== "worker:pipeline-runs")) throw new SpendBlocked("invalid resume");
   const base = await runWithTenant(tenantId, () => tenantTx(async tx => {
     const step = await tx.runStep.findFirst({
       where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
-        run: { status: "RUNNING", pipeline: { company: { tenantId } } } },
+        run: { pipeline: { company: { tenantId } } } },
       select: { transcript: true, agentId: true, run: { select: {
-        pipelineId: true, pipeline: { select: { companyId: true } },
+        status: true, completedAt: true, pipelineId: true, pipeline: { select: { companyId: true } },
       } } },
     });
     const turn = (step?.transcript as { turn?: unknown } | null)?.turn;
-    if (!step?.agentId || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
+    if (!step?.agentId || !mayWork(rerun, step.run) || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
         !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
           projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt, claimStartedAt) ||
         (turn === 0 && await tx.activityLog.findFirst({ where: { tenantId, resource: "run", resourceId: runId,
@@ -201,13 +204,13 @@ function limitTooSmall({ micros, sharing }: RunLimit, maximum: bigint, left: big
 
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
-    claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker" },
+    claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker"; rerun?: RerunStand },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[];
     bound?: CallBound;
     /** Set only when `remaining` comes from the run's own limit and nothing narrower. */ runLimit?: RunLimit },
   beforeSend?: () => Promise<void>,
 ) {
-  const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority } = scope;
+  const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority, rerun } = scope;
   if (!providerAuthority || !claimStartedAt) throw new SpendBlocked("unbounded");
   const { provider, model, source, turn } = request;
   if (!Number.isSafeInteger(turn) || turn < 0) throw new SpendBlocked("invalid turn");
@@ -231,7 +234,7 @@ export async function reservedProviderCall(
   const binding = digest([callId, companyId, claimStartedAt.getTime(), provider, model, source, payload,
     ...(bound ? [[bound.inputBytes, bound.messageCount, bound.maxOutputTokens, ...(bound.imageTokens === undefined ? [] : [bound.imageTokens])]] : [])]);
   const attempt = Object.freeze({ tenantId, runId, stepId, companyId, provider, model, source, binding, callId,
-    ...(bound ? { bound } : {}) });
+    ...(bound ? { bound } : {}), ...(rerun ? { rerun } : {}) });
   let permit: Permit | undefined;
   let tooSmall: string | undefined;
   const store = spendStore({
@@ -259,7 +262,7 @@ export async function reservedProviderCall(
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
       if (!await settledPrefix(tx, { ...a, tenantId }, turn, claimStartedAt)) return null;
-      return a;
+      return rerun ? { ...a, rerun } : a;
     },
     reconcile: async () => false,
   });
@@ -269,10 +272,10 @@ export async function reservedProviderCall(
     const ready = await runWithTenant(tenantId, () => tenantTx(async tx => {
       const step = await tx.runStep.findFirst({
         where: { id: stepId, runId, status: "RUNNING", startedAt: claimStartedAt,
-          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId } } } },
-        select: { agentId: true, run: { select: { pipelineId: true } } },
+          run: { pipeline: { companyId, company: { tenantId } } } },
+        select: { agentId: true, run: { select: { pipelineId: true, status: true, completedAt: true } } },
       });
-      return !!step?.agentId && settledPrefix(tx, { tenantId, runId, stepId, companyId,
+      return !!step?.agentId && mayWork(rerun, step.run) && settledPrefix(tx, { tenantId, runId, stepId, companyId,
         agentId: step.agentId, projectId: step.run.pipelineId }, turn, claimStartedAt);
     }));
     if (!ready) throw await refusal(scope, new SpendBlocked("unverified turn"));
@@ -315,11 +318,11 @@ export async function reservedProviderCall(
     const gate = await tx.spendFence.findUnique({ where: { tenantId } });
     return gate && !gate.halted && await tx.spendHold.findFirst({
       where: { tenantId, callId, binding, state: "open" }, select: { callId: true },
-    }) && await tx.runStep.findFirst({
+    }) && mayWork(rerun, (await tx.runStep.findFirst({
       where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
-        run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-      select: { id: true },
-    });
+        run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+      select: { run: { select: { status: true, completedAt: true } } },
+    }))?.run);
   }));
   if (!live) throw new SpendBlocked("stopped");
   const authorized = permit as Permit | undefined;

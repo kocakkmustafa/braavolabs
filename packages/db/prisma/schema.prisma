@@ -871,6 +871,9 @@ model RunStep {
   // GUV-03: an action with an outside effect began in the turn that is not saved yet.
   // Cleared together with the saved turn. Never repeated by itself when its worker is gone.
   outsideActionAt DateTime? @map("outside_action_at") @db.Timestamptz(3)
+  // MAL-01: set only on the attempt of a person's rerun on a run that is over, to the value of startedAt, while it works.
+  // With it guard_spend_hold takes a reservation although the run is not RUNNING.
+  rerunClaim  DateTime? @map("rerun_claim") @db.Timestamptz(3)
 
   run       Run        @relation(fields: [runId], references: [id], onDelete: Cascade)
   agent     Agent?     @relation(fields: [agentId], references: [id])
