@@ -2156,6 +2156,7 @@
       "close": "Kapat",
       "stale": "Sınır değişti ya da teklifin süresi doldu; hiçbir şey başlatılmadı. Yeni teklifi incele.",
       "limitLost": "Onayladığın maliyet sınırı artık garanti edilemiyor; bu yüzden daha fazla harcama yapılmadı. Güncel sınırı görmek için çalıştırmayı yeniden başlat.",
+      "limitReached": "Bu çalıştırma, bir harcama limitine ulaşıldığı için durdu.",
       "expired": "Bu teklifin süresi doldu ve hiçbir şey başlatılmadı. Yeni teklif almak için bu pencereyi kapatıp yeniden başlat.",
       "noticeTitle": "Çalıştırma başlatılırken sorun oluştu",
       "malformed": "Bu çalıştırmanın maliyet sınırı okunamadı. Hiçbir şey başlatılmadı. Sayfayı yenileyip tekrar dene.",

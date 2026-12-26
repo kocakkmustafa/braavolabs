@@ -88,8 +88,32 @@ export function outsideAsk(a: ReadableApproval): { program: string; platform: st
   return { program, platform: PLATFORMS[platform] ?? platform, text };
 }
 
-/** The title of an approval. The words of an outside program are never the title: they stand below, marked as its own. */
-export function approvalTitle(a: ReadableApproval & { description?: string | null }, t: (key: string, values?: Record<string, string>) => string): string {
-  const outside = outsideAsk(a);
-  return outside ? t("app.approvals.reading.outsideTitle", { program: outside.program }) : a.description ?? "";
+type Described = ReadableApproval & { description?: string | null };
+type Say = (key: string, values?: Record<string, string>) => string;
+
+const CONTROL_TITLES: Record<string, string> = { PAUSE: "askPause", RESUME: "askResume", RETRY: "askRetry", STOP: "askStop", TRIGGER: "trigger" };
+
+/**
+ * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
+ * webhook id", 'PAUSE MAKE automation "name"'). Null for every other approval and for a form this version does not know:
+ * then the line itself is shown.
+ */
+export function externalControl(a: Described): { action: string; platform: string; target: string; webhook: boolean } | null {
+  if (a.type !== "EXTERNAL_CONTROL" || typeof a.description !== "string") return null;
+  const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
+  if (!rest || !Object.hasOwn(CONTROL_TITLES, action!) || !Object.hasOwn(PLATFORMS, platform!)) return null;
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation "(.+)"$/s.exec(rest)?.[1];
+  return target ? { action: action!, platform: PLATFORMS[platform!]!, target, webhook: rest.startsWith("webhook ") } : null;
 }
+
+/** The title that this app writes itself, or null: then the approval carries its own. The words of an outside program are never the title: they stand below, marked as its own. */
+export function titleInWords(a: Described, t: Say): string | null {
+  const outside = outsideAsk(a);
+  if (outside) return t("app.approvals.reading.outsideTitle", { program: outside.program });
+  const control = externalControl(a);
+  if (!control) return null;
+  return `${t(`app.connections.${control.action === "TRIGGER" && control.webhook ? "triggerWebhook" : CONTROL_TITLES[control.action]}`)} · ${control.platform}`;
+}
+
+/** The title of an approval. */
+export const approvalTitle = (a: Described, t: Say): string => titleInWords(a, t) ?? a.description ?? "";

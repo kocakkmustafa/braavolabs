@@ -12,6 +12,8 @@ import {
 } from "../../lib/ux-approvals/approval";
 import { needsStopReason } from "../../lib/inboxActions";
 import { approvalTitle, contentCut, outsideAsk, ownContent } from "../../lib/approvalReading";
+import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
+import { focusIfLost } from "../../lib/focusLost";
 import { dimmed } from "../start/styles";
 import ApprovalReading from "./ApprovalReading";
 
@@ -55,6 +57,9 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   // Nobody approves what is not here as a whole: no yes, no field that would lead to one. Reject stays.
   const cut = contentCut(approval);
   const content = ownContent(approval.artifact);
+  // ApprovalReading says it already.
+  const blocked = onlyNoOf(approval);
+  const onlyNo = blocked && t(blockedKey(blocked));
   const title = approvalTitle(approval, t);
   const ok = !cut && canApprove(dangerous, typed, phrase, locale) && (!isInput || answer.trim() !== "") && (!stopReason || reason.trim() !== "");
   const tool = toolName(approval);
@@ -64,6 +69,12 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
 
   useEffect(() => { heading.current?.focus(); }, [approval.id]);
   useEffect(() => { setTyped(""); setReason(""); setAnswer(""); }, [approval.id]);
+  // The button of the answer was off while it was sent, or is gone now: the keyboard stays in the sheet.
+  useEffect(() => {
+    if (busy) return;
+    const frame = requestAnimationFrame(() => focusIfLost(heading.current));
+    return () => cancelAnimationFrame(frame);
+  }, [busy, cut]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
@@ -90,7 +101,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
   };
 
   const rows: Array<[string, React.ReactNode]> = [
-    [cn("field.what"), <span key="w">{outsideAsk(approval) ? t("app.approvals.reading.outsideEffect") : approval.description}</span>],
+    [cn("field.what"), <span key="w">{outsideAsk(approval) ? t("app.approvals.reading.outsideEffect") : title}</span>],
     [cn("field.tool"), tool ?? unknown],
     [cn("field.permissions"), lines(details.permissions, unknown)],
     [cn("field.data"), lines(details.dataTransfer, unknown)],
@@ -173,7 +184,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           </div>
         )}
 
-        {error && <p role="alert" style={{ margin: 0, fontSize: 13, color: "var(--bv-status-failed)" }}>{error}</p>}
+        {error && error !== onlyNo && <p role="alert" style={{ margin: 0, fontSize: 13, color: "var(--bv-status-failed)" }}>{error}</p>}
 
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button type="button" data-testid="approval-reject" disabled={busy} style={{ ...btn, flex: "1 1 120px", ...dimmed(busy) }} onClick={() => onDecide(approval.id, "REJECTED", undefined)}>

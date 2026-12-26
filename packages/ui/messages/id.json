@@ -2156,6 +2156,7 @@
       "close": "Tutup",
       "stale": "Batas berubah atau penawaran kedaluwarsa, dan tidak ada yang dimulai. Tinjau penawaran baru.",
       "limitLost": "Batas biaya yang Anda setujui tidak dapat dijamin lagi, jadi tidak ada pengeluaran tambahan. Mulai lagi untuk melihat batas saat ini.",
+      "limitReached": "Proses ini berhenti karena batas pengeluaran tercapai.",
       "expired": "Penawaran ini kedaluwarsa dan tidak ada yang dimulai. Tutup jendela ini lalu mulai lagi untuk mendapatkan yang baru.",
       "noticeTitle": "Masalah saat memulai eksekusi",
       "malformed": "Batas biaya eksekusi ini tidak dapat dibaca. Tidak ada yang dimulai. Muat ulang halaman dan coba lagi.",

@@ -2156,6 +2156,7 @@
       "close": "Fechar",
       "stale": "O limite mudou ou a oferta expirou, e nada foi iniciado. Revise a nova oferta.",
       "limitLost": "O limite de custo que você aprovou não pode mais ser garantido, por isso nada mais foi gasto. Inicie a execução de novo para ver o limite atual.",
+      "limitReached": "Esta execução parou porque um limite de gastos foi atingido.",
       "expired": "Esta oferta expirou e nada foi iniciado. Feche esta janela e inicie de novo para receber outra.",
       "noticeTitle": "Problema ao iniciar a execução",
       "malformed": "Não foi possível ler o limite de custo desta execução. Nada foi iniciado. Recarregue a página e tente de novo.",

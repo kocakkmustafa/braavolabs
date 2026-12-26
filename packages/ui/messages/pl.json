@@ -2156,6 +2156,7 @@
       "close": "Zamknij",
       "stale": "Limit się zmienił lub oferta wygasła i nic nie uruchomiono. Sprawdź nową ofertę.",
       "limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nic więcej nie wydano. Uruchom ponownie, aby zobaczyć aktualny limit.",
+      "limitReached": "To uruchomienie zatrzymało się, bo osiągnięto limit wydatków.",
       "expired": "Ta oferta wygasła i nic nie uruchomiono. Zamknij to okno i uruchom ponownie, aby otrzymać nową.",
       "noticeTitle": "Problem z uruchomieniem",
       "malformed": "Nie udało się odczytać limitu kosztów tego wykonania. Nic nie uruchomiono. Odśwież stronę i spróbuj ponownie.",

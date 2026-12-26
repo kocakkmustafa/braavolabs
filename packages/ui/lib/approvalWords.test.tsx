@@ -1,0 +1,91 @@
+/** ENT-10, OTO-03: the approval of an n8n or Make control in words, with the exact target; what is transferred without the words of one language. */
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a href={href} {...p}>{children}</a> }));
+vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k, useLocale: () => "en" }));
+
+import ApprovalReading from "../components/approvals/ApprovalReading";
+import ApprovalSheet from "../components/approvals/ApprovalSheet";
+import { ApprovalGroups } from "../components/inbox/InboxParts";
+import { approvalTitle, externalControl, titleInWords } from "./approvalReading";
+import { focusIfLost } from "./focusLost";
+import { readDetails } from "./ux-approvals/approval";
+
+const t = (key: string, v?: Record<string, string | number>) => (v ? `${key}${JSON.stringify(v)}` : key);
+const row = (over: object = {}): any => ({ id: "a1", runId: "r1", type: "EXTERNAL_CONTROL", status: "PENDING", description: "PAUSE N8N · conn-1 · wf-7 · r1", amountUsd: null, createdAt: "2026-12-01T00:00:00Z", metadata: null, ...over });
+const sheet = (a: any, error: string | null = null) => renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when={null} busy={false} error={error} onDecide={() => {}} onClose={() => {}} />);
+const inbox = (a: any) => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />);
+
+describe("the title of a control", () => {
+  it("is a question in words with the platform", () => {
+    for (const [action, key] of [["PAUSE", "askPause"], ["RESUME", "askResume"], ["RETRY", "askRetry"], ["STOP", "askStop"]]) {
+      expect(approvalTitle(row({ description: `${action} MAKE · conn-1 · 7 · r1` }), t)).toBe(`app.connections.${key} · Make`);
+    }
+    expect(approvalTitle(row({ description: "TRIGGER N8N webhook abc" }), t)).toBe("app.connections.triggerWebhook · n8n");
+    expect(approvalTitle(row({ description: 'TRIGGER ZAPIER automation "Weekly"' }), t)).toBe("app.connections.trigger · Zapier");
+  });
+  it("names the exact target, without the run", () => {
+    expect(externalControl(row())).toMatchObject({ action: "PAUSE", platform: "n8n", target: "conn-1 · wf-7" });
+    expect(externalControl(row({ description: "PAUSE N8N webhook abc" }))?.target).toBe("abc");
+    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe("Weekly report");
+  });
+  it("leaves every other approval and every unknown form as it is", () => {
+    for (const other of [row({ type: "TOOL" }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ description: null })]) {
+      expect(externalControl(other)).toBeNull();
+      expect(titleInWords(other, t)).toBeNull();
+      expect(approvalTitle(other, t)).toBe(other.description ?? "");
+    }
+  });
+  it("stands on the sheet and in the inbox, the target below it", () => {
+    for (const draw of [sheet, inbox]) {
+      const html = draw(row());
+      expect(html).toContain("app.connections.askPause · n8n");
+      expect(html).not.toContain("PAUSE N8N");
+      expect(html).toContain("app.approvals.reading.target");
+      expect(html).toContain("conn-1 · wf-7");
+    }
+    expect(renderToStaticMarkup(<ApprovalReading approval={row({ type: "TOOL" })} t={t} />)).toBe("");
+  });
+  it("stands wherever an outside ask already had its own title", () => {
+    for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx"]) {
+      expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("titleInWords(");
+    }
+  });
+});
+
+describe("the data that is transferred", () => {
+  const data = (structured: unknown) => readDetails({ details: { dataTransfer: ["the server's sentence"], dataTransferStructured: structured } as any }).dataTransfer;
+  it("comes from the fields, not from the server's sentence", () => {
+    expect(data({ kind: "input_fields", tool: "send", fields: ["to", "subject"] })).toEqual(["to, subject"]);
+    expect(data({ kind: "external_control", action: "PAUSE", connectionId: "c", targetId: "7" })).toEqual(["c · 7"]);
+    expect(data({ kind: "handoff", provider: "openai", model: "m-1" })).toEqual(["openai / m-1"]);
+  });
+  it("an older server, another kind or an empty one keeps the sentence", () => {
+    for (const s of [undefined, null, { kind: "other" }, { kind: "input_fields", fields: [] }, { kind: "external_control", connectionId: 3 }, { kind: "handoff" }]) expect(data(s)).toEqual(["the server's sentence"]);
+  });
+});
+
+describe("the sheet after an answer that was not sent", () => {
+  it("says once why only a no is possible", () => {
+    const a = row({ onlyNo: "CONNECTION_GONE" });
+    const said = /data-testid="approval-only-no"[^>]*>([^<]+)</.exec(sheet(a))![1]!;
+    expect(sheet(a, said).split(said).length - 1).toBe(1);
+    expect(sheet(a, "other")).toContain("other");
+  });
+  it("focus that fell to the page comes back, focus elsewhere stays", () => {
+    const body = {}, seen: string[] = [], target = { focus: () => { seen.push("focus"); } };
+    focusIfLost(target, { body, activeElement: {} } as any);
+    expect(seen).toEqual([]);
+    focusIfLost(target, { body, activeElement: body } as any);
+    focusIfLost(target, { body, activeElement: null } as any);
+    focusIfLost(null, { body, activeElement: body } as any);
+    expect(seen).toEqual(["focus", "focus"]);
+  });
+  it("both places call it", () => {
+    for (const file of ["components/approvals/ApprovalSheet.tsx", "components/inbox/JobsInbox.tsx"]) expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("focusIfLost(");
+  });
+});
