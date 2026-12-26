@@ -212,6 +212,8 @@ export const COMMAND_OUTCOMES = [
   "refused_redacted", "refused_settings", "refused_not_steerable", "refused_program",
   // Told by the relay itself: the instruction waited too long for the computer and was not handed over.
   "refused_expired",
+  // The computer could not take the message and certainly did not run it (write_failed: it may have run).
+  "refused_not_taken",
 ] as const;
 
 export const TurnEventSchema = z.object({ type: z.literal(TURN), turnId: TurnId.nullable() });
