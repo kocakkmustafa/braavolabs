@@ -65,7 +65,16 @@ export interface TelegramJobAuthority {
   take(tx: Tx, tenantId: string, updateId: string): Promise<unknown>;
   start(actor: Scope, body: Request): Promise<number>;
   settle?(tx: Tx, tenantId: string, updateId: string, outcome: TelegramOutcome): Promise<void>;
+  /** The yes to a question that waits (waiting.ts): its age is no limit, and a start refused for certain leaves it open. */
+  waits?: boolean;
 }
+
+/** Rolls back the refused yes to a waiting question: the start said no, or it is not what the person was shown any more. */
+export class StartRefused extends Error {}
+
+/** The key of the one run a message can make. */
+export const telegramRunKey = (botId: string, updateId: string) =>
+  "telegram:" + createHash("sha256").update(JSON.stringify([botId, updateId])).digest("hex");
 
 export async function createTelegramJob(source: TelegramJobAuthority | undefined, updateId: string) {
   const tenantId = currentTenantId();
@@ -80,10 +89,12 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
       const taken = await source.take(tx, tenantId, updateId);
       if (!taken) return false;
       const outcome = await attempt(source, tx, tenantId, updateId, taken, began + START_WAIT_MS);
+      if (source.waits && outcome === "start_refused") throw new StartRefused();
       await source.settle?.(tx, tenantId, updateId, outcome);
       return outcome === "started";
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof StartRefused) throw error;
     return false;
   } finally {
     starting--;
@@ -114,7 +125,7 @@ async function attempt(
   // Read the clock after the lock wait, so a delayed lock cannot start an expired consent.
   const now = (await grantClockIn(tx)).getTime();
   if (owner.verifiedAt > e.issuedAt || e.issuedAt > c.confirmedAt || c.confirmedAt.getTime() > now ||
-      now - e.issuedAt.getTime() >= CONFIRM_MS || now >= owner.expiresAt.getTime() ||
+      (!source.waits && now - e.issuedAt.getTime() >= CONFIRM_MS) || now >= owner.expiresAt.getTime() ||
       now >= c.expiresAt.getTime()) return "authority_refused";
 
   // Lock waits used too much of the budget: roll back, so nothing is consumed and
@@ -122,7 +133,7 @@ async function attempt(
   const left = deadline - Date.now();
   if (left < MIN_START_MS) throw new Error("No time left to start");
 
-  const key = createHash("sha256").update(JSON.stringify([e.botId, updateId])).digest("hex");
+  const idempotencyKey = telegramRunKey(e.botId, updateId);
   let timer: NodeJS.Timeout | undefined;
   try {
     // Answer before the interactive transaction timeout (DB_TX_TIMEOUT_MS, 30 s by
@@ -130,14 +141,14 @@ async function attempt(
     // evidence is kept, the hold ends and the idempotency key absorbs any retry.
     const late = new Promise<null>(resolve => { timer = setTimeout(resolve, left, null); });
     const status = await Promise.race([source.start(actor, {
-      message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey: "telegram:" + key,
+      message: e.message, workspaceId: e.companyId, planHash: c.planHash, idempotencyKey,
     }), late]);
     // 5xx may follow a created run (a failed enqueue leaves one behind).
     if (status === null || status >= 500) return "start_ambiguous";
     if (status === 201) return "started";
     // A refusal is about this try only. An earlier one may have made the run and then lost its own
     // commit, and jobs/start can refuse (a changed plan) before it looks for that run.
-    return status === 200 || await tx.run.findFirst({ where: { tenantId, idempotencyKey: "telegram:" + key }, select: { id: true } })
+    return status === 200 || await tx.run.findFirst({ where: { tenantId, idempotencyKey }, select: { id: true } })
       ? "start_replayed" : "start_refused";
   } catch {
     // Ambiguous outcome: keep the consumed evidence; the idempotency key absorbs any retry.

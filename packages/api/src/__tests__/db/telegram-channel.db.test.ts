@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
 
@@ -469,6 +469,157 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(order).toEqual(["created", "owner 201", "closed"]);
     expect(await db.telegramLink.count({ where: { tenantId: s.tenantId, revokedAt: null } })).toBe(0);
   }, 30_000);
+
+  describe("a question waits until the person answers (APPROVALS_WAIT)", () => {
+    beforeEach(() => { vi.stubEnv("APPROVALS_WAIT", "true"); });
+    afterEach(() => { vi.stubEnv("APPROVALS_WAIT", "false"); });
+    /** A message of `days` ago through a link of thirty days, as it would lie there. */
+    async function old(days = 9) {
+      const s = await seed(1, false);
+      await db.agent.create({ data: { companyId: s.companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
+      const link = await db.telegramLink.create({ data: { tenantId: s.tenantId, botId: BOT, chatId: String(s.chatId), senderId: String(s.chatId),
+        userId: s.userId, phoneSessionId: s.sessionId, verifiedAt: new Date(Date.now() - 10 * 86_400_000), expiresAt: new Date(Date.now() + 20 * 86_400_000) } });
+      const updateId = String(nextUpdate++);
+      await db.telegramUpdate.create({ data: { tenantId: s.tenantId, botId: BOT, updateId, linkId: link.id, chatType: "private",
+        issuedAt: new Date(Date.now() - days * 86_400_000), companyId: s.companyId, operation: "CREATE_JOB", message: TEXT, taskId: `telegram:${BOT}:${updateId}` } });
+      return { ...s, linkId: link.id, updateId };
+    }
+    type Old = Awaited<ReturnType<typeof old>>;
+    const opened = async (s: Old) => (await call(s, "/open", { updateId: s.updateId })).body as { shown: string; company: string; agent: string };
+    const yes = async (s: Old, change: object = {}) => call(s, "/confirm", confirmation(s, s.updateId, { shown: (await opened(s)).shown, ...change }));
+    const listed = async (s: Old, body: object = { waits: true }) => (await call(s, "/pending", body)).body as { waits?: boolean; more?: boolean; jobs: { updateId: string }[] };
+
+    it("stays in the list for days, is opened, and its yes starts exactly one job", async () => {
+      const s = await old();
+      expect(await listed(s)).toMatchObject({ waits: true, more: false, jobs: [{ updateId: s.updateId, message: TEXT }] });
+      expect(await opened(s)).toMatchObject({ updateId: s.updateId, message: TEXT, company: "C", agent: "Reader", shown: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      expect(await consents(s)).toEqual([]);
+      const { shown } = await opened(s);
+      const answers = await Promise.all([1, 2].map(() => call(s, "/confirm", confirmation(s, s.updateId, { shown }))));
+      expect(answers.filter(a => a.status === 201)).toHaveLength(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await consents(s)).toHaveLength(1);
+      expect(await outcome(s, s.updateId)).toBe("started");
+      expect((await listed(s)).jobs).toEqual([]);
+      expect((await call(s, "/decline", { updateId: s.updateId })).status).toBe(404);
+    });
+
+    it("a phone that does not open questions keeps its ten minutes: it neither sees nor starts an old one", async () => {
+      const s = await old();
+      expect(await listed(s, {})).toEqual({ jobs: [], decisions: [] });
+      expect((await call(s, "/confirm", confirmation(s, s.updateId))).status).toBe(404);
+      expect(start).not.toHaveBeenCalled();
+      const fresh = await seed();
+      const id = await waitingJob(fresh);
+      expect((await call(fresh, "/confirm", confirmation(fresh, id))).status).toBe(201);
+    });
+
+    it("a yes counts only for the company and the agent that were shown", async () => {
+      const s = await old();
+      const { shown } = await opened(s);
+      const refused = { status: 422, body: { status: "NOT_STARTED", open: true } };
+      for (const change of [() => db.agent.updateMany({ where: { companyId: s.companyId }, data: { systemPrompt: "Send" } }),
+        () => db.agent.updateMany({ where: { companyId: s.companyId }, data: { tools: ["send_email"] } }),
+        () => db.company.update({ where: { id: s.companyId }, data: { name: "Other" } })]) {
+        const before = (await opened(s)).shown;
+        await change();
+        expect(await call(s, "/confirm", confirmation(s, s.updateId, { shown: before }))).toEqual(refused);
+      }
+      expect(await call(s, "/confirm", confirmation(s, s.updateId, { shown }))).toEqual(refused);
+      expect(start).not.toHaveBeenCalled();
+      expect(await consents(s)).toEqual([]);
+      expect((await listed(s)).jobs).toHaveLength(1);
+      expect((await yes(s)).status).toBe(201);
+    });
+
+    it("a changed plan or another refusal of the start spends nothing; the next yes may name the new plan", async () => {
+      const s = await old();
+      start.mockResolvedValueOnce(409);
+      expect(await yes(s)).toEqual({ status: 422, body: { status: "NOT_STARTED", open: true } });
+      expect(await outcome(s, s.updateId)).toBeNull();
+      expect(await consents(s)).toEqual([]);
+      const other = "v1:" + "e".repeat(64);
+      expect((await yes(s, { planHash: other })).status).toBe(201);
+      expect(await consents(s)).toMatchObject([{ planHash: other }]);
+    });
+
+    it("a start that may have happened is told as unknown and is not asked again", async () => {
+      const s = await old();
+      start.mockResolvedValueOnce(503);
+      expect(await yes(s)).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      expect(await outcome(s, s.updateId)).toBe("start_ambiguous");
+      expect((await listed(s)).jobs).toEqual([]);
+    });
+
+    it("a no ends it once, starts nothing later, and is told to the chat", async () => {
+      const s = await old();
+      const { shown } = await opened(s);
+      for (let i = 0; i < 2; i++) expect(await call(s, "/decline", { updateId: s.updateId })).toEqual({ status: 200, body: { status: "DECLINED" } });
+      expect(await outcome(s, s.updateId)).toBe("declined");
+      expect((await call(s, "/confirm", confirmation(s, s.updateId, { shown }))).status).toBe(404);
+      expect((await call(s, "/open", { updateId: s.updateId })).status).toBe(404);
+      expect(start).not.toHaveBeenCalled();
+      expect(await say(s.chatId, "/status")).toBe(reply("jobNotStarted", "en"));
+      expect(await db.activityLog.count({ where: { tenantId: s.tenantId, action: "telegram.job_declined" } })).toBe(1);
+    });
+
+    it("a no after a lost answer does not deny the job that was made", async () => {
+      const s = await old();
+      const { telegramRunKey } = await import("../../modules/telegram/jobs");
+      const pipeline = await db.pipeline.create({ data: { companyId: s.companyId, name: "P" } });
+      await db.run.create({ data: { tenantId: s.tenantId, pipelineId: pipeline.id, idempotencyKey: telegramRunKey(BOT, s.updateId) } });
+      expect((await call(s, "/decline", { updateId: s.updateId })).status).toBe(409);
+      expect(await outcome(s, s.updateId)).toBe("start_replayed");
+    });
+
+    it("who no longer owns the company alone can only refuse, and nobody else can do anything", async () => {
+      const s = await old();
+      const foreign = await seed();
+      const { shown } = await opened(s);
+      for (const path of ["/open", "/decline"]) expect((await call(foreign, path, { updateId: s.updateId })).status).toBe(404);
+      await db.companyMember.updateMany({ where: { tenantId: s.tenantId }, data: { role: "MEMBER" } });
+      expect((await opened(s)).shown).toBeNull();
+      expect((await call(s, "/confirm", confirmation(s, s.updateId, { shown }))).status).toBe(404);
+      expect(start).not.toHaveBeenCalled();
+      expect((await call(s, "/decline", { updateId: s.updateId })).status).toBe(200);
+    });
+
+    it("the question goes with its link", async () => {
+      const s = await old();
+      const { shown } = await opened(s);
+      await db.telegramLink.update({ where: { id: s.linkId }, data: { revokedAt: new Date() } });
+      expect((await listed(s)).jobs).toEqual([]);
+      for (const [path, body] of [["/open", { updateId: s.updateId }], ["/decline", { updateId: s.updateId }],
+        ["/confirm", confirmation(s, s.updateId, { shown })]] as const) expect((await call(s, path, body)).status).toBe(404);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it("says that older ones follow when more than fifty wait, and a no makes room", async () => {
+      const s = await old();
+      await db.telegramUpdate.createMany({ data: Array.from({ length: 50 }, (_, i) => ({ tenantId: s.tenantId, botId: BOT, updateId: `${s.updateId}-${i}`,
+        linkId: s.linkId, chatType: "private", issuedAt: new Date(Date.now() - 86_400_000), companyId: s.companyId, operation: "CREATE_JOB", message: TEXT, taskId: `t${i}` })) });
+      const first = await listed(s);
+      expect(first.more).toBe(true);
+      expect(first.jobs).toHaveLength(50);
+      await call(s, "/decline", { updateId: `${s.updateId}-3` });
+      const next = await listed(s);
+      expect([next.more, next.jobs.length, next.jobs.some(j => j.updateId === s.updateId)]).toEqual([false, 50, true]);
+    });
+
+    it("the chat is told that it waits, without a number of minutes, and with the switch off nothing of this exists", async () => {
+      const s = await old();
+      await db.telegramLink.update({ where: { id: s.linkId }, data: {} });
+      expect(await say(s.chatId, "/status")).toBe(reply("jobWaits", "en"));
+      expect(await say(s.chatId, `/job ${TEXT}`)).toBe(reply("jobWaits", "en"));
+      const { shown } = await opened(s);
+      vi.stubEnv("APPROVALS_WAIT", "false");
+      for (const path of ["/open", "/decline"]) expect((await call(s, path, { updateId: s.updateId })).status).toBe(404);
+      expect((await call(s, "/confirm", confirmation(s, s.updateId, { shown }))).status).toBe(404);
+      const { jobs, ...rest } = await listed(s);
+      expect(rest).toEqual({ decisions: [] });
+      expect(jobs).toHaveLength(1);
+    });
+  });
 
   describe("links", () => {
     it("the whole path with the switch on: link, message, plan, confirmation, real job, status, unlink", async () => {

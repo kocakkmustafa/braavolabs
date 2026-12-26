@@ -36,6 +36,12 @@ export async function onlyOwnedCompany(tx: Tx, tenantId: string, userId: string)
   return owned.length === 1 ? owned[0].companyId : null;
 }
 
+/** Whether this user is the sole OWNER of the company now; not locked. */
+export async function onlyOwner(tx: Tx, tenantId: string, companyId: string, userId: string): Promise<boolean> {
+  const owners = await tx.companyMember.findMany({ where: { tenantId, companyId, role: "OWNER" }, select: { userId: true }, take: 2 });
+  return owners.length === 1 && owners[0].userId === userId;
+}
+
 /** True when `userId` is the sole OWNER, with everything above held through commit. */
 export async function holdOwner(tx: Tx, tenantId: string, companyId: string, userId: string): Promise<boolean> {
   return await holdCompany(tx, tenantId, companyId) && await currentOwner(tx, tenantId, companyId) === userId;

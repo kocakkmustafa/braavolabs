@@ -61,6 +61,27 @@ no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
 status or decision: `status_pending`, `status_none`, `approved`, `rejected`, `refused`. The
 update stays consumed in every case; a decision that is rolled back gives it back.
 
+## A question that waits (`APPROVALS_WAIT`, default OFF)
+
+With the switch on, a job message waits until the person says yes or no, as long as its chat is linked (`waiting.ts`).
+It holds no lock, budget or place meanwhile.
+
+- `POST /pending` with `{ "waits": true }`: also the job messages older than 10 minutes, with `waits: true`, `more` (older
+  ones follow once these are answered) and the end of the link as `confirmBefore`. Without that field the list is as before,
+  so a phone that cannot open a question keeps its 10 minutes, in the list and in `/confirm`.
+- `POST /open` `{ updateId }`: the message with the company and the agent that would do the job now, and `shown`, one value for
+  all that shapes the work of that agent. `shown: null`: this person can only refuse. The phone also asks `jobs/plan` anew.
+- `POST /confirm` with `shown` beside the usual fields: company, agent and plan are read again. When one differs, or the start
+  is refused for certain (a limit, a paused company), the answer is 422 `{ "status": "NOT_STARTED", "open": true }`:
+  neither the message nor the yes is spent, and the phone opens the question again. The consent is written in the transaction
+  that starts the job. 409 as before: a run may exist.
+- `POST /decline` `{ updateId }`: ends the question, 200 `DECLINED`, also when repeated; `outcome` is `declined`. 409: an earlier
+  yes made the job and its answer was lost.
+- A decision asked for in the chat (`/approve`, `/reject`) keeps its 10 minutes: it needs a signature of a few minutes, and
+  the approval itself waits in its own list.
+
+With the switch off again, `/open` and `/decline` answer 404 and older messages are out of the list, as before.
+
 ## Locks and time limits
 
 Every transaction locks tenant, company, membership and user first and then link, update
