@@ -7,7 +7,7 @@ import { z } from "zod";
 import { prisma } from "../../lib/db";
 import { normalizeEmail } from "../../lib/email-suppression";
 import type { ApprovalArtifact } from "../approval/artifact";
-import { consentBasisSchema, interpolateTemplate, sequenceSteps } from "./steps";
+import { consentBasisSchema, interpolateTemplate, mailSubject, sequenceSteps } from "./steps";
 
 export const ENROLL_TOOL = "email_send_sequence";
 
@@ -29,23 +29,26 @@ export function sameTarget(
 /**
  * One entry per input. When it does not fit the stored rows any more (a renamed contact, a changed address or sequence), the
  * card holds only what the agent asked for, without mails, and says so with "changed": enroll.ts would refuse it. An older
- * client reads "cut" and offers no yes either. null = not a readable input of this tool.
+ * client reads "cut" and offers no yes either. Both rows have to be of the company that asks, as enroll.ts takes them: who
+ * decides for one company reads nothing of another one. null = not a readable input of this tool.
  */
-export async function enrollmentCards(tenantId: string, inputs: unknown[]): Promise<Array<ApprovalArtifact | null>> {
-  const parsed = inputs.map((input) => enrollToolInput.safeParse(input).data ?? null);
+export async function enrollmentCards(tenantId: string, asks: Array<{ companyId: string | undefined; input: unknown }>): Promise<Array<ApprovalArtifact | null>> {
+  const parsed = asks.map(({ input }) => enrollToolInput.safeParse(input).data ?? null);
   const known = parsed.filter((p) => p !== null);
+  const companies = asks.flatMap(({ companyId }) => companyId ?? []);
   if (known.length === 0) return parsed.map(() => null);
   const sequences = await prisma.outreachSequence.findMany({
-    where: { id: { in: known.map((p) => p.sequenceId) }, company: { tenantId } },
-    select: { id: true, name: true, steps: true, company: { select: { name: true } } },
+    where: { id: { in: known.map((p) => p.sequenceId) }, companyId: { in: companies }, company: { tenantId } },
+    select: { id: true, companyId: true, name: true, steps: true, company: { select: { name: true } } },
   });
   const contacts = await prisma.contact.findMany({
-    where: { id: { in: known.map((p) => p.contactId) }, company: { tenantId } },
-    select: { id: true, name: true, email: true },
+    where: { id: { in: known.map((p) => p.contactId) }, companyId: { in: companies }, company: { tenantId } },
+    select: { id: true, companyId: true, name: true, email: true },
   });
-  return parsed.map((input) => {
-    const sequence = sequences.find((s) => s.id === input?.sequenceId);
-    const contact = contacts.find((c) => c.id === input?.contactId);
+  return parsed.map((input, i) => {
+    const { companyId } = asks[i]!;
+    const sequence = sequences.find((s) => s.id === input?.sequenceId && s.companyId === companyId);
+    const contact = contacts.find((c) => c.id === input?.contactId && c.companyId === companyId);
     const steps = sequenceSteps(sequence?.steps);
     if (!input) return null;
     const asked = {
@@ -53,11 +56,12 @@ export async function enrollmentCards(tenantId: string, inputs: unknown[]): Prom
       shows: ["sequenceName", "contactName", "recipientEmail", "consentBasis"],
       title: `${input.sequenceName} → ${input.contactName} <${input.recipientEmail}>`,
     };
-    const basis = `“${input.consentBasis}”`;
+    // One line: a line break in it could look like another mail of the list.
+    const basis = `“${input.consentBasis.replace(/\s+/g, " ")}”`;
     if (!sequence || !contact || !steps || !sameTarget(input, sequence, contact)) return { ...asked, title: asked.title.slice(0, 300), body: basis, cut: true, changed: true };
     const names = { contactName: input.contactName, companyName: sequence.company.name };
     const mails = steps.flatMap((s, i) => s.email
-      ? [`${i + 1} · +${s.delayMs / 3_600_000} h · ${interpolateTemplate(s.subject ?? "", names)}\n${interpolateTemplate(s.body, names)}`]
+      ? [`${i + 1} · +${s.delayMs / 3_600_000} h · ${mailSubject(s, names)}\n${interpolateTemplate(s.body, names)}`]
       : []);
     return { ...asked, body: [basis, ...mails].join("\n\n") };
   });

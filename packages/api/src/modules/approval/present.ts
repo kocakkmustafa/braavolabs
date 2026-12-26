@@ -27,13 +27,15 @@ const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: u
  *      surface the most recent one (tenant-scoped through the run's company).
  *      Nothing ties that draft to the approval, so it carries `guessed: true`.
  */
-async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown }>(
+async function attachArtifacts<T extends { id: string; runId: string; status: string; metadata: unknown; run: { pipeline: { company: { id: string } } } | null }>(
   approvals: T[],
   tenantId: string,
 ): Promise<Array<T & { artifact: ApprovalArtifact | null }>> {
   // First pass: try the tool input — no extra query needed.
   const enrolling = approvals.filter(isEnrollment);
-  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => (a.metadata as { input?: unknown }).input)) : [];
+  const cards = enrolling.length > 0 ? await enrollmentCards(tenantId, enrolling.map((a) => ({
+    companyId: a.run?.pipeline.company.id, input: (a.metadata as { input?: unknown }).input,
+  }))) : [];
   const out = approvals.map((a) => {
     const meta =
       a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata)
