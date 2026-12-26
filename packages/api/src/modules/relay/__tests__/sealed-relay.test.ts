@@ -493,8 +493,12 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     const got = await call(peersRoute(), { params: { id: sessionId } });
     expect(got.status).toBe(200);
     expect(got.headers["Cache-Control"]).toBe("private, no-store");
+    // `now`: the clock that stamps the commands, so that a computer can tell the age of one without its own.
+    const { now, ...answer } = got.body as { now: string };
+    expect(Math.abs(Date.now() - Date.parse(now))).toBeLessThan(60_000);
+    expect(new Date(now).toISOString()).toBe(now);
     // `you`: the key of the login that asks; null for a login without one, such as the computer's own.
-    expect(got.body).toEqual({ sessionId, host: { kid: host.keyId, publicKey: live.get(host.keyId) },
+    expect(answer).toEqual({ sessionId, host: { kid: host.keyId, publicKey: live.get(host.keyId) },
       phones: [{ kid: phone.keyId, publicKey: live.get(phone.keyId) }], you: phone.keyId });
     expect((await call(peersRoute(), { params: { id: sessionId }, login: null })).body).toMatchObject({ you: null });
     expect((await call(peersRoute(), { params: { id: sessionId }, user: "user-2" })).status).toBe(404);
