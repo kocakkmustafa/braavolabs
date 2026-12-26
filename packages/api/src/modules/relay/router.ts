@@ -300,6 +300,8 @@ function plaintextAllowedOnSealed(ev: { type: string; dialogText?: string; kind?
 // wraps the epoch key for no others and re-reads them at every epoch start and
 // before it acts on a command). `you`: the key of the caller's own login, or
 // null; a server without the lasting key does not answer the field at all.
+// `now`: this server's time, the clock behind every command's `ts`, so that
+// the host can tell how long a command waited whatever its own clock says.
 // Public keys only. 404 while the flag is off and for anything not the
 // caller's own sealed session; 409 once the host key is no longer live.
 relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
@@ -320,6 +322,7 @@ relayRouter.get("/sessions/:id/sealed-peers", async (req, res, next) => {
       sessionId,
       host: { kid: record.sealed.hostKid, publicKey: hostKey },
       ...await phonePeers(req.auth!),
+      now: new Date().toISOString(),
     });
   } catch (err) { next(err); }
 });
