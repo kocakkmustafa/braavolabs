@@ -66,7 +66,16 @@ changes `last_used_at` of up to ten items, and each change now writes the index.
 
 `prisma migrate deploy` applies everything that is pending, in the order of the names, on one connection. A `SET` (not `SET LOCAL`)
 in one file therefore holds for all files after it, until another file sets it again. No migration up to here resets it.
-**The limits of the last file before the nine hold for all nine builds.** These files of 2026-12-24 and 2026-12-25 run before them and set limits:
+**The limits of the last file before the nine hold for all nine builds.**
+
+`20261225090000_index_build_limits` stands directly before the nine and gives them 5 minutes to wait for a lock and 15 minutes to
+build. A version of the code that holds this file needs neither of the two orders below for the nine. What stays true: no long transaction open
+(a build still waits for it, now up to 5 minutes), and a build that takes longer than 15 minutes is cancelled as described below: for a
+table of that size take order 2. The file helps only while it is pending together with the nine; on a database that has them it does nothing.
+It does not help the three earlier concurrent builds named below. It sets long limits and not none because the check of the migrations
+allows neither a `RESET` nor a missing limit, and because a build that waits for ever would hold the whole deploy.
+
+The rest of this section describes a version without that file. These files of 2026-12-24 and 2026-12-25 run before the nine and set limits:
 
 | Migration | `lock_timeout` | `statement_timeout` |
 |---|---|---|
@@ -113,6 +122,11 @@ The run stops there (P3018), the files after it are not applied, and an index ma
    decides that.
 5. Run `migrate deploy` again, then the query of step 1 again.
 
-Tried on 2026-12-26 with the Prisma of this repository and PostgreSQL 18 on small made-up tables: the limits of an earlier file were in force in a
+Tried on 2026-12-26 with the real files, the Prisma of this repository and PostgreSQL 18, from `20261224000800` on in one run, while another
+transaction was open for 12 s: without `20261225090000` the first build stood under 3 s and 30 s, was cancelled (P3018) and left
+`INVALID`; with it all nine stood under 5 and 15 minutes, waited and finished, none `INVALID`. A database that already had every other
+file took it as well. The tables were empty.
+
+Tried before on 2026-12-26 with the Prisma of this repository and PostgreSQL 18 on small made-up tables: the limits of an earlier file were in force in a
 later one; an open transaction stopped the build after 3 s (P3018) and left it `INVALID`; without the drop the next run was green and
 the index still `INVALID`. Not tried: the 30 s limit on a large table, and PostgreSQL 16.
