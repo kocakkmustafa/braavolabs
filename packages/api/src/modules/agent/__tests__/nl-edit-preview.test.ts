@@ -27,6 +27,13 @@ beforeEach(() => {
   h.connectors.mockResolvedValue([LOW, NO_META]);
 });
 
+it("the model the preview shows is the one it hands over to be saved", async () => {
+  const r = await run("use sonnet");
+  expect(r.changes).toMatchObject([{ field: "model", oldValue: base.model }]);
+  expect(r.changes[0].newValue).toBe(r.updatedConfig.model);
+  expect(r.changes[0].reason).toContain(r.updatedConfig.model);
+});
+
 describe("connector (mcp_) tools through the preview", () => {
   it("an enabled, low-risk connector tool typed in lower case is added under its REAL name (case kept) — even for a MEMBER", async () => {
     const r = await run("add mcp_github_create-issue tool", "MEMBER");

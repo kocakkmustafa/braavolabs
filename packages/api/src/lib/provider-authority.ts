@@ -14,7 +14,7 @@ import { mintSingleSend, reachedWire, type SingleSend } from "./single-send";
 import type { ProviderAuthority, Attempt } from "./provider-reservation";
 import type { Admission } from "./spend-store";
 import type { Call } from "../modules/spend-cap/reservation";
-import { isMeteredRoute, routeOf, validBound, worstCaseMicros, settledMicros, type CallBound } from "../modules/spend-cap/route-policy";
+import { cacheTokens, isMeteredRoute, routeOf, validBound, worstCaseMicros, settledMicros, type CacheTokens, type CallBound } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
@@ -38,7 +38,7 @@ const RUN_PAGE = 5_000;
 const COMPANY_READ_CAP = 1_000;
 
 type Sent = { binding: string; model: string; outside: Admission["outside"];
-  usage?: { inputTokens: number; outputTokens: number } | "incomplete" | "no-wire" };
+  usage?: { inputTokens: number; outputTokens: number } & CacheTokens | "incomplete" | "no-wire" };
 
 /**
  * Proven no charge: the request never reached the network layer (the
@@ -274,7 +274,7 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       }
       // Lost response, missing or incomplete usage: pending. The hold stays open at its worst case.
       if (!entry || entry.binding !== call.binding || typeof entry.usage !== "object") return null;
-      const actual = settledMicros(entry.model, entry.usage.inputTokens, entry.usage.outputTokens);
+      const actual = settledMicros(entry.model, entry.usage.inputTokens, entry.usage.outputTokens, entry.usage);
       if (actual === null) return null;
       return { tenantId: call.tenantId, callId: call.callId, binding: call.binding, outside: entry.outside,
         kind: "final" as const, actual, inputTokens: entry.usage.inputTokens, outputTokens: entry.usage.outputTokens };
@@ -308,7 +308,7 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
           }
           const usage = result.usageIncomplete || !Number.isSafeInteger(result.inputTokens) || !Number.isSafeInteger(result.outputTokens) ||
             result.inputTokens < 0 || result.outputTokens < 0
-            ? "incomplete" as const : { inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+            ? "incomplete" as const : { inputTokens: result.inputTokens, outputTokens: result.outputTokens, ...cacheTokens(result) };
           remember(k, { ...entry, usage });
           return result;
         },

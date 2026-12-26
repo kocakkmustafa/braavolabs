@@ -185,6 +185,16 @@ describe("BRA-P1-01-N1 — model ve log alanları", () => {
     expect(k.tokens).toEqual({ input: 120, output: 30 });
     expect(k.log).toEqual([{ kind: "started", at: "2026-11-16T10:00:00.000Z" }, { kind: "ended", at: "2026-11-16T10:00:02.000Z" }]);
   });
+  it("a chosen model the provider does not know is named beside the one that worked, and only then", () => {
+    const k = one({ output: { provider: "GROQ", model: "m-worked", unknownModel: "m-chosen" } });
+    expect(k.steps[0].modelInfo).toEqual({ provider: "GROQ", model: "m-worked", mode: null, tried: [], unknown: "m-chosen" });
+    const h = render(k, true);
+    expect(h).toContain('data-testid="job-kaput-unknown-model"');
+    expect(h).toContain('"chosen":"m-chosen","model":"m-worked"');
+    for (const unknownModel of [undefined, "", 5, null]) {
+      expect(render(one({ output: { provider: "GROQ", model: "m-worked", unknownModel } }), true)).not.toContain("job-kaput-unknown-model");
+    }
+  });
   it("veri yok: modelInfo null, log boş, token null; panel açık 'veri yok' metni gösterir", () => {
     const k = one({}).steps[0];
     expect(k.modelInfo).toBeNull();

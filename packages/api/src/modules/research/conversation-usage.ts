@@ -205,7 +205,7 @@ export function conversationRecorder(tenantId: string, conversationId: string): 
           return;
         }
         const { settledMicros } = await import("../spend-cap/route-policy");
-        const micros = settledMicros(usage.model, usage.inputTokens, usage.outputTokens);
+        const micros = settledMicros(usage.model, usage.inputTokens, usage.outputTokens, usage);
         if (micros === null) {
           logger.warn({ callId }, "conversation call price unknown; left open");
           return;

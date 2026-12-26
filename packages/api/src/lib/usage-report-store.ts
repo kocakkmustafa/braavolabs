@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
-import { settledMicros } from "../modules/spend-cap/route-policy";
+import { cacheTokens, settledMicros } from "../modules/spend-cap/route-policy";
 import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
 
 type Tx = Prisma.TransactionClient;
@@ -47,9 +47,12 @@ export const ClientUsageReportSchema = z.object({
   /** null = the client could not read usage (recorded as unknown). */
   inputTokens: tokens.nullable(),
   outputTokens: tokens.nullable(),
+  /** Parts of `inputTokens` written to or read from the provider's prompt cache, when the provider reported them. */
+  cacheWriteTokens: tokens.optional(),
+  cacheReadTokens: tokens.optional(),
   reportedAt: z.string().datetime({ offset: true }),
   scope: z.object({ companyId: id, projectId: id.optional(), agentId: id.optional(), runId: id.optional() }).strict(),
-}).strict();
+}).strict().refine(r => (r.cacheWriteTokens ?? 0) + (r.cacheReadTokens ?? 0) <= (r.inputTokens ?? 0));
 type ClientProvider = (typeof PROVIDERS)[number];
 export type ClientUsageReport = z.infer<typeof ClientUsageReportSchema>;
 
@@ -105,18 +108,18 @@ export async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
   return fence.observedAt;
 }
 
-/** Canonical fingerprint of the whole report (field order fixed here, not by the client). */
+/** Canonical fingerprint of the whole report (field order fixed here, not by the client). Without cache parts it is what it always was. */
 export function reportBinding(r: ClientUsageReport): string {
   const canonical = JSON.stringify([r.version, r.callId, r.route, r.provider, r.model, r.inputTokens, r.outputTokens,
     new Date(r.reportedAt).toISOString(), r.scope.companyId, r.scope.projectId ?? null, r.scope.agentId ?? null,
-    r.scope.runId ?? null]);
+    r.scope.runId ?? null, ...(r.cacheWriteTokens || r.cacheReadTokens ? [r.cacheWriteTokens ?? 0, r.cacheReadTokens ?? 0] : [])]);
   return `ur1:${createHash("sha256").update(canonical).digest("hex")}`;
 }
 
 /** Server price for a tenant-key report; null for unknown usage, an unpriced model, local or subscription. */
 export function reportCost(r: ClientUsageReport): bigint | null {
   if (r.route !== "tenant-key" || r.inputTokens === null || r.outputTokens === null) return null;
-  return settledMicros(r.model, r.inputTokens, r.outputTokens);
+  return settledMicros(r.model, r.inputTokens, r.outputTokens, r);
 }
 
 /** The route must match the provider: a local endpoint is never metered, a cloud one never local. */
@@ -181,7 +184,7 @@ async function traceRefusal(tx: Tx, tenantId: string, userId: string, r: ClientU
   }
   await tx.activityLog.create({ data: { ...row, actor: userId, resourceId: resourceIdOf(r.callId), createdAt: at, details: { reason, binding,
     companyId: r.scope.companyId, runId: r.scope.runId ?? null, route: r.route, provider: r.provider, model: r.model,
-    inputTokens: r.inputTokens, outputTokens: r.outputTokens } } });
+    inputTokens: r.inputTokens, outputTokens: r.outputTokens, ...cacheTokens(r) } } });
   return true;
 }
 
@@ -289,7 +292,7 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
-        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString(),
+        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString(), ...cacheTokens(report),
         ...(member && !report.scope.runId ? { keyRegistered: await keyRegistered(tx, tenantId, userId, report) } : {}) } } });
     return { status: "recorded", costMicros: cost === null ? null : cost.toString() };
   }

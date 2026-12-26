@@ -170,6 +170,7 @@ function FullStep({ s, n, hid, t, locale, total, percent, duration, status }: {
       </h4>
       {row(t("app.jobs.kaput.agent"), s.agentRole ? safeText(s.agentRole, NAME_MAX) : unknown)}
       {row(t("app.jobs.kaput.model"), modelLabel ?? t("app.jobs.kaput.noModel"))}
+      {mi?.unknown && mi.model && <div style={wrap} data-testid="job-kaput-unknown-model">{t("app.jobs.kaput.unknownModel", { chosen: safeText(mi.unknown, NAME_MAX), model: safeText(mi.model, NAME_MAX) })}</div>}
       {mi?.mode && row(t("app.jobs.kaput.mode"), t(`app.jobs.kaput.modes.${mi.mode}`))}
       {mi && mi.tried.length > 1 && row(t("app.jobs.kaput.tried"), <span dir="ltr">{mi.tried.map((m) => safeText(m, NAME_MAX)).join(", ")}</span>)}
       {row(t("app.jobs.kaput.tokens"), s.tokens ? t("app.jobs.kaput.tokensValue", { input: s.tokens.input === null ? unknown : fmtNum(s.tokens.input), output: s.tokens.output === null ? unknown : fmtNum(s.tokens.output) }) : unknown)}

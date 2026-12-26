@@ -30,6 +30,19 @@ describe("client usage report", () => {
     expect(reportCost({ ...base, route: "subscription" })).toBeNull();
   });
 
+  it("takes the written and the read part of the prompt when the client names them, inside its input", () => {
+    const sol = { ...base, provider: "OPENAI" as const, model: "gpt-6-sol", inputTokens: 1_000, outputTokens: 0 };
+    expect(reportCost({ ...sol, cacheWriteTokens: 1_000 })).toBe(2_500n);
+    expect(reportCost({ ...sol, cacheWriteTokens: 100, cacheReadTokens: 900 })).toBe(250n + 180n);
+    expect(ClientUsageReportSchema.safeParse({ ...sol, cacheWriteTokens: 100, cacheReadTokens: 900 }).success).toBe(true);
+    expect(ClientUsageReportSchema.safeParse({ ...sol, cacheWriteTokens: 101, cacheReadTokens: 900 }).success).toBe(false);
+    expect(ClientUsageReportSchema.safeParse({ ...sol, inputTokens: null, outputTokens: null, cacheReadTokens: 1 }).success).toBe(false);
+    // A report without them keeps the fingerprint it had before the fields existed.
+    expect(reportBinding(base)).toBe("ur1:56222d91476de1413004f860f6d320ca8930f77ec3bedfe63a7217c522b33057");
+    expect(reportBinding({ ...base, cacheWriteTokens: 0, cacheReadTokens: 0 })).toBe(reportBinding(base));
+    expect(new Set([{}, { cacheWriteTokens: 5 }, { cacheReadTokens: 5 }].map(c => reportBinding({ ...base, ...c }))).size).toBe(3);
+  });
+
   it("fingerprints every field; the same instant in another zone is the same report", () => {
     const b = reportBinding(base);
     expect(b).toMatch(/^ur1:[0-9a-f]{64}$/);
