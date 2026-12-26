@@ -549,8 +549,9 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
 
     await hydrateSession(relayState, registry, req.auth!.tenantId, sessionId, warnRegistry);
     const known = getSession(relayState, sessionId);
-    // v2 fields exist only for the owner's plaintext session with the switch on.
-    if (relayCommandReceiptsEnabled() && !known?.sealed &&
+    // v2 fields exist only for the owner's session with the switch on. On a sealed session only the Stop
+    // travels readable, so only its random commandId does; the receipt for it comes back sealed.
+    if (relayCommandReceiptsEnabled() && (!known?.sealed || parsed.type === "kill") &&
         canAccessSession(relayState, req.auth!.tenantId, req.auth!.userId, sessionId)) {
       parsed = ControlCommandV2Schema.parse(req.body);
     }

@@ -469,6 +469,26 @@ describe("sealed sessions (ONY-15 increment 2): host identity, binding gate, no 
     expect((await call(postEvent, { params: { id: plain.sessionId }, body: { type: "audit", summary: "ok" } })).status).toBe(202);
   });
 
+  it("receipts (RELAY_COMMAND_RECEIPTS): a readable Stop keeps its id, nothing else about receipts is readable", async () => {
+    const commandId = "m-0123456789";
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "true");
+    // An instruction and its ids, a turn and a receipt travel sealed only.
+    expect((await cmd({ type: "steer", message: PRIVATE, commandId, turnId: "t-1" })).status).toBe(409);
+    expect((await ev({ type: "turn", turnId: "t-1" })).status).toBe(409);
+    expect((await ev({ type: "command-receipt", commandId, outcome: "signalled" })).status).toBe(409);
+    expect((await cmd({ type: "kill", commandId: "short" })).status).toBe(400);
+    expect(stored(sessionId, "cmds")).toEqual([]);
+    // A turn id beside a Stop would tell the server something: it is not taken along.
+    expect(await cmd({ type: "kill", commandId, turnId: "t-1" })).toMatchObject({ status: 202, body: { success: true, commandId, duplicate: false } });
+    expect(relayed(sessionId, "cmds")).toEqual([{ type: "kill", commandId }]);
+  });
+
+  it("receipts switched off: a Stop on a sealed session is what it was", async () => {
+    vi.stubEnv("RELAY_COMMAND_RECEIPTS", "false");
+    expect(await cmd({ type: "kill", commandId: "m-0123456789" })).toMatchObject({ status: 202, body: { success: true } });
+    expect(relayed(sessionId, "cmds")).toEqual([{ type: "kill" }]);
+  });
+
   it("peer directory: host key plus live paired phones only, owner-scoped, flag-gated, not cached", async () => {
     const got = await call(peersRoute(), { params: { id: sessionId } });
     expect(got.status).toBe(200);
