@@ -1075,6 +1075,8 @@
       "askResume": "Resume this automation?",
       "askRetry": "Repeat this execution?",
       "askStop": "Stop this execution?",
+      "askTrigger": "Run this automation once?",
+      "askTriggerWebhook": "Call this webhook?",
       "effectPause": "It starts no new runs by itself until you resume it.",
       "effectResume": "It runs by itself again on its own schedule or trigger.",
       "effectRetry": "The failed execution runs again. Steps that already happened can happen a second time. You can repeat it from here only once.",

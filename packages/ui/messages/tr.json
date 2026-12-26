@@ -1075,6 +1075,8 @@
       "askResume": "Bu otomasyon sürdürülsün mü?",
       "askRetry": "Bu çalıştırma yinelensin mi?",
       "askStop": "Bu çalıştırma durdurulsun mu?",
+      "askTrigger": "Bu otomasyon bir kez çalıştırılsın mı?",
+      "askTriggerWebhook": "Bu webhook çağrılsın mı?",
       "effectPause": "Siz sürdürene kadar kendiliğinden yeni çalıştırma başlatmaz.",
       "effectResume": "Kendi zamanlamasına ya da tetikleyicisine göre yeniden kendiliğinden çalışır.",
       "effectRetry": "Başarısız çalıştırma yeniden yapılır. Daha önce gerçekleşen adımlar ikinci kez gerçekleşebilir. Buradan yalnızca bir kez yineleyebilirsiniz.",

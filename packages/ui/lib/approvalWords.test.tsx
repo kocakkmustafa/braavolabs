@@ -25,8 +25,8 @@ describe("the title of a control", () => {
     for (const [action, key] of [["PAUSE", "askPause"], ["RESUME", "askResume"], ["RETRY", "askRetry"], ["STOP", "askStop"]]) {
       expect(approvalTitle(row({ description: `${action} MAKE · conn-1 · 7 · r1` }), t)).toBe(`app.connections.${key} · Make`);
     }
-    expect(approvalTitle(row({ description: "TRIGGER N8N webhook abc" }), t)).toBe("app.connections.triggerWebhook · n8n");
-    expect(approvalTitle(row({ description: 'TRIGGER ZAPIER automation "Weekly"' }), t)).toBe("app.connections.trigger · Zapier");
+    expect(approvalTitle(row({ description: "TRIGGER N8N webhook abc" }), t)).toBe("app.connections.askTriggerWebhook · n8n");
+    expect(approvalTitle(row({ description: 'TRIGGER ZAPIER automation "Weekly"' }), t)).toBe("app.connections.askTrigger · Zapier");
   });
   it("names the exact target, without the run", () => {
     expect(externalControl(row())).toMatchObject({ action: "PAUSE", platform: "n8n", target: "conn-1 · wf-7" });

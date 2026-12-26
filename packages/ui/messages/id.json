@@ -1075,6 +1075,8 @@
       "askResume": "Lanjutkan otomatisasi ini?",
       "askRetry": "Ulangi eksekusi ini?",
       "askStop": "Hentikan eksekusi ini?",
+      "askTrigger": "Jalankan otomatisasi ini satu kali?",
+      "askTriggerWebhook": "Panggil webhook ini?",
       "effectPause": "Otomatisasi ini tidak memulai apa pun sendiri sampai Anda melanjutkannya.",
       "effectResume": "Otomatisasi ini berjalan sendiri lagi sesuai jadwal atau pemicunya.",
       "effectRetry": "Eksekusi yang gagal dijalankan lagi. Langkah yang sudah terjadi bisa terjadi untuk kedua kalinya. Dari sini Anda hanya bisa mengulanginya sekali.",
