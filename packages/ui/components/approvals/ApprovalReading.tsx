@@ -1,6 +1,6 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
 import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
-import { contentCut, escapeTexts, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
+import { contentCut, escapeTexts, externalControl, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
 const text: React.CSSProperties = { margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--color-on-surface)" };
@@ -9,7 +9,8 @@ const label: React.CSSProperties = { margin: 0, fontSize: 12, fontWeight: 600, c
 
 /** What of an approval is not on its card, said on the card: the same on every web approval (`lib/approvalReading.ts`). */
 export default function ApprovalReading({ approval, t }: { approval: ReadableApproval & { controlReview?: ControlReview | null }; t: T }) {
-  const { target, agentText } = escapeTexts(approval);
+  const { target: escape, agentText } = escapeTexts(approval);
+  const target = escape ?? externalControl(approval)?.target ?? null;
   const hidden = hiddenFields(approval);
   const cut = contentCut(approval);
   const onlyNo = onlyNoOf(approval as { id?: unknown; onlyNo?: string });

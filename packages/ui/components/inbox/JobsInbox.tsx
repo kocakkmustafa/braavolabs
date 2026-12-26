@@ -18,6 +18,7 @@ import { approvalRisk, stateKey, verificationKey } from "../../lib/ux-jobs/rows"
 import type { InboxBucket } from "@ai-company-os/core";
 import RunPlace from "../RunPlace";
 import { decideCard, oneTap } from "../../lib/approvalOpen";
+import { focusIfLost } from "../../lib/focusLost";
 import { contentCut } from "../../lib/approvalReading";
 import { ApprovalGroups, BucketTabs, EmptyBox, ErrorBox, money, type T } from "./InboxParts";
 import { dimmed } from "../start/styles";
@@ -130,6 +131,8 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
   /** False once the person left this page. */
   const here = useRef(true);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  /** The card of the answer goes away or was off meanwhile: the keyboard goes on at the list. */
+  const restoreFocus = () => requestAnimationFrame(() => focusIfLost(document.getElementById("inbox-panel")));
   const decide = async (a: InboxApproval, decision: "APPROVED" | "REJECTED", note?: string) => {
     if (decision === "APPROVED" && contentCut(a)) return;
     if (!token || !approvalLock.current.acquire(a.id)) return;
@@ -149,6 +152,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
       else if (!res.card.onlyNo) setApprovalErrors((m) => ({ ...m, [a.id]: t(res.say) }));
       approvalLock.current.release(a.id);
       setBusyApprovals(approvalLock.current.snapshot());
+      restoreFocus();
       return;
     }
     const key = decisionMessageKey(res.kind);
@@ -158,6 +162,7 @@ export default function JobsInbox({ codeChange = false, waitingStrip = false }: 
     if (refreshesLists(res.kind)) { void loadGroups(null, true, a.id); void loadRuns(tabRef.current, null, true); }
     approvalLock.current.release(a.id);
     setBusyApprovals(approvalLock.current.snapshot());
+    restoreFocus();
   };
 
   if (!hydrated || !token) {

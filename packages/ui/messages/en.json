@@ -2158,6 +2158,8 @@
       "close": "Close",
       "stale": "The limit changed or the offer ran out, and nothing was started. Review the new offer.",
       "limitLost": "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.",
+      "limitReached": "This run stopped because a spending limit was reached.",
+      "stepLimitReached": "A spending limit was reached.",
       "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
       "noticeTitle": "Problem starting the run",
       "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",

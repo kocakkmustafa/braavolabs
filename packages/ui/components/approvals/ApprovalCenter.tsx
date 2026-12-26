@@ -21,7 +21,7 @@ import {
   type ApprovalsLoad,
 } from "../../lib/approvalsState";
 import { decideCard, oneTap, waitingLines } from "../../lib/approvalOpen";
-import { approvalTitle } from "../../lib/approvalReading";
+import { lineInWords } from "../../lib/approvalReading";
 import { isDangerous, parseAmount, toolName, type CenterApproval } from "../../lib/ux-approvals/approval";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
 import ApprovalSheet from "./ApprovalSheet";
@@ -186,7 +186,7 @@ export default function ApprovalCenter() {
             return (
               <li key={a.id}>
                 <button
-                  type="button" data-testid={`approval-row-${a.id}`} aria-label={cn("open", { title: approvalTitle(a, t) })} aria-haspopup="dialog"
+                  type="button" data-testid={`approval-row-${a.id}`} aria-label={cn("open", { title: lineInWords(a, t) ?? a.description ?? "" })} aria-haspopup="dialog"
                   onClick={(e) => { trigger.current = e.currentTarget; setError((x) => (x && x.id !== a.id ? null : x)); setSelectedId(a.id); }}
                   style={{
                     display: "grid", gap: 6, width: "100%", textAlign: "start", cursor: "pointer", padding: 16, borderRadius: 14, minHeight: 44,
@@ -199,7 +199,7 @@ export default function ApprovalCenter() {
                     {tool && <span style={{ ...chip, fontFamily: "var(--font-mono, monospace)" }}>{tool}</span>}
                     {danger && <span style={{ ...chip, background: "rgba(255,77,77,0.12)", color: "var(--bv-status-failed)" }}>{cn("danger.tag")}</span>}
                   </span>
-                  <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{approvalTitle(a, t)}</span>
+                  <span style={{ fontSize: 16, fontWeight: 600, overflowWrap: "anywhere" }}>{lineInWords(a, t) ?? a.description ?? ""}</span>
                   <span style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "baseline", ...muted }}>
                     {parseAmount(a.amountUsd) !== null && <span className="bv-numeric" style={{ fontSize: 18, color: "var(--bv-status-running)" }}>{displayFormat.usd(parseAmount(a.amountUsd) as number)}</span>}
                     {a.run?.pipeline?.company?.name && <span>{a.run.pipeline.company.name}</span>}

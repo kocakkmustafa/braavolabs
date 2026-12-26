@@ -2158,6 +2158,8 @@
       "close": "Cerrar",
       "stale": "El límite ha cambiado o la oferta ha caducado, y no se ha iniciado nada. Revisa la nueva oferta.",
       "limitLost": "El límite de coste que aprobaste ya no se puede garantizar, así que no se ha gastado nada más. Inicia la ejecución de nuevo para ver el límite actual.",
+      "limitReached": "Esta ejecución se detuvo porque se alcanzó un límite de gasto.",
+      "stepLimitReached": "Se alcanzó un límite de gasto.",
       "expired": "Esta oferta ha caducado y no se ha iniciado nada. Cierra esta ventana y vuelve a iniciar para obtener una nueva.",
       "noticeTitle": "Problema al iniciar la ejecución",
       "malformed": "No se ha podido leer el límite de coste de esta ejecución. No se ha iniciado nada. Recarga la página e inténtalo de nuevo.",
