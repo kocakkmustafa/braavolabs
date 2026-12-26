@@ -286,7 +286,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
   }, 60_000);
 
   it("announces it when the marker was written only after the wait for the store was over, and once", async () => {
-    // Another file's stuck step in the same database, met first by every round: it must not use up the late write of this one.
+    // Another file's stuck step in the same database, which a round can meet first: it must not use up the late write of this one.
     const others = await seedTenant(db, "stall-beside");
     beside.push(others.tenantId);
     const them = randomUUID();
