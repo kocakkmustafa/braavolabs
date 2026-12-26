@@ -20,7 +20,7 @@ import { botIdSchema, telegramJobStore } from "./job-store";
 import { createTelegramJob, StartRefused, type TelegramJobAuthority } from "./jobs";
 import { issueLinkCode, readLink, unlink } from "./links";
 import { linkStands, startWithLivePhone } from "./phone-session";
-import { consentWithStart, declineTelegramJob, openTelegramJob, waitingYes } from "./waiting";
+import { consentWithStart, declineTelegramJob, openTelegramJob, untried, waitingYes } from "./waiting";
 import { telegramWebhook, type ChatRoute } from "./webhook";
 
 // AJS-10 c, mounted at /api/v1/telegram/v1. 404 for everything while
@@ -126,19 +126,22 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const answer = await declineTelegramJob(botId, actor, req.body);
     return answer && (answer === "declined" ? { status: 200, body: { status: "DECLINED" } } : { status: 409, body: { status: "START_UNCONFIRMED" } });
   });
+  // Refused for certain, and nothing was spent: the question is open as before.
+  const stillOpen = { status: 422, body: { status: "NOT_STARTED", open: true } };
   phone("/confirm", async (req, pairing, actor) => {
     const yes = waitingYes(req.body);
     if (yes) {
       const consent = consentWithStart(botId, pairing, actor, yes);
       let given: boolean | undefined;
       try {
-        if (await createTelegramJob(telegramJobStore({
+        const created = await untried(botId, actor, yes.updateId, () => createTelegramJob(telegramJobStore({
           botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
           consent: async tx => given = await consent(tx),
-        }), yes.updateId)) return { status: 201, body: { status: "STARTED" } };
+        }), yes.updateId));
+        if (created === "open") return stillOpen;
+        if (created === true) return { status: 201, body: { status: "STARTED" } };
       } catch (error) {
-        // Refused for certain, and nothing was spent: the question is open as before.
-        if (error instanceof StartRefused) return { status: 422, body: { status: "NOT_STARTED", open: true } };
+        if (error instanceof StartRefused) return stillOpen;
         throw error;
       }
       return given === false ? null : { status: 409, body: { status: "START_UNCONFIRMED" } };
@@ -146,11 +149,12 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const updateId = await confirmTelegramJob(botId, pairing, actor, req.body);
     if (!updateId) return null;
     // The consent is already stored, so from here the answer is about the job
-    // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist, or nothing was tried yet.
-    const created = await createTelegramJob(telegramJobStore({
+    // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist.
+    const created = await untried(botId, actor, updateId, () => createTelegramJob(telegramJobStore({
       botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
-    }), updateId);
-    if (created) return { status: 201, body: { status: "STARTED" } };
+    }), updateId));
+    if (created === "open") return stillOpen;
+    if (created === true) return { status: 201, body: { status: "STARTED" } };
     const event = await tenantTx(tx => tx.telegramUpdate.findFirst({
       where: { tenantId: actor.tenantId, botId, updateId }, select: { outcome: true } }));
     return event?.outcome === "start_refused"

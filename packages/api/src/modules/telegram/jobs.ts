@@ -72,6 +72,9 @@ export interface TelegramJobAuthority {
 /** Rolls back the refused yes to a waiting question: the start said no, or it is not what the person was shown any more. */
 export class StartRefused extends Error {}
 
+/** Nothing was tried: this process is already creating as many jobs as it may. */
+export class NotTried extends Error {}
+
 /** The key of the one run a message can make. */
 export const telegramRunKey = (botId: string, updateId: string) =>
   "telegram:" + createHash("sha256").update(JSON.stringify([botId, updateId])).digest("hex");
@@ -81,7 +84,7 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
   if (!tenantId || !source || !id.safeParse(updateId).success) return false;
   // Each creation holds one connection while jobs/start needs others. Refuse
   // before take, so a busy process never spends a consent on a starved start.
-  if (starting >= MAX_STARTING) return false;
+  if (starting >= MAX_STARTING) throw new NotTried();
   starting++;
   try {
     return await source.transaction(async tx => {

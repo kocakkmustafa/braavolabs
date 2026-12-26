@@ -1961,6 +1961,19 @@ async function runProviderAgentLoopInner(
       await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken);
       throw new ActionRefusedError(notDone?.error ?? "A tool call of this step was not started, so the step was stopped.");
     }
+    // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at
+    // the turn boundary, after the checkpoint above (the paused call's result is in it) — never ask the model again
+    // while the human has not decided. Parallel calls of this turn have already finished. Not for hierarchical loops.
+    // Before the pause below: a question that came up while the call ran (run/computer-wait.ts) makes the run wait, which the tool
+    // guard takes for a pause. The step has to wait for that very question.
+    if (govContext?.stopOnApproval && !govContext.hierarchical) {
+      const pausedIds = toolCallResults
+        .map((tc) => approvalIdFromPauseError(tc.error))
+        .filter((id): id is string => id !== null);
+      if (pausedIds.length > 0) {
+        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
+      }
+    }
     if (govContext?.toolGuard?.paused) throw new HandoffInterrupt(govContext.runId,"PAUSED",null,totalCost);
     // BRA-209: a manager can open a gate itself or receive an interrupted delegation
     // on the final turn. There may be no next turn to observe WAITING_APPROVAL.
@@ -1969,18 +1982,6 @@ async function runProviderAgentLoopInner(
     if (govContext?.hierarchical && govContext.approvalStop?.status === "WAITING_APPROVAL" &&
         (govContext.hierarchical === "manager" || requestedCalls.length > 0)) {
       throw new HandoffInterrupt(govContext.runId, "WAITING_APPROVAL", null, totalCost);
-    }
-
-    // BRA-227 PR-1: a tool call opened an approval and the executor can resume this step (flag ON): stop HERE, at
-    // the turn boundary, after the checkpoint above (the paused call's result is in it) — never ask the model again
-    // while the human has not decided. Parallel calls of this turn have already finished. Not for hierarchical loops.
-    if (govContext?.stopOnApproval && !govContext.hierarchical) {
-      const pausedIds = toolCallResults
-        .map((tc) => approvalIdFromPauseError(tc.error))
-        .filter((id): id is string => id !== null);
-      if (pausedIds.length > 0) {
-        throw new ApprovalPauseInterrupt(govContext.runId, pausedIds, totalCost, [...turns]);
-      }
     }
 
     // A run that waits takes the step up again. A call that only came at the wrong moment may be asked for again, while turns are left.

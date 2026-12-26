@@ -8,7 +8,7 @@ import { approvalsWait } from "../approval/wait-switch";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { confirmSchema, giveConsent, open, waitingJob, whoStarts } from "./confirm";
 import { limitLockWaits } from "./job-store";
-import { telegramRunKey } from "./jobs";
+import { NotTried, telegramRunKey } from "./jobs";
 import { onlyOwner } from "./ownership";
 import { linkStands } from "./phone-session";
 
@@ -52,6 +52,24 @@ export function waitingYes(body: unknown): WaitingYes | null {
 export const consentWithStart = (botId: string, pairing: AuthorityTransaction, actor: Scope, yes: WaitingYes) =>
   async (tx: Tx): Promise<boolean> =>
     currentTenantId() === actor.tenantId && await giveConsent(tx, botId, pairing, actor, yes, yes.shown) !== null;
+
+/**
+ * The answer to a yes that was not tried (NotTried): the question is open as before, unless a run may exist all the same. The
+ * same yes can be starting its job at this moment, or an earlier one made the run and lost its own commit.
+ */
+export async function untried<T>(botId: string, actor: Scope, updateId: string, create: () => Promise<T>): Promise<T | "open" | "unknown"> {
+  try { return await create(); } catch (error) { if (!(error instanceof NotTried)) throw error; }
+  const { tenantId } = actor;
+  return tenantTx(async tx => {
+    // Whoever starts this job holds the row until it is through.
+    const free = await tx.$queryRaw<unknown[]>`SELECT 1 FROM telegram_updates
+      WHERE tenant_id = ${tenantId} AND bot_id = ${botId} AND update_id = ${updateId} AND consumed_at IS NULL FOR UPDATE SKIP LOCKED`;
+    if (free.length !== 1) return "unknown";
+    const stands = await tx.telegramUpdate.count({ where: { ...open(botId, actor, await grantClockIn(tx), true), ...waitingJob(actor), updateId } });
+    const made = await tx.run.findFirst({ where: { tenantId, idempotencyKey: telegramRunKey(botId, updateId) }, select: { id: true } });
+    return stands === 1 && !made ? "open" : "unknown";
+  });
+}
 
 /**
  * The no: ends the question at any age, whoever owns the company now. "declined" also for a repeated one; "started" when

@@ -218,7 +218,7 @@ d("Telegram job store consumes the stored update and consent once (real Postgres
     const create = (s: { tenantId: string; updateId: string }) => ctx.runWithTenant(s.tenantId, () => mod.createTelegramJob(src, s.updateId));
     const first = seeds.slice(0, mod.MAX_STARTING).map(create);
     await expect.poll(() => calls.length).toBe(mod.MAX_STARTING);
-    expect(await create(seeds[2])).toBe(false);
+    await expect(create(seeds[2])).rejects.toThrow(mod.NotTried);
     expect(await consumed(seeds[2])).toEqual({ update: null, consent: null });
     release();
     expect(await Promise.all(first)).toEqual([true, true]);
