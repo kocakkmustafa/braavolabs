@@ -41,6 +41,11 @@ for (const [name, relative, surface, screen] of targets) {
       expect(h.rows()).toHaveLength(1); expect(h.postCount()).toBe(1);
       expect(h.feedback).not.toContain("success"); expect(h.text()).toContain("generic"); expect(h.text()).not.toContain("Validation error");
     });
+    it("a takeover without a Team seat (EK4-04): says so, and the card stays for somebody with a seat", async () => {
+      h.reject = { status: 403, code: "SEAT_REQUIRED" }; await h.decide();
+      expect(h.rows()).toHaveLength(1); expect(h.postCount()).toBe(1); expect(h.feedback).not.toContain("success");
+      expect(h.text()).toContain("surface.error.seat"); expect(h.text()).not.toContain("approvalForbidden");
+    });
     describe("pinned n8n or Make control (ENT-10)", () => {
       const review = (action: string) => ({ approvalId: "synthetic-approval", runId: "synthetic-run", userId: "synthetic-user", connectionId: "c", targetId: "t", action, revision: "v" });
       const pin = async (action: string) => { Object.assign(h.row, { type: "EXTERNAL_CONTROL", controlReview: review(action) }); await h.mount(); };
