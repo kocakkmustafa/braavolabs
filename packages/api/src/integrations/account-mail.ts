@@ -58,7 +58,8 @@ export async function sendAccountEmail(
   } catch (err) {
     const reason = reasonOf(err);
     counts[kind].failed++;
-    last = "failing";
+    // An address that asks too often is refused as intended: the sender itself is not failing.
+    if (reason !== "address_cap") last = "failing";
     lastFailedAt = new Date().toISOString();
     lastReason = reason;
     accountMailFailedCounter.add(1, { kind });

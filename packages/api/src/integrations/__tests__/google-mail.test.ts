@@ -259,6 +259,7 @@ describe("the daily number", () => {
       const refused = await sendAccountEmail("reset", mail).catch((err: unknown) => err);
       expect(refused).toMatchObject({ reason: "address_cap" });
       expect(accountMailMayArrive(refused)).toBe(false);
+      expect(accountMailReport()).toMatchObject({ state: "ok", lastReason: "address_cap", counts: { reset: { sent: 2, failed: 1 } } });
       expect(request).not.toHaveBeenCalled();
       await sendAccountEmail("reset", { ...mail, to: "other@example.test" });
       await sendAccountEmail("verify", mail);
