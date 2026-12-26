@@ -242,12 +242,13 @@ export async function signedStepOpen(tx: Tx, tenantId: string, runId: string): P
  * connectors, the requester, recorded step cursor, every named member and the deadline on the
  * database clock. Reviews are written while the run waits and consumed only
  * once it runs again. "continuing" is the same signed attempt going on after a pause of its own:
- * its signatures are spent, so their deadline no longer counts, and its own row is there.
+ * its signatures are spent, so their deadline no longer counts, and its own row is there. "lapsed" is "waiting" after the
+ * time for a signature is over: could a new reading still be signed?
  * Any mismatch refuses.
  */
-export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, phase: "waiting" | "running" | "continuing") {
+export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, phase: "waiting" | "running" | "continuing" | "lapsed") {
   const { companyId, runId, stepIndex, planVersion, actionHash } = s;
-  const [status, state] = phase === "waiting" ? ["WAITING_APPROVAL", "NEEDS_APPROVAL"] : ["RUNNING", "RUNNING"];
+  const [status, state] = phase === "waiting" || phase === "lapsed" ? ["WAITING_APPROVAL", "NEEDS_APPROVAL"] : ["RUNNING", "RUNNING"];
   // Serialize selection, decisions, edits and cancellation at the run.
   const [run] = await tx.$queryRaw<Array<{ owner: string | null; steps: unknown; deadline: Date | null }>>`
     SELECT r.owner_user_id AS owner, p.steps, r.deadline FROM runs r
@@ -294,7 +295,7 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     return member.id;
   });
   const known = { owner, step, content, plan: planHash(run.steps), orderedApprovers, memberships, inputs };
-  if (phase === "continuing") return { ...known, deadline: run.deadline ?? new Date(0), now: new Date() };
+  if (phase === "continuing" || phase === "lapsed") return { ...known, deadline: run.deadline ?? new Date(0), now: new Date() };
   const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`
     SELECT clock_timestamp() AS now FROM runs WHERE id = ${runId} AND tenant_id = ${tenantId}
       AND deadline > (clock_timestamp() AT TIME ZONE 'UTC')`;

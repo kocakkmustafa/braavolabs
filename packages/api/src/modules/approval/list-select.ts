@@ -1,5 +1,5 @@
 import { withApprovalDetails } from "./details";
-import { withOutsideAsk } from "../external/outside-ask-text";
+import { OUTSIDE_ASK, withOutsideAsk } from "../external/outside-ask-text";
 
 /**
  * BRA-P0-04h — GET /approvals için dar yanıt yüzeyi (veri minimizasyonu).
@@ -26,6 +26,8 @@ export const APPROVAL_LIST_SELECT = {
   decidedBy: true,
   decidedAt: true,
   expiresAt: true,
+  openEnded: true,
+  actionHash: true, // server only (`shown` in present.ts); never in the answer
   createdAt: true,
   run: {
     select: {
@@ -41,7 +43,7 @@ export const APPROVAL_LIST_SELECT = {
   },
 } as const;
 
-const { run: _run, ...runDetailColumns } = APPROVAL_LIST_SELECT;
+const { run: _run, actionHash: _hash, ...runDetailColumns } = APPROVAL_LIST_SELECT;
 /** The same columns without the run: the detail already is the run. */
 export const RUN_DETAIL_APPROVAL_SELECT = runDetailColumns;
 
@@ -68,6 +70,23 @@ export function withWholeQuestion<T extends { type?: unknown; description?: unkn
   return question.length <= MAX_QUESTION ? { ...row, description: question } : { ...row, description: question.slice(0, MAX_QUESTION) + "…", descriptionCut: true };
 }
 
+/**
+ * An open-ended card (open-ended.ts) has no time limit a person should see: its date is null, except the one its own program
+ * set. A row without the mark leaves as it always did, without the column.
+ */
+export function withWait<T extends object>(row: T): Omit<T, "openEnded"> & { openEnded?: true } {
+  const { openEnded, ...rest } = row as T & { openEnded?: unknown; type?: unknown };
+  if (openEnded !== true) return rest as Omit<T, "openEnded">;
+  return { ...rest, ...(rest.type === OUTSIDE_ASK ? {} : { expiresAt: null }), openEnded: true } as unknown as Omit<T, "openEnded"> & { openEnded: true };
+}
+
+/** Why the server closed a waiting card (gone-sweep.ts, or the time of the outside program itself); nobody decided it. Read from the stored row. */
+export function goneOf(row: { type?: unknown; openEnded?: unknown; metadata: unknown }): { gone?: string } {
+  const m = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {};
+  if (m.closedBy === "system:gone" && typeof m.gone === "string") return { gone: m.gone };
+  return row.openEnded === true && row.type === OUTSIDE_ASK && m.closedBy === "system:expiry" ? { gone: "program_deadline" } : {};
+}
+
 /** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
 const MAX_AGENT_TEXT = 2_000;
 
@@ -77,9 +96,10 @@ const MAX_AGENT_TEXT = 2_000;
  */
 export function runDetailApproval<T extends { type?: unknown; metadata: unknown }>(row: T) {
   const m = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Record<string, unknown> : {};
-  const shown = projectApprovalRow(withOutsideAsk(withEscapeDisplay(withApprovalDetails(row))));
+  const shown = withWait(projectApprovalRow(withOutsideAsk(withEscapeDisplay(withApprovalDetails(row)))));
   return {
     ...shown,
+    ...goneOf(row),
     metadata: {
       ...shown.metadata,
       ...(row.type === "INPUT" && typeof m.question === "string" ? { question: m.question } : {}),

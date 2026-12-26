@@ -170,6 +170,29 @@ describe("legacy-compatible notification preferences", () => {
     expect(json).toHaveBeenCalledWith({ approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false });
   });
 
+  it("OTO-02: the reminder and the time zone are there only while approvals wait; an unknown zone is refused", async () => {
+    const prefs = { approvals: true, risks: true, runs: false, drafts: false, suppressWhenDesktopActive: false };
+    const stored = { ...prefs, approvalReminders: false, timeZone: "Europe/Istanbul" };
+    db.notificationPref.findUnique.mockResolvedValue(stored);
+    db.notificationPref.upsert.mockResolvedValue(stored);
+    expect((await invoke("get", "/notification-prefs", undefined, legacyActor)).json).toHaveBeenCalledWith(prefs);
+    await invoke("patch", "/notification-prefs", { runs: false, timeZone: "nowhere" }, legacyActor);
+    expect(db.notificationPref.upsert).toHaveBeenLastCalledWith(expect.objectContaining({ update: { runs: false } }));
+    vi.stubEnv("APPROVALS_WAIT", "true");
+    try {
+      expect((await invoke("get", "/notification-prefs", undefined, legacyActor)).json).toHaveBeenCalledWith(stored);
+      db.notificationPref.findUnique.mockResolvedValue(null);
+      expect((await invoke("get", "/notification-prefs", undefined, legacyActor)).json).toHaveBeenCalledWith({ ...prefs, approvalReminders: true, timeZone: null });
+      await invoke("patch", "/notification-prefs", { approvalReminders: false, timeZone: "Europe/Istanbul" }, legacyActor);
+      expect(db.notificationPref.upsert).toHaveBeenLastCalledWith(expect.objectContaining({ update: { approvalReminders: false, timeZone: "Europe/Istanbul" } }));
+      for (const timeZone of ["Mars/Base", "+03:00", "", "a".repeat(80), 3]) {
+        const { next } = await invoke("patch", "/notification-prefs", { timeZone }, legacyActor);
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({ name: "ZodError" }));
+      }
+      expect(db.notificationPref.upsert).toHaveBeenCalledTimes(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("returns existing preferences and saves only supported flags under authenticated user ownership", async () => {
     const prefs = { approvals: false, risks: true, runs: true, drafts: false, suppressWhenDesktopActive: false };
     db.notificationPref.findUnique.mockResolvedValue(prefs);

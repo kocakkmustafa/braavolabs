@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+import { approvalsWait } from "../approval/wait-switch";
 import { controlsJustSent } from "../external/n8n-approval";
 import { recordRunConsent } from "../../services/run-consent";
 import { executorSettlement } from "./scheduled-host";
@@ -47,7 +49,7 @@ import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
-import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
+import { askForBudget, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -641,6 +643,24 @@ const retryCodes = (status: number, code: string, details?: unknown) => new AppE
 class RetryConflict extends Error {}
 class RetryBudgetRace extends Error {}
 
+/**
+ * OTO-02 (APPROVALS_WAIT): the offer to go on with another provider belongs to the try that failed. A new try ends it: a card that
+ * waits without an end would otherwise bring back, on a later yes, where the first try stood.
+ */
+async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<void> {
+  if (!approvalsWait()) return;
+  const mine = { runId, type: "HANDOFF" as const, status: "PENDING" as const, run: { pipeline: { company: { tenantId } } } };
+  for (const { id, metadata } of await tx.approval.findMany({ where: mine, select: { id: true, metadata: true }, orderBy: { id: "asc" } })) {
+    const { count } = await tx.approval.updateMany({
+      where: { ...mine, id }, data: { status: "REJECTED", decidedAt: new Date() },
+    });
+    const handoffId = (metadata as { handoffId?: unknown } | null)?.handoffId;
+    if (count !== 1) continue;
+    if (typeof handoffId === "string") await tx.handoffLedger.updateMany({ where: { id: handoffId, tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.closed_by_retry", resource: "approval", resourceId: id, details: { runId } } });
+  }
+}
+
 runRouter.post("/:id/retry", async (req, res, next) => {
   try {
     const tenantId = req.auth!.tenantId;
@@ -699,11 +719,13 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     let found: { from: JobState; completedAt: Date | null } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
+        await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
         if (!first.ok) {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");
           throw new RetryConflict(); // fresh read no longer FAILED/PAUSED, or lost race: someone else won
         }
+        await askForBudget(tx, { tenantId, runId: run.id }, first.from);
         assertTransitioned(await transitionRun(tx, run.id, "RUNNING", { tenantId, dualWrite: true }), {
           status: 409,
           message: "Run cannot be resumed from its current state",

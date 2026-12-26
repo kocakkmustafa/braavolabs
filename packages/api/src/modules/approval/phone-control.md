@@ -9,7 +9,9 @@ There is no flag of its own: it is closed (404) unless `EXACT_ACTION_APPROVAL`, 
    enrolled key. Asked again while the first grant waits, the same id comes back. Nothing is decided and no push is sent.
 2. The phone reads the review (`/paired/review`), whose input is exactly `phoneControlInput`, and signs it
    (`/paired/decide`). The Telegram gate reaches the same code.
-3. In the transaction of the signature `apply_external_control_decision` compares every signed field with the stored
+3. With `APPROVALS_WAIT` and `RUN_BUDGET_SOURCE` a yes without budget for the run is a 409 before anything is recorded
+   (`requireRunBudget`); if the room goes in the moment after, the control is opened again (`reopenControl`).
+   In the transaction of the signature `apply_external_control_decision` compares every signed field with the stored
    request and decides the control. A control that lapsed, changed or was answered elsewhere rolls the signature back.
 4. After the commit the run goes on and the order is sent once (`control-dispatch.ts`), as after any other decision.
    The phone is answered after at most 5 s; a slow n8n ends in the background.
