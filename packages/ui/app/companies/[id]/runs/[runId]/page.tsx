@@ -18,6 +18,7 @@ import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDi
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
+import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpen";
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
@@ -61,7 +62,7 @@ interface RunDetail {
   completedAt: string | null;
   steps: RunStep[];
   pipeline: { name: string; company: { name: string } };
-  approvals?: Array<{ id: string; type?: string; status: string; description?: string; metadata?: unknown }>;
+  approvals?: Array<{ id: string; type?: string; status: string; description?: string; metadata?: unknown; createdAt?: string; openEnded?: boolean; gone?: string }>;
 }
 
 // FORGE status → bv-pill / dot colour mapping
@@ -228,7 +229,8 @@ export default function RunDetailPage() {
       setAnswerMsg(decision === "APPROVED" ? t("app.runDetail.answerSent") : null);
     } catch (e) {
       setAnswerOk(false);
-      setAnswerMsg(describeFailure(e, t("app.runDetail.answerFailed")));
+      const budget = budgetKey(e);
+      setAnswerMsg(budget ? t(budget) : describeFailure(e, t("app.runDetail.answerFailed")));
     }
     // Also after a refusal: the question can be decided elsewhere. A failed read says nothing about the answer.
     await api.getRun(token, run.id).then(setRun, () => undefined);
@@ -405,6 +407,7 @@ export default function RunDetailPage() {
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
                 {wholeQuestion(asked)}
               </p>
+              {waitingLines(asked, displayFormat.dateTime, t)?.map((line) => <p key={line} className="bv-caption mb-3">{line}</p>)}
               <div className="flex flex-wrap gap-3">
                 <input
                   key={asked.id}
@@ -437,6 +440,9 @@ export default function RunDetailPage() {
               )}
             </div>
           )}
+
+          {/* A question the server closed because what it asked about is gone: why nobody has to answer. */}
+          {[...new Set((run.approvals ?? []).map(goneKey))].map((key) => key && <p key={key} role="note" className="bv-caption">{t(key)}</p>)}
 
           {/* Step nodes — arc filament chain */}
           <div className="flex flex-col" style={{ gap: 0 }}>

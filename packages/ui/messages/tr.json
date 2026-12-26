@@ -138,6 +138,28 @@
         "outsideBy": "Bu, bir ajanın adımı değil. {program} ({platform}) adlı dış programdan geliyor.",
         "outsideText": "Kendi sözleri, denetlenmedi",
         "outsideEffect": "Burada bir şey olmaz. Program yanıtını okur ve kendi başına devam eder."
+      },
+      "waiting": {
+        "since": "{value} tarihinden beri bekliyor",
+        "programUntil": "Program {value} tarihine kadar bekliyor",
+        "changed": "Bu değişti. Yeniden oku, sonra karar ver. Hiçbir şey gönderilmedi.",
+        "openAgain": "Hiçbir şey gönderilmedi. Bir kez daha oku ve yeniden onayla.",
+        "noRoom": "Bütçede şu anda bunun için yer yok. Beklemeye devam ediyor; sınırı yükselt ya da sonra dene.",
+        "unreadable": "Bütçe şu anda okunamıyor, bu yüzden hiçbir şey gönderilmedi. Beklemeye devam ediyor; sonra dene.",
+        "run_over": "Koşu bitti. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "workspace_gone": "Şirket arşivlendi. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "connection_gone": "Bağlantı silindi. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "step_gone": "Bu adım artık planda yok. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "takeover_gone": "Bunu devralmak artık mümkün değil. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "program_deadline": "Program beklemeyi bıraktı. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "goneOther": "Sorulan şey artık yok. Artık kimsenin buna karar vermesi gerekmiyor.",
+        "plan_changed": "Bu sorulduktan sonra plan değişti. Artık yalnız hayır denebilir.",
+        "connection_changed": "Bu sorulduktan sonra bağlantı ya da yetkileri değişti. Artık yalnız hayır denebilir.",
+        "asks_off": "Dış programlardan gelen istekler kapalı. Artık yalnız hayır denebilir.",
+        "not_yours": "Buna yalnız sorulan kişi evet diyebilir. Hayır denebilir.",
+        "onlyNo": "Artık yalnız hayır denebilir.",
+        "reminder": "Günlük hatırlatma",
+        "reminderDesc": "Kararını bekleyen bir şey varken günde bir kez, kendi saatinle 9.00 ile 18.00 arasında, sessiz."
       }
     },
     "companies": {

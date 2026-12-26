@@ -29,6 +29,11 @@ export interface CenterApproval {
   outsideAsk?: { program: string; platform: string; text: string } | null;
   /** ENT-10: a pinned n8n or Make control; sent back unchanged with the approval. */
   controlReview?: ControlReview | null;
+  /** OTO-02 (`lib/approvalOpen.ts`): waits until a person decides; the value of the card as shown; why only a no is possible. */
+  openEnded?: boolean;
+  shown?: string;
+  onlyNo?: string;
+  expiresAt?: string | null;
   run?: { pipeline?: { name?: string | null; company?: { name?: string | null } | null } | null } | null;
 }
 

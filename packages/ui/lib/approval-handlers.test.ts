@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { resolve } from "node:path";
 import { screenHarness } from "./approval-handler-harness";
 
+/** A yes asks the server for the card first (404 on an older server); the decision goes out after that. */
+const opening = () => new Promise((done) => setTimeout(done, 0));
+
 const targets = [["web approvals", "components/approvals/ApprovalsLegacy.tsx", "web", "queue"]] as const;
 for (const [name, relative, surface, screen] of targets) {
   describe(name + " actual source decision handler", () => {
@@ -20,14 +23,14 @@ for (const [name, relative, surface, screen] of targets) {
     });
     it("a second in-flight action and a repeated committed action never re-POST", async () => {
       let finish!: (x: unknown) => void; h.pending = new Promise(resolve => { finish = resolve; });
-      const first = h.decide(); const second = h.decide();
+      const first = h.decide(); const second = h.decide(); await opening();
       expect(h.postCount()).toBe(1);
       finish({ success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" });
       await Promise.all([first, second]); await h.decide(); expect(h.postCount()).toBe(1);
     });
     it.each(["unmounted", "new session"])("late result from %s cannot mutate state or give feedback", async scenario => {
       let finish!: (x: unknown) => void; h.pending = new Promise(resolve => { finish = resolve; });
-      const action = h.decide();
+      const action = h.decide(); await opening();
       if (scenario === "unmounted") h.unmount(); else { h.session.revision++; h.session.generation++; }
       h.calls = []; h.feedback = []; h.alerts = [];
       finish({ success: true, decision: "APPROVED", claimFailed: true, error: "not frozen" }); await action;

@@ -42,6 +42,34 @@ describe("OTO-03: Make repeats an old execution on the scenario of today", () =>
   });
 });
 
+describe("OTO-02: a card that waits", () => {
+  const date = "2026-12-30T00:00:00Z";
+  const inbox = (a: any) => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />);
+  const sheet = (a: any, times: string[] | null = null) => renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when="WHEN" times={times} busy={false} error={null} onDecide={() => {}} onClose={() => {}} />);
+  it("the inbox says since when and never when it ends", () => {
+    const html = inbox(row({ openEnded: true, expiresAt: null }));
+    expect(html).toContain("app.approvals.waiting.since");
+    expect(html).not.toContain("app.inbox.expires");
+    expect(inbox(row({ openEnded: true, expiresAt: date }))).not.toContain("programUntil");
+    expect(inbox(row({ openEnded: true, type: "OUTSIDE_ASK", expiresAt: date }))).toContain("app.approvals.waiting.programUntil");
+  });
+  it("a card without the mark reads as before", () => {
+    const html = inbox(row({ expiresAt: date }));
+    expect(html).toContain("app.inbox.expires");
+    expect(html).not.toContain("app.approvals.waiting");
+    expect(sheet(row())).toContain("WHEN");
+    expect(sheet(row(), ["SINCE"])).toContain("SINCE");
+    expect(sheet(row(), ["SINCE"])).not.toContain("WHEN");
+  });
+  it("only a no is possible: the reason stands there and only Approve is locked", () => {
+    for (const draw of [inbox, sheet]) {
+      const locked = (a: any) => (draw(a).match(/<button[^>]*disabled=""/g) ?? []).length;
+      expect(draw(row({ openEnded: true, onlyNo: "plan_changed" }))).toContain("app.approvals.waiting.plan_changed");
+      expect(locked(row({ onlyNo: "plan_changed" }))).toBe(locked(row({ descriptionCut: true })));
+    }
+  });
+});
+
 describe("the rule", () => {
   it("cut content is cut, whole content is not", () => {
     expect(contentCut(row({ artifact: own() }))).toBe(false);

@@ -217,6 +217,29 @@ it("preserves unsaved edits and does not reload config on a same-owner token ref
   expect(h.calls.filter((call: any[]) => call[0] === "ai-get")).toHaveLength(reads);
   h.unmount();
 });
+it("OTO-02: the daily reminder is offered and saved only when the server names it, and follows approvals", async () => {
+  const prefs = { approvals: true, risks: true, runs: true, drafts: true };
+  const saved = async (h: any) => {
+    await h.button("m8c8adacdb1db").props.onClick();
+    return h.calls.filter((call: any[]) => call[0] === "updateNotificationPrefs").at(-1)[2];
+  };
+  const toggle = (h: any) => h.find((node: any) => node.props["data-testid"] === "approval-reminders");
+  const old = settingsHarness(); old.pending.getNotificationPrefs = Promise.resolve(prefs);
+  await old.mount(); await old.nav("navNotifications");
+  expect(old.text()).not.toContain("waiting.reminder");
+  expect(await saved(old)).toEqual({ approvals: true, risks: true, runs: true });
+  old.unmount();
+  const h = settingsHarness(); h.pending.getNotificationPrefs = Promise.resolve({ ...prefs, approvalReminders: true, timeZone: null });
+  await h.mount(); await h.nav("navNotifications");
+  expect(toggle(h).props).toMatchObject({ "aria-pressed": true, disabled: false });
+  toggle(h).props.onClick(); h.render();
+  expect(await saved(h)).toEqual({ approvals: true, risks: true, runs: true, approvalReminders: false });
+  h.unmount();
+  const off = settingsHarness(); off.pending.getNotificationPrefs = Promise.resolve({ ...prefs, approvals: false, approvalReminders: true });
+  await off.mount(); await off.nav("navNotifications");
+  expect(toggle(off).props).toMatchObject({ "aria-pressed": false, disabled: true });
+  off.unmount();
+});
 it("a save of an older draft cannot erase a newly typed AI key or claim it was saved", async () => {
   const h = settingsHarness(); await h.mount(); await h.nav("navAi"); h.typeKey("synthetic-first");
   const pending = deferred(); h.pending["ai-save"] = pending.promise;
