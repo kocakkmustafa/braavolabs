@@ -320,17 +320,28 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const { about, attempt, ...rest } = offer;
       const claim = await http("POST", "/executor/v1/claims", { runId: offer.runId, stepId: offer.stepId,
         ...await signed(host, b => statement.claim({ ...account, ...rest, attempt: new Date(attempt) } as never, b)) });
-      if (claim.status !== 201) return;
+      // Not taken: the next list decides. The server offers a step for as long as nobody has it.
+      if (claim.status !== 201) return void handled.delete(offer.stepId);
       const { assignmentId } = claim.body as { assignmentId: string };
       let sequence = 0;
-      const beat = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: ++sequence,
-        event: "running" }, b => statement.report(account, b)))).status === 200;
+      let last = 0;
+      // By the clock, not by the round: the server holds a step for 15 seconds, and on a slow machine a round takes seconds.
+      const beat = async () => {
+        if (Date.now() - last < 1000) return true;
+        const send = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: sequence + 1,
+          event: "running" }, b => statement.report(account, b)))).status;
+        let status = await send();
+        // A lost race in the database is the same 409 as a refusal: once more, as the real computer does.
+        if (status === 409) { await new Promise(r => setTimeout(r, 300)); status = await send(); }
+        if (status === 200) { sequence += 1; last = Date.now(); }
+        return status === 200 || status >= 500;
+      };
       let alive = await beat();
       const requestId = randomUUID();
       let asked = false;
-      for (let n = 1; on && alive; n++) {
+      while (on && alive) {
         await new Promise(r => setTimeout(r, 200));
-        if (n % 5 === 0) alive = await beat();
+        alive = await beat();
         const path = `/executor/v1/assignments/${assignmentId}`;
         if (about.effect.op === "look") {
           // Only the picture is the computer's; the point and the app are the agent's.
@@ -338,7 +349,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
             const r = await http("POST", path + "/click", { ...named, requestId, preview: { ...picture, ...over.preview } }, owner.handle);
             asked = r.status === 201;
             // The phone may take its question a moment later: until then the picture is refused. Decided: no picture any more.
-            if (asked && !over.keepPicture) await until(async () => (await deposit(r.body.approvalId)).status === 201 ||
+            if (asked && !over.keepPicture) await until(async () => await beat() && (await deposit(r.body.approvalId)).status === 201 ||
               (await db.approval.count({ where: { tenantId: seed.tenantId, id: r.body.approvalId, status: "PENDING" } })) === 0);
           }
           continue;
@@ -1659,9 +1670,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
           const { about: _about, attempt, ...rest } = o;
           const claim = await http("POST", "/executor/v1/claims", { runId: o.runId, stepId: o.stepId,
             ...await signed(host, b => statement.claim({ ...account, ...rest, attempt: new Date(attempt) } as never, b)) });
-          if (claim.status !== 201) continue;
+          if (claim.status !== 201) { got.pop(); continue; }
           const { assignmentId } = claim.body;
-          await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: 1, event: "running" }, b => statement.report(account, b)));
+          const report = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: 1, event: "running" }, b => statement.report(account, b)))).status;
+          if (await report() !== 200) await report(); // a lost race looks like a refusal: once more
           const s = answer(o);
           if (!s) continue;
           const { pngBase64, ...facts } = s;
