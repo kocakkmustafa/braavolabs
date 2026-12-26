@@ -9,7 +9,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
-import { accountMailMayArrive, accountMailWasCapped } from "../../integrations/account-mail";
+import { accountMailIsCounted, accountMailMayArrive } from "../../integrations/account-mail";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -903,10 +903,14 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
   const expiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
-  await prisma.user.update({
+  const save = () => prisma.user.update({
     where: { id: user.id },
     data: { resetTokenHash: tokenHash, resetTokenExpiresAt: expiresAt },
   });
+  // A sender that counts may refuse the mail. The new link then counts only from the moment its mail goes out, so that
+  // nobody can take away the link of the last mail by asking again and again, not even in the same moment.
+  const beforeSend = accountMailIsCounted() ? save : undefined;
+  if (!beforeSend) await save();
 
   const resetUrl = `${process.env.APP_URL ?? "http://localhost:3001"}/reset-password?token=${token}`;
 
@@ -914,15 +918,7 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   // DB-write time regardless of email-existence. SendGrid latency
   // (200-1100ms warm/cold) used to be the timing oracle.
   // A refusal is logged and counted in integrations/account-mail.ts, without the address.
-  void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(async (err) => {
-    // Refused by our own daily count: the link of the last mail that left stays the valid one, so that
-    // nobody can take it away by asking again and again.
-    if (!accountMailWasCapped(err)) return;
-    await prisma.user.updateMany({
-      where: { id: user.id, tenantId: user.tenantId, resetTokenHash: tokenHash },
-      data: { resetTokenHash: user.resetTokenHash, resetTokenExpiresAt: user.resetTokenExpiresAt },
-    });
-  }).catch(() => { /* reported there */ });
+  void sendPasswordResetEmail({ to: email, resetUrl, locale, ...(beforeSend ? { beforeSend } : {}) }).catch(() => { /* reported there */ });
 }
 
 /**

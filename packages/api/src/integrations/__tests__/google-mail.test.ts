@@ -38,13 +38,16 @@ const request = vi.fn();
 let access = "";
 let places: string[] = [];
 let perAddress = new Map<string, string[]>();
-/** What the script in google-mail.ts does, without the time. */
-const count = async (_script: string, _keys: number, _day: string, address: string, _old: number, _now: number, limit: number, id: string, most: number) => {
+let lastAt = new Map<string, number>();
+/** What the script in google-mail.ts does, without the end of the 24 hours (google-mail-count.db.test.ts has the real one). */
+const count = async (_script: string, _keys: number, _day: string, address: string, _old: number, now: number, limit: number, id: string,
+  most: number, atOnce: number, pause: number, repeats: number) => {
   const own = perAddress.get(address) ?? [];
-  if (places.length >= limit) return [0, places.length];
-  if (own.length >= most) return [-1, places.length];
+  if (places.length >= (own.length ? repeats : limit)) return [0, places.length];
+  if (own.length >= most || (own.length >= atOnce && now - lastAt.get(address)! < pause)) return [-1, places.length];
   places.push(id);
   perAddress.set(address, [...own, id]);
+  lastAt.set(address, now);
   return [1, places.length];
 };
 let answerToken: () => Response | Promise<Response>;
@@ -76,6 +79,7 @@ beforeEach(() => {
     return new Response(null, { status: 202, headers: { "x-message-id": "sg-1" } });
   });
   perAddress = new Map();
+  lastAt = new Map();
   redis.eval.mockReset().mockImplementation(count);
   redis.zrem.mockReset().mockImplementation(async (key: string, id: string) => {
     const list = key === "account-mail:google:day" ? places : perAddress.get(key) ?? [];
@@ -235,8 +239,11 @@ describe("the daily number", () => {
     vi.stubEnv("ACCOUNT_MAIL_DAILY_CAP", "10");
     for (let i = 0; i < 6; i++) await sendAccountEmail("welcome", mail);
     expect(await reason(sendAccountEmail("verify", mail))).toBe("daily_cap");
-    for (let i = 0; i < 2; i++) await sendAccountEmail("reset", mail);
+    await sendAccountEmail("reset", mail);
+    // From 70 % on a repeat is refused, and a person who asks for the first time is not.
     expect(await reason(sendAccountEmail("reset", mail))).toBe("daily_cap");
+    await sendAccountEmail("reset", { ...mail, to: "second@example.test" });
+    expect(await reason(sendAccountEmail("reset", { ...mail, to: "third@example.test" }))).toBe("daily_cap");
     for (const kind of ["connect", "second-step"] as const) await sendAccountEmail(kind, mail);
     request.mockClear();
     expect(await reason(sendAccountEmail("second-step", mail))).toBe("daily_cap");
@@ -244,16 +251,49 @@ describe("the daily number", () => {
     expect(accountMailReport()).toMatchObject({ lastReason: "daily_cap", day: { cap: 10, used: 10 } });
   });
 
-  it("one address gets ten resets a day, whoever asks and however it is written", async () => {
-    for (let i = 0; i < 10; i++) await sendAccountEmail("reset", { ...mail, to: i % 2 ? TO : `Person+${i}@example.test` });
+  it("one address gets two resets at once and the next after four hours, whoever asks and however it is written", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (const to of ["Person+1@example.test", TO]) await sendAccountEmail("reset", { ...mail, to });
+      request.mockClear();
+      const refused = await sendAccountEmail("reset", mail).catch((err: unknown) => err);
+      expect(refused).toMatchObject({ reason: "address_cap" });
+      expect(accountMailMayArrive(refused)).toBe(false);
+      expect(request).not.toHaveBeenCalled();
+      await sendAccountEmail("reset", { ...mail, to: "other@example.test" });
+      await sendAccountEmail("verify", mail);
+      vi.setSystemTime(Date.now() + 4 * 60 * 60 * 1000);
+      await sendAccountEmail("reset", mail);
+      expect(await reason(sendAccountEmail("reset", mail))).toBe("address_cap");
+      expect(JSON.stringify(redis.eval.mock.calls)).not.toMatch(/person|other@/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("one address gets ten address checks a day, without a pause", async () => {
+    for (let i = 0; i < 10; i++) await sendAccountEmail("verify", mail);
+    expect(await reason(sendAccountEmail("verify", mail))).toBe("address_cap");
+  });
+
+  it("what the mail speaks of is saved after the place and the token, directly before the mail", async () => {
+    const at: string[] = [];
+    const beforeSend = vi.fn(async () => { at.push(`saved after ${urls().join()}, ${places.length} counted`); });
+    await sendAccountEmail("reset", { ...mail, beforeSend });
+    expect(at).toEqual([`saved after ${TOKEN_URL}, 1 counted`]);
+    expect(urls()).toEqual([TOKEN_URL, SEND_URL]);
     request.mockClear();
-    const refused = await sendAccountEmail("reset", mail).catch((err: unknown) => err);
-    expect(refused).toMatchObject({ reason: "address_cap" });
-    expect(accountMailMayArrive(refused)).toBe(false);
-    expect(request).not.toHaveBeenCalled();
-    await sendAccountEmail("reset", { ...mail, to: "other@example.test" });
-    await sendAccountEmail("verify", mail);
-    expect(JSON.stringify(redis.eval.mock.calls)).not.toMatch(/person|other@/i);
+    beforeSend.mockRejectedValueOnce(new Error(TO));
+    expect(await reason(sendAccountEmail("reset", { ...mail, beforeSend }))).toBe("not_saved");
+    expect(places).toHaveLength(1);
+    expect(logged()).not.toContain(TO);
+    beforeSend.mockClear();
+    await sendAccountEmail("reset", mail);
+    expect(await reason(sendAccountEmail("reset", { ...mail, beforeSend }))).toBe("address_cap");
+    redis.eval.mockRejectedValue(new Error("Connection is closed."));
+    expect(await reason(sendAccountEmail("reset", { ...mail, beforeSend }))).toBe("cap_unknown");
+    expect(beforeSend).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("a place that Redis counts too late is given back", async () => {

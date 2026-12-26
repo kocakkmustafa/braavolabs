@@ -43,6 +43,8 @@ interface AccountEmail extends Mail {
   tracking: false;
   /** How long a silent provider is waited for. */
   timeoutMs?: number;
+  /** Google only: runs when the mail has its place in the day and goes out next. When it fails, nothing is sent. */
+  beforeSend?: () => Promise<unknown>;
   outbound?: never;
   from?: never;
   replyTo?: never;
@@ -59,6 +61,7 @@ interface ContactEmail extends Mail {
    */
   outbound: { tenantId: string };
   timeoutMs?: never;
+  beforeSend?: never;
 }
 
 export type SendEmailParams = AccountEmail | ContactEmail;
@@ -146,7 +149,7 @@ export async function sendEmail(params: SendEmailParams): Promise<{ messageId: s
     }
     if (!settings) return withoutKey(params, missing.join(", "));
     const id = await sendThroughGoogle(settings, {
-      kind: params.kind, to: params.to, subject: params.subject, html: params.body,
+      kind: params.kind, to: params.to, subject: params.subject, html: params.body, beforeSend: params.beforeSend,
     }, params.timeoutMs);
     logger.info({ kind: params.kind }, "Account mail sent via Google Workspace");
     return { messageId: id };

@@ -62,6 +62,12 @@ const COUNT_KEY = "account-mail:google:day";
 const PART_OF_THE_DAY: Record<string, number> = { welcome: 0.6, verify: 0.6, reset: 0.85 };
 /** And one address gets each of these three at most so often in 24 hours, whoever asks. */
 const PER_ADDRESS = 10;
+/**
+ * A reset is spread over the day. An address gets two at once, then one when its last is four hours old: at most seven in
+ * 24 hours, so nobody can use up the resets of another person for longer than that. And from this part of the day on only
+ * addresses that had none in the last 24 hours get one, so that repeats leave room for a person who asks for the first time.
+ */
+const RESET = { atOnce: 2, pauseMs: 4 * 60 * 60 * 1000, repeats: 0.7 };
 
 /** For any 24 hours, as Google counts. A value that is not a whole number from 1 to 1000 is the default. */
 export function googleMailCap(): number {
@@ -75,11 +81,17 @@ export function googleMailDay(): { cap: number; used: number | null } {
   return { cap: googleMailCap(), used: lastCount };
 }
 
+/** ARGV: start of the 24 hours, now, limit, id, most for the address, how many at once, pause after them, limit for a repeat. */
 const CLAIM = `redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[1])
 local n = redis.call('ZCARD', KEYS[1])
-if n >= tonumber(ARGV[3]) then return {0, n} end
-if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[5]) then return {-1, n} end
+local own = redis.call('ZCARD', KEYS[2])
+if n >= tonumber(own > 0 and ARGV[8] or ARGV[3]) then return {0, n} end
+if own >= tonumber(ARGV[5]) then return {-1, n} end
+if own >= tonumber(ARGV[6]) then
+  local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
+  if tonumber(ARGV[2]) - tonumber(last[2]) < tonumber(ARGV[7]) then return {-1, n} end
+end
 for i = 1, 2 do
   redis.call('ZADD', KEYS[i], ARGV[2], ARGV[4])
   redis.call('PEXPIRE', KEYS[i], ${DAY_MS})
@@ -110,7 +122,9 @@ async function takePlace(kind: string, to: string): Promise<() => Promise<void>>
   // Loaded here, so that the templates can be read without a server around them.
   const [{ redis }, { env }] = await Promise.all([import("../lib/redis"), import("../config/env")]);
   const part = PART_OF_THE_DAY[kind];
-  const limit = part ? Math.max(1, Math.floor(cap * part)) : cap;
+  const share = (of?: number) => of ? Math.max(1, Math.floor(cap * of)) : cap;
+  const most = part ? PER_ADDRESS : MAX_CAP;
+  const rule = kind === "reset" ? [RESET.atOnce, RESET.pauseMs, share(RESET.repeats)] : [most, 0, share(part)];
   const keys = [COUNT_KEY, addressKey(env.JWT_SECRET, kind, to)] as const;
   const id = randomUUID();
   const now = Date.now();
@@ -118,7 +132,7 @@ async function takePlace(kind: string, to: string): Promise<() => Promise<void>>
     const [removed] = await Promise.all(keys.map(key => redis.zrem(key, id)));
     if (removed) lastCount = Math.max(0, (lastCount ?? 1) - 1);
   };
-  const claim = redis.eval(CLAIM, 2, ...keys, now - DAY_MS, now, limit, id, part ? PER_ADDRESS : MAX_CAP) as Promise<[number, number]>;
+  const claim = redis.eval(CLAIM, 2, ...keys, now - DAY_MS, now, share(part), id, most, ...rule) as Promise<[number, number]>;
   let answer: [number, number];
   try {
     answer = await counted(claim);
@@ -128,7 +142,7 @@ async function takePlace(kind: string, to: string): Promise<() => Promise<void>>
     throw new EmailSendError("cap_unknown", "The daily number of account mails cannot be read; nothing is sent");
   }
   lastCount = Number(answer[1]);
-  if (Number(answer[0]) === -1) throw new EmailSendError("address_cap", "The address had enough of these mails today; nothing is sent");
+  if (Number(answer[0]) === -1) throw new EmailSendError("address_cap", "The address had enough of these mails for now; nothing is sent");
   if (Number(answer[0]) !== 1) throw new EmailSendError("daily_cap", "The daily number of account mails is used up; nothing is sent");
   return () => counted(remove()).catch(() => undefined);
 }
@@ -161,7 +175,7 @@ function headerAddress(value: string): string {
   return address;
 }
 
-interface GoogleMail { kind: string; to: string; subject: string; html: string }
+interface GoogleMail { kind: string; to: string; subject: string; html: string; beforeSend?: () => Promise<unknown> }
 
 /** The body goes as base64, so no line of it can be read as a header. */
 function mimeMessage(from: string, mail: GoogleMail): string {
@@ -255,6 +269,11 @@ export async function sendThroughGoogle(settings: Settings, mail: GoogleMail, ti
   try {
     const whole = AbortSignal.timeout(timeoutMs);
     const token = await accessToken(settings, AbortSignal.any([whole, AbortSignal.timeout(TOKEN_TIMEOUT_MS)]));
+    try {
+      await mail.beforeSend?.();
+    } catch {
+      throw new EmailSendError("not_saved", "What the mail speaks of could not be saved; nothing is sent");
+    }
     let response: Response;
     try {
       response = await fetch(SEND_URL, {
