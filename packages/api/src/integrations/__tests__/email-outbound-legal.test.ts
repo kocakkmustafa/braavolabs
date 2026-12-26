@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-const msg = { to: "Lead@Example.test ", subject: "S", body: "B" };
+const msg = { kind: "contact" as const, to: "Lead@Example.test ", subject: "S", body: "B" };
 
 function configure() {
   vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "Test Street 1, Test City");
@@ -66,8 +66,10 @@ describe("outbound email legal headers", () => {
     expect("headers" in payload).toBe(false);
   });
 
-  it("a plain sendEmail (no outbound marker) keeps today's payload", async () => {
-    await sendEmail(msg);
-    expect("headers" in JSON.parse(fetchMock.mock.calls[0][1].body)).toBe(false);
+  it("contact mail without its workspace is refused before any provider call", async () => {
+    configure();
+    // @ts-expect-error contact mail needs its workspace
+    await expect(sendEmail(msg)).rejects.toMatchObject({ reason: "wrong_kind" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

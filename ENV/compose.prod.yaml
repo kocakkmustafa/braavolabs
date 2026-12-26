@@ -370,6 +370,11 @@ services:
       EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      ACCOUNT_MAIL_PROVIDER: ${ACCOUNT_MAIL_PROVIDER:-}
+      ACCOUNT_MAIL_GOOGLE_KEY: ${ACCOUNT_MAIL_GOOGLE_KEY:-}
+      ACCOUNT_MAIL_GOOGLE_USER: ${ACCOUNT_MAIL_GOOGLE_USER:-}
+      ACCOUNT_MAIL_GOOGLE_FROM: ${ACCOUNT_MAIL_GOOGLE_FROM:-}
+      ACCOUNT_MAIL_DAILY_CAP: ${ACCOUNT_MAIL_DAILY_CAP:-}
       # Sentry — wired in lib/sentry.ts. SDK is no-op when SENTRY_DSN unset.
       # In production, leaving this blank means uncaught exceptions die in
       # the log stream instead of paging on-call.
@@ -629,6 +634,8 @@ services:
       EMAIL_API_KEY: ${EMAIL_API_KEY:-}
       SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
       SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@braavolabs.com}
+      # The name only, never the key: account mail leaves from the API; here it is refused instead of going another way.
+      ACCOUNT_MAIL_PROVIDER: ${ACCOUNT_MAIL_PROVIDER:-}
       # Outbound legal texts: lib/outbound-gates.ts and the footer are read by agent tools (this
       # process), so they must equal the api's literals. They enable nothing by themselves; the
       # OUTBOUND_EMAIL_ENABLED / OUTREACH_SEQUENCES_ENABLED / VOICE_AGENT_ENABLED gates stay unset (off).

@@ -6,10 +6,9 @@
  */
 import { logger } from "../lib/logger";
 import { accountMailFailedCounter } from "../lib/telemetry";
-import { sendEmail } from "./email";
-import { emailProvider, emailProviderName, EmailSendError } from "./email-providers";
-
-export type AccountMailKind = "welcome" | "verify" | "reset" | "connect" | "second-step";
+import { sendEmail, type AccountMailKind } from "./email";
+import { accountMailProviderName, emailProvider, EmailSendError, NOTHING_LEFT } from "./email-providers";
+import { googleMailDay, googleMailSetup } from "./google-mail";
 
 /** A provider that says nothing is given up after this time, so that "send again" can answer. */
 const TIMEOUT_MS = 15_000;
@@ -35,12 +34,14 @@ function reasonOf(err: unknown): string {
   return typeof word === "string" && /^[A-Za-z0-9_]{1,40}$/.test(word) ? word : "unknown";
 }
 
-/** Reasons that prove that nothing left: a clear answer of the provider, or no connection at all. */
-const REFUSED = /^(http_4\d\d|no_key|unknown_provider|ENOTFOUND|EAI_AGAIN|ECONNREFUSED)$/;
+/** After a failed send: did our own count refuse it? Only the Google sender counts. */
+export function accountMailWasCapped(err: unknown): boolean {
+  return ["daily_cap", "address_cap", "cap_unknown"].includes(reasonOf(err));
+}
 
 /** After a failed send: could the mail arrive all the same (no answer in time, an unclear one)? */
 export function accountMailMayArrive(err: unknown): boolean {
-  return !REFUSED.test(reasonOf(err));
+  return !NOTHING_LEFT.test(reasonOf(err));
 }
 
 /**
@@ -52,7 +53,7 @@ export async function sendAccountEmail(
   mail: { to: string; subject: string; body: string },
 ): Promise<boolean> {
   try {
-    const { messageId } = await sendEmail({ ...mail, tracking: false, timeoutMs: TIMEOUT_MS });
+    const { messageId } = await sendEmail({ kind, to: mail.to, subject: mail.subject, body: mail.body, tracking: false, timeoutMs: TIMEOUT_MS });
     if (messageId.startsWith("dev_")) return false;
   } catch (err) {
     const reason = reasonOf(err);
@@ -77,11 +78,14 @@ export function accountMailState(): typeof last {
 
 /** For platform administrators: no address, no key value. */
 export function accountMailReport() {
-  const provider = emailProviderName();
+  const provider = accountMailProviderName();
+  const google = provider === "google" ? googleMailSetup() : undefined;
   return {
     state: last,
     provider: provider ?? "unknown",
-    keySet: provider !== undefined && !!process.env[emailProvider(provider).keyName],
+    keySet: provider === "google" ? !!google?.settings : provider !== undefined && !!process.env[emailProvider(provider).keyName],
+    // Names of settings and numbers only.
+    ...(google ? { missing: google.missing, invalid: google.invalid, day: googleMailDay() } : {}),
     counts: structuredClone(counts),
     lastSentAt, lastFailedAt, lastReason,
   };

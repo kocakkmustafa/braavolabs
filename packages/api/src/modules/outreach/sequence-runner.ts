@@ -15,6 +15,7 @@ import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { registerWorker } from "../../lib/queue";
 import { env } from "../../config/env";
 import { sendEmail } from "../../integrations/email";
+import { contactMailProblem } from "../../integrations/email-providers";
 import {
   getOutboundLegalConfig,
   isOutboundFeatureEnabled,
@@ -261,6 +262,11 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     logger.error({ err, enrollmentId, step }, "Outreach mail could not be built");
     return hold("mail_not_ready", HOUR_MS);
   }
+  const problem = contactMailProblem();
+  if (problem) {
+    logger.error({ enrollmentId, step, reason: problem }, "Outreach mail has no mail service");
+    return hold("mail_not_ready", HOUR_MS);
+  }
 
   // --- The daily number of the plan, shared with drafts. Full (or an account under review): again after 00:00 UTC. ---
   if (!(await claimEmailQuota(tenantId)).ok) {
@@ -276,6 +282,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   }
   try {
     const receipt = await sendEmail({
+      kind: "contact",
       to,
       subject: current.subject ? interpolateTemplate(current.subject, names) : `Message from ${company.name}`,
       body,

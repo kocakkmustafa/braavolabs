@@ -9,7 +9,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
-import { accountMailMayArrive } from "../../integrations/account-mail";
+import { accountMailMayArrive, accountMailWasCapped } from "../../integrations/account-mail";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -914,7 +914,15 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   // DB-write time regardless of email-existence. SendGrid latency
   // (200-1100ms warm/cold) used to be the timing oracle.
   // A refusal is logged and counted in integrations/account-mail.ts, without the address.
-  void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(() => { /* reported there */ });
+  void sendPasswordResetEmail({ to: email, resetUrl, locale }).catch(async (err) => {
+    // Refused by our own daily count: the link of the last mail that left stays the valid one, so that
+    // nobody can take it away by asking again and again.
+    if (!accountMailWasCapped(err)) return;
+    await prisma.user.updateMany({
+      where: { id: user.id, tenantId: user.tenantId, resetTokenHash: tokenHash },
+      data: { resetTokenHash: user.resetTokenHash, resetTokenExpiresAt: user.resetTokenExpiresAt },
+    });
+  }).catch(() => { /* reported there */ });
 }
 
 /**
