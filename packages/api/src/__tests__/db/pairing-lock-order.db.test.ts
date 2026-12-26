@@ -1,12 +1,19 @@
 /**
  * Two people's steps that meet on the same rows take them in one order: the workspace before the person (closing an
- * account against signing out and ending a paired phone), and the paired approval before its Watch grants (a decision
- * against a new grant). Each test holds the first lock, lets the other step run until it waits, and then takes the second.
+ * account against signing out, ending a paired phone, a new password and every step of a pairing), and the paired approval
+ * before its Watch grants (a decision against a new grant). Each test holds the first lock, lets the other step run until
+ * it waits, and then takes the second.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { devicePairing as protocol } from "@braavo/core";
 import { type Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { runWithTenant } from "../../lib/tenant-context";
+import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
+import { enrollmentInput } from "../../modules/device-pairing/contract";
+import { delegatedEnrollment } from "../../modules/device-pairing/delegated-enrollment";
+import { delegationService } from "../../modules/device-pairing/delegation";
+import { fingerprint, possessionInput } from "../../modules/device-pairing/delegation-contract";
+import { pairingService } from "../../modules/device-pairing/service";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, type Seed, seedRun, seedTenant } from "./db-harness";
 
 bindEnvToTestDb();
@@ -26,9 +33,12 @@ describe.skipIf(!hasTestDb || !pairingUrl)("locks of a pairing", () => {
   let sessions: typeof import("../../modules/auth/pairing-sessions");
   let credentials: typeof import("../../lib/device-credential-store");
   let watch: typeof import("../../modules/device-pairing/watch-decision");
+  let passwords: typeof import("../../modules/auth/password-hash");
 
   beforeAll(async () => {
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
+    if (process.env.TEST_REDIS_URL) vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL);
+    passwords = await import("../../modules/auth/password-hash");
     db = makeClient();
     pairing = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
     seed = await seedTenant(db, "lockorder");
@@ -41,6 +51,7 @@ describe.skipIf(!hasTestDb || !pairingUrl)("locks of a pairing", () => {
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
+    await passwords?.shutdownPasswordPool();
     if (!db) return;
     await dropTenants(db, tenants);
     await Promise.all([db.$disconnect(), pairing.$disconnect()]);
@@ -132,6 +143,99 @@ describe.skipIf(!hasTestDb || !pairingUrl)("locks of a pairing", () => {
     expect(await logged(p.userId, "pairing.revoke")).toBe(1);
   }, 30_000);
 
+  /** A person who signs in with a password, nothing paired and no session open. */
+  async function signedUp() {
+    const { tenantId } = seed;
+    const [userId, password] = [randomUUID(), randomUUID()];
+    await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: `${userId}@example.invalid`, emailVerifiedAt: new Date(),
+      passwordHash: await passwords.hashPassword(password, 4) } });
+    return { account: { tenantId, userId }, password };
+  }
+  const open = (userId: string) => db.pairingSession.count({ where: { userId, revokedAt: null } });
+
+  it.each(["APPROVE", "DENY"] as const)("no step of a pairing holds the person while it waits for the workspace: %s", async (decision) => {
+    const { account, password } = await signedUp();
+    const { pairingAuthority } = await import("../../lib/pairing-authority");
+    const within = <T>(step: () => Promise<T>) => runWithTenant(account.tenantId, step);
+    const held: string[] = [];
+    /** The step beside a closing account. A step that held the person is named, and the walk goes on. */
+    async function beside<T>(name: string, step: () => Promise<T>): Promise<T> {
+      let done: Promise<T> | undefined;
+      await meets(tenantRow, () => (done = within(step)), personRow(account.userId)).catch(() => held.push(name));
+      return done!;
+    }
+    const start = (side: "owner" | "phone", word = password) => sessions.startPairingSession(account, side, word);
+    const actor = async (side: "owner" | "phone") => ({ ...account,
+      sessionId: (await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, select: { id: true } })).id });
+
+    expect(await within(() => start("owner", randomUUID()))).toBeNull();
+    expect(await logged(account.userId, "pairing.authenticated")).toBe(0);
+    const handle = (await beside("start owner", () => start("owner")))!;
+    expect(await beside("start phone", () => start("phone"))).toMatch(/^[a-f0-9]{64}$/);
+    const [computer, phone] = [await actor("owner"), await actor("phone")];
+    const [onComputer, onPhone] = [pairingAuthority(computer, executor), pairingAuthority(phone, executor)];
+
+    const issued = await beside("issue", () => pairingService(protocol, credentials.deviceCredentialStore(computer))("issue", computer, {}));
+    if (!("qrText" in issued.body)) throw new Error("no code " + issued.status);
+    const { qrText } = issued.body;
+    const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", pair.publicKey)).toString("hex");
+    const sign = async (text: string) => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey,
+      new TextEncoder().encode(text))).toString("base64url");
+    const binding = { deviceId: randomUUID(), keyId: randomUUID() };
+    const asPhone = delegationService(protocol, onPhone.authority, onPhone.store);
+    const asComputer = delegationService(protocol, onComputer.authority, onComputer.store);
+
+    const begin = () => asPhone("begin", undefined, { ...binding, publicKey, qrText });
+    const begun = await beside("begin", begin);
+    if (!("intentId" in begun.body)) throw new Error("no intent " + begun.status);
+    const { intentId } = begun.body;
+    const proof = { intentId, signature: await sign(possessionInput(intentId, challengeHash, { ...binding, publicKey })) };
+    const prove = () => asPhone("prove", undefined, proof);
+    expect((await beside("prove", prove)).status).toBe(200);
+    const review = () => asComputer("review", undefined, { challengeHash });
+    expect((await beside("review", review)).status).toBe(200);
+    // A second look shows the same request and writes no second line.
+    expect((await within(review)).status).toBe(200);
+    const choice = { intentId, decision, fingerprint: fingerprint(publicKey) };
+    const confirm = (word = password) => sessions.confirmPairingDecision(account, handle, choice, word);
+    expect(await within(() => confirm(randomUUID()))).toBe(false);
+    expect(await beside("confirm", () => confirm())).toBe(true);
+    const decide = () => asComputer("decide", undefined, choice);
+    expect((await beside("decide", decide)).status).toBe(200);
+    const signature = await sign(enrollmentInput(computer, challengeHash, binding));
+    const enroll = () => delegatedEnrollment(protocol, onPhone.enrollment)(undefined, { ...binding, qrText, confirmed: true, signature });
+    if (decision === "APPROVE") expect((await beside("enroll", enroll)).status).toBe(200);
+    expect(held).toEqual([]);
+
+    // Each step a second time: refused, and nothing more in the log.
+    for (const step of [begin, prove, decide, enroll]) expect((await within<{ status: number }>(step)).status).toBe(403);
+    expect(await within(() => confirm())).toBe(false);
+    const lines = await db.activityLog.findMany({ where: { tenantId: account.tenantId, actor: account.userId }, select: { action: true } });
+    expect(lines.map(l => l.action.replace("pairing.", "")).sort()).toEqual([...(decision === "APPROVE" ? ["approve", "enroll"] : ["deny"]),
+      "authenticated", "authenticated", "begin", "issue", "prove", "reauthenticated", "review"].sort());
+    expect(await db.deviceCredential.count({ where: { userId: account.userId, enrolledAt: { not: null } } })).toBe(decision === "APPROVE" ? 1 : 0);
+  }, 90_000);
+
+  const openSession = ({ tenantId, userId }: { tenantId: string; userId: string }) => db.pairingSession.create({ data: { id: randomUUID(), tenantId, userId,
+    side: "owner", authenticatedAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() + 600_000) } });
+
+  it("a password reset does not hold the person while it waits for the workspace", async () => {
+    const { account } = await signedUp();
+    await openSession(account);
+    const link = randomUUID();
+    const { resetPassword } = await import("../../modules/auth/auth.service");
+    const reset = () => runWithoutTenant("route:auth", () => resetPassword(link, randomUUID()));
+    await db.user.update({ where: { id: account.userId }, data: { resetTokenHash: createHash("sha256").update(link).digest("hex"),
+      resetTokenExpiresAt: new Date(Date.now() + 600_000) } });
+    await meets(tenantRow, reset, personRow(account.userId));
+    expect(await open(account.userId)).toBe(0);
+    expect(await logged(account.userId, "pairing.retired")).toBe(1);
+    await expect(reset()).rejects.toMatchObject({ code: "RESET_LINK_INVALID" });
+    expect(await logged(account.userId, "pairing.retired")).toBe(1);
+  }, 30_000);
+
   it("a new Watch grant takes the approval before the grant it replaces", async () => {
     const p = await person();
     const runId = await seedRun(db, seed, "WAITING_APPROVAL", "NEEDS_APPROVAL");
@@ -158,5 +262,19 @@ describe.skipIf(!hasTestDb || !pairingUrl)("locks of a pairing", () => {
     );
     expect(issued?.grantId).toMatch(/^wg1_/);
     expect(await db.watchDecisionGrant.findMany({ where: { approvalId, revokedAt: null }, select: { grantId: true } })).toEqual([{ grantId: issued!.grantId }]);
+  }, 30_000);
+
+  // Last: it needs its own copy of the module, which takes one executor only.
+  it("a reset that ends the sessions itself does not hold the person either", async () => {
+    const { account } = await signedUp();
+    await openSession(account);
+    vi.resetModules();
+    const own = await import("../../modules/auth/pairing-sessions");
+    own.configurePairingSessions(work => db.$transaction(work, { timeout: 20_000 }));
+    const reset = () => own.resetWithRetirement(account, async tx =>
+      (await tx!.user.updateMany({ where: { id: account.userId, tenantId: account.tenantId }, data: { name: "x" } })).count);
+    expect(await meets(tenantRow, reset, personRow(account.userId))).toBe(1);
+    expect(await open(account.userId)).toBe(0);
+    expect(await logged(account.userId, "pairing.retired")).toBe(1);
   }, 30_000);
 });
