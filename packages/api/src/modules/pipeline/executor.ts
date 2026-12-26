@@ -653,6 +653,9 @@ export async function executeStep(
   // to the runner is unchanged. Without a cheap attempt the live base equals the exit's figure (L4), so nothing moves.
   const exitRowCost = (carriedByInterrupt: number) => Math.max(priorCostUsd + replayUsd() + carriedByInterrupt, priorCostUsd + replayUsd() + liveUsd);
 
+  // PROVIDER_SPEND_CAP: with this mark the ledger takes reservations of this attempt although its run is over (guard_spend_hold).
+  const newAttemptAt = new Date();
+  const rerunClaim = delivery.rerunStand && process.env.PROVIDER_SPEND_CAP === "true" ? newAttemptAt : null;
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
     ? await prisma.runStep.findUniqueOrThrow({
@@ -667,7 +670,8 @@ export async function executeStep(
           status: "RUNNING",
           reasoning: "", // Will be updated after execution
           input: input as any,
-          startedAt: new Date(),
+          startedAt: newAttemptAt,
+          ...(rerunClaim ? { rerunClaim } : {}),
         },
       })).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
   if (!runStep) {
@@ -761,7 +765,7 @@ export async function executeStep(
   let parkedTurns = 0;
   const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
-      await prisma.runStep.update({ where: owned, data });
+      await prisma.runStep.update({ where: owned, data: rerunClaim ? { ...data, rerunClaim: null } : data });
       return true;
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") return false;
@@ -1348,7 +1352,7 @@ export async function executeStep(
 
     // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A
     // FAILED row newer than their retry would end it at once (goes-on.ts), so this attempt is put aside like one that was rolled back.
-    const startedAgain = !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || process.env.RUN_TASK_EFFECTS === "true") &&
+    const startedAgain = !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || !!rerunClaim || process.env.RUN_TASK_EFFECTS === "true") &&
       ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
         .catch(() => null))?.status ?? "");
     await flushExitCost();

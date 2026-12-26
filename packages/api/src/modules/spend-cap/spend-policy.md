@@ -457,8 +457,13 @@ budgets.
 - **A pause around a reservation is a pause.** When the run went to `PAUSED` or `WAITING_APPROVAL` before the call was sent, nothing is sent, an
   open reservation is given back and the step is parked; after the resume it reserves again under a new call id. A stop, a cancel or a used-up
   limit stays a refusal and ends the step. Each reservation given back uses one of the turns a run may take.
-- **The rerun of a step on a run that is over is refused** ("Provider spend blocked: forbidden"): nothing is sent, held or done, and the step
-  says `FAILED`. The database accepts a reservation only for a run on `RUNNING` (`guard_spend_hold`); starting the whole run again works.
+- **The rerun of a step on a run that is over reserves like any other step**: one reservation for each turn, settled with the turn, under the
+  same limits. The run keeps its ended state. The database accepts a reservation for a run on `RUNNING`, or on `FAILED` or `COMPLETED` when
+  the row of the attempt carries `rerun_claim` equal to its `started_at` (`guard_spend_hold`, migration `20261226170000_rerun_claim`). The
+  executor writes the mark with the new row and takes it off when the attempt ends; a mark that stays behind counts for nothing, because the
+  step is no longer `RUNNING` or has another claim time. The server also compares the run with the one the person saw
+  (`modules/run/rerun-stand.ts`): cancelled, started again, or started again and ended since, the rerun is refused.
+- **What the mark does not prove:** that a person asked. The server role writes `run_steps`, so the database checks state and claim time only.
 
 ## Remaining gaps (recorded, not done here)
 
