@@ -1604,7 +1604,7 @@
         "noTools": "Araç çağrısı yok",
         "model": "Model",
         "noModel": "Bu adım için model verisi yok",
-        "unknownModel": "Seçilen model ({chosen}) sağlayıcıda bilinmiyor. Bu adımı {model} yaptı.",
+        "unknownModel": "Bu adım için ayarlanan model ({chosen}) bu sağlayıcının listesinde yok. İşi {model} yaptı.",
         "mode": "Model kipi",
         "modes": {
           "DIRECT": "Doğrudan",

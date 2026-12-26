@@ -297,29 +297,29 @@ describe("getTenantAIConfig — BYOK/local only", () => {
 describe("the written and the read part of the prompt", () => {
   const details = (cache_write_tokens: unknown, cached_tokens: unknown) => ({ prompt_tokens_details: { cache_write_tokens, cached_tokens } });
   it.each([
-    ["OPENAI", { prompt_tokens: 12, ...details(7, 4) }, { cacheWriteTokens: 7, cacheReadTokens: 4 }, false],
-    ["OPENROUTER", { prompt_tokens: 12, ...details(0, 12) }, { cacheReadTokens: 12 }, false],
-    ["MISTRAL", { prompt_tokens: 12, prompt_tokens_details: { cached_tokens: 5 } }, { cacheReadTokens: 5 }, false],
+    ["OPENAI", { prompt_tokens: 12, ...details(7, 4) }, { cacheWriteTokens: 7, cacheReadTokens: 4 }],
+    ["OPENROUTER", { prompt_tokens: 12, ...details(0, 12) }, { cacheReadTokens: 12 }],
+    ["MISTRAL", { prompt_tokens: 12, prompt_tokens_details: { cached_tokens: 5 } }, { cacheReadTokens: 5 }],
     // Not reported: nothing is added.
-    ["OPENAI", { prompt_tokens: 12 }, {}, false],
-    ["OPENAI", { prompt_tokens: 12, prompt_tokens_details: null }, {}, false],
-    ["OPENAI", { prompt_tokens: 12, ...details(null, null) }, {}, false],
-    ["OPENAI", { prompt_tokens: 12, ...details(0, 0) }, {}, false],
-    // Contradicts itself: no part is taken and the usage is not trusted.
-    ["OPENAI", { prompt_tokens: 12, ...details(9, 4) }, {}, true],
-    ["OPENAI", { prompt_tokens: 12, ...details(-1, 0) }, {}, true],
-    ["OPENAI", { prompt_tokens: 12, ...details("7", 0) }, {}, true],
+    ["OPENAI", { prompt_tokens: 12 }, {}],
+    ["OPENAI", { prompt_tokens: 12, prompt_tokens_details: null }, {}],
+    ["OPENAI", { prompt_tokens: 12, ...details(null, null) }, {}],
+    ["OPENAI", { prompt_tokens: 12, ...details(0, 0) }, {}],
+    // Contradicts itself: the whole prompt counts as written, the dearest case.
+    ["OPENAI", { prompt_tokens: 12, ...details(9, 4) }, { cacheWriteTokens: 12 }],
+    ["OPENAI", { prompt_tokens: 12, ...details(-1, 0) }, { cacheWriteTokens: 12 }],
+    ["OPENAI", { prompt_tokens: 12, ...details("7", 0) }, { cacheWriteTokens: 12 }],
     // DeepSeek names a hit and a miss; only together are they the whole prompt.
-    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 4, prompt_tokens_details: { cached_tokens: 8 } }, { cacheReadTokens: 8 }, false],
-    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8 }, {}, false],
-    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 12 }, {}, false],
-  ] as const)("%s %j", async (provider, usage, parts, incomplete) => {
+    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 4, prompt_tokens_details: { cached_tokens: 8 } }, { cacheReadTokens: 8 }],
+    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8 }, {}],
+    ["DEEPSEEK", { prompt_tokens: 12, prompt_cache_hit_tokens: 8, prompt_cache_miss_tokens: 12 }, {}],
+  ] as const)("%s %j", async (provider, usage, parts) => {
     const answer = { choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { completion_tokens: 3, ...usage } };
     stubSafeExternalFetch(async () => ({ ok: true, status: 200, json: async () => answer }));
     const result = await chatCompletion({ provider, model: "synthetic", apiKey: "test" }, "s", [{ role: "user", content: "q" }]);
     expect(result).toMatchObject({ inputTokens: 12, outputTokens: 3 });
     expect(Object.fromEntries(Object.entries(result).filter(([k]) => k.startsWith("cache")))).toEqual(parts);
-    expect(result.usageIncomplete === true).toBe(incomplete);
+    expect(result).not.toHaveProperty("usageIncomplete");
   });
 });
 

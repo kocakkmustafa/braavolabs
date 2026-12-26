@@ -1604,7 +1604,7 @@
         "noTools": "Tidak ada panggilan alat",
         "model": "Model",
         "noModel": "Tidak ada data model untuk langkah ini",
-        "unknownModel": "Model yang dipilih ({chosen}) tidak dikenal oleh penyedia. Langkah ini dikerjakan oleh {model}.",
+        "unknownModel": "Model yang diatur untuk langkah ini ({chosen}) tidak ada dalam daftar penyedia ini. Pekerjaannya dilakukan oleh {model}.",
         "mode": "Mode model",
         "modes": {
           "DIRECT": "Langsung",

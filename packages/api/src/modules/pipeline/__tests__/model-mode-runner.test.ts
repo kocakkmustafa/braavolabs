@@ -64,6 +64,16 @@ describe("MAL-01: no customer task budget (runBudgetUsd = +Infinity)", () => {
   });
 });
 
+describe("a model the provider does not list", () => {
+  const cascade = async (modelModeConfig?: unknown) => (await runStepWithModelMode({
+    agent: { model: STRONG, tools: ["t1"], modelMode: "CASCADE", ...(modelModeConfig ? { modelModeConfig } : {}) } as any,
+    companyConfig: {}, loopParams: params, runLoop: mk((p) => res({ provider: "GROQ", model: "m-worked", unknownModel: p.model })), runBudgetUsd: 1 })).result.unknownModel;
+  it("CASCADE names what a person set: the agent's model for a derived cheap one, else the set cheap one", async () => {
+    expect(await cascade()).toBe(STRONG);
+    expect(await cascade({ cheapModel: "claude-haiku-4-5" })).toBe("claude-haiku-4-5");
+  });
+});
+
 describe("deriveCheapModel", () => {
   it("aynı sağlayıcıdan kesin daha ucuz model", () => {
     expect(deriveCheapModel(STRONG)).toBe("claude-haiku-5-5");

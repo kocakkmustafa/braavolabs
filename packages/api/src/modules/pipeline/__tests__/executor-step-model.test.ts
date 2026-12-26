@@ -93,6 +93,18 @@ describe("executor → RunStep.output provider/model", () => {
     expect((await executeStep("run-1", STEP_DEF, 0, {})).status).toBe("COMPLETED");
     expect(completedOutput()).toMatchObject({ provider: "GROQ", model: "m-worked", unknownModel: "m-chosen" });
   });
+  it("after a handoff names the person's pick only when the provider does not list it, never the agent's model", async () => {
+    // The mocked handoff target runs gemma3:4b.
+    for (const [toModel, named] of [["gemma3:4b", undefined], ["claude-sonnet-5-5", "claude-sonnet-5-5"]] as const) {
+      runStepUpdate.mockClear();
+      handoffFindFirst.mockImplementation(async (q: any) => q?.where?.status === "CLAIMED"
+        ? { id: "hl-1", stepIndex: 0, status: "CLAIMED", fromProvider: "ANTHROPIC", toModel, contextSummary: "x", checkpoint: { messages: [], turn: 0 } }
+        : null);
+      runAgentLoopMock.mockResolvedValue(loopResult({ provider: "OLLAMA", model: "gemma3:4b", unknownModel: "claude-opus-5-5" }));
+      await executeStep("run-1", STEP_DEF, 0, {});
+      expect(completedOutput().unknownModel).toBe(named);
+    }
+  });
   it("provider/model yoksa anahtarlar eklenmez", async () => {
     runAgentLoopMock.mockResolvedValue(loopResult({}));
     await executeStep("run-1", STEP_DEF, 0, {});

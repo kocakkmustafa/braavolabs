@@ -304,7 +304,7 @@ export interface AgentLoopResult {
   /** Model that actually ran — after the §2.4 hierarchy resolution
    * (Agent.model > tenant model > provider default). */
   model?: string;
-  /** The model somebody set for the agent, when the provider that answered does not know it: `model` did the work instead. */
+  /** The model set for the agent, when it answered no turn because it is not listed for the provider: `model` did the work instead. */
   unknownModel?: string;
   /** Which chain link produced the FINAL answer (E2/T7). Only set when the
    * loop ran with a provider chain; runAgentLoop commits the trial counter
@@ -1347,6 +1347,8 @@ async function runProviderAgentLoopInner(
   // compatible with the resolved provider > tenant model > provider default.
   const model = resolveModelForProvider(aiConfig.provider, config.model, aiConfig.model);
   let callConfig: AIClientConfig = { ...aiConfig, model };
+  const chosen = config.model?.trim();
+  let chosenRan = model === chosen;
   // SEC-BRA-04: chain began on a LOCAL provider (data must not leave).
   const startedLocal = LOCAL_PROVIDERS.has(callConfig.provider);
   assertReasoningEffortSupported(callConfig, config.reasoningEffort);
@@ -1850,6 +1852,7 @@ async function runProviderAgentLoopInner(
       ...(result.usageIncomplete ? { usageIncomplete: true as const } : {}),
     });
     totalCost += costUsd;
+    chosenRan ||= callConfig.model === chosen;
 
     // Append the assistant turn + tool results to the canonical transcript —
     // exactly as in E2: ONLY when the loop continues (the live array is what
@@ -1952,7 +1955,6 @@ async function runProviderAgentLoopInner(
   const totalOutputTokens = turns.reduce((s, t) => s + t.outputTokens, 0);
   const totalToolCalls = turns.reduce((s, t) => s + t.toolCalls.length, 0);
   const lastTurn = turns[turns.length - 1];
-  const chosen = config.model?.trim();
 
   return {
     ...(effectiveReasoningEffort ? { effectiveReasoningEffort } : {}),
@@ -1967,7 +1969,7 @@ async function runProviderAgentLoopInner(
     // the FINAL active link, i.e. what really went on the wire last.
     provider: callConfig.provider,
     model: callConfig.model,
-    ...(chosen && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
+    ...(chosen && !chosenRan && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
   };
 }

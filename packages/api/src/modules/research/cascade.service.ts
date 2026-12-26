@@ -350,10 +350,8 @@ async function runCascadeWithLinks(
     }
     // Settled before any check below may throw: the provider answered and charged.
     if (calls && callId) {
-      const [turn] = result.turns;
-      // Counts that contradict each other are no usage: zero leaves the call open, as its hold closes at the maximum.
       await calls.settle(callId, { model: result.model ?? link.config.model,
-        inputTokens: turn?.usageIncomplete ? 0 : result.totalInputTokens, outputTokens: result.totalOutputTokens, ...cacheTokens(turn ?? {}) });
+        inputTokens: result.totalInputTokens, outputTokens: result.totalOutputTokens, ...cacheTokens(result.turns[0] ?? {}) });
     }
     if (selection) effectiveReasoningEffort = result.effectiveReasoningEffort;
     if (selection && (result.provider !== selection.provider || result.model !== selection.model)) {

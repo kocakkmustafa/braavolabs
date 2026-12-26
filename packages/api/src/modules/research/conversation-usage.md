@@ -47,8 +47,8 @@ selected body rejects it, both exactly as before), so nothing changes. Synthetic
   provider-reported tokens of the model the attempt ran (`aiConfigOverride`
   pins it; there is no failover on this path). Zero input or output tokens
   means the provider reported no (or partial) usage (the client fills 0): the
-  row stays open, never a free call. So does a call whose cache counts
-  contradict its input; consistent ones are priced as `spend-policy.md` says. Gemini rows always stay open: thinking
+  row stays open, never a free call. The written and the read part of the
+  prompt are priced as `spend-policy.md` says. Gemini rows always stay open: thinking
   tokens are billed as output but not reported by the transport, so an amount
   would be low. It is settled
   before any later check can fail the request, since the provider has already

@@ -176,7 +176,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       cheapCostUsd: cheap.totalCostUsd,
     };
     const stay = (escalation: string): ModelModeRunResult => ({
-      result: cheap,
+      // A derived cheap model is nobody's choice: name the agent's own, which the provider then does not know either.
+      result: cheap.unknownModel && !config.cheapModel && strongModel ? { ...cheap, unknownModel: strongModel } : cheap,
       modelMode: "CASCADE",
       modeDetail: { ...detail, escalated: false, escalation, attempts: [cheapAttempt] },
     });

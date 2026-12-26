@@ -1604,7 +1604,7 @@
         "noTools": "Aucun appel d'outil",
         "model": "Modèle",
         "noModel": "Aucune donnée de modèle pour cette étape",
-        "unknownModel": "Le fournisseur ne connaît pas le modèle choisi ({chosen}). Cette étape a été réalisée par {model}.",
+        "unknownModel": "Le modèle défini pour cette étape ({chosen}) ne figure pas dans la liste de ce fournisseur. Le travail a été réalisé par {model}.",
         "mode": "Mode de modèle",
         "modes": {
           "DIRECT": "Direct",

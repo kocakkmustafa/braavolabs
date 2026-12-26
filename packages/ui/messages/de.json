@@ -1604,7 +1604,7 @@
         "noTools": "Keine Werkzeugaufrufe",
         "model": "Modell",
         "noModel": "Keine Modelldaten für diesen Schritt",
-        "unknownModel": "Das gewählte Modell ({chosen}) ist beim Anbieter nicht bekannt. Diesen Schritt hat {model} ausgeführt.",
+        "unknownModel": "Das für diesen Schritt eingestellte Modell ({chosen}) ist bei diesem Anbieter nicht gelistet. Ausgeführt hat ihn {model}.",
         "mode": "Modellmodus",
         "modes": {
           "DIRECT": "Direkt",

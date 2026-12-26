@@ -78,7 +78,8 @@ towards its threshold. The prompt is one sum, rounded up once.
 | Kimi, Qwen, Zhipu, other OpenRouter models | input price: no clear page or no per-model rate read |
 
 Only a write can cost more than the input price, so an uncounted read is never
-too low.
+too low. A provider answer whose counts contradict each other counts as a prompt
+written whole, the dearest case.
 
 Maintaining the table is our job: a new model is unpriced until an exact entry
 is added. Unpriced on the customer's own key is allowed only when no customer

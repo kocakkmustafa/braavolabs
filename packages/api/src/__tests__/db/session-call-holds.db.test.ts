@@ -128,10 +128,11 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(one.hold).toMatchObject({ state: "settled", actual: 2_500n + 20n + 200n + 100n });
     expect(one.ledger).toMatchObject({ status: "matched", totalMicroUsd: "2820", calls: 1, tokens: { inputTokens: "1200", outputTokens: "10" } });
     expect(one.cost).toBe(0.00282);
-    // Counts that contradict each other are no usage: the hold closes at its maximum, the chat states no total.
+    // Counts that contradict each other: the whole prompt as written, the same amount in all three.
     const odd = await ask(details(1_000, 900));
-    expect(odd.hold).toMatchObject({ state: "settled", actual: odd.hold.maximum });
-    expect(odd.ledger).toMatchObject({ status: "unknown", reason: "call-open" });
+    expect(odd.hold).toMatchObject({ state: "settled", actual: 3_000n + 100n });
+    expect(odd.ledger).toMatchObject({ status: "matched", totalMicroUsd: "3100" });
+    expect(odd.cost).toBe(0.0031);
   }, 60_000);
 
   it("names what the client must do: a budget that is reached is 402, a missing company 409, a foreign company 404", async () => {
