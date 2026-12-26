@@ -6,9 +6,10 @@ import { pairingAuthority } from "../../lib/device-credential-store";
 import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { joinWorkSession, readWorkSession } from "../../lib/work-session";
-import { ownTool } from "../agent/own-tool";
+import { NobodyThere, ownTool } from "../agent/own-tool";
 import type { ToolDefinition } from "../agent/registry";
 import { grantClockIn } from "../approval/grant-clock";
+import { approvalsWait } from "../approval/wait-switch";
 import { joinSession } from "../pipeline/schedule-session";
 import { proposalPrefix } from "./anchor-run";
 import { effectInputRefused, effectInputSchema, effectInputVersion } from "./effect-input";
@@ -313,8 +314,15 @@ async function follow(written: Written, asker: Asker, opts: ReturnType<typeof wa
     if (!(err instanceof Over)) logger.warn({ err, runId: written.runId }, "computer action: waiting failed");
     status = err instanceof Over ? err.status : "stopped";
   }
-  return finish(target, status);
+  const last = await finish(target, status);
+  // Its own fifteen minutes read as "stopped" to the wait. With APPROVALS_WAIT that is told apart from a Stop.
+  return last === "stopped" && approvalsWait() && await ranOut(first) ? "expired" : last;
 }
+
+const ranOut = (t: Target) => scoped(t.tenantId, async tx => {
+  const run = await tx.run.findFirst({ where: { id: t.runId, tenantId: t.tenantId, ownerUserId: t.userId }, select: { deadline: true, completedAt: true } });
+  return Boolean(run?.deadline && run.completedAt && run.completedAt >= run.deadline);
+}).catch(() => false);
 
 // The run is closed first, so nothing can be consumed any more. Only then is it asked whether
 // something already was: an answer that says "nothing was done" must be true.
@@ -371,6 +379,17 @@ export async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runI
   for (const row of asked) await closeGrantAnchor(t, row.runId).catch(() => undefined);
 }
 
+/**
+ * OTO-02 (APPROVALS_WAIT): nobody was at the computer or answered in time. The action is closed, its place is free and nothing was
+ * done, so the owner is asked whether the step goes on (computer-wait.ts). The step then stops; its memory of what it saw goes with it.
+ */
+export function orWait(asker: Asker, turns: Turns, status: AnswerStatus): object {
+  const answer = { status, message: answers[status] };
+  if (!turns.mayWait || (status !== "not_started" && status !== "expired")) return answer;
+  turns.parked = true;
+  return new NobodyThere(answer, asker.userId, asker.stepName, () => { turns.parked = false; });
+}
+
 export const computerActionTool = "computer_action";
 /** The one tool of a step whose owner allowed it apps on a computer. Never in the global registry. */
 export function computerActionFor(asker: Asker, scope: ComputerScope, opts = waits(), turns = new Turns()): ToolDefinition {
@@ -400,7 +419,7 @@ export function computerActionFor(asker: Asker, scope: ComputerScope, opts = wai
       const same = JSON.stringify(proposedInput(proposed.data));
       // A no is a no: neither the same question again, nor one question after the other.
       if (refused.has(same) || refused.size >= 3) return answer("declined");
-      if (turns.waiting) return answer("busy");
+      if (turns.waiting || turns.parked) return answer("busy");
       const no = turns.mayAct();
       if (no) return answer(no);
       turns.waiting = true;
@@ -413,7 +432,7 @@ export function computerActionFor(asker: Asker, scope: ComputerScope, opts = wai
         const status = await follow(written, asker, opts);
         if (status === "declined") refused.add(same);
         turns.acted(status);
-        return answer(status);
+        return orWait(asker, turns, status);
       } finally {
         turns.waiting = false;
       }

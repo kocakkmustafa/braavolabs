@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { Sight } from "../agent/sight";
 import { grantClockIn } from "../approval/grant-clock";
+import { COMPUTER_QUESTION } from "../approval/open-gate";
 import { proposalPrefix } from "./anchor-run";
 import type { Asker } from "./computer-proposal";
 import type { AnswerStatus } from "./proposal-end";
@@ -19,11 +20,15 @@ const looksInARow = 2;
 /** What the computer tools of one attempt share. */
 export class Turns {
   waiting = false;
+  /** Its owner is being asked whether it goes on: nothing more is asked for until then. */
+  parked = false;
   ordinal = 0;
   /** This attempt already heard that an earlier one got something done. */
   told = false;
   /** The owner said no to looking on their computer: over for this attempt. */
   blind = false;
+  /** OTO-02: this step can stop, wait for its owner and go on (set by the executor). Else an action nobody came for ends as it always did. */
+  mayWait = false;
   constructor(readonly sight: Sight | null = null) {}
 
   mayLook(): AnswerStatus | null {
@@ -61,7 +66,10 @@ export async function turnsLeft(tx: Tx, asker: Asker, kind: ProposalMarker["sigh
   const all = await proposalsOf(tx, asker);
   const count = all.filter(r => r.marker.sight === kind).length;
   if (count >= (kind === "picture" ? maxLooks : kind === "open" ? maxOpens : maxActions)) return null;
-  const first = Math.min(...all.filter(r => r.marker.sight === "picture").map(r => r.startedAt?.getTime() ?? 0));
+  // The time the step waited for its owner is not its own: after their answer it begins anew. The numbers above count on.
+  const answered = (await tx.approval.findFirst({ where: { tenantId: asker.tenantId, runId: asker.runId, type: "INPUT", status: "APPROVED", decidedAt: { not: null },
+    metadata: { path: [COMPUTER_QUESTION, "step"], equals: asker.stepName } }, orderBy: { decidedAt: "desc" }, select: { decidedAt: true } }))?.decidedAt?.getTime() ?? 0;
+  const first = Math.min(...all.filter(r => r.marker.sight === "picture").map(r => r.startedAt?.getTime() ?? 0).filter(at => at >= answered));
   if (Number.isFinite(first) && (await grantClockIn(tx)).getTime() - first >= windowMs) return null;
   return count + 1;
 }

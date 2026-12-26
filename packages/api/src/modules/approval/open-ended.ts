@@ -22,7 +22,7 @@ import { lockApproval, lockRun } from "../run/lock";
 import { canonicalize, computeActionHash, GRANT_USE_WINDOW_MS } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 import { APPROVAL_LIST_SELECT } from "./list-select";
-import { isPermissionQuestion } from "./open-gate";
+import { computerOwner, isPermissionQuestion } from "./open-gate";
 import { presentApprovals } from "./present";
 import { cardNow, stepAgentsNow } from "./step-card";
 import { approvalsWait } from "./wait-switch";
@@ -102,6 +102,9 @@ async function stateNow(tx: Tx, actor: Actor, row: WaitingRow): Promise<{ digest
     binding = conn && controlBinding(conn);
     blocked = !outsideAsksEnabled() ? "asks_off" : !conn || !asAsked(conn, m) ? "connection_changed" : null;
   }
+  // The words go to a step that works on this one person's computer: nobody else's may.
+  const owner = computerOwner(row);
+  if (!blocked && owner !== undefined && owner !== userId) blocked = "not_yours";
   const step = blocked ? null : await cardNow(tx, tenantId, row);
   if (step?.planChanged) blocked = "plan_changed";
   // The person as they are now: a changed role or a new membership is another person to this window.

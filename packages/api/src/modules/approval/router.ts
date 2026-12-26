@@ -37,7 +37,7 @@ import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
 import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
-import { hasGate } from "./open-gate";
+import { computerOwner, hasGate } from "./open-gate";
 import { replyAllowed } from "./spoken-reply";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
@@ -377,6 +377,12 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
     if (siteQuestion && decision === "APPROVED" && (siteQuestion === "invalid" || client === undefined || client === null ||
         siteQuestion.authority.userId !== req.auth!.userId)) {
       throw new AppError(409, "Approve this on the device that was asked");
+    }
+    // OTO-02: the answer goes to a step that acts on one person's computer, and words of anybody else end its asking for good
+    // (computer-proposal.ts, "steered"). Anyone who may decide can refuse it.
+    const computerOf = computerOwner(approval);
+    if (computerOf !== undefined && decision === "APPROVED" && computerOf !== actor.userId) {
+      throw new AppError(409, "Only the person whose computer this is can answer; you can refuse it");
     }
     // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
     if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);

@@ -35,6 +35,7 @@ import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import { approvalsWait } from "../approval/wait-switch";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
@@ -942,6 +943,7 @@ export async function executeStep(
           sight = looks?.sightFor(asker);
           const { Turns } = await import("../run/computer-turns");
           const turns = new Turns(sight);
+          turns.mayWait = approvalsWait() && (exactOn || !!toolGuard);
           extraTools = new Map(extraTools).set(computerActionTool, computerActionFor(asker, found.scope, undefined, turns));
           for (const tool of looks?.computerSightTools(asker, found.scope, turns) ?? []) extraTools.set(tool.name, tool);
         } else {

@@ -391,6 +391,18 @@ each new attempt of that step in that run hears once that something was done or 
 action nobody waits for any more is closed after its deadline by the next tick of its
 pipeline or by the hourly sweep of the approval cron, whichever comes first.
 
+**Nobody there (`APPROVALS_WAIT`, default off).** When an action, a look or an opening
+ends because no computer took it or nobody answered in time, it is over as above and its
+place is free. The server then stores an ordinary question (`INPUT`) on the asking run,
+to the owner of the computer, and the step stops until it is decided
+(`computer-wait.ts`). It waits without an end, holds no computer, no grant and no open
+question on the phone, and does not name the app. The answer allows nothing: the step
+goes on, looks again where it may look, and proposes anew, so the owner signs what is
+there then; a yes to the earlier question stays refused. Only the owner can answer
+(`409` for others, `not_yours` when they open it); everyone who may decide can refuse, which
+ends the run like the no to every question. A Stop closes the question with the run. A
+no of the owner to an action is an answer and opens no question.
+
 **A click takes two answers.** Nobody can approve a point without its picture, so
 a click is first a `computer.look` step: `{kind, app, x, y}`, no effect, never
 dispatched. Its offer has `op: "look"`. The computer that claimed it takes its
