@@ -175,8 +175,13 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       confidence,
       cheapCostUsd: cheap.totalCostUsd,
     };
+    // A derived cheap model is nobody's choice: name the agent's own, if that one is not listed and did not work either.
+    const { unknownModel, ...known } = cheap;
+    const named = !unknownModel || config.cheapModel ? cheap
+      : strongModel && cheap.provider && strongModel !== cheap.model && !isModelCompatibleWithProvider(cheap.provider, strongModel)
+        ? { ...known, unknownModel: strongModel } : known;
     const stay = (escalation: string): ModelModeRunResult => ({
-      result: cheap,
+      result: named,
       modelMode: "CASCADE",
       modeDetail: { ...detail, escalated: false, escalation, attempts: [cheapAttempt] },
     });

@@ -158,11 +158,11 @@ export async function settleSessionCall(hold: SessionHold, result: ChatCompletio
   }
   const answered = [result.model, result.reportedModel].filter((m): m is string => typeof m === "string" && m !== "");
   if (counted && !result.answeredUnlisted && answered.every(m => samePricedModel(call.model, m)) && !PARTIAL_USAGE.has(call.provider)) {
-    const actual = settledMicros(call.model, result.inputTokens, result.outputTokens);
+    const actual = settledMicros(call.model, result.inputTokens, result.outputTokens, result);
     if (actual !== null) return closeOnce(hold, HOLD_ACTION.settle, actual);
   }
   // Another model may cost more than the hold: when its price is known, the larger amount counts.
-  const others = counted ? answered.map(m => settledMicros(m, result.inputTokens, result.outputTokens) ?? 0n) : [];
+  const others = counted ? answered.map(m => settledMicros(m, result.inputTokens, result.outputTokens, result) ?? 0n) : [];
   return closeOnce(hold, HOLD_ACTION.worstCase, others.reduce((a, b) => (b > a ? b : a), maximum));
 }
 

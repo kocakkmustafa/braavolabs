@@ -320,6 +320,24 @@ describe("unified loop — native tool-use on non-Anthropic provider", () => {
     expect(await cost(300_000)).toBeCloseTo(1.215, 9);
   });
 
+  it("a reported cache part has its own price also without a hold, and the turn carries it", async () => {
+    chatCompletionMock.mockResolvedValueOnce(completion({ content: "ok", provider: "OPENAI", model: "gpt-6-sol", inputTokens: 1000, outputTokens: 100,
+      cacheWriteTokens: 600, cacheReadTokens: 300 }));
+    const result = await runProviderAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [] }, { ...GROQ_CONFIG, provider: "OPENAI", model: "gpt-6-sol" });
+    // 100 at $2, 600 at $2.50, 300 at $0.20, 100 out at $10.
+    expect(result.totalCostUsd).toBe(0.00276);
+    expect(result.turns[0]).toMatchObject({ inputTokens: 1000, cacheWriteTokens: 600, cacheReadTokens: 300 });
+  });
+
+  it("names a chosen model the provider does not know, and says nothing when the choice ran", async () => {
+    const run = async (model?: string) => {
+      chatCompletionMock.mockResolvedValueOnce(completion({ content: "ok" }));
+      return runProviderAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [], ...(model === undefined ? {} : { model }) }, GROQ_CONFIG);
+    };
+    expect(await run("claude-sonnet-5-5")).toMatchObject({ finalContent: "ok", model: GROQ_CONFIG.model, unknownModel: "claude-sonnet-5-5" });
+    for (const quiet of [undefined, "", "  ", GROQ_CONFIG.model]) expect(await run(quiet)).not.toHaveProperty("unknownModel");
+  });
+
   it("an answer that was held back without a text says so instead of ending empty", async () => {
     chatCompletionMock.mockResolvedValueOnce(completion({ content: "", stopReason: "refused" }));
     const result = await runProviderAgentLoop({ systemPrompt: "s", userMessage: "u", toolNames: [] }, GROQ_CONFIG);

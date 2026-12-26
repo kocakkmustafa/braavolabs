@@ -1604,6 +1604,7 @@
         "noTools": "Nenhuma chamada de ferramenta",
         "model": "Modelo",
         "noModel": "Sem dados de modelo para esta etapa",
+        "unknownModel": "O modelo definido para esta etapa ({chosen}) não está na lista deste provedor. O trabalho foi feito por {model}.",
         "mode": "Modo do modelo",
         "modes": {
           "DIRECT": "Direto",

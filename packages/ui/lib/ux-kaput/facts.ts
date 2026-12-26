@@ -17,7 +17,7 @@ const nonNeg = (v: unknown): number | null => {
 export interface KaputToolCall { id: string; toolName: string; status: string; durationMs: number | null; error: string | null }
 /** BRA-P1-01-N1 — adımı fiilen sunan model (`output.provider|model`) ve kip (`modelMode`, `modeDetail`). Alan yoksa null (uydurulmaz). */
 export type KaputModelMode = "DIRECT" | "CASCADE" | "COMPARE";
-export interface KaputModel { provider: string | null; model: string | null; mode: KaputModelMode | null; tried: string[] }
+export interface KaputModel { provider: string | null; model: string | null; mode: KaputModelMode | null; tried: string[]; /** The chosen model the provider does not know (`output.unknownModel`); `model` did the work. */ unknown?: string }
 /** Adım olay günlüğü: yalnız `startedAt`/`completedAt` zaman damgaları (koşu seviyesinde etkinlik günlüğü ucu yok). */
 export interface KaputLogEvent { kind: "started" | "ended"; at: string }
 export interface KaputTokens { input: number | null; output: number | null }
@@ -58,7 +58,8 @@ export function parseKaputModel(s: Record<string, unknown>): KaputModel | null {
   const mode = rawMode && MODES.includes(rawMode) ? (rawMode as KaputModelMode) : null;
   const tried = triedModels(s.modeDetail);
   if (!provider && !model && !mode && tried.length === 0) return null;
-  return { provider, model, mode, tried };
+  const unknown = out && model ? str(out.unknownModel) : null;
+  return { provider, model, mode, tried, ...(unknown ? { unknown } : {}) };
 }
 
 const positive = (n: number | null): number | null => (n !== null && n > 0 ? n : null);

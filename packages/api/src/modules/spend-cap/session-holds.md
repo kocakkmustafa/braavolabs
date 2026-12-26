@@ -52,6 +52,8 @@ or `…/cancel` with `{ hold }`. `hold` is the reserve request again: the stored
 fingerprint covers tenant, person, session, company, provider, model and sizes.
 Only the person who reserved can close; for anybody else the hold does not exist.
 
+- `settle` may add `cacheWriteTokens` and `cacheReadTokens`, parts of
+  `inputTokens` (`spend-policy.md`); without them the input price counts.
 - Settled at the server's price of the used tokens. A cost above the reservation
   is recorded in full with the audit row `budget.session.overrun`. It never
   halts the tenant.

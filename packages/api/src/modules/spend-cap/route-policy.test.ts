@@ -3,6 +3,7 @@ import {
   PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, isMeteredRoute, listPrice,
   measureCall, platformRouteAllows, routeOf, samePricedModel, settledMicros, validBound, worstCaseMicros,
 } from "./route-policy";
+import { MODEL_PRICES } from "../../lib/modelPricing";
 
 describe("platform cap (founder spending policy 2026-12-20)", () => {
   it("is a frozen constant of 0 per month and per task", () => {
@@ -142,5 +143,58 @@ describe("answered model identity after send (MAL-01 gap 9)", () => {
     expect(samePricedModel("synthetic", "synthetic-20261001")).toBe(false);
     expect(samePricedModel("claude-haiku-5-5", "claude-sonnet-5-5-20261001")).toBe(false);
     expect(samePricedModel("claude-haiku-5-5", undefined as unknown as string)).toBe(false);
+  });
+});
+
+describe("the written and the read part of a prompt (provider pages, 2026-12-26)", () => {
+  const cache = (cacheWriteTokens: number, cacheReadTokens: number) => ({ cacheWriteTokens, cacheReadTokens });
+
+  it("settles a write above and a read below the input price, each inside the counted input", () => {
+    // gpt-6-sol $2 / $10: 1000 plain at 2, 7000 written at 2.5, 4000 read at 0.2, 100 out at 10.
+    expect(settledMicros("gpt-6-sol", 12_000, 100, cache(7_000, 4_000))).toBe(2_000n + 17_500n + 800n + 1_000n);
+    expect(settledMicros("openai/gpt-6-sol", 12_000, 100, cache(7_000, 4_000))).toBe(21_300n);
+    // gpt-6-luna $0.10: written 0.125, read 0.01.
+    expect(settledMicros("gpt-6-luna", 12_000, 0, cache(8_000, 4_000))).toBe(1_000n + 40n);
+    // DeepSeek (peak hour) and Mistral name a price for reads only: a written part stays at the input price.
+    expect(settledMicros("deepseek-flash", 100_000, 0, cache(0, 100_000))).toBe(600n);
+    expect(settledMicros("deepseek-v4-pro", 100_000, 0, cache(0, 100_000))).toBe(4_400n);
+    expect(settledMicros("mistral-large-4-0", 100_000, 0, cache(0, 100_000))).toBe(7_000n);
+    expect(settledMicros("mistral-large-4-0", 100_000, 0, cache(100_000, 0))).toBe(70_000n);
+  });
+
+  it("uses the long prompt's own rates for the whole call, and counts the threshold with both parts", () => {
+    // Above 272,000: input 4, written 5, read 0.4, output 15.
+    expect(settledMicros("gpt-6-sol", 272_000, 0, cache(272_000, 0))).toBe(680_000n);
+    expect(settledMicros("gpt-6-sol", 272_001, 0, cache(272_001, 0))).toBe(1_360_005n);
+    expect(settledMicros("gpt-6-sol", 300_000, 1_000, cache(100_000, 150_000))).toBe(200_000n + 500_000n + 60_000n + 15_000n);
+    expect(settledMicros("gpt-6-luna", 300_000, 0, cache(100_000, 200_000))).toBe(25_000n + 4_000n);
+  });
+
+  it("settles as before when nothing is reported or no other price is listed", () => {
+    for (const [model, input, output] of [["gpt-6-sol", 300_000, 7], ["deepseek-chat", 1_000, 100], ["claude-haiku-5-5", 150_000, 1_000]] as const) {
+      expect(settledMicros(model, input, output, {})).toBe(settledMicros(model, input, output));
+      expect(settledMicros(model, input, output, cache(0, 0))).toBe(settledMicros(model, input, output));
+    }
+    expect(settledMicros("gpt-4o", 1_000, 0, cache(400, 600))).toBe(settledMicros("gpt-4o", 1_000, 0));
+    expect(settledMicros("claude-sonnet-5-5", 1_000, 0, cache(400, 600))).toBe(settledMicros("claude-sonnet-5-5", 1_000, 0));
+  });
+
+  it("refuses parts that are no counts or more than the input", () => {
+    for (const bad of [cache(-1, 0), cache(0, 1.5), cache(600, 401), cache(Number.NaN, 0)]) expect(settledMicros("gpt-6-sol", 1_000, 0, bad)).toBeNull();
+  });
+
+  it("holds the dearest case: a call never settles above what was held", () => {
+    // A bound over the threshold holds the long prompt's write price ($5), one below it twice the base price ($4).
+    const bytes = (inputTokens: number) => ({ inputBytes: inputTokens - 1024, messageCount: 0, maxOutputTokens: 1 });
+    expect(worstCaseMicros("gpt-6-sol", bytes(272_000))).toBe(1_088_000n + 20n);
+    expect(worstCaseMicros("gpt-6-sol", bytes(272_001))).toBe(1_360_005n + 20n);
+    expect(worstCaseMicros("claude-haiku-5-5", bytes(272_001))).toBe(272_001n + 5n);
+    for (const model of Object.keys(MODEL_PRICES)) for (const input of [1_025, 1_031, 100_001, 272_000, 272_001, 272_003, 922_000]) {
+      const held = worstCaseMicros(model, { ...bytes(input), maxOutputTokens: 333 });
+      if (held === null) continue;
+      for (const [w, r] of [[0, 0], [input, 0], [0, input], [input - 7, 7], [1, 1], [3, input - 4]] as const) {
+        expect(settledMicros(model, input, 333, cache(w, r))! <= held, `${model} ${input} ${w}/${r}`).toBe(true);
+      }
+    }
   });
 });

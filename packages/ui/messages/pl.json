@@ -1604,6 +1604,7 @@
         "noTools": "Brak wywołań narzędzi",
         "model": "Model",
         "noModel": "Brak danych o modelu dla tego kroku",
+        "unknownModel": "Modelu ustawionego dla tego kroku ({chosen}) nie ma na liście tego dostawcy. Pracę wykonał model {model}.",
         "mode": "Tryb modelu",
         "modes": {
           "DIRECT": "Bezpośredni",
