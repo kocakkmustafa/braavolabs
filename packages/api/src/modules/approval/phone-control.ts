@@ -45,6 +45,8 @@ export const phoneControlEnabled = () => isExactActionApprovalEnabled() && proce
 const SETTLE_ANSWER_MS = 5_000;
 /** What goes on after the phone was answered; a shutdown waits for it, but not longer than n8n and the queue can take. */
 const SETTLE_DRAIN_MS = 15_000;
+/** How long the look at the budget (requireRunBudget) waits for a row; the transaction of the signature waits for the look. */
+const BUDGET_LOCK_MS = 2_000;
 const settling = new Set<Promise<void>>();
 
 /** One waiting run per control (unique per tenant); found again by it when the control is answered elsewhere. */
@@ -238,6 +240,10 @@ export async function recordPhoneControl(tx: Tx, actor: Actor, phoneApprovalId: 
 /**
  * OTO-02 (APPROVALS_WAIT with RUN_BUDGET_SOURCE): asked before the signature is recorded, in a transaction of its own that is always
  * taken back: the role of the signature reads no budget. Throws the two budget refusals; anything else is for the decision itself to say.
+ *
+ * The transaction of the signature stays open meanwhile, on another connection and with its own rows locked. Somebody who holds the control
+ * and waits for one of those rows (the pipeline is being deleted) would wait for us and we for them, and PostgreSQL does not see that ring:
+ * hence the short wait. After it the decision goes on without the look; settlePhoneControl asks for the budget again and may reopen the control.
  */
 export async function requireRunBudget(tenantId: string, action: ExactAction): Promise<void> {
   if (!approvalsWait() || process.env.RUN_BUDGET_SOURCE !== "true") return;
@@ -245,6 +251,7 @@ export async function requireRunBudget(tenantId: string, action: ExactAction): P
   const { driveApprovedRun } = await import("./router");
   const tried = new Error("tried");
   await tenantTx(async tx => {
+    await tx.$executeRaw`SELECT set_config('lock_timeout', ${`${BUDGET_LOCK_MS}ms`}, true)`;
     await lockApproval(tx, approvalId, tenantId);
     await driveApprovedRun(tx, approvalId, runId, tenantId);
     throw tried;
