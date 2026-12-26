@@ -1,5 +1,6 @@
 import { withApprovalDetails } from "./details";
 import { OUTSIDE_ASK, withOutsideAsk } from "../external/outside-ask-text";
+import { isPermissionQuestion } from "./open-gate";
 
 /**
  * BRA-P0-04h — GET /approvals için dar yanıt yüzeyi (veri minimizasyonu).
@@ -87,6 +88,13 @@ export function goneOf(row: { type?: unknown; openEnded?: unknown; metadata: unk
   return row.openEnded === true && row.type === OUTSIDE_ASK && m.closedBy === "system:expiry" ? { gone: "program_deadline" } : {};
 }
 
+/**
+ * A waiting site question is stored as INPUT, but it is no question of an agent: words are no answer to it, and it is allowed only
+ * where it was asked. It leaves with a type of its own; a client that does not know the type offers no yes and no field for words.
+ */
+export const kindOf = (row: { type?: unknown; openEnded?: unknown; metadata: unknown }): { type?: "SITE_PERMISSION" } =>
+  row.openEnded === true && isPermissionQuestion(row) ? { type: "SITE_PERMISSION" } : {};
+
 /** Longer than any honest reason; the phone offers no yes for one that is cut (it ends in "…" behind this length). */
 const MAX_AGENT_TEXT = 2_000;
 
@@ -99,6 +107,7 @@ export function runDetailApproval<T extends { type?: unknown; metadata: unknown 
   const shown = withWait(projectApprovalRow(withOutsideAsk(withEscapeDisplay(withApprovalDetails(row)))));
   return {
     ...shown,
+    ...kindOf(row),
     ...goneOf(row),
     metadata: {
       ...shown.metadata,

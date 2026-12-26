@@ -1,4 +1,5 @@
 /** The rows of approvals as a person sees them: used by the list and by the opening of one card (open-ended.ts). */
+import { isPermissionQuestion, permissionAsker, PERMISSION_QUESTION } from "./open-gate";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
@@ -9,7 +10,7 @@ import { ENROLL_TOOL, enrollmentCards } from "../outreach/approval-card";
 import { type ApprovalArtifact, artifactFromDraft, extractArtifactFromInput } from "./artifact";
 import { withApprovalDetails } from "./details";
 import { canonicalize } from "./exact-action";
-import { type APPROVAL_LIST_SELECT, goneOf, projectApprovalRow, withEscapeDisplay, withWait, withWholeQuestion } from "./list-select";
+import { type APPROVAL_LIST_SELECT, goneOf, kindOf, projectApprovalRow, withEscapeDisplay, withWait, withWholeQuestion } from "./list-select";
 import { stepAgentsNow } from "./step-card";
 
 const isEnrollment = (a: { metadata: unknown }) => (a.metadata as { toolName?: unknown } | null)?.toolName === ENROLL_TOOL;
@@ -105,8 +106,15 @@ export async function presentApprovals(rows: ListedApproval[], actor: { tenantId
   const shown = (await attachArtifacts(safe, actor.tenantId)).map(withApprovalDetails).map(withEscapeDisplay).map(withWholeQuestion).map(withOutsideAsk).map(projectApprovalRow);
   const agents = await stepAgentsNow(prisma, actor.tenantId, rows);
   return shown.map(({ actionHash, ...row }, i) => withWait({
-    ...row, ...goneOf(rows[i]!), ...(row.openEnded && row.status === "PENDING" ? { shown: shownDigest(row, actionHash, agents.get(row.id)) } : {}),
+    ...row, ...kindOf(rows[i]!), ...goneOf(rows[i]!), ...(row.openEnded && row.status === "PENDING" ? { shown: shownDigest(row, actionHash, agents.get(row.id)), ...siteOf(rows[i]!, actor.userId) } : {}),
   }));
+}
+
+/** A site question that waits: where it can be allowed, and whether this person is the one who is asked. The site is not named: it is that person's matter. */
+function siteOf(row: ListedApproval, userId: string): { siteQuestion?: { surface: string; mine: boolean } } {
+  if (!isPermissionQuestion(row)) return {};
+  const { choice } = (row.metadata as Record<string, { choice?: { surface?: unknown } } | null>)[PERMISSION_QUESTION] ?? {};
+  return { siteQuestion: { surface: String(choice?.surface ?? ""), mine: permissionAsker(row) === userId } };
 }
 
 /** What a person saw, as one value. Another value: the card reads differently now, or stands for another action. */

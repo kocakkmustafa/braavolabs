@@ -78,6 +78,12 @@ describe("guidance states only what the approval rows say", () => {
     expect(text).toMatch(/do NOT (?:call|ask)/);
     expect(text).not.toMatch(/Call it again with exactly the same input/);
   });
+  it.each(["computer_action", "computer_look", "computer_open"])("INPUT of %s: nobody was at the computer; the answer is no yes to the action", (toolName) => {
+    const text = buildApprovalResumeGuidance([{ id: "c1", status: "APPROVED", type: "INPUT", toolName }]);
+    expect(text).toContain("was NOT done, and this answer allows nothing by itself");
+    expect(text).toContain("look at the app again");
+    expect(text).not.toMatch(/do NOT call this tool|exactly the same input/);
+  });
   it("EXTERNAL_CONTROL APPROVED: never claims it ran (the permit can be refused) and never says 'call it again'", () => {
     const text = buildApprovalResumeGuidance([{ id: "e1", status: "APPROVED", type: "EXTERNAL_CONTROL", toolName: "external_control" }]);
     expect(text).not.toMatch(/already (?:ran|run|executed)/i);

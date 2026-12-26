@@ -14,7 +14,7 @@ export class EmailSendError extends Error {
 }
 
 /** Reasons that prove that nothing left: a clear answer of the provider, no connection, or our own refusal. */
-export const NOTHING_LEFT = /^(http_[34]\d\d|no_key|bad_settings|unknown_provider|no_kind|wrong_kind|agent_call|bad_address|daily_cap|address_cap|cap_unknown|egress_denied|token_\w+|ENOTFOUND|EAI_AGAIN|ECONNREFUSED)$/;
+export const NOTHING_LEFT = /^(http_[34]\d\d|no_key|bad_settings|unknown_provider|no_kind|wrong_kind|agent_call|bad_address|daily_cap|address_cap|cap_unknown|not_saved|egress_denied|token_\w+|ENOTFOUND|EAI_AGAIN|ECONNREFUSED)$/;
 
 export interface OutgoingEmail {
   to: string;

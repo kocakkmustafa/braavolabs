@@ -157,6 +157,7 @@
         "connection_changed": "Koneksi atau izinnya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
         "asks_off": "Permintaan dari program luar dimatikan. Sekarang hanya bisa menjawab tidak.",
         "not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
+        "other_device": "Ini hanya dapat diizinkan di komputer atau ponsel tempat pertanyaannya muncul. Menjawab tidak selalu bisa.",
         "onlyNo": "Sekarang hanya bisa menjawab tidak.",
         "reminder": "Pengingat harian",
         "reminderDesc": "Sekali sehari antara pukul 9.00 dan 18.00 waktu Anda, tanpa suara, selama ada yang menunggu keputusan Anda."

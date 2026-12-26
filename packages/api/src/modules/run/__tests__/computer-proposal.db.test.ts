@@ -31,7 +31,8 @@ bindEnvToTestDb();
 const model = vi.hoisted(() => vi.fn());
 vi.mock("../../agent/claude", async original => ({ ...await original<typeof import("../../agent/claude")>(),
   runAgentLoop: (...a: unknown[]) => model(...a) }));
-vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+const told = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined), notifyUser: told }));
 const spent = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined, then: undefined as (() => Promise<void>) | undefined }));
 // What happens between the phone's yes and the moment it is spent, and what between the moment a yes is spent and the moment the work would be handed out.
 vi.mock("../execution-grant", async original => {
@@ -948,7 +949,11 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       if (why === "log unreadable") {
         expect((await allow(null)).status).toBe(200);
         const { prisma } = await import("../../../lib/db");
-        vi.spyOn(prisma.activityLog, "findMany").mockRejectedValueOnce(new Error("no answer"));
+        // Once, and by hand: a spy on this client gives later cases no log at all, also after its restore.
+        const table = prisma.activityLog as unknown as { findMany: (...a: unknown[]) => Promise<unknown> };
+        const real = table.findMany;
+        let failed = false;
+        table.findMany = (...a) => failed ? real.apply(table, a) : (failed = true, Promise.reject(new Error("no answer")));
       }
       await pause();
       vi.stubEnv("COMPUTER_ACTIONS", "true");
@@ -1379,6 +1384,190 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   });
 
   // docs/computer-look.md. The computer below answers a look with a made-up picture, or refuses.
+  // OTO-02: the legs of one step. Each list is what the synthetic model asks for in one leg; a call that waits for a person ends the leg
+  // with the checkpoint on the row, as the real loop does.
+  type Said = { status: string; result: string | null; error?: string };
+  type Leg = { said: Said[]; guidance: string };
+  async function legs(plan: [name: string, input: unknown][][]) {
+    const { executeStep } = await import("../../pipeline/executor");
+    const { executeTool } = await import("../../agent/tool-executor");
+    const { ApprovalPauseInterrupt } = await import("../../agent/claude");
+    const runId = await startRun();
+    const went: Leg[] = [];
+    model.mockImplementation(async (p: Loop & { resumeMessages?: { content: string }[]; govContext: { runStepId: string; sight?: import("../../agent/sight").Sight } }) => {
+      const leg: Leg = { said: [], guidance: String(p.resumeMessages?.at(-1)?.content ?? "") };
+      went.push(leg);
+      const { sight } = p.govContext;
+      const messages: import("../../../services/ai-client").ChatMessage[] = [{ role: "user", content: "go" }];
+      const calls: unknown[] = [];
+      const request = async () => {
+        sight?.project(messages, { provider: "ANTHROPIC" } as never);
+        await sight?.recheck();
+        sight?.answered();
+      };
+      sight?.begin();
+      for (const [n, [name, input]] of plan[went.length - 1].entries()) {
+        await request();
+        const r = await executeTool(name, input, { ...p.govContext, ...(p.extraTools ? { extraTools: p.extraTools } : {}) } as never);
+        leg.said.push({ status: r.status, result: (r.output as Result | null)?.status ?? null, ...(r.error ? { error: r.error } : {}) });
+        messages.push({ role: "assistant", content: "", toolCalls: [{ id: `l${n}`, name, argumentsJson: "{}" }] }, { role: "tool", toolCallId: `l${n}`, content: JSON.stringify(r.output ?? {}) });
+        calls.push({ id: `l${n}`, name, input, output: r.output, durationMs: r.durationMs, ...(r.toolCallId ? { toolCallId: r.toolCallId } : {}) });
+        if (r.status !== "PENDING_APPROVAL") continue;
+        // Another call of the same turn finds nothing free.
+        const beside = await executeTool(name, input, { ...p.govContext, extraTools: p.extraTools } as never);
+        leg.said.push({ status: beside.status, result: (beside.output as Result | null)?.status ?? null });
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: { turn: 1, messages } as unknown as Prisma.InputJsonObject } });
+        throw new ApprovalPauseInterrupt(runId, [r.approvalId!], 0.01, [{ content: "", inputTokens: 1, outputTokens: 1, costUsd: 0.01, stopReason: "tool_calls", toolCalls: calls }] as never);
+      }
+      return { finalContent: "went on", turns: [{ content: "asking", inputTokens: 1, outputTokens: 1, costUsd: 0.01, stopReason: "tool_calls", toolCalls: calls }],
+        totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.01, totalToolCalls: calls.length };
+    });
+    return { runId, went, next: () => run(seed.tenantId, () => executeStep(runId, step, 0, {})),
+      card: () => db.approval.findFirstOrThrow({ where: { runId, tenantId: seed.tenantId }, orderBy: { createdAt: "desc" } }),
+      run: () => db.run.findUniqueOrThrow({ where: { id: runId } }) };
+  }
+  /** The approval routes as a client calls them, and an admin of the same company who does not own the computer. */
+  async function approvals() {
+    const { approvalRouter } = await import("../../approval/router");
+    const { runRouter } = await import("../router");
+    const { errorHandler } = await import("../../../middleware/error");
+    const web = express();
+    web.use(express.json()); web.use("/approvals", approvalRouter); web.use("/runs", runRouter); web.use(errorHandler);
+    const own = web.listen(0, "127.0.0.1");
+    stops.push(() => { own.close(); });
+    await once(own, "listening");
+    const id = randomUUID();
+    await db.user.create({ data: { tenantId: seed.tenantId, id, role: "ADMIN", email: id + "@example.invalid", emailVerifiedAt: new Date(), passwordHash: "x" } });
+    await db.companyMember.create({ data: { tenantId: seed.tenantId, userId: id, companyId: seed.companyId } });
+    const other = jwt.sign({ tenantId: seed.tenantId, userId: id, role: "ADMIN" }, process.env.JWT_SECRET!);
+    const post = async (path: string, body: object, as = token) => {
+      const r = await fetch(`http://127.0.0.1:${(own.address() as AddressInfo).port}${path}`, { method: "POST", body: JSON.stringify(body),
+        headers: { Authorization: `Bearer ${as}`, "Content-Type": "application/json" } });
+      return { status: r.status, body: await r.json() as Record<string, unknown> };
+    };
+    return { other, otherId: id, post };
+  }
+  const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60_000);
+  const age = (id: string) => db.approval.update({ where: { id }, data: { createdAt: daysAgo(3) } });
+
+  describe("nobody is at the computer (APPROVALS_WAIT)", () => {
+    const type: [string, unknown] = ["computer_action", actions.type];
+    beforeEach(() => { vi.stubEnv("APPROVALS_WAIT", "true"); vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "1500"); told.mockReset(); });
+    afterEach(() => { vi.stubEnv("APPROVALS_WAIT", "false"); vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000"); });
+
+    it("the question is stored, the computer is free, and after the owner's answer the action is asked for and signed anew", async () => {
+      const { writeProposal } = await import("../computer-proposal");
+      const web = await approvals();
+      const a = await legs([[type], [type]]);
+      await a.next();
+      expect(a.went[0].said).toEqual([{ status: "PENDING_APPROVAL", result: null }, { status: "COMPLETED", result: "busy" }]);
+      const card = await a.card();
+      expect(card).toMatchObject({ type: "INPUT", status: "PENDING", openEnded: true, expiresAt: null, tenantId: seed.tenantId });
+      expect(JSON.stringify(card)).not.toContain(app);
+      expect(await a.run()).toMatchObject({ status: "WAITING_APPROVAL", completedAt: null });
+      expect((await proposals(a.runId)).map(p => p.status)).toEqual(["CANCELLED"]);
+      expect((await db.toolCall.findMany({ where: { runStep: { runId: a.runId } }, orderBy: { createdAt: "asc" } })).map(t => (t.output as Result).status)).toEqual(["not_started", "busy"]);
+      expect(told.mock.calls.map(c => [c[0], c[1]])).toEqual([[account.userId, "approval"]]);
+      // Another step of the same owner uses the computer meanwhile.
+      expect(await writeProposal(await asker(), actions.type as Proposed, 1)).toMatchObject({ click: false });
+      await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING", id: { startsWith: "pca_" } }, data: { status: "CANCELLED", completedAt: new Date() } });
+
+      await age(card.id);
+      // Words of anybody else would end the asking of this step: they are refused, by both ways of a yes.
+      expect(await web.post(`/approvals/${card.id}/open`, {}, web.other)).toMatchObject({ status: 200, body: { blocked: "not_yours", window: null } });
+      expect((await web.post(`/approvals/${card.id}/decide`, { decision: "APPROVED", note: "go on" }, web.other)).status).toBe(409);
+      expect((await a.card()).status).toBe("PENDING");
+      expect((await web.post(`/approvals/${card.id}/decide`, { decision: "APPROVED", note: "go on" })).status).toBe(200);
+      expect((await a.run()).status).toBe("RUNNING");
+      // The yes alone did nothing.
+      expect(await proposals(a.runId)).toHaveLength(1);
+
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+      const did = await computer();
+      const read = person(() => "APPROVED");
+      await a.next();
+      expect(a.went[1].guidance).toContain("was NOT done, and this answer allows nothing by itself");
+      expect(a.went[1].said).toEqual([{ status: "COMPLETED", result: "done" }]);
+      expect([did.length, read.length]).toEqual([1, 1]);
+      expect((await proposals(a.runId)).map(p => p.status)).toEqual(["CANCELLED", "COMPLETED"]);
+    }, 120_000);
+
+    it("on the phone and not answered in time: that question is over for good, its late yes does nothing", async () => {
+      const { readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+      const did = await computer();
+      const a = await legs([[type]]);
+      const parked = a.next();
+      const asked = await until(() => db.pairedApproval.findFirst({ where: { tenantId: seed.tenantId, revokedAt: null, approval: { status: "PENDING" } } }));
+      const review = (await until(() => run(seed.tenantId, () => transaction(tx => readPairedReview(tx, phone.scope, asked.approvalId)))))!;
+      const [p] = await proposals(a.runId);
+      await db.run.update({ where: { id: p.id }, data: { deadline: new Date(Date.now() - 1000) } });
+      await parked;
+      expect(a.went[0].said[0]).toEqual({ status: "PENDING_APPROVAL", result: null });
+      expect((await db.pairedApproval.findUniqueOrThrow({ where: { approvalId: asked.approvalId } })).revokedAt).not.toBeNull();
+      const payload = { ...owner.scope, deviceId: review.deviceId, keyId: review.keyId, nonce: review.nonce, approvalId: asked.approvalId, decision: "APPROVED" as const,
+        runId: asked.runId, actionHash: asked.actionHash, actionId: asked.localActionId, expiresAtMs: review.binding.expiresAt.getTime() };
+      const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature: await sign(signedApproval.signingInput(payload)!) };
+      expect(await run(seed.tenantId, () => transaction(tx => commitPairedDecision(tx, phone.scope, asked.approvalId, "APPROVED", envelope, true)))).toBe(false);
+      expect(did).toEqual([]);
+      expect((await a.run()).status).toBe("WAITING_APPROVAL");
+    }, 120_000);
+
+    it("a no of anybody who may decide, or Stop, ends the run and its question together", async () => {
+      const web = await approvals();
+      const a = await legs([[type]]);
+      await a.next();
+      expect((await web.post(`/approvals/${(await a.card()).id}/decide`, { decision: "REJECTED" }, web.other)).status).toBe(200);
+      expect((await a.run()).status).toBe("CANCELLED");
+      const b = await legs([[type]]);
+      await b.next();
+      expect((await web.post(`/runs/${b.runId}/stop`, {})).status).toBe(200);
+      expect((await b.card()).status).not.toBe("PENDING");
+      expect((await b.run()).status).toBe("CANCELLED");
+      expect((await web.post(`/approvals/${(await b.card()).id}/decide`, { decision: "APPROVED", note: "go on" })).status).toBe(409);
+    }, 120_000);
+
+    it("a run that was stopped meanwhile gets no question, and the owner's no is no reason to ask", async () => {
+      const a = await legs([[type]]);
+      const ended = a.next();
+      await until(async () => (await proposals(a.runId)).length === 1);
+      await db.run.update({ where: { id: a.runId }, data: { status: "CANCELLED", completedAt: new Date() } });
+      await ended.catch(() => undefined);
+      expect(await db.approval.count({ where: { runId: a.runId } })).toBe(0);
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+      await computer();
+      person(() => "REJECTED");
+      const b = await legs([[type]]);
+      await b.next();
+      expect(b.went[0].said).toEqual([{ status: "COMPLETED", result: "declined" }]);
+      expect(await db.approval.count({ where: { runId: b.runId } })).toBe(0);
+    }, 120_000);
+
+    it("only the owner is reminded of it", async () => {
+      const { remindOfWaiting } = await import("../../approval/reminder");
+      const web = await approvals();
+      const a = await legs([[type]]);
+      await a.next();
+      await age((await a.card()).id);
+      for (const userId of [account.userId, web.otherId]) await db.notificationPref.upsert({ where: { userId }, update: { approvalReminders: true, timeZone: "UTC", remindedOn: null },
+        create: { userId, approvals: true, approvalReminders: true, timeZone: "UTC" } });
+      told.mockReset();
+      const noon = new Date(); noon.setUTCHours(12, 0, 0, 0);
+      const { runWithoutTenant } = await import("../../../lib/tenant-context");
+      await runWithoutTenant("test:oto-02", () => remindOfWaiting({ now: noon, tenantIds: [seed.tenantId] }));
+      expect(told.mock.calls.map(c => c[0])).toEqual([account.userId]);
+    }, 60_000);
+
+    it("switched off: the agent hears it as before and nothing waits", async () => {
+      vi.stubEnv("APPROVALS_WAIT", "false");
+      const a = await legs([[type, type]]);
+      await a.next();
+      expect(a.went[0].said).toEqual([{ status: "COMPLETED", result: "not_started" }, { status: "COMPLETED", result: "not_started" }]);
+      expect(await db.approval.count({ where: { runId: a.runId } })).toBe(0);
+      expect(told).not.toHaveBeenCalled();
+    }, 60_000);
+  });
+
   describe("the agent's own look", () => {
     const shot = (outcome: string, bytes: Buffer | null = outcome === "picture" ? png : null) => ({ outcome, width: bytes ? 16 : 0, height: bytes ? 12 : 0,
       pointsWidth: bytes ? 64 : 0, pointsHeight: bytes ? 48 : 0, hidden: 0, pngSha256: bytes ? createHash("sha256").update(bytes).digest("hex") : "",
@@ -1728,6 +1917,29 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect([race.lost, got.length]).toEqual([0, 3]);
       expect((await proposals(a.runId)).every(p => p.completedAt)).toBe(true);
     }, 180_000);
+
+    it("APPROVALS_WAIT: nobody there for a look, days later the step looks again before it may act", async () => {
+      vi.stubEnv("APPROVALS_WAIT", "true"); vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "1500");
+      stops.push(() => { vi.stubEnv("APPROVALS_WAIT", "false"); vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000"); });
+      const web = await approvals();
+      const type = act(actions.type);
+      const a = await legs([[look], [type, look, type]]);
+      await a.next();
+      expect(a.went[0].said).toEqual([{ status: "PENDING_APPROVAL", result: null }, { status: "COMPLETED", result: "busy" }]);
+      // The half hour of a step that may look does not run while it waits.
+      const [p] = await proposals(a.runId);
+      await db.run.update({ where: { id: p.id }, data: { startedAt: daysAgo(3) } });
+      const card = await a.card();
+      await age(card.id);
+      expect((await web.post(`/approvals/${card.id}/decide`, { decision: "APPROVED", note: "go on" })).status).toBe(200);
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+      const { got } = await seer();
+      const did = await computer();
+      const read = person(() => "APPROVED");
+      await a.next();
+      expect(a.went[1].said.map(r => r.result)).toEqual(["look_first", "looked", "done"]);
+      expect([got.length, did.length, read.length]).toEqual([1, 1, 1]);
+    }, 120_000);
 
     it("the limits count all rows of the step, whichever attempt or row wrote them", async () => {
       await seer();

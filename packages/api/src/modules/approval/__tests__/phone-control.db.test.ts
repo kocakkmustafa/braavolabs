@@ -516,6 +516,34 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect((await run(poor.runId)).status).toBe("RUNNING");
       await db.run.update({ where: { id: poor.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
 
+      // Somebody deletes the pipeline in the same moment: holds the control and waits for the grant, which the open signature holds. The look
+      // at the budget waits for the control on a connection of its own, so PostgreSQL sees no ring. It gives up soon, and one of the two goes on.
+      reset();
+      const met = await waitingWith();
+      const metGrant = await open(met.id) as string;
+      const metYes = await signed(metGrant, "APPROVED");
+      const lock = (tx: Pick<typeof db, "$queryRaw">, id: string) => tx.$queryRaw`SELECT id FROM approvals WHERE id = ${id} FOR UPDATE`;
+      const waits = async (tx: Pick<typeof db, "$queryRaw">) => (await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))`)[0]!.n;
+      const began = Date.now();
+      let answered: Promise<number> | undefined;
+      const deleting = await db.$transaction(async tx => {
+        await lock(tx, met.id);
+        answered = decide(metGrant, metYes);
+        await vi.waitFor(async () => expect(await waits(tx)).toBe(1), { timeout: 10_000, interval: 20 });
+        await lock(tx, metGrant);
+      }, { timeout: 60_000 }).then(() => "done", () => "ended");
+      const metStatus = await answered!;
+      expect(Date.now() - began).toBeLessThan(15_000);
+      expect(deleting).toBe(metStatus === 200 ? "ended" : "done");
+      if (metStatus !== 200) {
+        // Nothing of the signature was written, and it can be given again.
+        for (const id of [met.id, metGrant]) expect(await approval(id)).toMatchObject({ status: "PENDING", decidedBy: null });
+        expect(await decide(metGrant, metYes)).toBe(200);
+      }
+      expect(calls).toEqual([`${met.targetId}/deactivate`]);
+      await db.run.update({ where: { id: met.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
+
       // The room goes between the signature and the start: the control waits again, for the answer itself and for the sweeper.
       for (const how of ["settle", "sweep"]) {
         reset();
