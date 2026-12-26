@@ -58,6 +58,14 @@ vi.mock("../../../services/takeover-config", async original => {
   return { ...real, resolveTakeoverConfig: vi.fn(real.resolveTakeoverConfig) };
 });
 vi.mock("../handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
+// A job of the real queue goes to whichever test file has a worker on it at that moment: that one then goes on with the run of
+// a case here, and the pass the case starts itself finds the step taken. The jobs of this file stay here, and are counted.
+const jobs = vi.hoisted(() => [] as string[]);
+vi.mock("../../../lib/queue", async original => {
+  const real = await original<typeof import("../../../lib/queue")>();
+  vi.spyOn(real.runQueue, "add").mockImplementation(async (_name, data) => { jobs.push((data as { runId: string }).runId); return { id: String(jobs.length) } as never; });
+  return real;
+});
 
 const desktop = process.env.DESKTOP_TEST_BINARY;
 const ready = hasTestDb && process.env.TEST_PAIRING_DATABASE_URL && process.env.TEST_REDIS_URL;
@@ -1479,6 +1487,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect((await a.card()).status).toBe("PENDING");
       expect((await web.post(`/approvals/${card.id}/decide`, { decision: "APPROVED", note: "go on" })).status).toBe(200);
       expect((await a.run()).status).toBe("RUNNING");
+      // The yes gives the run out once. Its worker is the next pass below.
+      expect(jobs.filter(id => id === a.runId)).toHaveLength(1);
       // The yes alone did nothing.
       expect(await proposals(a.runId)).toHaveLength(1);
 
