@@ -113,6 +113,19 @@ describe("tenant-key ProviderAuthority", () => {
     now += 1;
   });
 
+  it("settles the written and the read part of the prompt at their own price, never above the hold", async () => {
+    for (const [callId, cached, actual] of [["c-plain", {}, 2_000n + 1_000n], ["c-write", { cacheWriteTokens: 1_000 }, 2_500n + 1_000n],
+      ["c-read", { cacheWriteTokens: 100, cacheReadTokens: 900 }, 250n + 180n + 1_000n]] as const) {
+      const authority = tenantKeyProviderAuthority();
+      const sol = attempt({ callId, provider: "OPENAI", model: "gpt-6-sol" });
+      const a = (await authority.approved(fakeTx().tx, sol, period))!;
+      const permit = { ...sol, maximum: a.maximum!, expiresAt: a.expiresAt } as Permit;
+      await authority.withDialer(async () => reply({ ...cached, model: "gpt-6-sol", provider: "OPENAI" })).sendBounded(permit, []);
+      expect(await authority.receipt(sol)).toMatchObject({ kind: "final", actual, inputTokens: 1000, outputTokens: 100 });
+      expect(actual <= a.maximum!).toBe(true);
+    }
+  });
+
   it("refuses an expired, unapproved or altered permit before sending", async () => {
     let now = 0;
     const authority = tenantKeyProviderAuthority({ now: () => now });

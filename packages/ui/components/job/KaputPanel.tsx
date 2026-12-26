@@ -10,6 +10,7 @@ import { KaputDag } from "./KaputDag";
 import { clipText, safeText } from "../../lib/ux-kaput/mask";
 import { ACTIVITY_MAX_LINES, ACTIVITY_SUMMARY_MAX, type KaputActivity } from "../../lib/ux-kaput/activity";
 import { money, type T } from "../inbox/InboxParts";
+import { stepErrorText, stepNoteText } from "../../lib/run-cost/runError";
 
 export type KaputLoad = { status: "idle" } | { status: "loading" } | { status: "error" } | { status: "ready"; kaput: Kaput };
 
@@ -114,7 +115,7 @@ export default function KaputPanel({ load, full, t, locale, onRetry }: { load: K
                   <span style={badgeStyle(failed)}>{status(s.status)}</span>
                   {s.toolCalls.length > 0 && <span style={muted}>· {s.toolCalls.length}</span>}
                 </div>
-                {errs.map((e, j) => <span key={j} dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {safeText(e, STEP_ERROR_MAX)}</span>)}
+                {errs.map((e, j) => <span key={j} dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {safeText(stepErrorText(e, t), STEP_ERROR_MAX)}</span>)}
               </li>
             );
           })}
@@ -170,13 +171,14 @@ function FullStep({ s, n, hid, t, locale, total, percent, duration, status }: {
       </h4>
       {row(t("app.jobs.kaput.agent"), s.agentRole ? safeText(s.agentRole, NAME_MAX) : unknown)}
       {row(t("app.jobs.kaput.model"), modelLabel ?? t("app.jobs.kaput.noModel"))}
+      {mi?.unknown && mi.model && <div style={wrap} data-testid="job-kaput-unknown-model">{t("app.jobs.kaput.unknownModel", { chosen: safeText(mi.unknown, NAME_MAX), model: safeText(mi.model, NAME_MAX) })}</div>}
       {mi?.mode && row(t("app.jobs.kaput.mode"), t(`app.jobs.kaput.modes.${mi.mode}`))}
       {mi && mi.tried.length > 1 && row(t("app.jobs.kaput.tried"), <span dir="ltr">{mi.tried.map((m) => safeText(m, NAME_MAX)).join(", ")}</span>)}
       {row(t("app.jobs.kaput.tokens"), s.tokens ? t("app.jobs.kaput.tokensValue", { input: s.tokens.input === null ? unknown : fmtNum(s.tokens.input), output: s.tokens.output === null ? unknown : fmtNum(s.tokens.output) }) : unknown)}
       {row(t("app.jobs.kaput.duration"), duration(s.durationMs))}
       {row(t("app.jobs.kaput.stepCost"), s.costUsd !== null ? `${money(s.costUsd, locale) ?? unknown}${share ? ` · ${t("app.jobs.kaput.share", { percent: share })}` : ""}` : unknown)}
-      {s.error && row(t("app.jobs.kaput.errorLabel"), <span style={{ color: "var(--color-error)" }}>{safeText(s.error, STEP_ERROR_MAX)}</span>)}
-      {s.reasoning && row(t("app.jobs.kaput.reasoning"), safeText(s.reasoning, REASONING_MAX))}
+      {s.error && row(t("app.jobs.kaput.errorLabel"), <span style={{ color: "var(--color-error)" }}>{safeText(stepErrorText(s.error, t), STEP_ERROR_MAX)}</span>)}
+      {s.reasoning && row(t("app.jobs.kaput.reasoning"), safeText(stepNoteText(s.reasoning, t), REASONING_MAX))}
       <div style={muted}>{t("app.jobs.kaput.log")}</div>
       {log.length === 0 ? <span style={muted} data-testid="job-kaput-nolog">{t("app.jobs.kaput.noLog")}</span> : (
         <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 2 }} data-testid="job-kaput-log">

@@ -12,6 +12,7 @@ import { roleCan } from "../../lib/rbac";
 import { runWithTenant } from "../../lib/tenant-context";
 import { notifyUser } from "../../services/push";
 import { grantClock } from "./grant-clock";
+import { computerOwner, COMPUTER_QUESTION, isPermissionQuestion, permissionAsker, PERMISSION_QUESTION } from "./open-gate";
 
 const PAGE = 200;
 const FROM_HOUR = 9;
@@ -63,7 +64,13 @@ export async function remindOfWaiting(opts: { now?: Date; tenantIds?: string[] }
 
 async function remind(pref: { id: string; userId: string; timeZone: string | null; user: { tenantId: string } }, day: Date, now: Date): Promise<boolean> {
   const { userId, user: { tenantId } } = pref;
+  // A site question and a question about somebody's computer are one person's matter: nobody else is reminded of them.
+  const theirs = (await prisma.approval.findMany({ where: { status: "PENDING", openEnded: true, type: "INPUT",
+    OR: [{ metadata: { path: [PERMISSION_QUESTION, "authority", "tenantId"], equals: tenantId } }, { metadata: { path: [COMPUTER_QUESTION, "tenantId"], equals: tenantId } }],
+    run: { pipeline: { company: memberCompany({ tenantId, userId }) } } }, select: { id: true, type: true, metadata: true } }))
+    .filter(row => (isPermissionQuestion(row) ? permissionAsker(row) : computerOwner(row)) !== userId).map(row => row.id);
   const where = {
+    ...(theirs.length ? { id: { notIn: theirs } } : {}),
     status: "PENDING" as const, openEnded: true, createdAt: { lte: new Date(now.getTime() - REMIND_AFTER_MS) },
     run: { pipeline: { company: { ...memberCompany({ tenantId, userId }), status: { not: "ARCHIVED" as const } } } },
   };

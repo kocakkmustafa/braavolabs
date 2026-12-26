@@ -401,6 +401,33 @@ describe.skipIf(!hasTestDb)("MAL-01 c daily quota is exact under concurrency", (
   }, 60000);
 });
 
+describe.skipIf(!hasTestDb)("a report that says the whole prompt was read from the cache", () => {
+  it("is stored at its price, marked once and listed for this tenant only; a usual one and one without parts are not", async () => {
+    const db = makeClient();
+    const a = await seedTenant(db, "n2a"), b = await seedTenant(db, "n2b");
+    const { tenantTx } = await import("../../lib/db");
+    const { listUnusualCache } = await import("../../lib/usage-report-store");
+    const list = (tenantId: string, after?: string) => runWithTenant(tenantId, () => tenantTx(tx => listUnusualCache(tx, tenantId, after)));
+    try {
+      const sol = { provider: "OPENAI", model: "gpt-6-sol", inputTokens: 10_000, outputTokens: 0 };
+      const whole = report(a, { ...sol, callId: "n2:1", cacheReadTokens: 10_000 });
+      expect(await record(a.tenantId, whole)).toEqual({ status: "recorded", costMicros: "2000" });
+      expect(await record(a.tenantId, whole)).toEqual({ status: "duplicate", costMicros: "2000" });
+      expect(await record(a.tenantId, report(a, { ...sol, callId: "n2:2", cacheReadTokens: 9_856 }))).toMatchObject({ status: "recorded" });
+      expect(await record(a.tenantId, report(a, { ...sol, callId: "n2:3" }))).toEqual({ status: "recorded", costMicros: "20000" });
+      expect(await record(a.tenantId, report(a, { ...sol, callId: "n2:4", cacheReadTokens: 9_999 }))).toMatchObject({ status: "recorded" });
+      const { calls, next } = await list(a.tenantId);
+      expect(next).toBeNull();
+      expect(calls.map(c => [c.callId, c.source, c.reportedBy, c.costMicros, c.withoutCacheMicros])).toEqual([
+        ["n2:4", "report", "admin", "2002", "20000"], ["n2:1", "report", "admin", "2000", "20000"]]);
+      expect((await list(a.tenantId, calls[0].id)).calls.map(c => c.callId)).toEqual(["n2:1"]);
+      expect(await list(b.tenantId)).toEqual({ calls: [], next: null });
+      expect(await list(b.tenantId, calls[0].id)).toEqual({ calls: [], next: null });
+      expect(await db.activityLog.count({ where: { tenantId: a.tenantId, action: "usage.report.record" } })).toBe(4);
+    } finally { await dropTenants(db, [a.tenantId, b.tenantId]); await db.$disconnect(); }
+  }, 60_000);
+});
+
 describe.skipIf(!hasTestDb)("MAL-01 c an administrator settles one unknown-cost report", () => {
   it("writes one audited statement, leaves the report as it is, and refuses the rest", async () => {
     const db = makeClient();

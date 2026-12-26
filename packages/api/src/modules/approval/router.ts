@@ -37,7 +37,7 @@ import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
 import { OUTSIDE_ASK, TAKEN_BACK, takenBack } from "../external/outside-ask-text";
 import { verifyDecisionClient } from "./decision-client";
 import { resumeAfterEscapeDenied } from "./escape-denied";
-import { hasGate } from "./open-gate";
+import { computerOwner, hasGate } from "./open-gate";
 import { replyAllowed } from "./spoken-reply";
 import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-request";
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
@@ -109,6 +109,15 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
   res.set("Cache-Control", "private, no-store");
   const { askPhoneControl } = await import("./phone-control");
   const approvalId = await askPhoneControl(req).catch(() => null);
+  if (!approvalId) return void res.status(404).json({ error: "Not found" });
+  res.json({ approvalId });
+});
+
+// OTO-02 (APPROVALS_WAIT): the same for a site question that waits for this phone (site-question-open.ts).
+approvalRouter.post("/:id/paired/site", requirePermission("approval:decide"), async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const { askPhoneSite } = await import("./site-question-open");
+  const approvalId = await askPhoneSite(req).catch(() => null);
   if (!approvalId) return void res.status(404).json({ error: "Not found" });
   res.json({ approvalId });
 });
@@ -369,6 +378,12 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         siteQuestion.authority.userId !== req.auth!.userId)) {
       throw new AppError(409, "Approve this on the device that was asked");
     }
+    // OTO-02: the answer goes to a step that acts on one person's computer, and words of anybody else end its asking for good
+    // (computer-proposal.ts, "steered"). Anyone who may decide can refuse it.
+    const computerOf = computerOwner(approval);
+    if (computerOf !== undefined && decision === "APPROVED" && computerOf !== actor.userId) {
+      throw new AppError(409, "Only the person whose computer this is can answer; you can refuse it");
+    }
     // EK2-03 (ORDERED_RULES_READ): a connector card the rules refuse now is not approved; it can still be rejected.
     if (decision === "APPROVED") await requireOrderedCard(actor.tenantId, approval);
 
@@ -418,6 +433,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // OTO-02: only the date its own program set ends it. Any other date is the signing time of a phone and says nothing about this answer.
         if (approval.type === OUTSIDE_ASK) {
           if (expiresAt && expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+        } else if (siteQuestion && decision === "APPROVED") {
+          // A yes is for the last opening (site-question-open.ts) and is used within it: its end stays on the row.
+          if (!expiresAt || expiresAt <= decidedAt) throw approvalsWait() ? openAgain() : new AppError(409, "Approval expired");
         } else if (expiresAt) {
           await tx.approval.updateMany({ where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } }, data: { expiresAt: null } });
         }

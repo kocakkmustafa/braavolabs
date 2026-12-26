@@ -157,6 +157,7 @@
         "connection_changed": "The connection or its rights have changed since this was asked. Only a no is possible now.",
         "asks_off": "Requests from outside programs are switched off. Only a no is possible now.",
         "not_yours": "Only the person this was asked for can say yes. A no is possible.",
+        "other_device": "This can be allowed only on the computer or phone where it was asked. A no is always possible.",
         "onlyNo": "Only a no is possible now.",
         "reminder": "Daily reminder",
         "reminderDesc": "Once a day between 9:00 and 18:00 on your clock, without sound, while something waits for your decision."
@@ -1604,6 +1605,7 @@
         "noTools": "No tool calls",
         "model": "Model",
         "noModel": "No model data for this step",
+        "unknownModel": "The model set for this step ({chosen}) is not listed for this provider. {model} did the work.",
         "mode": "Model mode",
         "modes": {
           "DIRECT": "Direct",
@@ -2156,6 +2158,8 @@
       "close": "Close",
       "stale": "The limit changed or the offer ran out, and nothing was started. Review the new offer.",
       "limitLost": "The cost limit you approved can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.",
+      "limitReached": "This run stopped because a spending limit was reached.",
+      "stepLimitReached": "A spending limit was reached.",
       "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
       "noticeTitle": "Problem starting the run",
       "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",

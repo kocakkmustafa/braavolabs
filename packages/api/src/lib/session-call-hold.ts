@@ -19,7 +19,7 @@ import { platformExposure } from "../modules/jobs/goal-budget-check";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { clientUsage, takeFence } from "./usage-report-store";
 import { HOLD_ACTION, HOLD_RESOURCE, holdResourceId } from "./session-hold-ledger";
-import { closeHold, limitsOf, noBudget } from "./session-hold-store";
+import { closeHold, limitsOf, noBudget, type UsedTokens } from "./session-hold-store";
 import { noChargeFailure } from "./provider-authority";
 import { SpendBlocked } from "./provider-reservation";
 import type { SingleSend } from "./single-send";
@@ -126,13 +126,13 @@ export async function holdSessionCall(tenantId: string, session: CallSession, ca
 }
 
 /** Never throws: the provider has answered and charged, so a failure here must not lose the answer. The sweep closes what stays open. */
-async function closeOnce(hold: SessionHold, action: string, actual: bigint | null): Promise<void> {
+async function closeOnce(hold: SessionHold, action: string, actual: bigint | null, used?: UsedTokens): Promise<void> {
   const { tenantId, callId } = hold;
   try {
     await inTenant(tenantId, async tx => {
       const at = await takeFence(tx, tenantId);
       const row = await tx.spendSessionHold.findUnique({ where: { tenantId_callId: { tenantId, callId: callId! } } });
-      if (row?.state === "open") await closeHold(tx, row, at, "system", action, actual);
+      if (row?.state === "open") await closeHold(tx, row, at, "system", action, actual, used);
     });
   } catch (err) {
     logger.error({ err, tenantId, callId }, "session call hold could not be closed; the sweep closes it at its maximum");
@@ -158,12 +158,16 @@ export async function settleSessionCall(hold: SessionHold, result: ChatCompletio
   }
   const answered = [result.model, result.reportedModel].filter((m): m is string => typeof m === "string" && m !== "");
   if (counted && !result.answeredUnlisted && answered.every(m => samePricedModel(call.model, m)) && !PARTIAL_USAGE.has(call.provider)) {
-    const actual = settledMicros(call.model, result.inputTokens, result.outputTokens);
-    if (actual !== null) return closeOnce(hold, HOLD_ACTION.settle, actual);
+    const actual = settledMicros(call.model, result.inputTokens, result.outputTokens, result);
+    if (actual !== null) return closeOnce(hold, HOLD_ACTION.settle, actual, result);
   }
-  // Another model may cost more than the hold: when its price is known, the larger amount counts.
-  const others = counted ? answered.map(m => settledMicros(m, result.inputTokens, result.outputTokens) ?? 0n) : [];
-  return closeOnce(hold, HOLD_ACTION.worstCase, others.reduce((a, b) => (b > a ? b : a), maximum));
+  // Another model may cost more than the hold: when its price is known, the larger amount counts, and the row names that model.
+  let amount = maximum, answeredModel: string | undefined;
+  for (const m of counted ? answered : []) {
+    const price = settledMicros(m, result.inputTokens, result.outputTokens, result) ?? 0n;
+    if (price > amount) { amount = price; answeredModel = m; }
+  }
+  return closeOnce(hold, HOLD_ACTION.worstCase, amount, counted ? { ...result, answeredModel } : undefined);
 }
 
 /** The send failed. Only a proven no-charge gives the room back. */

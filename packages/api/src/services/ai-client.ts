@@ -138,6 +138,9 @@ export interface ChatCompletionResult {
   content: string;
   inputTokens: number;
   outputTokens: number;
+  /** Parts of `inputTokens` the provider wrote to or read from its prompt cache; set only when it reported them. */
+  cacheWriteTokens?: number;
+  cacheReadTokens?: number;
   /** BRA-209: at least one count was absent. Keep the existing numeric defaults for pricing. */
   usageIncomplete?: true;
   model: string;
@@ -866,6 +869,22 @@ async function callAnthropic(
   };
 }
 
+/**
+ * The written and the read part of a prompt, both inside `prompt_tokens`. Counts that contradict each other are taken
+ * as a prompt written whole, the dearest case for that prompt: inside the hold, and the paid answer is kept.
+ * DeepSeek does not say that its hit lies inside `prompt_tokens`, so it is taken only when hit and miss add up to it.
+ * Anthropic caches only what a request marks, and no request here does.
+ */
+function cacheParts(provider: AIProviderType, usage: any, inputTokens: unknown): Pick<ChatCompletionResult, "cacheWriteTokens" | "cacheReadTokens"> {
+  const hit = usage.prompt_cache_hit_tokens;
+  const [written, read] = provider === "DEEPSEEK"
+    ? [0, Number.isSafeInteger(hit) && hit + usage.prompt_cache_miss_tokens === inputTokens ? hit : 0]
+    : [usage.prompt_tokens_details?.cache_write_tokens ?? 0, usage.prompt_tokens_details?.cached_tokens ?? 0];
+  if ((written === 0 && read === 0) || !Number.isSafeInteger(inputTokens)) return {};
+  if (![written, read].every(n => Number.isSafeInteger(n) && n >= 0) || written + read > (inputTokens as number)) return { cacheWriteTokens: inputTokens as number };
+  return { ...(written ? { cacheWriteTokens: written } : {}), ...(read ? { cacheReadTokens: read } : {}) };
+}
+
 // ─── OpenAI-compatible implementation (OpenAI, Groq, Mistral, OpenRouter) ──
 
 async function callOpenAICompatible(
@@ -1048,6 +1067,7 @@ async function callOpenAICompatible(
     // completion_tokens. Some local servers omit usage entirely → 0.
     inputTokens: inputTokens ?? 0,
     outputTokens: outputTokens ?? 0,
+    ...cacheParts(config.provider, usage, inputTokens),
     ...(inputTokens == null || outputTokens == null ? { usageIncomplete: true as const } : {}),
     ...(process.env.RUN_COST_ATTRIBUTION === "true" ? { reportedModel: reportedModel(data.model), ...(answeredUnlisted(data.model, config.model) ? { answeredUnlisted: true as const } : {}) } : {}),
     model: config.model,

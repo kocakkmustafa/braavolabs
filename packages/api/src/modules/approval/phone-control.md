@@ -11,6 +11,9 @@ There is no flag of its own: it is closed (404) unless `EXACT_ACTION_APPROVAL`, 
    (`/paired/decide`). The Telegram gate reaches the same code.
 3. With `APPROVALS_WAIT` and `RUN_BUDGET_SOURCE` a yes without budget for the run is a 409 before anything is recorded
    (`requireRunBudget`); if the room goes in the moment after, the control is opened again (`reopenControl`).
+   The look waits at most 2 s for a row, because the transaction of the signature is open meanwhile; without it the decision goes on.
+   When a deletion of the pipeline then still stands against it, PostgreSQL ends one of the two within about a second: a signature that is
+   ended wrote nothing and can be given again.
    In the transaction of the signature `apply_external_control_decision` compares every signed field with the stored
    request and decides the control. A control that lapsed, changed or was answered elsewhere rolls the signature back.
 4. After the commit the run goes on and the order is sent once (`control-dispatch.ts`), as after any other decision.

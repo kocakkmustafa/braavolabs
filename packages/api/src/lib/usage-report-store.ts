@@ -24,8 +24,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../services/ai-client";
-import { settledMicros } from "../modules/spend-cap/route-policy";
-import { holdOfReport, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
+import { cacheTokens, settledMicros, unusualCacheRead, type CacheTokens } from "../modules/spend-cap/route-policy";
+import { HOLD_RESOURCE, holdOfReport, holdResourceId, replaceHoldByReport, sessionExposure } from "./session-hold-ledger";
 
 type Tx = Prisma.TransactionClient;
 
@@ -47,9 +47,12 @@ export const ClientUsageReportSchema = z.object({
   /** null = the client could not read usage (recorded as unknown). */
   inputTokens: tokens.nullable(),
   outputTokens: tokens.nullable(),
+  /** Parts of `inputTokens` written to or read from the provider's prompt cache, when the provider reported them. */
+  cacheWriteTokens: tokens.optional(),
+  cacheReadTokens: tokens.optional(),
   reportedAt: z.string().datetime({ offset: true }),
   scope: z.object({ companyId: id, projectId: id.optional(), agentId: id.optional(), runId: id.optional() }).strict(),
-}).strict();
+}).strict().refine(r => (r.cacheWriteTokens ?? 0) + (r.cacheReadTokens ?? 0) <= (r.inputTokens ?? 0));
 type ClientProvider = (typeof PROVIDERS)[number];
 export type ClientUsageReport = z.infer<typeof ClientUsageReportSchema>;
 
@@ -88,7 +91,7 @@ export type Reporter = Readonly<{ userId: string; reach: "tenant" | "own" }>;
  */
 export const REPORT_RESOURCE = "usage-report";
 export const REPORT_ACTION = { record: "usage.report.record", settle: "usage.report.settle", bound: "usage.report.bound",
-  correct: "usage.report.correct", refused: "usage.report.refused" } as const;
+  correct: "usage.report.correct", refused: "usage.report.refused", unusualCache: "usage.cache-read.unusual" } as const;
 const resourceIdOf = (callId: string) => `${REPORT_RESOURCE}:${callId}`;
 const callIdOf = (resourceId: string | null) =>
   resourceId?.startsWith(`${REPORT_RESOURCE}:`) ? resourceId.slice(REPORT_RESOURCE.length + 1) : null;
@@ -105,18 +108,18 @@ export async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
   return fence.observedAt;
 }
 
-/** Canonical fingerprint of the whole report (field order fixed here, not by the client). */
+/** Canonical fingerprint of the whole report (field order fixed here, not by the client). Without cache parts it is what it always was. */
 export function reportBinding(r: ClientUsageReport): string {
   const canonical = JSON.stringify([r.version, r.callId, r.route, r.provider, r.model, r.inputTokens, r.outputTokens,
     new Date(r.reportedAt).toISOString(), r.scope.companyId, r.scope.projectId ?? null, r.scope.agentId ?? null,
-    r.scope.runId ?? null]);
+    r.scope.runId ?? null, ...(r.cacheWriteTokens || r.cacheReadTokens ? [r.cacheWriteTokens ?? 0, r.cacheReadTokens ?? 0] : [])]);
   return `ur1:${createHash("sha256").update(canonical).digest("hex")}`;
 }
 
 /** Server price for a tenant-key report; null for unknown usage, an unpriced model, local or subscription. */
 export function reportCost(r: ClientUsageReport): bigint | null {
   if (r.route !== "tenant-key" || r.inputTokens === null || r.outputTokens === null) return null;
-  return settledMicros(r.model, r.inputTokens, r.outputTokens);
+  return settledMicros(r.model, r.inputTokens, r.outputTokens, r);
 }
 
 /** The route must match the provider: a local endpoint is never metered, a cloud one never local. */
@@ -181,8 +184,26 @@ async function traceRefusal(tx: Tx, tenantId: string, userId: string, r: ClientU
   }
   await tx.activityLog.create({ data: { ...row, actor: userId, resourceId: resourceIdOf(r.callId), createdAt: at, details: { reason, binding,
     companyId: r.scope.companyId, runId: r.scope.runId ?? null, route: r.route, provider: r.provider, model: r.model,
-    inputTokens: r.inputTokens, outputTokens: r.outputTokens } } });
+    inputTokens: r.inputTokens, outputTokens: r.outputTokens, ...cacheTokens(r) } } });
   return true;
+}
+
+/**
+ * Mark a client's count that says practically the whole prompt came from the
+ * cache (route-policy.ts `unusualCacheRead`), so that an administrator can find
+ * it. Nothing is refused or priced differently. Counts and ids only. Same
+ * transaction as the row it is about.
+ */
+export async function markUnusualCache(tx: Tx, tenantId: string, userId: string, at: Date, source: "report" | "hold",
+    call: { callId: string; companyId: string | null; provider: string; model: string; inputTokens: number; outputTokens: number } & CacheTokens,
+    cost: bigint): Promise<void> {
+  const without = unusualCacheRead(call.model, call.inputTokens, call.outputTokens, call);
+  if (without === null) return;
+  await tx.activityLog.create({ data: { tenantId, actor: userId, action: REPORT_ACTION.unusualCache, createdAt: at,
+    ...(source === "report" ? { resource: REPORT_RESOURCE, resourceId: resourceIdOf(call.callId) }
+      : { resource: HOLD_RESOURCE, resourceId: holdResourceId(call.callId) }),
+    details: { callId: call.callId, companyId: call.companyId, provider: call.provider, model: call.model, inputTokens: call.inputTokens,
+      outputTokens: call.outputTokens, ...cacheTokens(call), costMicros: cost.toString(), withoutCacheMicros: without.toString() } } });
 }
 
 const OPEN_READ = 1_000;
@@ -289,8 +310,12 @@ export async function recordUsageReport(tx: Tx, tenantId: string, reporter: Repo
     // Who reported what (metadata only), in the same transaction as the row.
     await tx.activityLog.create({ data: { tenantId, actor: reporter.userId, action: REPORT_ACTION.record, resource: REPORT_RESOURCE,
       resourceId: resourceIdOf(report.callId), createdAt: at, details: { unknownCost, companyId: report.scope.companyId, runId: report.scope.runId ?? null,
-        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString(),
+        route: report.route, provider: report.provider, model: report.model, costMicros: cost === null ? null : cost.toString(), ...cacheTokens(report),
         ...(member && !report.scope.runId ? { keyRegistered: await keyRegistered(tx, tenantId, userId, report) } : {}) } } });
+    if (cost !== null) {
+      await markUnusualCache(tx, tenantId, userId, at, "report", { ...report, companyId: report.scope.companyId,
+        inputTokens: report.inputTokens!, outputTokens: report.outputTokens! }, cost);
+    }
     return { status: "recorded", costMicros: cost === null ? null : cost.toString() };
   }
   return await stored() ?? { status: "conflict" };
@@ -519,6 +544,29 @@ export async function listRefusedReports(tx: Tx, tenantId: string, after?: strin
         runId: d.runId, route: d.route, provider: d.provider, model: d.model, inputTokens: d.inputTokens, outputTokens: d.outputTokens,
         storedSince: stored.get(r.callId) === d.binding };
     }),
+    next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].id : null,
+  };
+}
+
+export type UnusualCacheCall = Readonly<{ id: string; callId: string; markedAt: string; reportedBy: string;
+  /** Where the count was stated: a usage report, or the close of a session hold. One call can stand here once for each. */
+  source: "report" | "hold"; companyId: string | null; provider: string; model: string; inputTokens: number; outputTokens: number;
+  cacheWriteTokens: number; cacheReadTokens: number;
+  /** What the count was priced at, and what the same call costs without the cache parts. */
+  costMicros: string; withoutCacheMicros: string }>;
+
+/** Calls whose client said practically the whole prompt was read from the cache, newest first. */
+export async function listUnusualCache(tx: Tx, tenantId: string, after?: string): Promise<{ calls: UnusualCacheCall[]; next: string | null }> {
+  const where = { tenantId, action: REPORT_ACTION.unusualCache };
+  if (after && !await tx.activityLog.findFirst({ where: { ...where, id: after }, select: { id: true } })) return { calls: [], next: null };
+  const rows = await tx.activityLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: UNKNOWN_PAGE + 1,
+    ...(after ? { cursor: { id: after }, skip: 1 } : {}) });
+  const page = rows.slice(0, UNKNOWN_PAGE);
+  // A part the client did not name is absent in the row.
+  type Details = Omit<UnusualCacheCall, "id" | "markedAt" | "reportedBy" | "source" | "cacheWriteTokens"> & { cacheWriteTokens?: number };
+  return {
+    calls: page.map(r => ({ cacheWriteTokens: 0, ...(r.details as unknown as Details), id: r.id, markedAt: r.createdAt.toISOString(),
+      reportedBy: r.actor, source: r.resource === HOLD_RESOURCE ? "hold" as const : "report" as const })),
     next: rows.length > UNKNOWN_PAGE ? page[page.length - 1].id : null,
   };
 }

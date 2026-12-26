@@ -157,6 +157,7 @@
         "connection_changed": "La connessione o i suoi permessi sono cambiati da quando è stato chiesto. Ora è possibile solo un no.",
         "asks_off": "Le richieste di programmi esterni sono disattivate. Ora è possibile solo un no.",
         "not_yours": "Solo la persona a cui è stato chiesto può dire sì. È possibile un no.",
+        "other_device": "Si può consentire solo sul computer o sul telefono in cui è stato chiesto. Un no è sempre possibile.",
         "onlyNo": "Ora è possibile solo un no.",
         "reminder": "Promemoria giornaliero",
         "reminderDesc": "Una volta al giorno tra le 9:00 e le 18:00 della tua ora, senza suono, finché qualcosa attende la tua decisione."
@@ -1604,6 +1605,7 @@
         "noTools": "Nessuna chiamata agli strumenti",
         "model": "Modello",
         "noModel": "Nessun dato del modello per questo passaggio",
+        "unknownModel": "Il modello impostato per questo passaggio ({chosen}) non è nell'elenco di questo provider. Il lavoro è stato svolto da {model}.",
         "mode": "Modalità modello",
         "modes": {
           "DIRECT": "Diretta",
@@ -2156,6 +2158,8 @@
       "close": "Chiudi",
       "stale": "Il limite è cambiato o l'offerta è scaduta e non è stato avviato nulla. Controlla la nuova offerta.",
       "limitLost": "Il limite di costo che hai approvato non può più essere garantito, quindi non è stato speso altro. Avvia di nuovo l'esecuzione per vedere il limite attuale.",
+      "limitReached": "Questa esecuzione si è fermata perché è stato raggiunto un limite di spesa.",
+      "stepLimitReached": "È stato raggiunto un limite di spesa.",
       "expired": "Questa offerta è scaduta e non è stato avviato nulla. Chiudi questa finestra e avvia di nuovo per riceverne un’altra.",
       "noticeTitle": "Problema nell’avvio dell’esecuzione",
       "malformed": "Non è stato possibile leggere il limite di costo di questa esecuzione. Non è stato avviato nulla. Ricarica la pagina e riprova.",

@@ -22,6 +22,8 @@ import {
 } from "./scoped-policy";
 import { listSitePermissions, type SiteEntry } from "./site-inventory";
 import { askSitePermission, claimSitePermission, permissionContext as context, permissionRequest } from "./site-permission-request";
+import { openSiteQuestion, withdrawSiteQuestion } from "./site-question-open";
+import { approvalsWait } from "./wait-switch";
 import { capturePairingHandle } from "../device-pairing/handle";
 
 type Tx = Parameters<Parameters<typeof tenantTx>[0]>[0];
@@ -173,7 +175,18 @@ export function sitePermissionRouter() {
   // The answer of the caller's own question, taken once.
   direct("/claim", async (actor, req) => {
     const parsed = revokeBody.safeParse(req.body);
-    return parsed.success ? { status: await claimSitePermission(actor, parsed.data.decisionId) } : null;
+    return parsed.success ? await claimSitePermission(actor, parsed.data.decisionId) : null;
+  });
+
+  // OTO-02 (APPROVALS_WAIT, OFF = 404): a question that waits is opened for each try of an answer, and taken back by who asked.
+  r.post(["/open", "/withdraw"], (_req, res, next) => (approvalsWait() ? next() : notFound(res)));
+  direct("/open", async (actor, req) => {
+    const parsed = revokeBody.safeParse(req.body);
+    return parsed.success ? { opened: await openSiteQuestion(actor, parsed.data.decisionId) } : null;
+  });
+  direct("/withdraw", async (actor, req) => {
+    const parsed = revokeBody.safeParse(req.body);
+    return parsed.success ? { withdrawn: await withdrawSiteQuestion(actor, parsed.data.decisionId) } : null;
   });
 
   return r;

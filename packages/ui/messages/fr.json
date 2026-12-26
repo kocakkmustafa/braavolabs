@@ -157,6 +157,7 @@
         "connection_changed": "La connexion ou ses droits ont changé depuis la demande. Seul un non est possible maintenant.",
         "asks_off": "Les demandes de programmes externes sont désactivées. Seul un non est possible maintenant.",
         "not_yours": "Seule la personne à qui la demande est adressée peut dire oui. Un non est possible.",
+        "other_device": "Vous ne pouvez l’autoriser que sur l’ordinateur ou le téléphone où la question a été posée. Un non est toujours possible.",
         "onlyNo": "Seul un non est possible maintenant.",
         "reminder": "Rappel quotidien",
         "reminderDesc": "Une fois par jour entre 9:00 et 18:00 à votre heure, sans son, tant que quelque chose attend votre décision."
@@ -1604,6 +1605,7 @@
         "noTools": "Aucun appel d'outil",
         "model": "Modèle",
         "noModel": "Aucune donnée de modèle pour cette étape",
+        "unknownModel": "Le modèle défini pour cette étape ({chosen}) ne figure pas dans la liste de ce fournisseur. Le travail a été réalisé par {model}.",
         "mode": "Mode de modèle",
         "modes": {
           "DIRECT": "Direct",
@@ -2156,6 +2158,8 @@
       "close": "Fermer",
       "stale": "La limite a changé ou l’offre a expiré, et rien n’a démarré. Examinez la nouvelle offre.",
       "limitLost": "La limite de coût que vous avez approuvée ne peut plus être garantie, donc rien de plus n’a été dépensé. Relancez l’exécution pour voir la limite actuelle.",
+      "limitReached": "Cette exécution s’est arrêtée car une limite de dépenses a été atteinte.",
+      "stepLimitReached": "Une limite de dépenses a été atteinte.",
       "expired": "Cette offre a expiré et rien n’a démarré. Fermez cette fenêtre et relancez pour en obtenir une nouvelle.",
       "noticeTitle": "Problème au démarrage de l’exécution",
       "malformed": "La limite de coût de cette exécution n’a pas pu être lue. Rien n’a démarré. Rechargez la page et réessayez.",

@@ -47,7 +47,7 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  async function world(budgetUsd: { tenant?: number; company?: number } = {}, provider: { name: "DEEPSEEK" | "GOOGLE"; model: string } = { name: "DEEPSEEK", model: MODEL }) {
+  async function world(budgetUsd: { tenant?: number; company?: number } = {}, provider: { name: "DEEPSEEK" | "GOOGLE" | "OPENAI"; model: string } = { name: "DEEPSEEK", model: MODEL }) {
     const seed = await seedTenant(db, "mal01s");
     const { tenantId, companyId } = seed;
     tenants.push(tenantId);
@@ -110,6 +110,51 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
       expect(matchConversationCalls("c", true, [{ ...row, hold: wrong }])).toMatchObject({ status: "unknown", reason: "unreadable" });
     }
     expect((await w.events("session.hold.reserve")).map(e => e.actor)).toEqual([w.memberId]);
+  }, 60_000);
+
+  it("counts the written and the read part of the prompt once: hold, chat ledger and answer name one amount", async () => {
+    const w = await world({ company: 5 }, { name: "OPENAI", model: "gpt-6-sol" });
+    const ask = async (usage: unknown) => {
+      dispatch.mockReset().mockImplementation(reply({ model: "gpt-6-sol", usage }));
+      const { body: { id } } = await w.call("POST", "/research/conversations", {});
+      const answer = await w.chat({ conversationId: id });
+      await w.call("POST", `/research/conversations/${id}/close`, {});
+      return { cost: answer.body.totalCostUsd, hold: (await w.holds()).at(-1)!, ledger: (await w.call("GET", `/research/conversations/${id}/usage`)).body };
+    };
+    const details = (cache_write_tokens: number, cached_tokens: number) => ({ prompt_tokens: 1_200, completion_tokens: 10,
+      prompt_tokens_details: { cache_write_tokens, cached_tokens } });
+    // $2.50 written, $0.20 read, $2 the rest, $10 out.
+    const one = await ask(details(1_000, 100));
+    expect(one.hold).toMatchObject({ state: "settled", actual: 2_500n + 20n + 200n + 100n });
+    expect(one.ledger).toMatchObject({ status: "matched", totalMicroUsd: "2820", calls: 1, tokens: { inputTokens: "1200", outputTokens: "10" } });
+    expect(one.cost).toBe(0.00282);
+    // The close keeps what the amount was made of.
+    expect((await w.events("session.hold.settle")).map(e => e.details)).toMatchObject([
+      { actualMicros: "2820", inputTokens: 1_200, outputTokens: 10, cacheWriteTokens: 1_000, cacheReadTokens: 100 }]);
+    // Counts that contradict each other: the whole prompt as written, the same amount in all three.
+    const odd = await ask(details(1_000, 900));
+    expect(odd.hold).toMatchObject({ state: "settled", actual: 3_000n + 100n });
+    expect(odd.ledger).toMatchObject({ status: "matched", totalMicroUsd: "3100" });
+    expect(odd.cost).toBe(0.0031);
+  }, 60_000);
+
+  it("asks once under a turn limit of one, and returns that one turn or none: chat and evaluation read its parts", async () => {
+    const w = await world({ company: 5 }, { name: "OPENAI", model: "gpt-6-sol" });
+    const answer = (message: unknown, finish_reason: string) => async () => new Response(JSON.stringify({ model: "gpt-6-sol", choices: [{ message, finish_reason }],
+      usage: { prompt_tokens: 1_200, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1_000 } } }), { status: 200, headers: { "content-type": "application/json" } });
+    const { runAgentLoop } = await import("../../modules/agent/claude");
+    const once = () => runAgentLoop({ systemPrompt: "test", userMessage: "hello", toolNames: [], maxTurns: 1, maxTokens: 1_000, tenantId: w.tenantId,
+      aiConfigOverride: { provider: "OPENAI", model: "gpt-6-sol", apiKey: randomUUID() }, overrideSource: "byok-default", callSession: session(w) });
+    dispatch.mockReset().mockImplementation(answer({ content: "done" }, "stop"));
+    const result = await once();
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(result.turns).toHaveLength(1);
+    expect(result).toMatchObject({ totalInputTokens: 1_200, turns: [{ inputTokens: 1_200, cacheReadTokens: 1_000 }] });
+    // A tool nobody offered: refused after the answer, not asked again, and the paid call is settled at its parts.
+    dispatch.mockReset().mockImplementation(answer({ content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "none", arguments: "{}" } }] }, "tool_calls"));
+    await expect(once()).rejects.toThrow(/not allowed/);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(await w.holds()).toMatchObject([1, 2].map(() => ({ state: "settled", actual: 400n + 200n + 100n })));
   }, 60_000);
 
   it("names what the client must do: a budget that is reached is 402, a missing company 409, a foreign company 404", async () => {
@@ -197,7 +242,9 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(cheap).toMatchObject({ state: "settled", actual: cheap.maximum });
     const dear = await run(reply({ model: "claude-opus-5-5", usage: { prompt_tokens: 100_000, completion_tokens: 1_000 } }));
     expect(dear.actual).toBe(settledMicros("claude-opus-5-5", 100_000, 1_000));
-    expect((await w.events("budget.session.overrun"))).toHaveLength(1);
+    // The row names the model whose price the amount is.
+    expect((await w.events("budget.session.overrun")).map(e => e.details)).toMatchObject([
+      { answeredModel: "claude-opus-5-5", inputTokens: 100_000, outputTokens: 1_000, actualMicros: dear.actual!.toString() }]);
     expect((await db.spendFence.findUnique({ where: { tenantId: w.tenantId } }))?.halted).toBe(false);
     expect(await w.events("session.hold.settled-worst-case")).toHaveLength(7);
   }, 60_000);

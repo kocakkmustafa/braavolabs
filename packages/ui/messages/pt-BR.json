@@ -157,6 +157,7 @@
         "connection_changed": "A conexão ou suas permissões mudaram desde a pergunta. Agora só é possível um não.",
         "asks_off": "Os pedidos de programas externos estão desativados. Agora só é possível um não.",
         "not_yours": "Só a pessoa a quem isto foi perguntado pode dizer sim. Um não é possível.",
+        "other_device": "Só é possível permitir no computador ou telefone em que foi perguntado. Um não é sempre possível.",
         "onlyNo": "Agora só é possível um não.",
         "reminder": "Lembrete diário",
         "reminderDesc": "Uma vez por dia entre 9:00 e 18:00 no seu horário, sem som, enquanto algo aguarda sua decisão."
@@ -1604,6 +1605,7 @@
         "noTools": "Nenhuma chamada de ferramenta",
         "model": "Modelo",
         "noModel": "Sem dados de modelo para esta etapa",
+        "unknownModel": "O modelo definido para esta etapa ({chosen}) não está na lista deste provedor. O trabalho foi feito por {model}.",
         "mode": "Modo do modelo",
         "modes": {
           "DIRECT": "Direto",
@@ -2156,6 +2158,8 @@
       "close": "Fechar",
       "stale": "O limite mudou ou a oferta expirou, e nada foi iniciado. Revise a nova oferta.",
       "limitLost": "O limite de custo que você aprovou não pode mais ser garantido, por isso nada mais foi gasto. Inicie a execução de novo para ver o limite atual.",
+      "limitReached": "Esta execução parou porque um limite de gastos foi atingido.",
+      "stepLimitReached": "Um limite de gastos foi atingido.",
       "expired": "Esta oferta expirou e nada foi iniciado. Feche esta janela e inicie de novo para receber outra.",
       "noticeTitle": "Problema ao iniciar a execução",
       "malformed": "Não foi possível ler o limite de custo desta execução. Nada foi iniciado. Recarregue a página e tente de novo.",

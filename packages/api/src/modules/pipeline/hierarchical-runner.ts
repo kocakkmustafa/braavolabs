@@ -536,6 +536,7 @@ function ensureDelegateToolRegistered(): void {
             // BRA-P0-06c: adımı fiilen sunan sağlayıcı/model (makbuz `step` kanıtı okur).
             ...(workerResult.provider ? { provider: workerResult.provider } : {}),
             ...(workerResult.model ? { model: workerResult.model } : {}),
+            ...(workerResult.unknownModel ? { unknownModel: workerResult.unknownModel } : {}),
           } as any,
           costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
           ...workerSpend.tokens(),

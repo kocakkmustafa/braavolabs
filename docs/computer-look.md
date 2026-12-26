@@ -93,6 +93,8 @@ The model's own tool loop is the loop; `run/computer-turns.ts` is the supervisor
 - At most two looks without an action between them.
 - At most 12 looks and 12 actions for one step of one run, and 30 minutes after its first look, counted from the committed `pca_` runs of that run and step
   **name**, under the owner's lock (a started-again step has a new row). Every written look counts, whatever came of it.
+  With `APPROVALS_WAIT` a step can wait for its owner between two looks: the 30 minutes then begin again with the first look
+  after the answer, the two numbers count on.
 - The loop of such a step may have 30 turns instead of 10. Look and action are two tools, so the stop for five equal calls in a row still works and is not met by turns of both.
 - Looks are no actions: `earlier` does not count them, and after an action whose outcome is not known only a look is allowed.
 - The computer's place of the owner is shared (`busy`). A look nobody starts ends after the normal time to be claimed; while the native question is open the lease is kept.

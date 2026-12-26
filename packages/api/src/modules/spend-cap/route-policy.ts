@@ -74,7 +74,8 @@ export function assertNotPlatformRoute(route: SpendRoute): void {
 /**
  * Premium over the base list price that a single call can reach: prompt-cache
  * writes (1.25x input), long-context tiers (2x input, 1.5x output). A call is
- * bounded at WORST_CASE_FACTOR times the base rate.
+ * bounded at WORST_CASE_FACTOR times the base rate. Where both meet (GPT-6 above
+ * 272K: 2.5x) the listed write rate is held instead (worstPrice).
  */
 export const WORST_CASE_FACTOR = 2n;
 /** Base-rate exceptions where a higher tier is more than the factor covers. */
@@ -86,6 +87,20 @@ const TIER_OVERRIDES: Record<string, { inputPerM: number; outputPerM: number; ab
   "gpt-6-luna": { inputPerM: 0.2, outputPerM: 0.75, aboveInputTokens: 272_000, withinFactor: true },
   "openai/gpt-6-sol": { inputPerM: 4, outputPerM: 15, aboveInputTokens: 272_000, withinFactor: true },
   "openai/gpt-6-luna": { inputPerM: 0.2, outputPerM: 0.75, aboveInputTokens: 272_000, withinFactor: true },
+};
+type CacheRate = { readPerM: number; writePerM?: number };
+const SOL: { base: CacheRate; long: CacheRate } = { base: { readPerM: 0.2, writePerM: 2.5 }, long: { readPerM: 0.4, writePerM: 5 } };
+const LUNA: typeof SOL = { base: { readPerM: 0.01, writePerM: 0.125 }, long: { readPerM: 0.02, writePerM: 0.25 } };
+/**
+ * What the written and the read part of a prompt cost per 1M tokens, only where the provider's page lists it (read
+ * 2026-12-26; spend-policy.md names the pages). Everything else is counted at the input price, which is never below a read.
+ */
+const CACHE_RATES: Record<string, { base: CacheRate; long?: CacheRate }> = {
+  "gpt-6-sol": SOL, "openai/gpt-6-sol": SOL, "gpt-6-luna": LUNA, "openai/gpt-6-luna": LUNA,
+  // At the peak-hour rate, like the table.
+  "deepseek-flash": { base: { readPerM: 0.006 } },
+  "deepseek-v4-pro": { base: { readPerM: 0.044 } },
+  "mistral-large-4-0": { base: { readPerM: 0.07 } },
 };
 /** Per-message framing tokens and fixed overhead added to the byte bound. */
 const FRAME_TOKENS_PER_MESSAGE = 64;
@@ -155,7 +170,7 @@ export function listPriceAt(model: string, inputTokens: number): { inputPerM: nu
   return tier && inputTokens > tier.aboveInputTokens ? { inputPerM: tier.inputPerM, outputPerM: tier.outputPerM } : null;
 }
 
-function worstPrice(model: string): Scaled | null {
+function worstPrice(model: string, inputTokens: bigint): Scaled | null {
   const entry = priceEntry(model);
   if (!entry) return null;
   const listed = Object.hasOwn(TIER_OVERRIDES, entry.key) ? TIER_OVERRIDES[entry.key] : null;
@@ -163,7 +178,10 @@ function worstPrice(model: string): Scaled | null {
   const input = tier ? scale(tier.inputPerM) : entry.input;
   const output = tier ? scale(tier.outputPerM) : entry.output;
   if (!input || !output) return null;
-  return { input: input * WORST_CASE_FACTOR, output: output * WORST_CASE_FACTOR };
+  const held = input * WORST_CASE_FACTOR;
+  const written = listed && inputTokens > BigInt(listed.aboveInputTokens) && Object.hasOwn(CACHE_RATES, entry.key)
+    ? scale(CACHE_RATES[entry.key].long?.writePerM ?? 0) : null;
+  return { input: written !== null && written > held ? written : held, output: output * WORST_CASE_FACTOR };
 }
 
 /** micro-USD for `tokens` at `perMScaled` (micro-USD per 1M tokens ×1e6), rounded up. */
@@ -214,22 +232,60 @@ export function measureCall(payload: { system: string; messages: readonly unknow
  */
 export function worstCaseMicros(model: string, bound: CallBound): bigint | null {
   if (!validBound(bound)) return null;
-  const price = worstPrice(model);
-  if (!price) return null;
   const inputTokens = BigInt(bound.inputBytes) + BigInt(bound.messageCount * FRAME_TOKENS_PER_MESSAGE + FRAME_TOKENS_FIXED) + BigInt(bound.imageTokens ?? 0);
+  const price = worstPrice(model, inputTokens);
+  if (!price) return null;
   const total = cost(inputTokens, price.input) + cost(BigInt(bound.maxOutputTokens), price.output);
   return total > 0n ? total : null;
 }
 
-/** Settled cost from reported usage at the base list price, or null (unknown). */
-export function settledMicros(model: string, inputTokens: number, outputTokens: number): bigint | null {
-  if (![inputTokens, outputTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+/** The parts of the prompt a provider wrote to or read from its cache. Both lie inside the input tokens and never overlap. */
+export type CacheTokens = { cacheWriteTokens?: number; cacheReadTokens?: number };
+
+/** Only the reported parts, so that a call without them keeps its shape. */
+export const cacheTokens = (from: CacheTokens): CacheTokens => ({
+  ...(from.cacheWriteTokens ? { cacheWriteTokens: from.cacheWriteTokens } : {}),
+  ...(from.cacheReadTokens ? { cacheReadTokens: from.cacheReadTokens } : {}),
+});
+
+/**
+ * Settled cost from reported usage at the list price, or null (unknown). A
+ * reported cache part has its own price where one is listed (CACHE_RATES), else
+ * the input price, as an unreported one has.
+ */
+export function settledMicros(model: string, inputTokens: number, outputTokens: number, cache: CacheTokens = {}): bigint | null {
+  const written = cache.cacheWriteTokens ?? 0, read = cache.cacheReadTokens ?? 0;
+  if (![inputTokens, outputTokens, written, read].every(n => Number.isSafeInteger(n) && n >= 0) || written + read > inputTokens) return null;
   const entry = priceEntry(model);
   if (!entry) return null;
   // A listed higher tier applies to the whole call above its prompt threshold.
   const tier = Object.hasOwn(TIER_OVERRIDES, entry.key) ? TIER_OVERRIDES[entry.key] : null;
-  const input = tier && inputTokens > tier.aboveInputTokens ? scale(tier.inputPerM) : entry.input;
-  const output = tier && inputTokens > tier.aboveInputTokens ? scale(tier.outputPerM) : entry.output;
+  const long = tier !== null && inputTokens > tier.aboveInputTokens;
+  const input = long ? scale(tier.inputPerM) : entry.input;
+  const output = long ? scale(tier.outputPerM) : entry.output;
   if (!input || !output) return null;
-  return cost(BigInt(inputTokens), input) + cost(BigInt(outputTokens), output);
+  const listed = Object.hasOwn(CACHE_RATES, entry.key) ? CACHE_RATES[entry.key] : null;
+  const rates = long ? listed?.long : listed?.base;
+  const writeRate = scale(rates?.writePerM ?? 0) ?? input, readRate = scale(rates?.readPerM ?? 0) ?? input;
+  // One sum, rounded up once: three rounded parts could end above the hold.
+  const prompt = BigInt(inputTokens - written - read) * input + BigInt(written) * writeRate + BigInt(read) * readRate;
+  return cost(1n, prompt) + cost(BigInt(outputTokens), output);
+}
+
+/** From this prompt size on a client's cache count is looked at: providers cache from about here on, and below it little money is at stake. */
+export const UNUSUAL_CACHE_FROM = 1_024;
+/** Fewer tokens than this not read from the cache are unusual: the next turn of a chat adds the last answer and a new message. */
+export const UNUSUAL_CACHE_REST = 8;
+
+/**
+ * A client's own count that says practically the whole prompt was read from the
+ * cache and costs less for it. Not a share: in a long chat 99.9% is normal
+ * (spend-policy.md has the numbers). Returns the price without the parts, or
+ * null when there is nothing to mark. It never changes a price.
+ */
+export function unusualCacheRead(model: string, inputTokens: number, outputTokens: number, cache: CacheTokens): bigint | null {
+  const read = cache.cacheReadTokens ?? 0;
+  if (!read || inputTokens < UNUSUAL_CACHE_FROM || inputTokens - read >= UNUSUAL_CACHE_REST) return null;
+  const counted = settledMicros(model, inputTokens, outputTokens, cache), without = settledMicros(model, inputTokens, outputTokens);
+  return counted !== null && without !== null && counted < without ? without : null;
 }

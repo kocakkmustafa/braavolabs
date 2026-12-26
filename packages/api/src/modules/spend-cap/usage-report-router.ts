@@ -13,8 +13,8 @@
 // A tenant-key report of unknown cost stops metered calls under a budget. An
 // administrator lists those (GET) and states the real cost of one (POST
 // .../settlement) or many (POST /usage-reports/settlements), corrects a known
-// one (POST .../correction) and sees what a cap refused (GET .../refused). All
-// need billing:budget, the bar for changing a budget.
+// one (POST .../correction), sees what a cap refused (GET .../refused) and which
+// counts name an unusual cache share (GET .../unusual-cache). All need billing:budget, the bar for changing a budget.
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
 import { requirePermission } from "../../middleware/require-permission";
@@ -22,7 +22,7 @@ import { rateLimit } from "../../middleware/rateLimit";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { roleCan, type AppRole } from "../../lib/rbac";
-import { correctUsageReport, listKnownReports, listRefusedReports, listUnknownReports, readUsageReports, recordUsageReport, settleUsageReport,
+import { correctUsageReport, listKnownReports, listRefusedReports, listUnknownReports, listUnusualCache, readUsageReports, recordUsageReport, settleUsageReport,
   settleUsageReports } from "../../lib/usage-report-store";
 
 export const usageReportRouter = Router();
@@ -77,6 +77,7 @@ const lists: Record<string, List> = {
   "unknown-cost": (tx, tenantId, after) => listUnknownReports(tx, tenantId, after),
   "known-cost": (tx, tenantId, after) => listKnownReports(tx, tenantId, after),
   refused: (tx, tenantId, after) => listRefusedReports(tx, tenantId, after),
+  "unusual-cache": (tx, tenantId, after) => listUnusualCache(tx, tenantId, after),
 };
 for (const [name, list] of Object.entries(lists)) {
   usageReportRouter.get(`/usage-reports/${name}`, requirePermission("billing:budget"), async (req, res, next) => {

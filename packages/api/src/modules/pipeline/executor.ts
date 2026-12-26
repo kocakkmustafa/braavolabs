@@ -35,6 +35,7 @@ import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
+import { approvalsWait } from "../approval/wait-switch";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
@@ -72,6 +73,8 @@ interface StepTakeover {
   claimedAt: Date | null;
   ledgerId: string;
   aiConfig: AIClientConfig;
+  /** The model picked for the handoff, when the provider does not list it and `aiConfig.model` runs instead. */
+  unknownModel?: string;
   resumeMessages: ChatMessage[];
 }
 
@@ -135,7 +138,9 @@ async function resolveStepTakeover(
         ]
       : [];
 
-  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages };
+  const picked = ledger.toModel?.trim();
+  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages,
+    ...(picked && picked !== aiConfig.model ? { unknownModel: picked.slice(0, 200) } : {}) };
 }
 
 /**
@@ -950,6 +955,7 @@ export async function executeStep(
           sight = looks?.sightFor(asker);
           const { Turns } = await import("../run/computer-turns");
           const turns = new Turns(sight);
+          turns.mayWait = approvalsWait() && (exactOn || !!toolGuard);
           extraTools = new Map(extraTools).set(computerActionTool, computerActionFor(asker, found.scope, undefined, turns));
           for (const tool of looks?.computerSightTools(asker, found.scope, turns) ?? []) extraTools.set(tool.name, tool);
         } else {
@@ -1095,6 +1101,7 @@ export async function executeStep(
       },
     });
     const result = modeRun.result;
+    const unknownModel = takeover ? takeover.unknownModel : result.unknownModel;
     // BRA-335 PR-2: every exit first drains the live cost writes (bounded), so none starts after the step ended
     await costTail?.finish();
 
@@ -1122,6 +1129,8 @@ export async function executeStep(
         // BRA-P0-06c: adımı fiilen sunan sağlayıcı/model (makbuz `step` kanıtı okur).
         ...(result.provider ? { provider: result.provider } : {}),
         ...(result.model ? { model: result.model } : {}),
+        // After a handoff the person's pick counts, not the agent's model.
+        ...(unknownModel ? { unknownModel } : {}),
       } as any,
       // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
       // this leg because the runner seeds the paused part itself.

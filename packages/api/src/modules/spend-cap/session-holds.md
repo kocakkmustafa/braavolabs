@@ -52,6 +52,17 @@ or `…/cancel` with `{ hold }`. `hold` is the reserve request again: the stored
 fingerprint covers tenant, person, session, company, provider, model and sizes.
 Only the person who reserved can close; for anybody else the hold does not exist.
 
+- `settle` may add `cacheWriteTokens` and `cacheReadTokens`, parts of
+  `inputTokens` (`spend-policy.md`); without them the input price counts.
+- The audit row of the close (`session.hold.settle`) keeps `inputTokens`,
+  `outputTokens` and the parts the client named, so that the amount can be
+  explained later; a part nobody named is absent, not zero. The server's own
+  calls (below) keep the same, also when they close at the maximum after a
+  counted answer: the action (`session.hold.settled-worst-case`) then says that
+  the amount is the maximum, or, when `answeredModel` is named, that model's
+  price of the counts. A close
+  that says the whole prompt was read from the cache is marked (`unusual-cache`
+  in `spend-policy.md`).
 - Settled at the server's price of the used tokens. A cost above the reservation
   is recorded in full with the audit row `budget.session.overrun`. It never
   halts the tenant.

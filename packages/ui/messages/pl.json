@@ -157,6 +157,7 @@
         "connection_changed": "Połączenie lub jego uprawnienia zmieniły się od czasu pytania. Teraz możliwa jest tylko odmowa.",
         "asks_off": "Prośby programów zewnętrznych są wyłączone. Teraz możliwa jest tylko odmowa.",
         "not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
+        "other_device": "Zgodę można dać tylko na komputerze lub telefonie, na którym zadano pytanie. Odmowa jest zawsze możliwa.",
         "onlyNo": "Teraz możliwa jest tylko odmowa.",
         "reminder": "Codzienne przypomnienie",
         "reminderDesc": "Raz dziennie między 9:00 a 18:00 Twojego czasu, bez dźwięku, dopóki coś czeka na Twoją decyzję."
@@ -1604,6 +1605,7 @@
         "noTools": "Brak wywołań narzędzi",
         "model": "Model",
         "noModel": "Brak danych o modelu dla tego kroku",
+        "unknownModel": "Modelu ustawionego dla tego kroku ({chosen}) nie ma na liście tego dostawcy. Pracę wykonał model {model}.",
         "mode": "Tryb modelu",
         "modes": {
           "DIRECT": "Bezpośredni",
@@ -2156,6 +2158,8 @@
       "close": "Zamknij",
       "stale": "Limit się zmienił lub oferta wygasła i nic nie uruchomiono. Sprawdź nową ofertę.",
       "limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nic więcej nie wydano. Uruchom ponownie, aby zobaczyć aktualny limit.",
+      "limitReached": "To uruchomienie zatrzymało się, bo osiągnięto limit wydatków.",
+      "stepLimitReached": "Osiągnięto limit wydatków.",
       "expired": "Ta oferta wygasła i nic nie uruchomiono. Zamknij to okno i uruchom ponownie, aby otrzymać nową.",
       "noticeTitle": "Problem z uruchomieniem",
       "malformed": "Nie udało się odczytać limitu kosztów tego wykonania. Nic nie uruchomiono. Odśwież stronę i spróbuj ponownie.",

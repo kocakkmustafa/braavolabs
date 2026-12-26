@@ -157,6 +157,7 @@
         "connection_changed": "Die Verbindung oder ihre Rechte haben sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
         "asks_off": "Anfragen von fremden Programmen sind ausgeschaltet. Jetzt ist nur noch ein Nein möglich.",
         "not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
+        "other_device": "Erlauben geht nur auf dem Computer oder Telefon, auf dem gefragt wurde. Ein Nein ist immer möglich.",
         "onlyNo": "Jetzt ist nur noch ein Nein möglich.",
         "reminder": "Tägliche Erinnerung",
         "reminderDesc": "Einmal am Tag zwischen 9:00 und 18:00 Uhr Ortszeit, ohne Ton, solange etwas auf eine Entscheidung wartet."
@@ -1604,6 +1605,7 @@
         "noTools": "Keine Werkzeugaufrufe",
         "model": "Modell",
         "noModel": "Keine Modelldaten für diesen Schritt",
+        "unknownModel": "Das für diesen Schritt eingestellte Modell ({chosen}) ist bei diesem Anbieter nicht gelistet. Ausgeführt hat ihn {model}.",
         "mode": "Modellmodus",
         "modes": {
           "DIRECT": "Direkt",
@@ -2156,6 +2158,8 @@
       "close": "Schließen",
       "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
       "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb wurde nichts weiter ausgegeben. Starten Sie den Lauf erneut, um das aktuelle Limit zu sehen.",
+      "limitReached": "Dieser Lauf wurde gestoppt, weil ein Ausgabenlimit erreicht wurde.",
+      "stepLimitReached": "Ein Ausgabenlimit wurde erreicht.",
       "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
       "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",

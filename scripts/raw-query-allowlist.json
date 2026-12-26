@@ -86,8 +86,8 @@
   {
     "file": "packages/api/src/modules/telegram/ownership.ts",
     "kind": "queryRaw",
-    "count": 3,
-    "reason": "AJS-10/ENT-05 holdTenant and holdCompany in the caller's tenant transaction. Lock the tenant and company rows FOR KEY SHARE through commit, so a new OWNER or an account deletion waits. holdTenantAlone locks the tenant row FOR NO KEY UPDATE, one template install at a time. Bound tenant and company only."
+    "count": 4,
+    "reason": "AJS-10/ENT-05 holdTenant and holdCompany in the caller's tenant transaction. Lock the tenant and company rows FOR KEY SHARE through commit, so a new OWNER or an account deletion waits. holdTenantAlone locks the tenant row FOR NO KEY UPDATE, one template install at a time. holdAgents locks the agents of the bound company, joined to its tenant, FOR SHARE while a confirmed job is made. Bound tenant and company only."
   },
   {
     "file": "packages/api/src/modules/telegram/gate-store.ts",
@@ -136,6 +136,12 @@
     "kind": "queryRaw",
     "count": 4,
     "reason": "Tenant transaction only. Lock current role revisions, the tenant policy epoch and the user's revoke counter (definer reads) and the exact unrevoked permission through use. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/approval/phone-control.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "Tenant transaction only (tenantTx), always rolled back. One transaction-local lock_timeout, so that the look at the budget cannot hold the open transaction of the signature. Bound value only, reads and writes no row."
   },
   {
     "file": "packages/api/src/modules/approval/site-permission-request.ts",

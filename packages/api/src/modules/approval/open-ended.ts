@@ -12,6 +12,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { memberCompany } from "../../lib/company-scope";
+import { roleCan } from "../../lib/rbac";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { matchesN8n, REVIEW_WINDOW_MS, reviewFor } from "../external/n8n-approval";
@@ -22,7 +23,7 @@ import { lockApproval, lockRun } from "../run/lock";
 import { canonicalize, computeActionHash, GRANT_USE_WINDOW_MS } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 import { APPROVAL_LIST_SELECT } from "./list-select";
-import { isPermissionQuestion } from "./open-gate";
+import { computerOwner, isPermissionQuestion } from "./open-gate";
 import { presentApprovals } from "./present";
 import { cardNow, stepAgentsNow } from "./step-card";
 import { approvalsWait } from "./wait-switch";
@@ -35,7 +36,7 @@ const OLD_LIMIT_MS = 24 * 60 * 60_000;
 
 /** Why only a no is possible now. The clients have their own words for each. */
 export type Blocked = "run_over" | "workspace_gone" | "connection_gone" | "connection_changed" | "not_yours" |
-  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off";
+  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device" | "owner_gone";
 
 const refused = (code: string, message: string) => new AppError(409, message, undefined, code);
 export const changedNow = () => refused("APPROVAL_CHANGED", "This changed since it was opened; read it again");
@@ -76,6 +77,12 @@ export async function goneReason(tx: Tx, tenantId: string, row: WaitingRow): Pro
       where: { id: connectionId, tenantId, OR: companyScope(company.id) }, select: { id: true } });
     if (!conn) return "connection_gone";
   }
+  // Only the owner of the computer can answer it. Once they left the company or may not decide any more, nobody can.
+  const owner = computerOwner(row);
+  if (owner !== undefined) {
+    const person = owner && await tx.companyMember.findFirst({ where: { tenantId, companyId: company.id, userId: owner }, select: { user: { select: { role: true } } } });
+    if (!person || !roleCan(person.user.role, "approval:decide")) return "owner_gone";
+  }
   return (await cardNow(tx, tenantId, row)).gone ? "step_gone" : null;
 }
 
@@ -102,6 +109,9 @@ async function stateNow(tx: Tx, actor: Actor, row: WaitingRow): Promise<{ digest
     binding = conn && controlBinding(conn);
     blocked = !outsideAsksEnabled() ? "asks_off" : !conn || !asAsked(conn, m) ? "connection_changed" : null;
   }
+  // The words go to a step that works on this one person's computer: nobody else's may.
+  const owner = computerOwner(row);
+  if (!blocked && owner !== undefined && owner !== userId) blocked = "not_yours";
   const step = blocked ? null : await cardNow(tx, tenantId, row);
   if (step?.planChanged) blocked = "plan_changed";
   // The person as they are now: a changed role or a new membership is another person to this window.
@@ -143,7 +153,13 @@ export async function openCard(actor: Actor, id: string, seen?: string) {
   const missing = () => new AppError(404, "Approval not found");
   if (!approvalsWait()) throw missing();
   const mine = await prisma.approval.findFirst({ where: { id, run: { pipeline: { company: memberCompany(actor) } } },
-    select: { id: true, runId: true, type: true, metadata: true } });
+    select: { id: true, runId: true, type: true, metadata: true, openEnded: true } });
+  if (mine?.openEnded && isPermissionQuestion(mine)) {
+    // Allowed only on the computer or phone it was asked on (site-question-open.ts); here it can be refused.
+    const card = await cardAsShown(actor, id);
+    if (!card) throw new AppError(409, "Approval already decided");
+    return { card, shown: (card as { shown?: string }).shown, changed: false, window: null, until: null, blocked: "other_device" as const };
+  }
   if (!mine || !mayWait(mine)) throw missing();
   const { state, now, refreshed } = await tenantTx(async (tx) => {
     await lockApproval(tx, id, tenantId);

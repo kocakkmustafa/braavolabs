@@ -93,6 +93,49 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     expect([tenant, company]).toEqual([actual, actual]);
   });
 
+  it("prices the written and the read part of a prompt the client names, and the same statement again alike", async () => {
+    const { seed, user } = await world({ tenant: 5 });
+    const s = await store();
+    const hold = ask(seed, { provider: "OPENAI", model: "gpt-6-sol" });
+    expect(await reserve(seed, user, hold)).toMatchObject({ status: "reserved" });
+    const state = (over: Record<string, unknown>) => inTenant(seed.tenantId, tx => s.settleSessionHold(tx, seed.tenantId, { userId: user, reach: "own" },
+      hold.callId, { hold, inputTokens: 1_000, outputTokens: 0, ...over }));
+    expect(await state({ cacheWriteTokens: 600, cacheReadTokens: 401 })).toEqual({ status: "invalid" });
+    const said = { cacheWriteTokens: 600, cacheReadTokens: 400 };
+    expect(await state(said)).toEqual({ status: "settled", actualMicros: "1580" });
+    expect(await state(said)).toEqual({ status: "settled", actualMicros: "1580" });
+    expect(await state({})).toEqual({ status: "conflict" });
+    expect((await usage(seed)).tenant).toBe(1_580n);
+    // The audit row of the close explains the amount: counts and parts, once.
+    const closes = (tenantId: string) => db.activityLog.findMany({ where: { tenantId, action: "session.hold.settle" }, select: { details: true } });
+    expect(await closes(seed.tenantId)).toMatchObject([{ details: { inputTokens: 1_000, outputTokens: 0, ...said, actualMicros: "1580" } }]);
+    // A client that names no parts: the row does not claim zero.
+    const old = await world({ tenant: 5 }), plain = ask(old.seed);
+    await reserve(old.seed, old.user, plain);
+    await settle(old.seed, old.user, plain);
+    const [{ details }] = await closes(old.seed.tenantId);
+    expect(details).toMatchObject({ inputTokens: 100, outputTokens: 50 });
+    expect(Object.keys(details as object).filter(k => k.startsWith("cache"))).toEqual([]);
+  });
+
+  it("marks a close that says the whole prompt was read from the cache, once, at the same price", async () => {
+    const { seed, user } = await world({ tenant: 5 });
+    const s = await store();
+    const hold = ask(seed, { provider: "OPENAI", model: "gpt-6-sol", inputBytes: 40_000 });
+    await reserve(seed, user, hold);
+    const close = (cacheReadTokens: number, h = hold) => inTenant(seed.tenantId, tx => s.settleSessionHold(tx, seed.tenantId, { userId: user, reach: "own" },
+      h.callId, { hold: h, inputTokens: 10_000, outputTokens: 0, cacheReadTokens }));
+    for (let i = 0; i < 2; i++) expect(await close(10_000)).toEqual({ status: "settled", actualMicros: "2000" });
+    const usual = { ...hold, callId: `c.${randomUUID()}` };
+    await reserve(seed, user, usual);
+    expect(await close(9_856, usual)).toEqual({ status: "settled", actualMicros: "2260" });
+    const { listUnusualCache } = await import("../../lib/usage-report-store");
+    expect(await inTenant(seed.tenantId, tx => listUnusualCache(tx, seed.tenantId))).toEqual({ next: null, calls: [{ id: expect.any(String),
+      callId: hold.callId, markedAt: expect.any(String), reportedBy: user, source: "hold", companyId: seed.companyId, provider: "OPENAI", model: "gpt-6-sol",
+      inputTokens: 10_000, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 10_000, costMicros: "2000", withoutCacheMicros: "20000" }] });
+    expect((await usage(seed)).tenant).toBe(4_260n);
+  });
+
   it("refuses without room, a price, a readable budget or a company to count against", async () => {
     const { seed, user } = await world({ tenant: 0.01 });
     const big = { maxOutputTokens: 2_000_000 };

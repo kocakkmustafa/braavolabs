@@ -81,6 +81,22 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("a computer question whose owner cannot answer it any more is closed with that reason; one whose owner is here waits", async () => {
+    const person = async (role: "ADMIN" | "MEMBER", member: boolean) => {
+      const id = randomUUID();
+      await db.user.create({ data: { id, tenantId: seed.tenantId, email: `${id}@example.invalid`, passwordHash: "x", role } });
+      if (member) await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: "MEMBER" } });
+      return id;
+    };
+    const about = (userId: string) => card({ type: "INPUT", openEnded: true, metadata: { toolName: "computer_action", question: "Go on?", computerQuestion: { tenantId: seed.tenantId, userId, step: "Write" } } });
+    const here = await about(await person("ADMIN", true)), left = await about(await person("ADMIN", false)), noRight = await about(await person("MEMBER", true));
+    const plain = await card({ type: "INPUT", openEnded: true, metadata: { question: "Which colour?" } });
+    await cron();
+    for (const a of [here, plain]) expect(await row(a.id)).toMatchObject({ status: "PENDING", run: { status: "WAITING_APPROVAL" } });
+    for (const a of [left, noRight]) expect(await row(a.id)).toMatchObject({ status: "REJECTED", decidedBy: null, metadata: { closedBy: "system:gone", gone: "owner_gone" }, run: { status: "CANCELLED" } });
+    expect(await shown(left.id)).toMatchObject({ gone: "owner_gone" });
+  });
+
   it("an outside program: its own time ends it, without one it waits, without its connection it is closed", async () => {
     const { id } = await connection();
     const lapsed = await ask(id, new Date(Date.now() - HOUR)), before = await ask(id, new Date(Date.now() - HOUR), false);

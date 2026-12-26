@@ -17,9 +17,10 @@ import { confirmTelegramJob, pendingTelegram } from "./confirm";
 import { choiceSchema, telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { botIdSchema, telegramJobStore } from "./job-store";
-import { createTelegramJob, type TelegramJobAuthority } from "./jobs";
+import { createTelegramJob, StartRefused, type TelegramJobAuthority } from "./jobs";
 import { issueLinkCode, readLink, unlink } from "./links";
 import { linkStands, startWithLivePhone } from "./phone-session";
+import { consentWithStart, declineTelegramJob, openTelegramJob, waitingYes } from "./waiting";
 import { telegramWebhook, type ChatRoute } from "./webhook";
 
 // AJS-10 c, mounted at /api/v1/telegram/v1. 404 for everything while
@@ -115,8 +116,33 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     return { status: 201, body: { code, expiresInSeconds: seconds,
       url: botName ? `https://t.me/${botName}?start=${code}` : null } };
   });
-  phone("/pending", async (_req, pairing, actor) => ({ status: 200, body: await pendingTelegram(botId, pairing, actor) }));
+  phone("/pending", async (req, pairing, actor) => ({ status: 200, body: await pendingTelegram(botId, pairing, actor, req.body) }));
+  // OTO-02 (APPROVALS_WAIT, OFF = 404): a waiting question is opened before a yes, and a no ends it.
+  phone("/open", async (req, pairing, actor) => {
+    const job = await openTelegramJob(botId, pairing, actor, req.body);
+    return job && { status: 200, body: job };
+  });
+  phone("/decline", async (req, _pairing, actor) => {
+    const answer = await declineTelegramJob(botId, actor, req.body);
+    return answer && (answer === "declined" ? { status: 200, body: { status: "DECLINED" } } : { status: 409, body: { status: "START_UNCONFIRMED" } });
+  });
   phone("/confirm", async (req, pairing, actor) => {
+    const yes = waitingYes(req.body);
+    if (yes) {
+      const consent = consentWithStart(botId, pairing, actor, yes);
+      let given: boolean | undefined;
+      try {
+        if (await createTelegramJob(telegramJobStore({
+          botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
+          consent: async tx => given = await consent(tx),
+        }), yes.updateId)) return { status: 201, body: { status: "STARTED" } };
+      } catch (error) {
+        // Refused for certain, and nothing was spent: the question is open as before.
+        if (error instanceof StartRefused) return { status: 422, body: { status: "NOT_STARTED", open: true } };
+        throw error;
+      }
+      return given === false ? null : { status: 409, body: { status: "START_UNCONFIRMED" } };
+    }
     const updateId = await confirmTelegramJob(botId, pairing, actor, req.body);
     if (!updateId) return null;
     // The consent is already stored, so from here the answer is about the job

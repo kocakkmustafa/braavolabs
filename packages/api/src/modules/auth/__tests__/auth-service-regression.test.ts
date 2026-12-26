@@ -367,14 +367,50 @@ describe("password reset single-use boundary", () => {
     expect(users[0].passwordHash).toBe("old-password-hash");
   });
 
-  it.each([
-    ["daily_cap", true], ["address_cap", true], ["cap_unknown", true], ["http_401", false], ["timeout", false],
-  ])("a new link refused with %s: the earlier link stays valid = %s", async (reason, stays) => {
-    const earlier = { hash: users[0].resetTokenHash, until: users[0].resetTokenExpiresAt };
-    vi.mocked(sendPasswordResetEmail).mockRejectedValue(new EmailSendError(reason, "synthetic refusal"));
+  describe("with a sender that counts", () => {
+    beforeEach(() => { vi.stubEnv("ACCOUNT_MAIL_PROVIDER", "google"); });
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each([
+      ["daily_cap", true], ["address_cap", true], ["cap_unknown", true], ["http_401", false], ["timeout", false],
+    ])("a new link refused with %s: the earlier link stays valid = %s", async (reason, stays) => {
+      const earlier = { hash: users[0].resetTokenHash, until: users[0].resetTokenExpiresAt };
+      // As google-mail.ts does it: refused by the count before the link is saved, by Google after it.
+      const send = vi.mocked(sendPasswordResetEmail).mockImplementation(async mail => {
+        if (!stays) await mail.beforeSend?.();
+        throw new EmailSendError(reason, "synthetic refusal");
+      });
+      await requestPasswordReset(users[0].email);
+      await expect(send.mock.results[0]!.value).rejects.toThrow("synthetic refusal");
+      expect(users[0].resetTokenHash === earlier.hash).toBe(stays);
+      expect(users[0].resetTokenExpiresAt === earlier.until).toBe(stays);
+    });
+
+    it("of many requests in the same moment only the one with a mail changes the link", async () => {
+      const links: string[] = [];
+      const sends: Array<() => Promise<void>> = [];
+      vi.mocked(sendPasswordResetEmail).mockImplementation(mail => new Promise((resolve, reject) => {
+        const mine = sends.length;
+        sends.push(async () => {
+          if (mine !== 1) return reject(new EmailSendError("address_cap", "synthetic refusal"));
+          await mail.beforeSend?.();
+          links.push(new URL(mail.resetUrl).searchParams.get("token")!);
+          resolve();
+        });
+      }));
+      await Promise.all([1, 2, 3].map(() => requestPasswordReset(users[0].email)));
+      for (const send of sends.reverse()) await send();
+      await resetPassword(links[0]!, "NewPassword1");
+      expect(users[0].passwordHash).toBe("test-hash:NewPassword1");
+    });
+  });
+
+  it("without a sender that counts the link is saved before the answer", async () => {
+    const earlier = users[0].resetTokenHash;
+    vi.mocked(sendPasswordResetEmail).mockResolvedValue(undefined);
     await requestPasswordReset(users[0].email);
-    await vi.waitFor(() => expect(users[0].resetTokenHash === earlier.hash).toBe(stays));
-    expect(users[0].resetTokenExpiresAt === earlier.until).toBe(stays);
+    expect(users[0].resetTokenHash).not.toBe(earlier);
+    expect(vi.mocked(sendPasswordResetEmail).mock.calls[0]![0]).not.toHaveProperty("beforeSend");
   });
 
   it("rejects a link superseded during hashing and preserves the newer token", async () => {

@@ -10,7 +10,7 @@
 // The question never decides over the run: a refusal or an expiry does not
 // cancel it, an approval does not start it, an open one does not hold it
 // (open-gate.ts).
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { Request } from "express";
 import { z } from "zod";
@@ -22,7 +22,8 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
 import { executionAnchorPrefix } from "../run/anchor-run";
-import { buildApprovalStamp, computeActionHash } from "./exact-action";
+import { lockApproval } from "../run/lock";
+import { buildApprovalStamp, canonicalize, computeActionHash } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 import { endQuestions, isPermissionQuestion } from "./open-gate";
 import { applyPhonePermission, phonePermissionEnabled, requestPhonePermission } from "./phone-permission";
@@ -30,6 +31,7 @@ import {
   PERMISSION_QUESTION, claimPermission, currentPolicyRevision, observePermissionRole, permissionAction,
   permissionAuthority, permissionChoice, scopedPolicy,
 } from "./scoped-policy";
+import { approvalsWait, waitingColumns } from "./wait-switch";
 
 type Tx = Prisma.TransactionClient;
 type Actor = { tenantId: string; userId: string };
@@ -39,7 +41,7 @@ export const QUESTION_TTL_MS = 10 * 60_000;
 /** The phone's own grant lives at most 5 minutes, so its question does too. */
 export const PHONE_QUESTION_TTL_MS = 5 * 60_000;
 /** How long the permission itself lasts. "once" ends with its question. */
-const LASTS_MS = { task: 24 * 60 * 60_000, always: 30 * 24 * 60 * 60_000 };
+export const LASTS_MS = { task: 24 * 60 * 60_000, always: 30 * 24 * 60 * 60_000 };
 /** The sites the phone app can show exactly as signed (mobile lib/sitePermission.ts). */
 const PHONE_ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[1-9][0-9]{0,4})?$/;
 
@@ -72,7 +74,48 @@ export function permissionQuestion(approval: { type: string; metadata: unknown }
   return parsed.success ? parsed.data : "invalid";
 }
 
-export interface AskedPermission { decisionId: string; actionHash: string; expiresAt: number; phoneApprovalId?: string }
+export type PermissionQuestion = z.infer<typeof question>;
+
+/** `waits` (APPROVALS_WAIT): it stays open until the person answers; `expiresAt` is then only the end of this opening (site-question-open.ts). */
+export interface AskedPermission {
+  decisionId: string; actionHash: string; expiresAt: number; phoneApprovalId?: string; waits?: true; shown?: string;
+}
+
+/**
+ * The authority a yes of this person would be given under now, and `shown`, one value for what the question means to them:
+ * the site, the duration, their role and the agent as it is. The tenant's policy epoch is not in it: it moves with every
+ * change of anybody. Null: this cannot be asked now. Lock order of every check: authority rows, then the tenant epoch.
+ */
+export async function authorityNow(tx: Tx, actor: Actor, context: z.infer<typeof permissionContext>, origin: string,
+  duration: z.infer<typeof permissionChoice>["duration"]) {
+  const { tenantId, userId } = actor;
+  const { companyId, agentId } = context;
+  const authorizationRevision = await observePermissionRole(tx, { ...actor, ...context });
+  if (!authorizationRevision) return null;
+  const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { role: true } });
+  const agent = await tx.agent.findFirst({ where: { id: agentId, companyId, company: { tenantId } },
+    select: { name: true, role: true, systemPrompt: true, autonomy: true, tools: true, model: true } });
+  const member = await tx.companyMember.findFirst({ where: { tenantId, companyId, userId }, select: { id: true, role: true } });
+  const policyRevision = await currentPolicyRevision(tx, tenantId);
+  // Both decision routes ask for this role: never ask a person who cannot answer.
+  if (!user || !agent || !member || !policyRevision || !roleCan(user.role, "approval:decide")) return null;
+  const authority = permissionAuthority.parse({ ...actor, ...context, role: user.role, authorizationRevision, policyRevision,
+    toolName: "browser.read", origin, baseline: "inherit", restriction: "inherit",
+    // A supervised agent is asked about every single read.
+    mode: agent.autonomy === "SUPERVISED" ? "ask" : "auto", costMicros: 0, thresholdMicros: 1 });
+  if (scopedPolicy(authority) !== "eligible" && duration !== "once") return null;
+  const plain: unknown = JSON.parse(JSON.stringify(["site-question.v1", context, origin, duration, user.role, member, agent]));
+  return { authority, shown: createHash("sha256").update(canonicalize(plain)).digest("hex") };
+}
+
+/** The choice, the hash and the number of one opening, counted from now. */
+export function openingOf(authority: PermissionQuestion["authority"], { duration, surface }: Pick<PermissionQuestion["choice"], "duration" | "surface">,
+  now: Date, ttl: number) {
+  const { tenantId, runId, origin } = authority;
+  const choice = permissionChoice.parse({ duration, surface, expiresAt: now.getTime() + (duration === "once" ? ttl : LASTS_MS[duration]),
+    actionHash: computeActionHash({ tenantId, runId, type: "browser.read", toolName: "browser.read", input: { origin }, amountUsd: null }) });
+  return { choice, stamp: buildApprovalStamp(permissionAction(authority, choice), now, ttl) };
+}
 
 /** Null: refused, nothing is left open. */
 export async function askSitePermission(req: Request, actor: Actor, input: z.infer<typeof permissionRequest>):
@@ -99,19 +142,9 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
       metadata: { path: [PERMISSION_QUESTION, "authority", "userId"], equals: userId } };
     // The open question before the run, as in stop and claim. Changes nothing yet.
     await tx.approval.updateMany({ where: open, data: { tenantId } });
-    // Lock order of every check: authority rows, then the tenant epoch.
-    const authorizationRevision = await observePermissionRole(tx, { ...actor, ...context });
-    if (!authorizationRevision) return null;
-    const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { role: true } });
-    const agent = await tx.agent.findFirst({ where: { id: agentId, companyId, company: { tenantId } }, select: { autonomy: true } });
-    const policyRevision = await currentPolicyRevision(tx, tenantId);
-    // Both decision routes ask for this role: never ask a person who cannot answer.
-    if (!user || !agent || !policyRevision || !roleCan(user.role, "approval:decide")) return null;
-    const authority = permissionAuthority.parse({ ...actor, ...context, role: user.role, authorizationRevision, policyRevision,
-      toolName: "browser.read", origin, baseline: "inherit", restriction: "inherit",
-      // A supervised agent is asked about every single read.
-      mode: agent.autonomy === "SUPERVISED" ? "ask" : "auto", costMicros: 0, thresholdMicros: 1 });
-    if (scopedPolicy(authority) !== "eligible" && duration !== "once") return null;
+    const allowed = await authorityNow(tx, actor, context, origin, duration);
+    if (!allowed) return null;
+    const { authority, shown } = allowed;
     const now = await grantClockIn(tx);
     // One open question per person and run: a new one replaces it, so a client that
     // was restarted and lost its question can ask again.
@@ -122,10 +155,9 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
       if (closed.count === 1) await logClosed(tx, actor, userId, old.id, runId, "system:replaced");
     }
     const ttl = phone ? PHONE_QUESTION_TTL_MS : QUESTION_TTL_MS;
-    const choice = permissionChoice.parse({ duration, surface, expiresAt: now.getTime() + (duration === "once" ? ttl : LASTS_MS[duration]),
-      actionHash: computeActionHash({ tenantId, runId, type: "browser.read", toolName: "browser.read", input: { origin }, amountUsd: null }) });
-    const stamp = buildApprovalStamp(permissionAction(authority, choice), now, ttl);
-    const row = await tx.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "PENDING",
+    const { choice, stamp } = openingOf(authority, { duration, surface }, now, ttl);
+    const waits = waitingColumns();
+    const row = await tx.approval.create({ data: { ...stamp, ...waits, runId, type: "INPUT", status: "PENDING",
       description: "Site permission", createdAt: now,
       metadata: { toolName: "browser.read", [PERMISSION_QUESTION]: { authority, choice, ...(anchor ? { anchorRunId: anchor } : {}) } } },
     select: { id: true, createdAt: true } });
@@ -133,18 +165,20 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
     await tx.activityLog.create({ select: { id: true }, data: { tenantId, actor: userId, action: "site_permission.request",
       // Not "approval": the site is this person's matter, the team's activity list does not show it.
       resource: "scoped_permission", resourceId: row.id, details: { runId, origin, duration, surface } } });
-    return run && { row, authority, choice, stamp, pipelineId: run.pipelineId, replaced };
+    return run && { row, authority, choice, stamp, shown, waits: !!waits.openEnded, pipelineId: run.pipelineId, replaced };
   });
   if (!asked) return null;
-  const { row, authority, choice, stamp, pipelineId, replaced } = asked;
+  const { row, authority, choice, stamp, shown, waits, pipelineId, replaced } = asked;
   await endQuestions(tenantId, replaced);
-  const out = { decisionId: row.id, actionHash: stamp.actionHash, expiresAt: stamp.expiresAt.getTime() };
+  const out: AskedPermission = { decisionId: row.id, actionHash: stamp.actionHash, expiresAt: stamp.expiresAt.getTime(),
+    ...(waits ? { waits: true, shown } : {}) };
   if (!phone || !anchor) return out;
 
   let phoneApprovalId: string | null = null;
   try {
     await tenantTx(async tx => tx.run.create({ select: { id: true }, data: { id: anchor, tenantId, workspaceId: companyId, pipelineId,
       ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", input: {},
+      ...(waits ? { idempotencyKey: siteAnchorKey(row.id) } : {}),
       deadline: new Date((await grantClockIn(tx)).getTime() + PHONE_QUESTION_TTL_MS) } }));
     phoneApprovalId = await requestPhonePermission(transaction!, { owner: owner!, approvalId: row.id, authority, choice,
       phone: { deviceId: phone.deviceId, keyId: phone.keyId, challengeHash: phone.challengeHash },
@@ -178,9 +212,53 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
 }
 
 /** A question closed without an answer. Like the question itself not shown in the team's activity list; no site in it. */
-const logClosed = (tx: Tx, { tenantId }: Actor, by: string, decisionId: string, runId: string, closedBy: string) =>
+export const logClosed = (tx: Tx, { tenantId }: Actor, by: string, decisionId: string, runId: string, closedBy: string) =>
   tx.activityLog.create({ select: { id: true }, data: { tenantId, actor: by, action: "site_permission.closed",
     resource: "scoped_permission", resourceId: decisionId, details: { runId, closedBy } } });
+
+/** The one waiting run of a question on the phone (unique per tenant). Only a question that waits is asked there again. */
+export const siteAnchorKey = (decisionId: string) => "phone-site:" + decisionId;
+
+/**
+ * APPROVALS_WAIT: why a question can never be answered with yes any more: its run is over or another plan runs in it, or the
+ * workspace, the agent or the person is gone from it. Null: it can, now or when the run goes on. Reads only.
+ */
+export async function questionOver(tx: Tx, { authority: a }: PermissionQuestion): Promise<"run_over" | "workspace_gone" | "not_allowed" | null> {
+  const { tenantId, userId, companyId, agentId, runId, planVersion } = a;
+  const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { status: true, planVersion: true, completedAt: true } });
+  if (!run || run.completedAt || ["CANCELLED", "COMPLETED", "FAILED"].includes(run.status) || run.planVersion !== planVersion) return "run_over";
+  const company = await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { status: true } });
+  if (!company || company.status === "ARCHIVED") return "workspace_gone";
+  const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { role: true } });
+  const inside = await tx.companyMember.count({ where: { tenantId, companyId, userId } }) &&
+    await tx.agent.count({ where: { id: agentId, companyId, company: { tenantId } } });
+  return user && inside && roleCan(user.role, "approval:decide") ? null : "not_allowed";
+}
+
+/** Ends an open question without an answer, with the reason, in the caller's transaction. Its run on the phone: `endQuestions` after the commit. */
+export async function closeQuestion(tx: Tx, actor: Actor, decisionId: string, runId: string, by: string, closedBy: string, gone?: string): Promise<boolean> {
+  const { tenantId } = actor;
+  const row = await tx.approval.findFirst({ where: { id: decisionId, tenantId, runId, status: "PENDING" }, select: { metadata: true } });
+  if (!row) return false;
+  const { count } = await tx.approval.updateMany({ where: { id: decisionId, tenantId, runId, status: "PENDING" },
+    data: { status: "REJECTED", decidedAt: await grantClockIn(tx),
+      metadata: { ...row.metadata as Prisma.InputJsonObject, closedBy, ...(gone ? { gone } : {}) } } });
+  if (count !== 1) return false;
+  await logClosed(tx, actor, by, decisionId, runId, closedBy);
+  return true;
+}
+
+/** Whether the computer that asked still waits for the answer: it asks for it again and again. Kept for a minute, nowhere else. */
+const heardKey = (decisionId: string) => "site-question:heard:" + decisionId;
+const HEARD_S = 60;
+export async function askerListens(decisionId: string): Promise<boolean> {
+  const { redis } = await import("../../lib/redis");
+  return await redis.get(heardKey(decisionId)).catch(() => null) !== null;
+}
+async function heardAsker(decisionId: string) {
+  const { redis } = await import("../../lib/redis");
+  await redis.set(heardKey(decisionId), "1", "EX", HEARD_S).catch(() => undefined);
+}
 
 async function closeAnchor(actor: Actor, runId: string) {
   const { closeGrantAnchor } = await import("../run/execution-grant-request");
@@ -213,41 +291,75 @@ export async function copyPhoneVerdict(actor: Actor, phoneApprovalId: string, in
 }
 
 export type ClaimStatus = "pending" | "claimed" | "refused" | "used";
+/**
+ * Of a question that waits (APPROVALS_WAIT): `over`: nobody refused it, it was closed because it cannot be answered any more.
+ * `granted`: what the yes was given for, since its hash and end are those of the last opening.
+ */
+export interface Claimed {
+  status: ClaimStatus; over?: true;
+  granted?: { actionHash: string; expiresAt: number; principal: Record<string, string | number> };
+}
 
 /**
  * Turns the caller's own answered question into its permission, once. "claimed"
  * is said to one call only: for "once" it is the permission for one read.
  */
-export async function claimSitePermission(actor: Actor, decisionId: string): Promise<ClaimStatus> {
+export async function claimSitePermission(actor: Actor, decisionId: string): Promise<Claimed> {
   const { tenantId, userId } = actor;
   const read = (tx: Tx) => tx.approval.findFirst({ where: { id: decisionId, tenantId, run: { tenantId } },
-    select: { id: true, type: true, metadata: true, status: true, expiresAt: true, consumedAt: true } });
+    select: { id: true, type: true, metadata: true, status: true, expiresAt: true, consumedAt: true, openEnded: true } });
   const first = await tenantTx(async tx => ({ row: await read(tx), now: await grantClockIn(tx) }));
   const asked = first.row && permissionQuestion(first.row);
-  if (!first.row || !asked || asked === "invalid" || asked.authority.userId !== userId) return "refused";
-  const { authority, choice, phoneApprovalId } = asked;
+  if (!first.row || !asked || asked === "invalid" || asked.authority.userId !== userId) return { status: "refused" };
+  const { phoneApprovalId } = asked;
+  let latest = asked;
   if (first.row.status === "PENDING") {
+    const { authority, choice } = asked;
+    if (first.row.openEnded && choice.surface === "phone") await heardAsker(decisionId);
     if (phoneApprovalId) await copyPhoneVerdict(actor, phoneApprovalId, { op: "allow-site", approvalId: decisionId, authority, choice });
   }
-  const status = await tenantTx(async (tx): Promise<ClaimStatus> => {
+  const claimed = await tenantTx(async (tx): Promise<Claimed> => {
     // The approval before the run, as in every other writer. Changes nothing.
     await tx.approval.updateMany({ where: { id: decisionId, tenantId, status: "APPROVED", consumedAt: null }, data: { tenantId } });
     const row = await read(tx);
-    if (!row?.expiresAt) return "refused";
-    if (row.status === "PENDING") return row.expiresAt > await grantClockIn(tx) ? "pending" : "refused";
-    if (row.status !== "APPROVED") return "refused";
-    if (row.consumedAt) return "used";
+    if (!row) return { status: "refused" };
+    // Read again: a question that waits is written anew by each opening.
+    const stored = permissionQuestion(row);
+    if (!stored || stored === "invalid") return { status: "refused" };
+    latest = stored;
+    const { authority, choice } = stored;
+    const waits = row.openEnded && approvalsWait();
+    if (row.status === "PENDING" && waits) {
+      if (!await questionOver(tx, stored)) return { status: "pending" };
+      // Its run is over: said to who asked and closed with it, not left behind.
+      await lockApproval(tx, decisionId, tenantId);
+      const why = await questionOver(tx, stored);
+      return why && await closeQuestion(tx, actor, decisionId, authority.runId, "system", "system:gone", why)
+        ? { status: "refused", over: true } : { status: "pending" };
+    }
+    if (!row.expiresAt) return { status: "refused" };
+    if (row.status === "PENDING") return { status: row.expiresAt > await grantClockIn(tx) ? "pending" : "refused" };
+    if (row.status !== "APPROVED") return { status: "refused", ...(closedWithoutAnswer(row.metadata) ? { over: true } : {}) };
+    if (row.consumedAt) return { status: "used" };
     if (!await claimPermission(tx, authority, choice, decisionId)) {
       // Answered, but the run waits at another gate or is paused: take it when the run goes on.
       const parked = row.expiresAt > await grantClockIn(tx) && await tx.run.findFirst({ where: { id: authority.runId, tenantId,
         status: { in: ["WAITING_APPROVAL", "PAUSED"] } }, select: { id: true } });
-      return parked ? "pending" : "refused";
+      // Allowed, but its minutes ended before the run went on: nobody refused it, it is asked again.
+      return parked ? { status: "pending" } : { status: "refused", ...(waits ? { over: true } : {}) };
     }
     await tx.activityLog.create({ select: { id: true }, data: { tenantId, actor: userId, action: "site_permission.claim",
       resource: "scoped_permission", resourceId: decisionId,
       details: { runId: authority.runId, origin: authority.origin, duration: choice.duration, surface: choice.surface } } });
-    return "claimed";
+    const { tenantId: t, userId: u, companyId, agentId, runId, planVersion, role, authorizationRevision, policyRevision } = authority;
+    return { status: "claimed", ...(waits && row.expiresAt ? { granted: { actionHash: computeActionHash(permissionAction(authority, choice)),
+      expiresAt: row.expiresAt.getTime(),
+      principal: { tenantId: t, userId: u, companyId, agentId, runId, planVersion, role, authorizationRevision, policyRevision } } } : {}) };
   });
-  if (status === "refused") await withdrawPhoneQuestion(asked);
-  return status;
+  if (claimed.status === "refused") await withdrawPhoneQuestion(latest);
+  return claimed;
 }
+
+/** Closed by the server because its matter was gone, not refused by a person. */
+const closedWithoutAnswer = (metadata: unknown) =>
+  !!metadata && typeof metadata === "object" && (metadata as Record<string, unknown>).closedBy === "system:gone";
