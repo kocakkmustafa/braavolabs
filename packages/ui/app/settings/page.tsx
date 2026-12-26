@@ -773,7 +773,7 @@ function SettingsContent() {
                       {/* Toggle */}
                       <button
                         onClick={() => setNotifs((n) => ({ ...n, [item.key]: !n[item.key] }))}
-                        className="bv-switch relative flex-shrink-0 w-11 h-6 rounded-full transition-all ml-4"
+                        className="bv-switch relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4"
                         style={{
                           background: notifs[item.key]
                             ? "var(--bv-cobalt-glow)"
