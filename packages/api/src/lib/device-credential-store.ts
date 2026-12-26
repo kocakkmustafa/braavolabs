@@ -21,6 +21,21 @@ export async function auditPairing(tx: Prisma.TransactionClient, scope: Scope, c
   } });
 }
 
+/**
+ * Ending a phone and signing out write their log row first. The row holds the workspace, and only then the person is locked: the
+ * order of closing an account (user/account-closure.ts), so neither waits for the other. This error takes the row back
+ * when there was nothing to end.
+ */
+export class NothingEnded extends Error {}
+export async function undone<T>(work: () => Promise<T>, nothing: T): Promise<T> {
+  try {
+    return await work();
+  } catch (err) {
+    if (err instanceof NothingEnded) return nothing;
+    throw err;
+  }
+}
+
 const digest = /^[a-f0-9]{64}$/;
 const active = { enrolledAt: { not: null }, revokedAt: null };
 
@@ -60,12 +75,15 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
   const phoneSession = scopeSchema.shape.sessionId.optional().parse(authenticatedPhone);
   const candidates = new WeakMap<PublicKey, string>();
 
-  function scoped<T>(scope: Scope, work: (tx: Prisma.TransactionClient) => Promise<T>) {
+  /** `first` runs before the session and the person are locked. */
+  function scoped<T>(scope: Scope, work: (tx: Prisma.TransactionClient) => Promise<T>,
+    first?: (tx: Prisma.TransactionClient) => Promise<void>) {
     if (currentTenantId() !== tenantId || scope.tenantId !== tenantId ||
         scope.userId !== userId || scope.sessionId !== sessionId) throw new Error("Invalid pairing scope");
     return (delegation?.transaction ?? transaction ?? configured ?? tenantTx)(async tx => {
       const user = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { id: true } });
       if (!user) throw new Error("Invalid pairing owner");
+      await first?.(tx);
       if (configured && !delegation) {
         const [live] = await tx.$queryRaw<{ id: string }[]>`
           SELECT s.id FROM pairing_sessions s JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
@@ -141,16 +159,19 @@ export function deviceCredentialStore(origin: Scope, authenticatedPhone?: string
     },
     async revoke(scope, binding) {
       const where = { ...account, ...bindingSchema.parse(binding), ...active };
-      return scoped(scope, async tx => {
-        const row = await tx.deviceCredential.findFirst({ where, select: { challengeHash: true } });
-        if (!row) return false;
+      let challengeHash: string | undefined;
+      return undone(() => scoped(scope, async tx => {
+        if (challengeHash === undefined) return false;
         const result = await tx.deviceCredential.updateMany({
-          where: { ...where, challengeHash: row.challengeHash }, data: { revokedAt: new Date() },
+          where: { ...where, challengeHash }, data: { revokedAt: new Date() },
         });
-        if (result.count !== 1) return false;
-        await auditPairing(tx, owner, row.challengeHash, "revoke");
+        if (result.count !== 1) throw new NothingEnded();
         return true;
-      });
+      }, async tx => {
+        const row = await tx.deviceCredential.findFirst({ where, select: { challengeHash: true } });
+        challengeHash = row?.challengeHash;
+        if (row) await auditPairing(tx, owner, row.challengeHash, "revoke");
+      }), false);
     },
     async activeKey(scope, binding) {
       if (!phoneSession) return null;

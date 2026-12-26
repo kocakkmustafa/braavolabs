@@ -301,7 +301,17 @@ d("webhook intake with every switch on", () => {
 
   it("while an account is being closed, a webhook change waits for the tenant and holds neither company nor pipeline", async () => {
     const pipe = await hookPipeline({});
+    const other = await hookPipeline({ webhookSource: "github", webhookEvents: ["issues"] });
+    const given = await allow(other, "github", "42");
+    // An older value, still in the config: the operator's script moves it.
+    delete process.env.WEBHOOK_CREDENTIAL_STORE;
+    expect((await api("POST", "/intake-sources/slack", {})).status).toBe(201);
+    process.env.WEBHOOK_CREDENTIAL_STORE = "true";
+    const { sealCredentials } = await import("../../../scripts/ent-07-seal-credentials");
     for (const change of [
+      async () => ({ status: (await sealCredentials(true, a.companyId)).moved === 1 ? 200 : 500 }),
+      () => api("PUT", `/pipelines/${other}/trigger`, { events: ["issues"], source: "github" }),
+      () => api("POST", `/pipelines/${other}/senders/${given.body.id}/revoke`, {}),
       () => api("POST", "/intake-sources/github", {}),
       () => api("POST", "/templates/github-push/install", { pipelineId: pipe }),
       () => allow(pipe, "github"), // the install just made it a github pipeline
@@ -315,9 +325,9 @@ d("webhook intake with every switch on", () => {
           SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`).toHaveLength(1), { timeout: 10_000 });
         // Closing an account goes on to these two; before, the waiting change held them: a deadlock.
         await tx.$queryRaw`SELECT 1 FROM companies WHERE id = ${a.companyId} FOR UPDATE NOWAIT`;
-        await tx.$queryRaw`SELECT 1 FROM pipelines WHERE id = ${pipe} FOR UPDATE NOWAIT`;
+        await tx.$queryRaw`SELECT 1 FROM pipelines WHERE id IN (${pipe}, ${other}) FOR UPDATE NOWAIT`;
       }, { timeout: 20_000 });
-      expect((await answer!).status).toBe(201);
+      expect([200, 201]).toContain((await answer!).status);
     }
   });
 
