@@ -3822,14 +3822,16 @@ test("BRA-117 compose: worker uses the same database, RLS and queue values as th
   for (const key of ["DATABASE_URL", "TENANT_CONTEXT_FAIL_CLOSED", "RLS_BIND_SYSTEM_SCOPE", "REDIS_URL", "JWT_SECRET",
     "ENCRYPTION_KEY", "APP_URL", "LLM_PROVIDER", "ANTHROPIC_API_KEY", "CLAUDE_MODEL", "GROQ_API_KEY", "GROQ_TRIAL_MODEL",
     "EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "JOB_STATE_DUAL_WRITE", "SENTRY_DSN", "SENTRY_RELEASE",
-    "SENTRY_TRACES_SAMPLE_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT", "LOG_LEVEL", "EMAIL_PROVIDER", "EMAIL_API_KEY", "SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL",
+    "SENTRY_TRACES_SAMPLE_RATE", "OTEL_EXPORTER_OTLP_ENDPOINT", "LOG_LEVEL", "EMAIL_PROVIDER", "ACCOUNT_MAIL_PROVIDER", "EMAIL_API_KEY", "SENDGRID_API_KEY", "SENDGRID_FROM_EMAIL",
     // lib/outbound-gates.ts and the footer are read by agent tools (runner side), so the legal texts must match.
     "OUTBOUND_LEGAL_SENDER_ADDRESS", "OUTBOUND_LEGAL_UNSUBSCRIBE_TEXT", "VOICE_AI_DISCLOSURE_TEXT", "VOICE_CALL_WINDOW"]) {
     assert.ok(envValue(worker, key), `worker sets ${key}`);
     assert.equal(envValue(worker, key), envValue(api, key), key);
   }
   assert.match(envValue(worker, "OTEL_SERVICE_NAME"), /^\$\{OTEL_WORKER_SERVICE_NAME:-ai-company-os-worker\}$/);
-  for (const key of ["API_HOST", "ALLOWED_ORIGINS", "STRIPE_SECRET_KEY", "GOOGLE_CLIENT_SECRET", "APPLE_PRIVATE_KEY", "MARKETPLACE_ADMIN_EMAILS", "RUN_WORKER_ENABLED", "MIGRATE_DATABASE_URL"]) {
+  for (const key of ["API_HOST", "ALLOWED_ORIGINS", "STRIPE_SECRET_KEY", "GOOGLE_CLIENT_SECRET", "APPLE_PRIVATE_KEY", "MARKETPLACE_ADMIN_EMAILS", "RUN_WORKER_ENABLED", "MIGRATE_DATABASE_URL",
+    // Account mail leaves from the API only.
+    "ACCOUNT_MAIL_GOOGLE_KEY", "ACCOUNT_MAIL_GOOGLE_USER", "ACCOUNT_MAIL_GOOGLE_FROM", "ACCOUNT_MAIL_DAILY_CAP"]) {
     assert.equal(envValue(worker, key), undefined, `worker must not carry ${key}`);
   }
 });

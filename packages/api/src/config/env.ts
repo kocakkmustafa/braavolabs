@@ -150,6 +150,13 @@ const envShape = z.object({
   EMAIL_API_KEY: z.string().optional(),
   SENDGRID_API_KEY: z.string().optional(),
   SENDGRID_FROM_EMAIL: z.string().optional(),
+  // Account mail only (docs/account-mail.md): empty = the service above, google = Google Workspace.
+  // Read in integrations/google-mail.ts. The key is the base64 of the service account's key file.
+  ACCOUNT_MAIL_PROVIDER: z.string().optional(),
+  ACCOUNT_MAIL_GOOGLE_KEY: z.string().optional(),
+  ACCOUNT_MAIL_GOOGLE_USER: z.string().optional(),
+  ACCOUNT_MAIL_GOOGLE_FROM: z.string().optional(),
+  ACCOUNT_MAIL_DAILY_CAP: z.string().optional(),
   // BYPASS_BILLING: z.coerce.boolean() coerces ANY non-empty string to true
   // (Boolean("false") === true in JavaScript). Use an explicit string→bool
   // transform so only the literal "true" enables bypass — every other value
