@@ -339,10 +339,9 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
   describe("under the spend cap", () => {
     const actuals = async (s: Setup) => (await db.spendHold.findMany({ where: { runId: s.runId }, orderBy: { createdAt: "asc" } })).map(h => [h.state, h.stepId, Number(h.actual)]);
 
-    it.each([[CAP], [EFFECTS, CAP], [EFFECTS, LOOP, CAP], [CAP, "RUN_LOOP_BUDGET"], [EFFECTS, LOOP, CAP, "RUN_LOOP_BUDGET", "RUN_COST_ATTRIBUTION", "GOVERNANCE_SCOPE_STOP"]])(
+    it.each([[CAP], [EFFECTS, CAP], [EFFECTS, LOOP, CAP], [EFFECTS, LOOP, CAP, "RUN_COST_ATTRIBUTION", "GOVERNANCE_SCOPE_STOP"]])(
       "a rerun works and settles one reservation for each turn (%s %s %s)", async (...names) => {
       on(...names);
-      vi.stubEnv("RUN_MAX_TURNS", "20"); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "20");
       for (const status of ["FAILED", "COMPLETED"] as const) {
         act.mockClear();
         wire.sent = [];
@@ -397,14 +396,25 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(await s.holds()).toEqual([]);
     }, 30_000);
 
+    it("with RUN_LOOP_BUDGET as well it is still refused, unsent: the receipts of that ledger need a running run", async () => {
+      on(CAP, "RUN_LOOP_BUDGET");
+      vi.stubEnv("RUN_MAX_TURNS", "20"); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "20");
+      const s = await setup();
+      const before = await s.run();
+      expect((await s.rerun()).body.status).toBe("FAILED");
+      expect(wire.sent).toHaveLength(0);
+      expect(await s.holds()).toEqual([]);
+      expect(await db.runLoopReceipt.count({ where: { runId: s.runId } })).toBe(0);
+      await runUntouched(s, before);
+    }, 30_000);
+
     const changes: [string, Record<string, unknown>][] = [
       ["cancelled", { status: "CANCELLED" }], ["started again", { status: "RUNNING", completedAt: null }],
       ["started again and stopped", { status: "FAILED", completedAt: new Date("2026-12-02T10:00:00Z") }],
     ];
-    it.each(changes.flatMap(([what, data]) => (["beforeReserve", "reserved"] as const).flatMap(moment => [[CAP], [CAP, "RUN_LOOP_BUDGET"]].map(names => ({ what, data, moment, names })))))(
-      "a run that was $what in the moment $moment ends it unsent ($names)", async ({ data, moment, names }) => {
-      on(...names);
-      vi.stubEnv("RUN_MAX_TURNS", "20"); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "20");
+    it.each(changes.flatMap(([what, data]) => (["beforeReserve", "reserved"] as const).map(moment => ({ what, data, moment }))))(
+      "a run that was $what in the moment $moment ends it unsent", async ({ data, moment }) => {
+      on(CAP);
       const s = await setup();
       at[moment] = () => s.set({ ...data, state: null });
       expect((await s.rerun()).body.status).not.toBe("COMPLETED");
@@ -438,6 +448,33 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(await s.holds()).not.toContain("open");
     }, 30_000);
 
+    it("takes up a row that still waited from before, and reserves on it", async () => {
+      on(CAP, "EXACT_ACTION_APPROVAL");
+      const s = await setup("RUNNING");
+      wire.turns = [['!{"to":"b"}']];
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      await db.approval.updateMany({ where: { runId: s.runId }, data: { status: "REJECTED", decidedAt: new Date() } });
+      const failed = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed", error: "old", startedAt: new Date(), completedAt: new Date() } });
+      await s.set({ status: "FAILED", state: "FAILED", completedAt: new Date() });
+      expect(await s.holds()).toEqual(["settled"]);
+      expect(await s.post(`steps/${failed.id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(await s.holds()).toEqual(["settled", "settled"]);
+      expect(await db.runStep.count({ where: { runId: s.runId, rerunClaim: { not: null } } })).toBe(0);
+    }, 60_000);
+
+    it("only the newest attempt runs again, and what it paid is in the run cost", async () => {
+      on(CAP);
+      const s = await setup();
+      const newer = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed", error: "old", startedAt: new Date(), completedAt: new Date() } });
+      expect(await s.rerun()).toMatchObject({ status: 409 });
+      expect(wire.sent).toHaveLength(0);
+      const before = Number((await s.run()).costUsd ?? 0);
+      expect(await s.post(`steps/${newer.id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      const paid = Number((await s.steps()).at(-1)!.costUsd);
+      expect(paid).toBeGreaterThan(0);
+      expect(Number((await s.run()).costUsd) - before).toBeCloseTo(paid, 6);
+    }, 60_000);
+
     it("two clicks at once: one attempt, one set of reservations", async () => {
       on(CAP, EFFECTS);
       const s = await setup();
@@ -451,30 +488,43 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
 
   describe("an approved action whose run is paused in the moment before it starts", () => {
     /** The step asked, a person approved, the run goes on; the pause lands when the loop journal is asked for the `n`th time. */
-    it.each([["before the approval is used", 1], ["after the approval is used", 2]])("%s: it is done once and never lost", async (_when, n) => {
-      on(EFFECTS, LOOP, "EXACT_ACTION_APPROVAL");
+    it.each([
+      ["before the approval is used", 1, [EFFECTS, LOOP]], ["before the approval is used", 1, [LOOP]],
+      ["after the approval is used", 2, [EFFECTS, LOOP]], ["after the approval is used", 2, [LOOP]],
+    ] as const)("%s: it is done once and never lost (%s, %s)", async (_when, n, names) => {
+      on(...names, "EXACT_ACTION_APPROVAL");
       const s = await setup("RUNNING");
+      const yes = async () => {
+        const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId, status: "PENDING" } });
+        await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
+        await s.set({ status: "RUNNING", state: null });
+        return card.id;
+      };
       wire.turns = [['!{"to":"b"}']];
       expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
-      const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId } });
-      await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
-      await s.set({ status: "RUNNING", state: null });
+      const id = await yes();
       let asked = 0;
       at.journal = async () => { if (++asked === n) { at.journal = undefined; await s.set({ status: "PAUSED", state: null }); } };
       expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
       expect(act).not.toHaveBeenCalled();
       await s.set({ status: "RUNNING", state: null });
-      const used = (await db.approval.findUniqueOrThrow({ where: { id: card.id } })).consumedAt !== null;
-      expect(used).toBe(n === 2);
-      if (used) {
-        expect(JSON.stringify((await s.steps())[0].transcript)).toContain("a person is asked again");
-        return;
+      expect((await db.approval.findUniqueOrThrow({ where: { id } })).consumedAt !== null).toBe(n === 2);
+      if (n === 2) {
+        // The yes is used up. The model is told so, in one voice, and asks again; a person decides again.
+        const before = wire.sent.length;
+        wire.turns = [['!{"to":"b"}']];
+        expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+        const told = JSON.stringify(wire.sent[before]);
+        expect(told).toContain("a person is asked again");
+        expect(told).not.toMatch(/run by the platform and failed|Do NOT call it again|Do not repeat it/);
+        expect(act).not.toHaveBeenCalled();
+        expect(await yes()).not.toBe(id);
       }
-      // The person's word still stands: the platform does the action itself, the model need not ask again.
+      // The person's word stands: the platform does the action itself, the model need not ask again.
       expect(await s.work()).toMatchObject({ status: "COMPLETED" });
       expect(act).toHaveBeenCalledTimes(1);
-      expect((await db.approval.findUniqueOrThrow({ where: { id: card.id } })).consumedAt).not.toBeNull();
-    }, 30_000);
+      expect(await db.approval.count({ where: { runId: s.runId, consumedAt: null } })).toBe(0);
+    }, 60_000);
   });
 
   describe("a pause around the first reservation is a pause", () => {

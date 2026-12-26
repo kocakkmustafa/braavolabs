@@ -281,7 +281,7 @@ export async function reservedProviderCall(
     if (!ready) throw await refusal(scope, new SpendBlocked("unverified turn"));
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
-    const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt, ...(rerun ? { rerun } : {}) });
+    const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
     const neverHeld = () => runWithTenant(tenantId, () => tenantTx(async tx =>
       !await tx.spendHold.findFirst({ where: { tenantId, runId, stepId, callId }, select: { callId: true } })));
     const claim = async (kind: "agent_message" | "turn", eventId: string) => {

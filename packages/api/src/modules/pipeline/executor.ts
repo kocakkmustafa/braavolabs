@@ -217,6 +217,12 @@ function sameJob(by: string | undefined, workerId: string | undefined): boolean 
   return id(by) === id(workerId);
 }
 
+/**
+ * PROVIDER_SPEND_CAP: a rerun on a run that is over writes `rerun_claim` = `started_at` on the row it works on. Only with that mark does
+ * the ledger take its reservations (guard_spend_hold).
+ */
+const claimsHold = (delivery: StepDelivery) => !!delivery.rerunStand && process.env.PROVIDER_SPEND_CAP === "true";
+
 async function claimPausedStepRow(
   runId: string, stepIndex: number, tenantId: string, delivery: StepDelivery = {},
   /** Only this parked row (lastAttempt), without waiting for another one. Gone or taken meanwhile: another worker has the step. */
@@ -328,7 +334,7 @@ async function claimPausedStepRow(
     claimedAt = new Date();
     const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
       where: { id: row!.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: claimedAt, reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: claimedAt, ...(claimsHold(delivery) ? { rerunClaim: claimedAt } : {}), reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
     }));
     if (claimed.count !== 1) return { kind: "lost" };
   }
@@ -658,9 +664,8 @@ export async function executeStep(
   // to the runner is unchanged. Without a cheap attempt the live base equals the exit's figure (L4), so nothing moves.
   const exitRowCost = (carriedByInterrupt: number) => Math.max(priorCostUsd + replayUsd() + carriedByInterrupt, priorCostUsd + replayUsd() + liveUsd);
 
-  // PROVIDER_SPEND_CAP: with this mark the ledger takes reservations of this attempt although its run is over (guard_spend_hold).
   const newAttemptAt = new Date();
-  const rerunClaim = delivery.rerunStand && process.env.PROVIDER_SPEND_CAP === "true" ? newAttemptAt : null;
+  const rerunClaim = claimsHold(delivery) ? newAttemptAt : null;
   // Create run step record (or continue the paused one: same row, same checkpoint)
   const runStep = resumed
     ? await prisma.runStep.findUniqueOrThrow({
@@ -1018,7 +1023,7 @@ export async function executeStep(
         });
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
-          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
+          const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.askAgain ? { askAgain: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));
           resumed.resumeMessages = [...replay.messages, { role: "user" as const, content: buildApprovalResumeGuidance(views, resumed.approvalIds.length === 0) }];
         }

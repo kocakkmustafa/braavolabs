@@ -1,6 +1,6 @@
 // ENT-06 e (BRA-489): what a step rerun (POST /runs/steps/:id/rerun) must do about money. The route runs the step
 // outside the runner, so nobody else asks the monthly limits or adds the cost to the run. Behind RUN_BUDGET_SOURCE
-// (default OFF: both functions return at once, the route behaves as before). See run-budget.md, "Step reruns".
+// or PROVIDER_SPEND_CAP, whose limits count the run cost too (both default OFF: both functions return at once, the route behaves as before). See run-budget.md, "Step reruns".
 import { ownerWhere } from "../run/owner-context";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
@@ -8,7 +8,7 @@ import { AppError } from "../../middleware/error";
 import { checkMonth, monthCheckEnabled, RUN_BUDGET_UNREADABLE } from "./run-budget";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "./spend-stop";
 
-const sourceOn = () => process.env.RUN_BUDGET_SOURCE === "true";
+const sourceOn = () => process.env.RUN_BUDGET_SOURCE === "true" || process.env.PROVIDER_SPEND_CAP === "true";
 
 type Step = { id: string; runId: string; stepIndex: number; createdAt: Date };
 

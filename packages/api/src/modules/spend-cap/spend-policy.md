@@ -523,9 +523,16 @@ budgets.
 - **The rerun of a step on a run that is over reserves like any other step**: one reservation for each turn, settled with the turn, under the
   same limits. The run keeps its ended state. The database accepts a reservation for a run on `RUNNING`, or on `FAILED` or `COMPLETED` when
   the row of the attempt carries `rerun_claim` equal to its `started_at` (`guard_spend_hold`, migration `20261226170000_rerun_claim`). The
-  executor writes the mark with the new row and takes it off when the attempt ends; a mark that stays behind counts for nothing, because the
-  step is no longer `RUNNING` or has another claim time. The server also compares the run with the one the person saw
+  executor writes the mark when it creates or takes up the row and takes it off when the attempt ends. A mark that stays behind counts for
+  nothing: the step is no longer `RUNNING`, or has another claim time, or its process is gone and nobody works with that claim. The
+  server also compares the run with the one the person saw
   (`modules/run/rerun-stand.ts`): cancelled, started again, or started again and ended since, the rerun is refused.
+- With the switch on, only the newest attempt of a step can run again, and the cost of a rerun is added to its run (`step-rerun.ts`): the
+  limits count spend without a reservation from the run and step costs.
+- **Still refused with `RUN_LOOP_BUDGET` on:** a rerun on an ended run. The table of the loop receipts takes a row only for a run on `RUNNING`
+  (`run_loop_receipts`); nothing is sent or held, the step says `FAILED`. Starting the whole run again works.
+- **Still refused:** a rerun on an ended run paid with a member's own key (`MEMBER_PROVIDER_KEYS`). The key is handed out only while the run is
+  `RUNNING`; the reservation is cancelled, nothing is sent, the step says `FAILED`.
 - **What the mark does not prove:** that a person asked. The server role writes `run_steps`, so the database checks state and claim time only.
 
 ## Remaining gaps (recorded, not done here)
