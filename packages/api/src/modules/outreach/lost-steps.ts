@@ -113,7 +113,7 @@ export async function sweepLostSteps(opts: { tenantId?: string; now?: number } =
           result.paused++;
           return;
         }
-        await scheduleStep({ tenantId, enrollmentId: id, step }, Math.max(0, (dueAt ?? now) - now));
+        await scheduleStep({ tenantId, enrollmentId: id, step }, Math.max(0, (dueAt ?? now) - now), true);
         result.queued++;
         await record(prisma, tenantId, id, "outreach.requeued", { step, reason: JOB_LOST });
       });
@@ -147,7 +147,7 @@ export async function resumeLost(tenantId: string, actor: string, id: string): P
   });
   if (!await move("PAUSED", "ACTIVE", "outreach.resumed", { step })) throw refused();
   try {
-    await scheduleStep({ tenantId, enrollmentId: id, step }, 0);
+    await scheduleStep({ tenantId, enrollmentId: id, step }, 0, true);
   } catch (err) {
     logger.error({ err, enrollmentId: id }, "Resumed outreach step could not be queued");
     // The job did arrive and has moved the enrollment already.

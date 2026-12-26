@@ -88,7 +88,9 @@ budget applies (cost recorded as `model.cost.unknown`), and stops
 (no answer in time, a 5xx) is recorded the same way with `answered: false`, on
 the company's key and on a member's. A definite refusal is not: it costs nothing.
 On the company's key the step goes on after it (`stepContinues`), so the row does
-not stop a step from being resumed before its first answer.
+not stop a step from being resumed before its first answer. A budget set later in
+the same month counts it as it counts every call of unknown price: the run cannot
+be measured, so the budget admits nothing until the next month (`model_cost_unknown`).
 
 ## Production authority (`lib/provider-authority.ts`)
 

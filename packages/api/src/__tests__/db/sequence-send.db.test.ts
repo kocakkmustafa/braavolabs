@@ -234,6 +234,21 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).not.toHaveBeenCalled();
   }, 60_000);
 
+  it("a job that was used up while the switch was off does not keep the step from being queued again in the same hour", async () => {
+    const t = await setup([mail(0, "One")]);
+    const used = async () => (await runner.outreachQueue.getCompleted()).filter((j) => ids.includes(j.data.enrollmentId)).length;
+    const ids = [await lost(t, 2 * HOUR), await lost(t, 26 * HOUR, { sequenceId: (await t.newSequence()).id })];
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "false");
+    for (const enrollmentId of ids) await runner.scheduleStep({ tenantId: t.tenantId, enrollmentId, step: 0 }, 0);
+    await vi.waitFor(async () => expect(await used()).toBe(2), { timeout: 15_000, interval: 50 });
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "true");
+    expect(await sweep(t.tenantId)).toEqual({ queued: 1, paused: 1 });
+    await ends(t, ids[0]!, "COMPLETED");
+    expect((await t.post("/enrollments/:id/resume", ids[1]!)).error).toBeUndefined();
+    await ends(t, ids[1]!, "COMPLETED");
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+  }, 60_000);
+
   it("with a switch off the sweep does nothing", async () => {
     const t = await setup();
     const id = await lost(t, 2 * HOUR);
