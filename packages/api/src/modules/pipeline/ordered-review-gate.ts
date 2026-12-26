@@ -280,14 +280,15 @@ const LAPSED_PAGE = 200;
  * unless the run has a deadline of its own, its company is archived, or nobody could answer it any more: a changed plan, agent,
  * input or reviewer makes every signature useless, a no as well, and only the end of the run is left.
  */
-export async function closeLapsedReviews(now: Date): Promise<number> {
+export async function closeLapsedReviews(now: Date, only?: string[]): Promise<number> {
   if (!isOrderedReviewGateEnabled() || !isJobStateDualWriteEnabled()) return 0;
   let closed = 0;
   let after = "";
   for (;;) {
     // System scope. The reviews themselves are readable only inside their tenant, so they are checked per run below.
     const runs = await prisma.run.findMany({
-      where: { id: { gt: after }, status: { in: ["WAITING_APPROVAL", "PAUSED"] }, deadline: { lte: now }, resumeCursor: { not: null } },
+      where: { id: { gt: after }, status: { in: ["WAITING_APPROVAL", "PAUSED"] }, deadline: { lte: now }, resumeCursor: { not: null },
+        ...(only ? { pipeline: { company: { tenantId: { in: only } } } } : {}) },
       select: { id: true, resumeCursor: true, pipeline: { select: { company: { select: { tenantId: true } } } } },
       orderBy: { id: "asc" }, take: LAPSED_PAGE,
     });
@@ -335,7 +336,8 @@ async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: n
   // Its siblings first: nothing of a cancelled run may still wait for an answer.
   const siblings = await closeOpenWork(tx, tenantId, runId, "ordered-review:lapsed");
   // Then the run row, before the review as in a decision. A signature can no longer land: it needs a live deadline.
-  const cancelled = await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: ["WAITING_APPROVAL", "PAUSED"], extra: { completedAt: new Date() } });
+  // Paused since it was looked at: it stays as it is, it is looked at again when it goes on.
+  const cancelled = await transitionRun(tx, runId, "CANCELLED", { tenantId, onlyIfStatus: useless ? ["WAITING_APPROVAL"] : ["WAITING_APPROVAL", "PAUSED"], extra: { completedAt: new Date() } });
   const still = await tx.run.count({ where: { id: runId, tenantId, resumeCursor: stepIndex, deadline: { lte: now } } });
   const ended = await tx.orderedStepReview.updateMany({ where: { ...key, challenge: row.challenge }, data: { closed: true } });
   if (!cancelled.ok || still !== 1 || ended.count !== 1) deny(); // decided or moved meanwhile: roll the cancel back

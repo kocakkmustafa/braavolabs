@@ -70,7 +70,7 @@ export async function runApprovalExpiry(only?: string[]): Promise<void> {
   return runWithoutTenant("cron:approval-expiry", async () => {
     // EKP-08 d (ORDERED_REVIEW_GATE, default OFF): signatures that were not given in time.
     if (isOrderedReviewGateEnabled()) {
-      await grantClock().then(closeLapsedReviews).catch((err) => logger.error({ err }, "Closing lapsed ordered reviews failed"));
+      await grantClock().then((now) => closeLapsedReviews(now, only)).catch((err) => logger.error({ err }, "Closing lapsed ordered reviews failed"));
     }
     // BIL-02: actions on a computer whose process went away while it waited.
     await sweepLapsedProposals().catch((err) => logger.error({ err }, "Closing lapsed computer actions failed"));

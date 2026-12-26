@@ -54,6 +54,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
   let stop: Handler;
   let decide: Handler;
   let runApprovalExpiry: () => Promise<void>;
+  let swept: string[];
   let executeToolFn: typeof import("../../modules/agent/tool-executor").executeTool;
 
   const auth = () => ({ tenantId: seed.tenantId, userId, role: "ADMIN" });
@@ -68,7 +69,8 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
     const { runRouter } = await import("../../modules/run/router");
     const { approvalRouter } = await import("../../modules/approval/router");
     const cron = await import("../../modules/approval/expiry-cron");
-    runApprovalExpiry = () => cron.runApprovalExpiry([seed.tenantId]);
+    swept = [seed.tenantId];
+    runApprovalExpiry = () => cron.runApprovalExpiry(swept);
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     stop = getHandler(runRouter as Router, "post", "/:id/stop");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");
@@ -289,6 +291,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
 
     it("drains tied legacy pages and short deadlines across tenants once under concurrent sweeps", async () => {
       const other = await seedTenant(db, "expiry-peer");
+      swept.push(other.tenantId);
       const prefix = randomUUID();
       const old = new Date(Date.now() - 26 * 3600_000);
       const rows = Array.from({ length: 205 }, (_, i) => {
@@ -342,6 +345,7 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
         }
         expect(expected.size).toBe(0);
       } finally {
+        swept.pop();
         await dropTenants(db, [other.tenantId]);
       }
     }, 60000);

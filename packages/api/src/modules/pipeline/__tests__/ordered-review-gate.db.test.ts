@@ -680,14 +680,29 @@ d("ordered review in a real sequential run", () => {
       expect(await review(lost)).toMatchObject({ closed: true, decisions: [] });
       expect(await review(paused)).toMatchObject({ closed: false });
 
-      // A reviewer who may not decide any more.
+      // Paused in the moment in which the cron looks at it: it stays paused.
       await setWriter({ systemPrompt: before.systemPrompt });
+      const meanwhile = await start();
+      await lapse(meanwhile);
+      let sweep: Promise<void> | undefined;
+      await db.$transaction(async tx => {
+        await tx.run.updateMany({ where: { id: meanwhile, tenantId: seed.tenantId }, data: { status: "PAUSED", state: "PAUSED" } });
+        sweep = runApprovalExpiry();
+        await vi.waitFor(async () => expect(await db.$queryRaw<unknown[]>`SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE OF r FOR SHARE OF p, c%'`).not.toHaveLength(0),
+        { timeout: 10_000, interval: 50 });
+      }, { timeout: 20_000 });
+      await sweep;
+      expect((await run(meanwhile)).status).toBe("PAUSED");
+      expect(await review(meanwhile)).toMatchObject({ closed: false });
+
+      // A reviewer who may not decide any more.
       const demoted = await start();
       await lapse(demoted);
       await setRole(second, "MEMBER");
       await runApprovalExpiry();
       expect((await run(demoted)).status).toBe("CANCELLED");
-      expect(ran).toEqual(["draft", "draft", "draft", "draft"]);
+      expect(ran).toEqual(["draft", "draft", "draft", "draft", "draft"]);
     } finally {
       delete process.env.APPROVALS_WAIT;
       await setWriter({ systemPrompt: before.systemPrompt });
