@@ -9,7 +9,7 @@ import { currentTenantId, currentTenantContext, runWithTenant } from "./tenant-c
 import type { LoopBudgetStore, LoopSnapshot } from "../modules/pipeline/loop-budget";
 
 type Transaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
-type Claim = { tenantId: string; runId: string; companyId: string; runStepId: string; claimStartedAt: Date; rerun?: RerunStand };
+type Claim = { tenantId: string; runId: string; companyId: string; runStepId: string; claimStartedAt: Date };
 
 function limit(raw?: string) {
   return raw && /^(0|[1-9][0-9]{0,8})$/.test(raw) ? Number(raw) : null;
@@ -27,16 +27,16 @@ export function runLoopStore(claim: Claim, transaction: Transaction = tenantTx):
       return transaction(async tx => {
         // Serialize the empty-ledger case too. A subsequent READ COMMITTED
         // statement sees the winning receipt after the lock wait.
-        const locked = await tx.$queryRaw<{ status: string; completed_at: Date | null }[]>`
-          SELECT r.status::text AS status, r.completed_at FROM runs r JOIN pipelines p ON p.id = r.pipeline_id
+        const locked = await tx.$queryRaw<{ id: string }[]>`
+          SELECT r.id FROM runs r JOIN pipelines p ON p.id = r.pipeline_id
           JOIN companies c ON c.id = p.company_id JOIN run_steps s ON s.run_id = r.id
           JOIN agents a ON a.id = s.agent_id AND a.company_id = c.id
-          WHERE r.id = ${runId}
+          WHERE r.id = ${runId} AND r.status = 'RUNNING'
             AND c.id = ${companyId} AND c.tenant_id = ${tenantId} AND c.status = 'ACTIVE'
             AND s.id = ${runStepId} AND s.status = 'RUNNING'
             AND s.started_at = (${claimStartedAt}::timestamptz AT TIME ZONE 'UTC')
           FOR UPDATE OF r, s`;
-        if (locked.length !== 1 || !mayWork(claim.rerun, { status: locked[0].status, completedAt: locked[0].completed_at })) return decide(denied);
+        if (locked.length !== 1) return decide(denied);
         const scope = { tenantId, runId };
         const last = await tx.runLoopReceipt.findFirst({ where: scope, orderBy: { sequence: "desc" } });
         const prior = await tx.runLoopReceipt.findUnique({
@@ -78,7 +78,7 @@ export function toolScope<T>(tenantId: string, work: () => Promise<T>): Promise<
   return runWithTenant(tenantId, work);
 }
 
-export type Dispatch = Claim & { agentId: string; eventId: string; tool: string };
+export type Dispatch = Claim & { agentId: string; eventId: string; tool: string; rerun?: RerunStand };
 
 /** Locks the run and the step of the call: may it work now? */
 async function lockDispatch(tx: Prisma.TransactionClient, d: Dispatch) {
@@ -115,7 +115,8 @@ export function checkDispatch(d: Dispatch) {
     if (!(await lockDispatch(tx, d))) return false;
     if (
       await tx.runToolCompletion.findFirst({
-        where: { tenantId, runId, OR: [{ reason: "repeated_tool", resumed: false }, { stepId, sequence: null }, { eventId: d.eventId }] },
+        // A stop of the run before it ended does not bind a rerun: a person asked for this one, and it has a limit of its own.
+        where: { tenantId, runId, OR: [...(d.rerun ? [] : [{ reason: "repeated_tool", resumed: false }]), { stepId, sequence: null }, { eventId: d.eventId }] },
       })
     )
       throw new Error("Unresolved or duplicate tool dispatch");
@@ -128,7 +129,7 @@ export function beginTool(d: Dispatch) {
     const { tenantId, runId } = d;
     if (
       !(await lockDispatch(tx, d)) ||
-      (await tx.runToolCompletion.findFirst({ where: { tenantId, runId, reason: "repeated_tool", resumed: false } }))
+      (!d.rerun && await tx.runToolCompletion.findFirst({ where: { tenantId, runId, reason: "repeated_tool", resumed: false } }))
     )
       return false;
 

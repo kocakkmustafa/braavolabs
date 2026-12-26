@@ -118,6 +118,8 @@ export interface ChatMessage {
   content: string;
   /** role:"tool" only — id of the ChatToolCall this message answers. */
   toolCallId?: string;
+  /** A tool result only, never sent: the platform did not start this action (modules/agent/action-refused.ts). */
+  refused?: "refused" | "later";
   /** role:"tool" only: a picture for this one request (agent/sight.ts). Written as JSON it is only its hash, size and fixed words. */
   image?: Picture;
   /** role:"assistant" only — tool calls the model requested in that turn. */

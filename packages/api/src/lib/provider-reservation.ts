@@ -279,10 +279,15 @@ export async function reservedProviderCall(
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
     const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
+    const neverHeld = () => runWithTenant(tenantId, () => tenantTx(async tx =>
+      !await tx.spendHold.findFirst({ where: { tenantId, runId, stepId, callId }, select: { callId: true } })));
     const claim = async (kind: "agent_message" | "turn", eventId: string) => {
       const result = await runWithTenant(tenantId, () => claimLoopEvent(loop, {
         tenantId, runId, kind, eventId, binding,
       }));
+      // The receipt of a claim that was paused before it reserved: nothing was sent for this turn and it counted already. The
+      // reservation below still takes one call for this turn and no second.
+      if (result.action !== "allow" && result.reason === "conflict" && await neverHeld()) return;
       if (result.action !== "allow") {
         const blocked = new SpendBlocked("loop " + result.reason);
         throw result.reason === "forbidden" ? await refusal(scope, blocked) : blocked;

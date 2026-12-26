@@ -324,13 +324,20 @@ export async function guardUngovernedTenantScope(
   return null;
 }
 
-function gateTransitionFailed(start: number): ToolExecResult {
+/** RUN_TASK_EFFECTS: a call was not started because its run was not at work. A run that waits, or goes on already, may ask again. */
+async function runNotAtWork({ tenantId, runId }: { tenantId: string; runId?: string }): Promise<{ refused?: Refusal }> {
+  if (process.env.RUN_TASK_EFFECTS !== "true") return {};
+  const run = runId ? await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }).catch(() => null) : null;
+  return { refused: run && ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes(run.status) ? "later" : "refused" };
+}
+
+async function gateTransitionFailed(start: number, context: { tenantId: string; runId?: string }): Promise<ToolExecResult> {
   return {
     output: null,
     status: "FAILED",
     durationMs: Date.now() - start,
     error: "Run is no longer active; approval was not requested",
-    ...(process.env.RUN_TASK_EFFECTS === "true" ? { refused: "refused" as const } : {}),
+    ...await runNotAtWork(context),
   };
 }
 
@@ -856,7 +863,7 @@ export async function executeTool(
         return { output: null, status: "FAILED", durationMs: Date.now() - start,
           error: "Agent question limit reached for this run. Do not ask again." };
       }
-      if (!gate) return gateTransitionFailed(start);
+      if (!gate) return gateTransitionFailed(start, context);
       approval = gate;
     } else {
       const { runId } = context;
@@ -871,7 +878,7 @@ export async function executeTool(
           status: "PENDING",
         },
       }));
-      if (!approval) return gateTransitionFailed(start);
+      if (!approval) return gateTransitionFailed(start, context);
 
       await prisma.activityLog.create({
         data: {
@@ -1001,7 +1008,7 @@ export async function executeTool(
         status: "PENDING",
       },
     }));
-    if (!approval) return gateTransitionFailed(start);
+    if (!approval) return gateTransitionFailed(start, context);
 
     await prisma.activityLog.create({
       data: {
@@ -1204,7 +1211,7 @@ export async function executeTool(
         }
         if (!gates.ok) {
           logger.warn({ toolName, runId: context.runId, gate: gates.gate }, "Paid call refused by a run-time gate");
-          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true };
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true, ...(gates.gate === "run_state" ? await runNotAtWork(context) : {}) };
         }
         // ENT-06 e: the monthly limits as they are now, so that no card asks for a call they refuse; the binding check is in the reservation.
         monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
@@ -1303,7 +1310,7 @@ export async function executeTool(
             } else if (reserved.kind === "refused") {
               // refused inside the transaction: nothing written, the grant is intact. Temporary ("not run"), never "ran and failed".
               logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused inside the reservation transaction");
-              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true };
+              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");
@@ -1434,7 +1441,7 @@ export async function executeTool(
 
       // The run waits from the same moment on, so the next step-group iteration in the runner sees a non-RUNNING status and exits
       // cleanly. Without this the BullMQ job kept iterating and the run completed normally while the card sat orphaned (ISS-022).
-      if (!approval) return gateTransitionFailed(start);
+      if (!approval) return gateTransitionFailed(start, context);
 
       await prisma.activityLog.create({
         data: {

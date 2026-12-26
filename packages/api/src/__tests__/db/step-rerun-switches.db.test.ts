@@ -23,7 +23,8 @@ vi.mock("../../lib/ssrf", async original => ({
     await wire.during?.();
     return new Response(JSON.stringify({ model: body.model, choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
       message: { content: calls.length ? "" : "## Reasoning\ndone", ...(calls.length ? { tool_calls: calls.map((args, i) => ({
-        id: `c${wire.sent.length}-${i}`, type: "function", function: { name: "rerun_probe", arguments: args } })) } : {}) } }],
+        id: `c${wire.sent.length}-${i}`, type: "function", // a leading "!": the tool that needs an approval
+        function: args.startsWith("!") ? { name: "rerun_gated", arguments: args.slice(1) } : { name: "rerun_probe", arguments: args } })) } : {}) } }],
       usage: { prompt_tokens: 30, completion_tokens: 10 } }), { status: 200, headers: { "content-type": "application/json" } });
   },
 }));
@@ -68,6 +69,8 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     const { registerTool, getTool } = await import("../../modules/agent/registry");
     if (!getTool("rerun_probe")) {
       registerTool({ name: "rerun_probe", description: "probe", inputSchema: { type: "object" }, handler: act } as never);
+      registerTool({ name: "rerun_gated", description: "probe", inputSchema: { type: "object" }, handler: act,
+        meta: { requiresApproval: true, riskLevel: "medium", moneyTouching: false } } as never);
     }
     const { runRouter } = await import("../../modules/run/router");
     const { errorHandler } = await import("../../middleware/error");
@@ -99,7 +102,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     const { tenantId, companyId, pipelineId } = seed;
     tenants.push(tenantId);
     await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "s", agentRole: "operator", order: 0 }] as never } });
-    const agent = await db.agent.create({ data: { companyId, name: "operator", role: "operator", systemPrompt: "", tools: ["rerun_probe"] as never } });
+    const agent = await db.agent.create({ data: { companyId, name: "operator", role: "operator", systemPrompt: "", tools: ["rerun_probe", "rerun_gated"] as never } });
     await db.userAIConfig.create({ data: { tenantId, provider: "CEREBRAS", model: "gpt-oss-120b", isDefault: true, encryptedApiKey: encrypt(randomUUID(), tenantId) } });
     const userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
@@ -206,6 +209,42 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(act).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(wire.sent[1])).toContain("not started");
     }, 30_000);
+
+    it("nor when the model does not ask again after the wait", async () => {
+      on(EFFECTS);
+      const s = await setup("RUNNING");
+      wire.turns = [['{"to":"a"}']];
+      wire.during = () => s.set({ status: "PAUSED", state: null });
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      wire.during = undefined;
+      await s.set({ status: "RUNNING", state: null });
+      expect(await s.work()).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/not started/) });
+      expect(act).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it("nor when the same turn also asked for an approval that is given later", async () => {
+      on(EFFECTS, "EXACT_ACTION_APPROVAL");
+      const s = await setup("RUNNING");
+      const { stepEffectKey } = await import("../../lib/task-effects");
+      await db.taskEffect.create({ data: { tenantId: s.tenantId, runId: s.runId, effectKey: stepEffectKey(0, "rerun_probe", { to: "a" }) } });
+      wire.turns = [['{"to":"a"}', '!{"to":"b"}']];
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId } });
+      await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
+      await s.set({ status: "RUNNING", state: null });
+      // The two calls run side by side: the refused one saw either the unknown first try or already the waiting run.
+      expect(await s.work()).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/outcome unknown|not started/) });
+      expect(act).not.toHaveBeenCalledWith(expect.objectContaining({ to: "a" }), expect.anything());
+    }, 30_000);
+
+    it("two equal calls in one turn: the action ran once, and that is no refusal", async () => {
+      on(EFFECTS);
+      const s = await setup("RUNNING");
+      act.mockImplementation(async () => { await new Promise((ok) => setTimeout(ok, 150)); return { ok: true }; });
+      wire.turns = [['{"to":"a"}', '{"to":"a"}']];
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect(act).toHaveBeenCalledTimes(1);
+    }, 30_000);
   });
 
   describe("a rerun still stops", () => {
@@ -227,6 +266,33 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         vi.unstubAllEnvs();
       }
     }, 60_000);
+
+    it.each([[EFFECTS], [LOOP]])("and leaves the step to a run that a person started again meanwhile (%s)", async (name) => {
+      on(name, "JOB_STATE_DUAL_WRITE");
+      const s = await setup();
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        expect((await s.post(`${s.runId}/retry`)).status).toBeLessThan(300);
+        await s.set({ status: "RUNNING", state: null });
+      };
+      expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+      expect(act).not.toHaveBeenCalled();
+      wire.turns = [['{"to":"a"}']];
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect(act).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
+    it("but not because of a repeated-tool pause its run had before it ended", async () => {
+      on(LOOP);
+      const s = await setup();
+      await db.runToolCompletion.create({ data: { tenantId: s.tenantId, runId: s.runId, companyId: s.companyId, stepId: s.old!.id, agentId: s.agent.id,
+        attempt: s.old!.startedAt!, eventId: randomUUID(), tool: "rerun_probe", sequence: 6, outcome: "success", consecutive: 6,
+        reason: "repeated_tool", owner: "", claimed: true, resumed: false } });
+      wire.turns = [['{"to":"a"}']];
+      expect((await s.rerun()).body.status).toBe("COMPLETED");
+      expect(act).toHaveBeenCalledTimes(1);
+    }, 30_000);
 
     it("when its attempt was rolled back", async () => {
       on(EFFECTS, LOOP);
@@ -277,9 +343,10 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
   describe("a pause around the first reservation is a pause", () => {
     it.each<["reserved" | "beforeReserve", string[]]>([
       ["reserved", []], ["reserved", [LOOP]], ["reserved", ["RUN_SINGLE_OWNER"]], ["reserved", ["EXACT_ACTION_APPROVAL"]],
-      ["beforeReserve", []], ["beforeReserve", [LOOP]],
+      ["beforeReserve", []], ["beforeReserve", [LOOP]], ["beforeReserve", ["RUN_LOOP_BUDGET"]], ["reserved", ["RUN_LOOP_BUDGET"]],
     ])("%s, with %s: the step goes on after the resume", async (moment, names) => {
       on(CAP, ...names);
+      vi.stubEnv("RUN_MAX_TURNS", "20"); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "20");
       const s = await setup("RUNNING");
       at[moment] = async () => expect((await s.post(`${s.runId}/pause`)).status).toBe(200);
       expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
