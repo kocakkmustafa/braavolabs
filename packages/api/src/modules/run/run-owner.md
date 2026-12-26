@@ -36,8 +36,8 @@ A cancel, a stop, a retry of the run or a rolled back attempt ends that. When th
 as `ROLLED_BACK`, because the run then does the step itself.
 
 The protection against doing an action twice is the same as in a run. The limit of the same tool in a row counts for the rerun alone: the
-step fails with a text that says so. `PROVIDER_SPEND_CAP` still refuses the rerun of an ended run before anything is sent (see
-`../spend-cap/spend-policy.md`).
+step fails with a text that says so. With `PROVIDER_SPEND_CAP` each turn of the rerun reserves
+and settles like in a run (see `../spend-cap/spend-policy.md`).
 
 With `RUN_TASK_EFFECTS` on, a step whose action was not allowed to start does not end as `COMPLETED`, for every caller. The mark stands on the
 saved result of the call (`agent/action-refused.ts`), so it is still there after a pause, an approval or a change of worker. When the run was
