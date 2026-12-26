@@ -54,6 +54,13 @@ Only the person who reserved can close; for anybody else the hold does not exist
 
 - `settle` may add `cacheWriteTokens` and `cacheReadTokens`, parts of
   `inputTokens` (`spend-policy.md`); without them the input price counts.
+- The audit row of the close (`session.hold.settle`) keeps `inputTokens`,
+  `outputTokens` and the parts the client named, so that the amount can be
+  explained later; a part nobody named is absent, not zero. The server's own
+  calls (below) keep the same, also when they close at the maximum after a
+  counted answer: there the counts are not what the amount was made of. A close
+  that says the whole prompt was read from the cache is marked (`unusual-cache`
+  in `spend-policy.md`).
 - Settled at the server's price of the used tokens. A cost above the reservation
   is recorded in full with the audit row `budget.session.overrun`. It never
   halts the tenant.
