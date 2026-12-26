@@ -1604,6 +1604,7 @@
         "noTools": "Sin llamadas a herramientas",
         "model": "Modelo",
         "noModel": "Sin datos de modelo para este paso",
+        "unknownModel": "El proveedor no conoce el modelo elegido ({chosen}). Este paso lo hizo {model}.",
         "mode": "Modo de modelo",
         "modes": {
           "DIRECT": "Directo",

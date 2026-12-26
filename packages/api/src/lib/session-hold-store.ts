@@ -42,7 +42,10 @@ export const SessionHoldSchema = z.object({
 }).strict();
 export type SessionHoldRequest = z.infer<typeof SessionHoldSchema>;
 /** The hold is described again when it is closed: only the same call closes it. */
-export const SessionSettleSchema = z.object({ hold: SessionHoldSchema, inputTokens: tokens, outputTokens: tokens }).strict();
+/** The written and read parts lie inside `inputTokens`; a client that does not send them is priced as before. */
+export const SessionSettleSchema = z.object({ hold: SessionHoldSchema, inputTokens: tokens, outputTokens: tokens,
+  cacheWriteTokens: tokens.optional(), cacheReadTokens: tokens.optional() }).strict()
+  .refine(s => (s.cacheWriteTokens ?? 0) + (s.cacheReadTokens ?? 0) <= s.inputTokens);
 export const SessionCancelSchema = z.object({ hold: SessionHoldSchema }).strict();
 
 export type RefuseReason = "budget" | "unpriced" | "unknown-cost" | "company-needed" | "budget-unreadable" | "halted" | "open-limit" | "quota";
@@ -201,7 +204,7 @@ export async function settleSessionHold(tx: Tx, tenantId: string, person: Report
   const { at, row } = await ownHold(tx, tenantId, userId, callId);
   if (!row) return { status: "unknown-hold" };
   if (row.binding !== holdBinding(tenantId, userId, hold)) return { status: "conflict" };
-  const actual = settledMicros(row.model, inputTokens, outputTokens);
+  const actual = settledMicros(row.model, inputTokens, outputTokens, parsed.data);
   // The model lost its price since the reservation: leave it open, the sweep closes it at its worst case.
   if (actual === null) return { status: "conflict" };
   if (row.state !== "open") {

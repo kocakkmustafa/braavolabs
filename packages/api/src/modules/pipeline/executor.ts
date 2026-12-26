@@ -1110,6 +1110,7 @@ export async function executeStep(
         // BRA-P0-06c: adımı fiilen sunan sağlayıcı/model (makbuz `step` kanıtı okur).
         ...(result.provider ? { provider: result.provider } : {}),
         ...(result.model ? { model: result.model } : {}),
+        ...(result.unknownModel ? { unknownModel: result.unknownModel } : {}),
       } as any,
       // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
       // this leg because the runner seeds the paused part itself.

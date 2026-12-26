@@ -88,12 +88,18 @@ describe("executor → RunStep.output provider/model", () => {
     expect(r.status).toBe("COMPLETED");
     expect(completedOutput()).toMatchObject({ provider: "ANTHROPIC", model: "claude-x" });
   });
+  it("names the chosen model the provider does not know, beside the one that worked", async () => {
+    runAgentLoopMock.mockResolvedValue(loopResult({ provider: "GROQ", model: "m-worked", unknownModel: "m-chosen" }));
+    expect((await executeStep("run-1", STEP_DEF, 0, {})).status).toBe("COMPLETED");
+    expect(completedOutput()).toMatchObject({ provider: "GROQ", model: "m-worked", unknownModel: "m-chosen" });
+  });
   it("provider/model yoksa anahtarlar eklenmez", async () => {
     runAgentLoopMock.mockResolvedValue(loopResult({}));
     await executeStep("run-1", STEP_DEF, 0, {});
     const out = completedOutput();
     expect("provider" in out).toBe(false);
     expect("model" in out).toBe(false);
+    expect("unknownModel" in out).toBe(false);
   });
 });
 

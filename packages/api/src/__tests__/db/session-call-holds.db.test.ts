@@ -47,7 +47,7 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  async function world(budgetUsd: { tenant?: number; company?: number } = {}, provider: { name: "DEEPSEEK" | "GOOGLE"; model: string } = { name: "DEEPSEEK", model: MODEL }) {
+  async function world(budgetUsd: { tenant?: number; company?: number } = {}, provider: { name: "DEEPSEEK" | "GOOGLE" | "OPENAI"; model: string } = { name: "DEEPSEEK", model: MODEL }) {
     const seed = await seedTenant(db, "mal01s");
     const { tenantId, companyId } = seed;
     tenants.push(tenantId);
@@ -110,6 +110,28 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
       expect(matchConversationCalls("c", true, [{ ...row, hold: wrong }])).toMatchObject({ status: "unknown", reason: "unreadable" });
     }
     expect((await w.events("session.hold.reserve")).map(e => e.actor)).toEqual([w.memberId]);
+  }, 60_000);
+
+  it("counts the written and the read part of the prompt once: hold, chat ledger and answer name one amount", async () => {
+    const w = await world({ company: 5 }, { name: "OPENAI", model: "gpt-6-sol" });
+    const ask = async (usage: unknown) => {
+      dispatch.mockReset().mockImplementation(reply({ model: "gpt-6-sol", usage }));
+      const { body: { id } } = await w.call("POST", "/research/conversations", {});
+      const answer = await w.chat({ conversationId: id });
+      await w.call("POST", `/research/conversations/${id}/close`, {});
+      return { cost: answer.body.totalCostUsd, hold: (await w.holds()).at(-1)!, ledger: (await w.call("GET", `/research/conversations/${id}/usage`)).body };
+    };
+    const details = (cache_write_tokens: number, cached_tokens: number) => ({ prompt_tokens: 1_200, completion_tokens: 10,
+      prompt_tokens_details: { cache_write_tokens, cached_tokens } });
+    // $2.50 written, $0.20 read, $2 the rest, $10 out.
+    const one = await ask(details(1_000, 100));
+    expect(one.hold).toMatchObject({ state: "settled", actual: 2_500n + 20n + 200n + 100n });
+    expect(one.ledger).toMatchObject({ status: "matched", totalMicroUsd: "2820", calls: 1, tokens: { inputTokens: "1200", outputTokens: "10" } });
+    expect(one.cost).toBe(0.00282);
+    // Counts that contradict each other are no usage: the hold closes at its maximum, the chat states no total.
+    const odd = await ask(details(1_000, 900));
+    expect(odd.hold).toMatchObject({ state: "settled", actual: odd.hold.maximum });
+    expect(odd.ledger).toMatchObject({ status: "unknown", reason: "call-open" });
   }, 60_000);
 
   it("names what the client must do: a budget that is reached is 402, a missing company 409, a foreign company 404", async () => {

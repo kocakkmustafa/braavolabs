@@ -1604,6 +1604,7 @@
         "noTools": "Nessuna chiamata agli strumenti",
         "model": "Modello",
         "noModel": "Nessun dato del modello per questo passaggio",
+        "unknownModel": "Il provider non conosce il modello scelto ({chosen}). Questo passaggio è stato svolto da {model}.",
         "mode": "Modalità modello",
         "modes": {
           "DIRECT": "Diretta",

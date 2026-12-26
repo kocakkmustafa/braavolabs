@@ -61,6 +61,7 @@ import { randomUUID } from "node:crypto";
 import { runAgentLoop } from "../agent/claude";
 import { AppError } from "../../middleware/error";
 import { isSpendBlocked } from "../spend-cap/spend-stop";
+import { cacheTokens, type CacheTokens } from "../spend-cap/route-policy";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE, type ProviderChainLink } from "../../services/provider-chain";
 import { resolveModelSelections, type ModelSelection } from "../../services/multi-model";
 import {
@@ -191,7 +192,7 @@ export interface TenantCascadeOptions {
 export interface CascadeCallRecorder {
   /** Returns the call id, or null when the call leaves no record (local endpoint). */
   open(provider: string, model: string): Promise<string | null>;
-  settle(callId: string, usage: { model: string; inputTokens: number; outputTokens: number }): Promise<void>;
+  settle(callId: string, usage: { model: string; inputTokens: number; outputTokens: number } & CacheTokens): Promise<void>;
   /** The send failed: cancel only if it was refused before the send, else leave the call open. */
   failed(callId: string, err: unknown): Promise<void>;
 }
@@ -349,8 +350,10 @@ async function runCascadeWithLinks(
     }
     // Settled before any check below may throw: the provider answered and charged.
     if (calls && callId) {
+      const [turn] = result.turns;
+      // Counts that contradict each other are no usage: zero leaves the call open, as its hold closes at the maximum.
       await calls.settle(callId, { model: result.model ?? link.config.model,
-        inputTokens: result.totalInputTokens, outputTokens: result.totalOutputTokens });
+        inputTokens: turn?.usageIncomplete ? 0 : result.totalInputTokens, outputTokens: result.totalOutputTokens, ...cacheTokens(turn ?? {}) });
     }
     if (selection) effectiveReasoningEffort = result.effectiveReasoningEffort;
     if (selection && (result.provider !== selection.provider || result.model !== selection.model)) {

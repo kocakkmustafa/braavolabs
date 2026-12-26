@@ -1604,6 +1604,7 @@
         "noTools": "No tool calls",
         "model": "Model",
         "noModel": "No model data for this step",
+        "unknownModel": "The chosen model ({chosen}) is not known at the provider. {model} did this step.",
         "mode": "Model mode",
         "modes": {
           "DIRECT": "Direct",

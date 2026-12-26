@@ -46,13 +46,39 @@ No live call, no spend, no provider-account change.
   onto `o1`). Anything else is unknown (`null`), never zero.
 - Worst case = 2x the list price (`WORST_CASE_FACTOR`, covering cache-write
   1.25x and long-context 2x/1.5x premiums), with explicit tier overrides where
-  2x is not enough (Haiku 5.5 above 100K prompt tokens).
+  2x is not enough (Haiku 5.5 above 100K prompt tokens). Where a cache write
+  meets the long-prompt rate (GPT-6 above 272K: 2.5x input), the bound uses the
+  listed write rate, so no reported usage settles above the hold.
 - Input tokens are bounded by UTF-8 bytes of system prompt, messages and tool
   schemas (byte-level tokenizers emit at most one token per byte) plus 64 per
   message and 1024 fixed framing tokens. Output is bounded by the request's
   max tokens, which includes reasoning tokens.
 - `bound` (sizes only) is part of the request binding, so a changed size is a
   changed request.
+
+### The written and the read part of a prompt
+
+`settledMicros(model, input, output, cache?)` prices the part of the prompt a
+provider wrote to its cache (`cacheWriteTokens`) and the part it read from it
+(`cacheReadTokens`). Both lie inside `input` and do not overlap; more than
+`input` is no valid usage. `CACHE_RATES` lists a rate only where the provider's
+page is clear. A part without a listed rate, or that nobody reported, costs the
+input price. A long prompt's rates apply to the whole call, and both parts count
+towards its threshold. The prompt is one sum, rounded up once.
+
+| Provider | Counted (pages read 2026-12-26) |
+|---|---|
+| OpenAI GPT-6 (also through OpenRouter) | write 1.25x, read 0.1x, both doubled above 272,000 input tokens; `usage.prompt_tokens_details.cache_write_tokens`, `.cached_tokens` (developers.openai.com: pricing, prompt caching, chat completions reference; openrouter.ai: prompt caching). A cache point is set by default, for 30 minutes. The 12-hour write (2.5x) exists only in the Responses API, which is not used here |
+| DeepSeek | read at the peak-hour hit price; `prompt_cache_hit_tokens`, only when hit and miss add up to `prompt_tokens` (api-docs.deepseek.com: pricing, KV cache) |
+| Mistral Large 4 | read 0.1x; `cached_tokens` (docs.mistral.ai: pricing, prompt caching). No read price is listed for Small 4 |
+| Anthropic | nothing: a cache is used only when a request marks it, and no request here does. A request that starts to must also count `cache_creation_input_tokens` and `cache_read_input_tokens`, which lie outside `input_tokens` |
+| Google | input price: the page does not say whether `cachedContentTokenCount` lies inside `promptTokenCount`. From 2027-01-12 a write on Gemini 4 costs 1.25x, inside the hold |
+| Groq | input price: reads are half price for `openai/gpt-oss-*`, but the same names exist at OpenRouter |
+| Cerebras | input price, which is what a read costs |
+| Kimi, Qwen, Zhipu, other OpenRouter models | input price: no clear page or no per-model rate read |
+
+Only a write can cost more than the input price, so an uncounted read is never
+too low.
 
 Maintaining the table is our job: a new model is unpriced until an exact entry
 is added. Unpriced on the customer's own key is allowed only when no customer
@@ -292,6 +318,11 @@ from the session, never from the body.
 | ADMIN, OWNER (`billing:budget`) | any company, project, agent, run of the tenant |
 | MEMBER, with `scope.runId` (and its `projectId`) | a run they own (`runs.owner_user_id`), while a member of its company; `agentId` only if that agent has a step in the run |
 | MEMBER, without `scope.runId` | `route: "tenant-key"` only, `scope: { companyId }` only (no project or agent), for a company they belong to; a key registered with the server is not needed |
+
+A client may add `cacheWriteTokens` and `cacheReadTokens`, the parts of its
+`inputTokens` the provider wrote to or read from its cache; together they are at
+most `inputTokens`. They are part of the report's fingerprint; a report without
+them keeps the one it always had.
 
 Answers: 201 `recorded`, 200 `duplicate` (both with `costMicros`, a string or
 null = unknown), 400 `invalid`, 404 `unknown-scope` (also for a scope the

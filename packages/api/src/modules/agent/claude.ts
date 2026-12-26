@@ -15,7 +15,7 @@ import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthor
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mintSingleSend, type SingleSend } from "../../lib/single-send";
-import { isMeteredRoute, listPriceAt, measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
+import { cacheTokens, isMeteredRoute, listPriceAt, measureCall, routeOf, settledMicros, worstCaseMicros, type CacheTokens } from "../spend-cap/route-policy";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -32,6 +32,7 @@ import { assertReasoningEffortSupported, supportedReasoningEfforts, UnsupportedR
 import {
   chatCompletion,
   LOCAL_PROVIDERS,
+  isModelCompatibleWithProvider,
   resolveModelForProvider,
   ToolsUnsupportedError,
   type AIClientConfig,
@@ -241,12 +242,16 @@ function costForUsage(
   model: string,
   inputTokens: number,
   outputTokens: number,
+  cache: CacheTokens,
 ): number {
   if (provider === "ANTHROPIC") {
     const p = model.startsWith("claude-haiku-5-5") && inputTokens > 100_000 ? HAIKU_5_5_LONG : priceFor(model);
     return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
   }
   if (FREE_PROVIDERS.has(provider)) return 0;
+  // A reported cache part has its own price: the amount a hold would settle at.
+  const settled = cache.cacheWriteTokens || cache.cacheReadTokens ? settledMicros(model, inputTokens, outputTokens, cache) : null;
+  if (settled !== null) return Number(settled) / 1_000_000;
   const price = listPriceAt(model, inputTokens) ?? priceForModel(model);
   if (!price) {
     logger.warn(
@@ -258,7 +263,7 @@ function costForUsage(
   return (inputTokens / 1_000_000) * p.inputPerM + (outputTokens / 1_000_000) * p.outputPerM;
 }
 
-export interface AgentTurnResult {
+export interface AgentTurnResult extends CacheTokens {
   content: string;
   toolCalls: Array<{
     id: string;
@@ -299,6 +304,8 @@ export interface AgentLoopResult {
   /** Model that actually ran — after the §2.4 hierarchy resolution
    * (Agent.model > tenant model > provider default). */
   model?: string;
+  /** The model somebody set for the agent, when the provider that answered does not know it: `model` did the work instead. */
+  unknownModel?: string;
   /** Which chain link produced the FINAL answer (E2/T7). Only set when the
    * loop ran with a provider chain; runAgentLoop commits the trial counter
    * when this is "trial" (a trial link that failed over mid-run did NOT
@@ -1776,6 +1783,7 @@ async function runProviderAgentLoopInner(
       result.model || callConfig.model,
       result.inputTokens,
       result.outputTokens,
+      result,
     );
     // BRA-210: this turn is PAID the moment the provider answered. Record it before anything below can throw
     // (tool executor DB writes, forbidden-tools check): a loop that dies later in the turn still carries it.
@@ -1834,6 +1842,7 @@ async function runProviderAgentLoopInner(
       toolCalls: toolCallResults,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,
+      ...cacheTokens(result),
       costUsd,
       stopReason: toLegacyStopReason(result),
       ...((result.reportedModel ?? result.model ?? callConfig.model) !== callConfig.model
@@ -1943,6 +1952,7 @@ async function runProviderAgentLoopInner(
   const totalOutputTokens = turns.reduce((s, t) => s + t.outputTokens, 0);
   const totalToolCalls = turns.reduce((s, t) => s + t.toolCalls.length, 0);
   const lastTurn = turns[turns.length - 1];
+  const chosen = config.model?.trim();
 
   return {
     ...(effectiveReasoningEffort ? { effectiveReasoningEffort } : {}),
@@ -1957,6 +1967,7 @@ async function runProviderAgentLoopInner(
     // the FINAL active link, i.e. what really went on the wire last.
     provider: callConfig.provider,
     model: callConfig.model,
+    ...(chosen && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
   };
 }

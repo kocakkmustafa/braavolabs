@@ -80,10 +80,10 @@ beforeEach(() => {
 
 describe("hiyerarşik worker adımı → output provider/model", () => {
   it("worker loop sonucundaki provider/model adım çıktısına yazılır; yönetici için satır yok", async () => {
-    await runWith({ provider: "OPENAI", model: "gpt-x" });
+    await runWith({ provider: "OPENAI", model: "gpt-x", unknownModel: "m-chosen" });
     expect(store.rows).toHaveLength(1);
     expect(store.rows[0].name.startsWith("delegate:")).toBe(true);
-    expect(store.rows[0].output).toMatchObject({ provider: "OPENAI", model: "gpt-x" });
+    expect(store.rows[0].output).toMatchObject({ provider: "OPENAI", model: "gpt-x", unknownModel: "m-chosen" });
   });
   it("alan yoksa anahtar eklenmez", async () => {
     await runWith({});

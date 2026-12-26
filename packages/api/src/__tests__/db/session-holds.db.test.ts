@@ -93,6 +93,21 @@ describe.skipIf(!hasTestDb)("session holds", () => {
     expect([tenant, company]).toEqual([actual, actual]);
   });
 
+  it("prices the written and the read part of a prompt the client names, and the same statement again alike", async () => {
+    const { seed, user } = await world({ tenant: 5 });
+    const s = await store();
+    const hold = ask(seed, { provider: "OPENAI", model: "gpt-6-sol" });
+    expect(await reserve(seed, user, hold)).toMatchObject({ status: "reserved" });
+    const state = (over: Record<string, unknown>) => inTenant(seed.tenantId, tx => s.settleSessionHold(tx, seed.tenantId, { userId: user, reach: "own" },
+      hold.callId, { hold, inputTokens: 1_000, outputTokens: 0, ...over }));
+    expect(await state({ cacheWriteTokens: 600, cacheReadTokens: 401 })).toEqual({ status: "invalid" });
+    const said = { cacheWriteTokens: 600, cacheReadTokens: 400 };
+    expect(await state(said)).toEqual({ status: "settled", actualMicros: "1580" });
+    expect(await state(said)).toEqual({ status: "settled", actualMicros: "1580" });
+    expect(await state({})).toEqual({ status: "conflict" });
+    expect((await usage(seed)).tenant).toBe(1_580n);
+  });
+
   it("refuses without room, a price, a readable budget or a company to count against", async () => {
     const { seed, user } = await world({ tenant: 0.01 });
     const big = { maxOutputTokens: 2_000_000 };

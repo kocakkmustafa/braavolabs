@@ -47,9 +47,12 @@ export const ClientUsageReportSchema = z.object({
   /** null = the client could not read usage (recorded as unknown). */
   inputTokens: tokens.nullable(),
   outputTokens: tokens.nullable(),
+  /** Parts of `inputTokens` written to or read from the provider's prompt cache, when the provider reported them. */
+  cacheWriteTokens: tokens.optional(),
+  cacheReadTokens: tokens.optional(),
   reportedAt: z.string().datetime({ offset: true }),
   scope: z.object({ companyId: id, projectId: id.optional(), agentId: id.optional(), runId: id.optional() }).strict(),
-}).strict();
+}).strict().refine(r => (r.cacheWriteTokens ?? 0) + (r.cacheReadTokens ?? 0) <= (r.inputTokens ?? 0));
 type ClientProvider = (typeof PROVIDERS)[number];
 export type ClientUsageReport = z.infer<typeof ClientUsageReportSchema>;
 
@@ -105,18 +108,18 @@ export async function takeFence(tx: Tx, tenantId: string): Promise<Date> {
   return fence.observedAt;
 }
 
-/** Canonical fingerprint of the whole report (field order fixed here, not by the client). */
+/** Canonical fingerprint of the whole report (field order fixed here, not by the client). Without cache parts it is what it always was. */
 export function reportBinding(r: ClientUsageReport): string {
   const canonical = JSON.stringify([r.version, r.callId, r.route, r.provider, r.model, r.inputTokens, r.outputTokens,
     new Date(r.reportedAt).toISOString(), r.scope.companyId, r.scope.projectId ?? null, r.scope.agentId ?? null,
-    r.scope.runId ?? null]);
+    r.scope.runId ?? null, ...(r.cacheWriteTokens || r.cacheReadTokens ? [r.cacheWriteTokens ?? 0, r.cacheReadTokens ?? 0] : [])]);
   return `ur1:${createHash("sha256").update(canonical).digest("hex")}`;
 }
 
 /** Server price for a tenant-key report; null for unknown usage, an unpriced model, local or subscription. */
 export function reportCost(r: ClientUsageReport): bigint | null {
   if (r.route !== "tenant-key" || r.inputTokens === null || r.outputTokens === null) return null;
-  return settledMicros(r.model, r.inputTokens, r.outputTokens);
+  return settledMicros(r.model, r.inputTokens, r.outputTokens, r);
 }
 
 /** The route must match the provider: a local endpoint is never metered, a cloud one never local. */

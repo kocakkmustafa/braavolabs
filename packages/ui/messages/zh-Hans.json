@@ -1604,6 +1604,7 @@
         "noTools": "没有工具调用",
         "model": "模型",
         "noModel": "此步骤没有模型数据",
+        "unknownModel": "提供商不识别所选模型（{chosen}）。此步骤由 {model} 完成。",
         "mode": "模型模式",
         "modes": {
           "DIRECT": "直接",

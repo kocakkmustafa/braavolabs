@@ -253,7 +253,7 @@ async function execute(
     const changed = want !== req.judge && result.effectiveReasoningEffort !== undefined && result.effectiveReasoningEffort !== want.reasoningEffort;
     const answered = result.turns[0]?.answeredModel ?? want.model;
     if (free) return result;
-    const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens) : null;
+    const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens, result.turns[0]) : null;
     if (usage === null || !samePricedModel(want.model, answered)) {
       d.costEstimated = true; // Unknown usage or another model answered: the worst case stays counted.
     } else {
