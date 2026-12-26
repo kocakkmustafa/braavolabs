@@ -784,7 +784,7 @@ function SettingsContent() {
                         aria-pressed={notifs[item.key]}
                       >
                         <div
-                          className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow"
+                          className="absolute top-px h-5 w-5 rounded-full transition-all bg-white shadow"
                           style={{ left: notifs[item.key] ? "calc(100% - 22px)" : "2px" }}
                         />
                       </button>
@@ -812,7 +812,7 @@ function SettingsContent() {
                           border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--color-outline-variant)"}`,
                         }}
                       >
-                        <span className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
+                        <span className="absolute top-px h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
                       </button>
                     </div>
                   );

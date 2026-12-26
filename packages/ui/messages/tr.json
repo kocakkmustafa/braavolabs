@@ -2145,7 +2145,7 @@
         "company": "Bu, şirketin limiti.",
         "project": "Bu, projenin limiti.",
         "agent": "Bu, ajanın limiti.",
-        "run": "Bu, bu çalıştırmanın limiti.",
+        "run": "Bu limit bu çalıştırmaya ait.",
         "job": "Bu, görevin bütçesi."
       },
       "unboundedBody": "Görev bütçesi belirlenmemiş; bu çalıştırmanın sağlayıcı anahtarlarında ne kadar harcayacağını hiçbir şey sınırlamıyor.",

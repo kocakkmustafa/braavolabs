@@ -105,7 +105,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
     [cn("field.tool"), tool ?? unknown],
     [cn("field.permissions"), lines(details.permissions, unknown)],
     // The whole target of a control stands below: not the same once more.
-    ...(target && details.dataTransfer?.join() === target ? [] : [[cn("field.data"), lines(details.dataTransfer, unknown)] as [string, React.ReactNode]]),
+    ...(target && details.dataTransfer && ` · ${target}`.endsWith(` · ${details.dataTransfer.join()}`) ? [] : [[cn("field.data"), lines(details.dataTransfer, unknown)] as [string, React.ReactNode]]),
     [cn("field.risk"), details.risk
       ? <span data-risk={details.risk} style={{ color: RISK_COLOR[details.risk], fontWeight: 700 }}>{cn(`riskLevel.${details.risk}`)}</span>
       : unknown],
