@@ -11,7 +11,7 @@ import { logger } from "../../lib/logger";
 import { getOutboundLegalConfig, isOutboundFeatureEnabled, missingEmailLegalConfig } from "../../lib/outbound-gates";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
-import { outreachQueue, scheduleStep } from "./sequence-runner";
+import { enrollmentOfJob, outreachQueue, scheduleStep } from "./sequence-runner";
 import { sequenceSteps } from "./steps";
 
 export const LOST_SWEEP_INTERVAL_MS = 15 * 60_000;
@@ -33,8 +33,7 @@ async function queued(): Promise<Set<string>> {
   for (const type of ["delayed", "waiting", "prioritized", "paused", "active", "delayed", "waiting"] as const) {
     for (let start = 0; ; start += PAGE) {
       const page = await outreachQueue.getRanges([type], start, start + PAGE - 1);
-      // `<enrollment>-<step>-<hour>`, see scheduleStep.
-      for (const jobId of page) ids.add(jobId.split("-").slice(0, -2).join("-"));
+      for (const jobId of page) ids.add(enrollmentOfJob(jobId));
       if (page.length < PAGE) break;
     }
   }

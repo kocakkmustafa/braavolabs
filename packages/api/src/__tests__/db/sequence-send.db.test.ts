@@ -234,6 +234,34 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).not.toHaveBeenCalled();
   }, 60_000);
 
+  /** As if nothing had touched the enrollment for two hours. */
+  const age = (id: string) => db.outreachEnrollment.update({ where: { id }, data: { updatedAt: new Date(Date.now() - 2 * HOUR) } });
+
+  it("a step that was queued again and is not due yet has its job: the next sweep leaves it alone", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 5 }]);
+    const id = await lost(t, 2 * HOUR);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 1, paused: 0 });
+    await age(id);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+    expect(await waiting(id)).toHaveLength(1);
+    expect(await t.logs("outreach.requeued")).toHaveLength(1);
+  }, 60_000);
+
+  it("a step a person started again and that waits for its next try has its job", async () => {
+    const t = await setup([mail(0, "One")]);
+    const id = await lost(t, 26 * HOUR);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 1 });
+    // Another job is at the mail right now: the runner throws, and the queue tries again after five minutes.
+    await db.outreachEnrollment.update({ where: { id }, data: { currentStep: 1, lastSentAt: new Date() } });
+    expect((await t.post("/enrollments/:id/resume", id)).error).toBeUndefined();
+    await vi.waitFor(async () => expect((await waiting(id)).map((j) => j.attemptsMade)).toEqual([1]), { timeout: 15_000, interval: 50 });
+    await age(id);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+    expect(await waiting(id)).toHaveLength(1);
+    expect(await t.logs("outreach.requeued")).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
   it("a job that was used up while the switch was off does not keep the step from being queued again in the same hour", async () => {
     const t = await setup([mail(0, "One")]);
     const used = async () => (await runner.outreachQueue.getCompleted()).filter((j) => ids.includes(j.data.enrollmentId)).length;

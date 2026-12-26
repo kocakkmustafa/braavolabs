@@ -60,6 +60,11 @@ const SENDING_MS = 10 * 60 * 1000;
 /** An add on a lost Redis connection waits for minutes; the caller is told after this. */
 const ADD_TIMEOUT_MS = 10_000;
 
+/** The enrollment of a job id from scheduleStep: `<enrollment>-<step>-<hour>`, with `-<uuid>` behind it for `again`. */
+export const enrollmentOfJob = (jobId: string): string =>
+  // The UUID first and as a whole: it has hyphens of its own, and its last parts can be digits only.
+  jobId.replace(/-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, "").replace(/-\d+-\d+$/, "");
+
 /**
  * Queue one step. A repeated job cannot send twice (the step is claimed in the database), so a failed one may be
  * tried again. The id holds the hour it is due: the same step is not queued twice for the same time. `again`: the job of
