@@ -29,6 +29,7 @@ answers the same `403 {"error":"denied"}`, `Cache-Control: private, no-store`, 1
   latest by a timer after the lifetime; when the process went away before that, by the person's next publish or the hourly sweep
   (also with the switch off again, as long as the pairing executor is there). The digest stays. No trace or error report carries it.
 - **Limit.** 200 published drafts per person in 24 hours, replaced, withdrawn and refused ones included.
+  With `APPROVALS_WAIT` (default OFF) the same draft (session, kind, digest) published again under a new revision counts once; there are at most 2,000 publishings a day.
 - **Nobody answered.** The same timer and sweep close the review, and the computer then reads INVALIDATED.
 - **Order.** The live draft row orders an abort against a decision: either the decision committed first and stands, or it finds no
   draft and is refused. An abort after a decision is refused too: `{aborted:true}` always means that nobody signed. A revision is published once; when nothing was published it may be sent again.

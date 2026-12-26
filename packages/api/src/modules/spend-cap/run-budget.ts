@@ -25,6 +25,7 @@ import { UNPRICED_ACTION } from "../run/receipt-coverage";
 import { authorizedAgentLimit, authorizedScopeLimits, budgetMicros } from "./scope-limits";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "./spend-stop";
 import { OUTSIDE_TRIGGER } from "../run/anchor-run";
+import { approvalsWait } from "../approval/wait-switch";
 
 type Tx = Prisma.TransactionClient;
 type Level = "tenant" | "company" | "project" | "agent";
@@ -33,6 +34,8 @@ export const RUN_BUDGET_ACTION = "run.budget";
 /** Written by executor.ts when a worker's step was taken over while it was paying. */
 const LOST_CLAIM_ACTION = "run_step.lost_claim";
 export const RUN_BUDGET_UNREADABLE = "RUN_BUDGET_UNREADABLE";
+/** 409: a waiting run cannot go on, because its budget no longer fits a monthly limit. Its card stays open. */
+export const RUN_BUDGET_NO_ROOM = "RUN_BUDGET_NO_ROOM";
 /** Runs and ledger rows one admission reads; more counts as unreadable, never as a partial sum. */
 export const RUN_READ_CAP = 10_000;
 /** Steps with a cost in the month one admission reads; more counts as unreadable. */
@@ -216,13 +219,16 @@ async function readLedger(tx: Tx, tenantId: string, scope: { companyId?: string;
   const ledger = new Map<string, RunLedger>();
   const entry = runEntry;
   const ends = new Map<string, Date | null>();
+  const waits = approvalsWait();
   for (const r of runs) {
     const live = (LIVE as readonly string[]).includes(r.status);
+    // OTO-02: a run that may wait without an end keeps no unused budget; it asks for it when it goes on (admitWaitingRun).
+    const keeps = live && !(waits && r.status === "WAITING_APPROVAL");
     // A cancelled run gets its end at once, but the turn in flight writes its cost later: the last write is the end.
     const end = live ? null : r.completedAt !== null && r.completedAt > r.updatedAt ? r.completedAt : r.updatedAt;
     ends.set(r.id, end);
     ledger.set(r.id, entry(r.pipeline.companyId, r.pipelineId, {
-      live, budget: r.budgetUsd === null ? null : cost(r.budgetUsd),
+      live: keeps, budget: r.budgetUsd === null ? null : cost(r.budgetUsd),
       // Checked in every month; it counts only when the run did not end before this one.
       undated: cost(r.costUsd),
     }));
@@ -377,6 +383,39 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   return { micros, agentIds: acting.ids, limits: rooms };
 }
 
+/**
+ * OTO-02 (APPROVALS_WAIT): a run that waited for a person goes on. While it waited only its use counted, so its budget may have been
+ * given to other runs. Called in the transaction that has just moved the run on: it now counts with its whole budget again, and every
+ * limit must still hold. The tenant's fence is taken first, as in the admission, so decisions of the same second are counted one after
+ * the other. No room = 409 RUN_BUDGET_NO_ROOM: the caller's transaction rolls back and the card stays open. A stop of the
+ * account's spending is not asked here; the paid tool itself asks it.
+ */
+export async function admitWaitingRun(tx: Tx, at: { tenantId: string; runId: string }): Promise<void> {
+  const { tenantId, runId } = at;
+  const run = await tx.run.findFirst({
+    where: { id: runId, pipeline: { company: { tenantId } } },
+    select: { budgetUsd: true, steps: { select: { agentId: true }, distinct: ["agentId"] }, pipeline: { select: { id: true, companyId: true, steps: true } } },
+  });
+  if (!run || run.budgetUsd === null) return;
+  await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
+  const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
+  const { pipeline } = run;
+  const agents = run.steps.map(s => s.agentId).filter((id): id is string => !!id);
+  const { limits, malformed } = await readLimits(tx, tenantId, pipeline.companyId, pipeline, agents);
+  if (malformed) throw unreadable("limit_malformed");
+  if (limits.length === 0) return;
+  const rooms = await roomsOf(tx, { tenantId, companyId: pipeline.companyId, projectId: pipeline.id }, limits, monthStart(fence.observedAt), runExposure, true);
+  const full = rooms.find(r => r.room < 0n);
+  if (full) {
+    throw new AppError(409, `The monthly spend limit of the ${full.level === "tenant" ? "account" : full.level} has no room for this run's budget now; the card stays open`,
+      { scope: full.level }, RUN_BUDGET_NO_ROOM);
+  }
+}
+
+/** The two refusals of a run that would go on: the card stays open, nothing was sent. */
+export const isBudgetRefusal = (err: unknown): err is AppError =>
+  err instanceof AppError && (err.code === RUN_BUDGET_NO_ROOM || err.code === RUN_BUDGET_UNREADABLE);
+
 type Limit = { level: Level; id: string; limit: bigint };
 
 /** The monthly limits that count for this pipeline's steps, and for `moreAgents`. One that cannot be read or proven throws. */
@@ -410,7 +449,7 @@ async function readLimits(tx: Tx, tenantId: string, companyId: string, pipeline:
 /** What is left of each limit this month; `money` says how one run counts. Anything unreadable throws. */
 async function roomsOf(
   tx: Tx, at: { tenantId: string; companyId: string; projectId: string }, limits: readonly Limit[], start: Date,
-  money: (run: RunLedger, agentId: string | null) => bigint,
+  money: (run: RunLedger, agentId: string | null) => bigint, exactFits = false,
 ): Promise<RunBudget["limits"]> {
   const { tenantId, companyId, projectId } = at;
   const has = (level: Level) => limits.some(l => l.level === level);
@@ -430,7 +469,7 @@ async function roomsOf(
     if (client.unknownCostCalls > 0) throw unreadable("client_cost_unknown");
     const room = limit - client[level] - runs.reduce((sum, r) => sum + money(r, level === "agent" ? id : null), 0n);
     rooms.push({ level, id, room });
-    if (room <= 0n) break; // used up: the caller stops here, the limits after it are not read
+    if (room < 0n || (room === 0n && !exactFits)) break; // used up: the caller stops here, the limits after it are not read
   }
   return rooms;
 }

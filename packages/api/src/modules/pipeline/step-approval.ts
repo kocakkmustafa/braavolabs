@@ -27,14 +27,16 @@ import { currentRunOwner } from "../run/owner-context";
 import { openCard } from "../run/open-card";
 import { ownedWrite } from "../run/run-owner";
 import {
-  buildApprovalStamp,
   canonicalize,
   computeActionHash,
   consumeGrant,
   isExactActionApprovalEnabled,
+  waitingStamp,
   type ExactAction,
 } from "../approval/exact-action";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
+import { approvalsWait } from "../approval/wait-switch";
+import { readApprovalPauseMarker, readCheckpointMessages } from "./approval-resume";
 import type { ReviewedAgent, Signed } from "./ordered-review";
 import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
@@ -132,6 +134,23 @@ export function buildStepAction(i: StepGateInput): ExactAction {
   };
 }
 
+/** What the card of a step says; also written anew when a waiting card is opened and its step changed (approval/step-card.ts). */
+export function stepCard(input: Pick<StepGateInput, "stepIndex" | "stepName" | "agentRole" | "config">) {
+  const c = (input.config ?? {}) as Record<string, unknown>;
+  return {
+    description: `Step needs your approval: ${input.stepName}`,
+    metadata: {
+      gate: "step",
+      stepIndex: input.stepIndex,
+      stepName: input.stepName,
+      agentRole: input.agentRole,
+      tool: typeof c.tool === "string" ? c.tool : null,
+      risk: typeof c.risk === "string" ? c.risk : null,
+      needsApproval: !isExplicitlyOff(c.needsApproval),
+    } as never,
+  };
+}
+
 /**
  * Adım çalışmadan ÖNCE çağrılır. Kapı kapalıysa ya da adım yüksek riskli değilse
  * `{proceed:true, gated:false}`. Aksi halde geçerli bir onay hakkı atomik tüketilirse
@@ -166,7 +185,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 
   // The 30-minute use window belongs to the exact-action flag: with it off (step gate only) the approval is valid 24 h as on main.
   const useWindow = isExactActionApprovalEnabled();
-  const grant = await ownedWrite(input.runId, (db) => consumeGrant(db, { tenantId: input.tenantId, runId: input.runId, actionHash }, !useWindow ? new Date() : currentRunOwner(input.runId) ? () => grantClockIn(db) : grantClock, { useWindow }));
+  const grant = await ownedWrite(input.runId, (db) => consumeGrant(db, { tenantId: input.tenantId, runId: input.runId, actionHash }, !useWindow && !approvalsWait() ? new Date() : currentRunOwner(input.runId) ? () => grantClockIn(db) : grantClock, { useWindow }));
   if (grant.ok) {
     await prisma.activityLog.create({
       data: {
@@ -182,9 +201,10 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
     return { proceed: true, gated: true };
   }
 
+  if (approvalsWait() && !input.delivery?.rerunOf && await parkedAfterYes(input, actionHash)) return { proceed: true, gated: true, resumeOnly: true };
+
   // One transaction with the run's wait (openCard). An open card for the same action is used again: putting the step back in the queue
   // makes no second one.
-  const c = (input.config ?? {}) as Record<string, unknown>;
   const card = await openCard(input.runId, input.tenantId, async (tx) => {
     const open = await tx.approval.findFirst({
       where: { runId: input.runId, tenantId: input.tenantId, actionHash, status: "PENDING" }, select: { id: true },
@@ -194,19 +214,11 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
       data: {
         runId: input.runId,
         type: "SPEND",
-        description: `Step needs your approval: ${input.stepName}`,
         amountUsd: null as never,
-        metadata: {
-          gate: "step",
-          stepIndex: input.stepIndex,
-          stepName: input.stepName,
-          agentRole: input.agentRole,
-          tool: typeof c.tool === "string" ? c.tool : null,
-          risk: typeof c.risk === "string" ? c.risk : null,
-          needsApproval: !isExplicitlyOff(c.needsApproval),
-        } as never,
+        ...stepCard(input),
         status: "PENDING",
-        ...buildApprovalStamp(action),
+        ...waitingStamp(action),
+        tenantId: input.tenantId,
       },
     });
     return { id, existing: false };
@@ -236,6 +248,21 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
   }
   logger.info({ runId: input.runId, step: input.stepName, approvalId }, "Step gate: step requires approval — paused");
   return { proceed: false, reason: "awaiting_approval", approvalId };
+}
+
+/**
+ * OTO-02: the step had its yes, began, and was parked by a question of its own. It goes on from there with the same yes: asked again
+ * for the step, a person who is slow would be asked in turns without end (the answer inside is over before the step is approved).
+ * A new try of the run is not that: it asks again, as for a stage.
+ */
+async function parkedAfterYes({ tenantId, runId, stepIndex }: StepGateInput, actionHash: string): Promise<boolean> {
+  const spent = await prisma.approval.findFirst({
+    where: { runId, tenantId, actionHash, status: "APPROVED", consumedAt: { not: null }, openEnded: true },
+    orderBy: [{ consumedAt: "desc" }, { id: "desc" }], select: { consumedAt: true } });
+  if (!spent || await prisma.activityLog.count({ where: { tenantId, resource: "run", resourceId: runId, action: "run.retry", createdAt: { gte: spent.consumedAt! } } }) > 0) return false;
+  const last = await prisma.runStep.findFirst({ where: { runId, stepIndex, run: { pipeline: { company: { tenantId } } } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { status: true, output: true, transcript: true } });
+  return last?.status === "PENDING" && !!readApprovalPauseMarker(last.output) && !!readCheckpointMessages(last.transcript);
 }
 
 /** Hiyerarşik/başka yürütücü adım yapılandırmasını zorlayamıyorsa fail-closed için: kapı açık + gated adım var mı. */

@@ -1,7 +1,9 @@
 import type { Prisma } from "@prisma/client";
+import { RESUME_MAX_AGE_MS } from "./sweep-batch";
 import { prisma, tenantTx } from "../../lib/db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { hasGate, isPermissionQuestion } from "../approval/open-gate";
+import { approvalsWait } from "../approval/wait-switch";
 import { closeOpenApprovals, type ClosedApproval } from "../governance/scope-stop";
 import { recoverCrashedRun, type CrashRecoveryOutcome } from "./crash-recovery";
 import { isJobStateDualWriteEnabled, transitionRun, type TransitionOptions, type TransitionOutcome } from "./transition";
@@ -55,10 +57,24 @@ export async function endWithCards(tx: Tx, runId: string, to: End, opts: Transit
       if (parked && !parked.ok) return parked;
       return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
     }
+    // Signed on the phone a moment ago, and its order is not sent yet: whoever sends it also continues the run (approval/phone-control.ts).
+    if (approvalsWait() && live?.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) {
+      return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
+    }
   }
   const o = await transitionRun(tx, runId, to, opts);
   if (o.ok && !o.noop) await closeCardsOf(tx, tenantId, runId, to);
   return o;
+}
+
+/** Hold the locks of the run: an order signed on the phone whose sender has still to come. */
+export async function signedAndNotSent(tx: Tx, tenantId: string, runId: string): Promise<boolean> {
+  // Only as long as the sweeper would still send the run on: after that nobody does, and the run may end.
+  const signed = await tx.approval.findMany({ where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: null,
+    decidedAt: { gte: new Date(Date.now() - RESUME_MAX_AGE_MS) },
+    run: { pipeline: { company: { tenantId } } } }, select: { id: true } });
+  return signed.length > 0 && await tx.activityLog.count({ where: { tenantId, resource: "approval", resourceId: { in: signed.map(a => a.id) },
+    AND: [{ details: { path: ["resume"], equals: "open" } }, { details: { path: ["channel"], equals: "phone" } }] } }) > 0;
 }
 
 /** A run that is refused before its first step: one guarded write of its end (`count` 0: it was not there any more). */

@@ -22,6 +22,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { approvalsWait } from "./wait-switch";
 import { hasGate } from "./open-gate";
 
 /** Only the literal string "true" enables exact-action approvals. */
@@ -139,6 +140,12 @@ export function buildApprovalStamp(
   };
 }
 
+/** The stamp of a card a run waits for: with APPROVALS_WAIT it has no end, the time to use it starts with the yes. */
+export function waitingStamp(action: ExactAction): Omit<ApprovalStamp, "expiresAt"> & { expiresAt: Date | null; openEnded?: true } {
+  const stamp = buildApprovalStamp(action);
+  return approvalsWait() ? { ...stamp, expiresAt: null, openEnded: true } : stamp;
+}
+
 export type GrantRejection =
   | "not_exact_action" // legacy row: no nonce / hash / tenant / expiry
   | "not_approved"
@@ -161,6 +168,8 @@ export interface GrantRow {
   consumedAt: Date | null;
   /** When the human decided (A3). Empty / unreadable refuses. */
   decidedAt?: Date | null;
+  /** Waited without an end (APPROVALS_WAIT): its yes is always bound to the use window. */
+  openEnded?: boolean;
 }
 
 export interface ExpectedGrant {
@@ -206,7 +215,7 @@ export function evaluateGrant(
   if (row.consumedAt) return { ok: false, reason: "already_consumed" };
   if (row.actionHash !== expected.actionHash) return { ok: false, reason: "hash_mismatch" };
   if (row.expiresAt.getTime() <= now.getTime()) return { ok: false, reason: "expired" };
-  if (opts.useWindow === false) return { ok: true };
+  if (opts.useWindow === false && row.openEnded !== true) return { ok: true };
   // A3: the use window. Anything that is not a real decision time refuses (fail closed).
   const decided = row.decidedAt;
   if (!(decided instanceof Date) || !Number.isFinite(decided.getTime())) return { ok: false, reason: "decision_time_invalid" };

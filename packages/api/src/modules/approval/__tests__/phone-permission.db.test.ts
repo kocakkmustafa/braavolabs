@@ -413,7 +413,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const late2 = (await sp("/request", onDesktop)).body.asked;
       await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" } });
       await db.approval.update({ where: { id: late2.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
-      await runApprovalExpiry();
+      await runApprovalExpiry([tenantId]);
       expect(await read(late2.decisionId)).toMatchObject({ status: "REJECTED", decidedBy: null });
       expect((await runState()).status).toBe("WAITING_APPROVAL");
       expect(await answered(late2.decisionId)).toBe("refused");
@@ -428,7 +428,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       await db.run.updateMany({ where: { tenantId, approvals: { some: { id: left.phoneApprovalId } } },
         data: { status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", completedAt: null } });
       await db.approval.update({ where: { id: left.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
-      await runApprovalExpiry();
+      await runApprovalExpiry([tenantId]);
       expect(await read(left.decisionId)).toMatchObject({ status: "REJECTED" });
       // The sweep spans all tenants: one of another test file may have taken the question and close its run a moment later.
       await expect.poll(() => anchorOf(left.phoneApprovalId), { timeout: 10_000 }).toBe("CANCELLED");
