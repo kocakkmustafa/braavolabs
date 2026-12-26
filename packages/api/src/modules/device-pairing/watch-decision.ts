@@ -216,6 +216,9 @@ export function issueWatchGrant(transaction: AuthorityTransaction, actor: Scope,
   const input = grantSchema.safeParse(body).data;
   if (!input || !scopeId.test(actor.tenantId) || !scopeId.test(actor.userId)) return Promise.resolve(null);
   return refuseOnError(() => transaction(async (tx): Promise<WatchGrant | null> => {
+    // The paired approval before its grants, as commit_watch_decision and paired-outbox.ts take them.
+    await tx.$queryRaw`SELECT approval_id FROM paired_approvals WHERE approval_id = ${input.approvalId}
+      AND tenant_id = ${actor.tenantId} AND recipient_user_id = ${actor.userId} FOR UPDATE`;
     const now = await grantClockIn(tx);
     const watch = await tx.watchCredential.findFirst({
       where: { tenantId: actor.tenantId, userId: actor.userId, keyId: input.watchKeyId,

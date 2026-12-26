@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Request } from "express";
-import type { AuthorityTransaction } from "../../lib/device-credential-store";
+import { type AuthorityTransaction, NothingEnded, undone } from "../../lib/device-credential-store";
 import type { Prisma } from "@prisma/client";
 import { redis } from "../../lib/redis";
 import { currentTenantId, runWithTenant, currentTenantContext } from "../../lib/tenant-context";
@@ -38,10 +38,9 @@ async function audit(tx: Tx, account: Account, event: "authenticated" | "retired
 }
 
 async function retire(tx: Tx, account: Account) {
-  const changed = await tx.pairingSession.updateMany({
+  return (await tx.pairingSession.updateMany({
     where: { ...account, revokedAt: null }, data: { revokedAt: new Date() },
-  });
-  if (changed.count) await audit(tx, account, "retired");
+  })).count;
 }
 
 function revocationExecutor() {
@@ -61,14 +60,16 @@ export async function retirePairingSessions(userId: string): Promise<void> {
     if (!user) return;
     return runWithTenant(user.tenantId, () => retirePairingSessions(userId));
   }
-  await transaction(async tx => {
+  await undone(() => transaction(async tx => {
     const user = await tx.user.findUnique({ where: { id: userId }, select: { tenantId: true } });
     if (!user) return;
     const account = { userId, tenantId: user.tenantId };
     if (currentTenantId() && currentTenantId() !== account.tenantId) throw new Error("Invalid pairing account");
+    // The log row before the person, taken back when no session was open.
+    await audit(tx, account, "retired");
     await lock(tx, account);
-    await retire(tx, account);
-  });
+    if (!await retire(tx, account)) throw new NothingEnded();
+  }), undefined);
 }
 
 // Reset and retirement must commit together even if Redis revocation fails.
@@ -80,7 +81,7 @@ export async function resetWithRetirement(account: Account, update: (tx?: Tx) =>
   return transaction(async tx => {
     await lock(tx, account);
     const count = await update(tx);
-    if (count === 1) await retire(tx, account);
+    if (count === 1 && await retire(tx, account)) await audit(tx, account, "retired");
     return count;
   });
 }

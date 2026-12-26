@@ -26,7 +26,7 @@ import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { countUnansweredSends, isSpamLimitReached } from "../../lib/spam-guard";
 import { claimEmailQuota } from "../draft/router";
 import { readActiveLatches, scopeStopEnabled } from "../governance/scope-stop";
-import { interpolateTemplate, sequenceSteps } from "./steps";
+import { interpolateTemplate, mailSubject, sequenceSteps } from "./steps";
 
 const QUEUE_NAME = "outreach-sequence";
 
@@ -284,7 +284,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     const receipt = await sendEmail({
       kind: "contact",
       to,
-      subject: current.subject ? interpolateTemplate(current.subject, names) : `Message from ${company.name}`,
+      subject: mailSubject(current, names),
       body,
       outbound: { tenantId },
     });

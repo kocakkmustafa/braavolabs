@@ -692,8 +692,8 @@
   {
     "file": "packages/api/src/modules/device-pairing/watch-decision.ts",
     "kind": "queryRaw",
-    "count": 3,
-    "reason": "MOB-12: read whether the commit_watch_decision definer is there and granted (no data), then decide with it, or on a database without it only record through consume_watch_grant, in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
+    "count": 4,
+    "reason": "MOB-12: lock the paired approval before its grants when a new grant is issued (Prisma has no row lock); read whether the commit_watch_decision definer is there and granted (no data), then decide with it, or on a database without it only record through consume_watch_grant, in the tenant-bound pairing executor transaction after ES256 verification. Parameterized grant, tenant, Watch key, decision and signature."
   },
   {
     "file": "packages/api/src/scripts/ent-07-intake-inventory.ts",

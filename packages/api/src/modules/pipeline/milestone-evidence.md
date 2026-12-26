@@ -39,7 +39,7 @@ finished run's result is another thing and exists already (`POST /runs/:id/deliv
 
 There is one approval system. The question is an ordinary row in `approvals`, answered in the inbox with
 `POST /approvals/:id/decide`: who may answer, company membership, 24 hours, Stop, and two answers at once behave as for a
-step that needs approval. As for every approval, answering needs no Team seat; starting and resuming a run do.
+step that needs approval. Answering it needs no Team seat (of all approvals only a yes to a takeover does); starting and resuming a run do.
 
 | Situation | What happens |
 |---|---|

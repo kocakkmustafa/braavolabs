@@ -43,6 +43,7 @@ import { permissionQuestion, withdrawPhoneQuestion } from "./site-permission-req
 import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
 import { rateLimit } from "../../middleware/rateLimit";
+import { assertSeat } from "../team-seats/gate";
 
 export const approvalRouter = Router();
 approvalRouter.use(capturePairingHandle);
@@ -459,6 +460,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       if (siteQuestion && siteQuestion !== "invalid" && decision === "APPROVED" && stamp?.channel !== siteQuestion.choice.surface) {
         throw new AppError(409, "Approve this on the device that was asked");
       }
+      // EK4-04 (TEAM_SEATS): a yes to a takeover starts work, as /runs/:id/continue does. Asked under the lock and before anything
+      // is decided: the card stays open for somebody with a seat. A no, and every other card, needs none.
+      if (approval.type === "HANDOFF" && decision === "APPROVED") await assertSeat(actor.tenantId, actor.userId, tx);
 
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({

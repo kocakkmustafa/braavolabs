@@ -1,5 +1,6 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { env } from "../../config/env";
+import { accountMailMayArrive } from "../../integrations/account-mail";
 import { sendConnectionCodeEmail } from "../../integrations/email-templates";
 import { prisma } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -57,7 +58,7 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, local
   const counter = (...of: string[]) => "executor:enroll-code-sends:" + mac("sends", actor.tenantId, actor.userId, ...of);
   // The key first: one over its own limit takes nothing from the person's.
   const counters = [[counter(computerId), maxSendsPerKey], [counter(), maxSendsPerPerson]] as const;
-  // Only a mail that went out stays counted. (Not below zero if the hour ended meanwhile.)
+  // Only a mail that went out, or that may have, stays counted. (Not below zero if the hour ended meanwhile.)
   const giveBack = async (names: string[]) => {
     for (const name of names) if (await bounded(redis.decr(name)) < 0) await bounded(redis.del(name));
   };
@@ -75,7 +76,7 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, local
   try {
     await sendConnectionCodeEmail({ to: user.email, code, computer: computerId.slice(-12), locale });
   } catch (err) {
-    await giveBack(raised);
+    if (!accountMailMayArrive(err)) await giveBack(raised);
     throw err;
   }
   return "sent";

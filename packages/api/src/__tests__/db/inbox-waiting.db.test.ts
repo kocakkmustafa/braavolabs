@@ -138,6 +138,15 @@ d("GET /inbox/waiting-count on a real Postgres", () => {
     expect(r).toEqual(await ask(a));
   });
 
+  it("leaves out what the run list leaves out: the anchors of a question to the phone and of a draft read there", async () => {
+    const before = (await ask(a)).stuck;
+    for (const prefix of ["pex_", "pdr_"]) {
+      const id = await seedRun(db, a, "FAILED", "FAILED");
+      await db.run.update({ where: { id }, data: { id: prefix + id } });
+    }
+    expect((await ask(a)).stuck).toBe(before);
+  });
+
   it("is not cacheable", async () => {
     const r = await invoke(count, {}, a.tenantId);
     expect(r.headers["Cache-Control"]).toBe("no-store");

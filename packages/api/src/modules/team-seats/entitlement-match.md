@@ -88,7 +88,9 @@ Off: the routes answer 404 and nothing below runs. On:
   continued runs, jobs, the pipeline builder, and setting up work that starts by itself (schedules, triggers, enrolling a contact in a mail sequence, letting a step of a schedule use the own computer; the last one is asked again at every scheduled run). So does every request that asks a
   model or a paid service on its own: research, comparison and chat (`/research`, `/cascade`), media generation, an
   outgoing call, the explanation of a failed run, and drafting or editing an agent in words.
-  Planning a job (`/jobs/plan`) too. Reading, stopping, pausing and deciding approvals stay open, and so do words sent to
+  Planning a job (`/jobs/plan`) too. Approving a takeover (`HANDOFF`: another model goes on with a failed run) starts work
+  as "continue" does: `/approvals/:id/decide` asks for the seat before it saves the yes, so the card stays open for somebody
+  with a seat. Reading, stopping, pausing, refusing a takeover and deciding every other approval stay open, and so do words sent to
   a run that already works, searching and storing memory (one embedding each), and the short test of a model key.
 - `/billing/seats` is the API of the panel on the billing page.
 

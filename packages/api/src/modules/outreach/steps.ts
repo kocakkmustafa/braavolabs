@@ -37,6 +37,11 @@ export function sequenceSteps(raw: unknown): SequenceStep[] | null {
   return steps;
 }
 
+/** The subject of one mail, also of a step that has none: the person who approves reads the one that is sent. */
+export function mailSubject(step: Pick<SequenceStep, "subject">, vars: { contactName: string; companyName: string }): string {
+  return step.subject ? interpolateTemplate(step.subject, vars) : `Message from ${vars.companyName}`;
+}
+
 /** When and how the contact agreed. Kept with the enrollment; without it nothing is ever sent. */
 export const consentBasisSchema = z.string().trim().min(3).max(500);
 

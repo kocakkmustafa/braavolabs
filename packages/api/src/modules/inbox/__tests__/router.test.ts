@@ -66,7 +66,9 @@ describe("GET /inbox/waiting-count", () => {
     const before = Date.now();
     await fetch(base + "/waiting-count", { headers: { Authorization: `Bearer ${token("t-a")}` } });
     const runWhere = h.runCount.mock.calls[0][0].where.AND;
-    const cutoff = runWhere[2].updatedAt.gte as Date;
+    const bounds = runWhere.filter((part: { updatedAt?: { gte: Date } }) => part.updatedAt);
+    expect(bounds).toHaveLength(1);
+    const cutoff = bounds[0].updatedAt.gte as Date;
     expect(Math.abs(before - 24 * 3_600_000 - cutoff.getTime())).toBeLessThan(5_000);
   });
 
