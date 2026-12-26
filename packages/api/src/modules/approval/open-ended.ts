@@ -35,7 +35,7 @@ const OLD_LIMIT_MS = 24 * 60 * 60_000;
 
 /** Why only a no is possible now. The clients have their own words for each. */
 export type Blocked = "run_over" | "workspace_gone" | "connection_gone" | "connection_changed" | "not_yours" |
-  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off";
+  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device";
 
 const refused = (code: string, message: string) => new AppError(409, message, undefined, code);
 export const changedNow = () => refused("APPROVAL_CHANGED", "This changed since it was opened; read it again");
@@ -143,7 +143,13 @@ export async function openCard(actor: Actor, id: string, seen?: string) {
   const missing = () => new AppError(404, "Approval not found");
   if (!approvalsWait()) throw missing();
   const mine = await prisma.approval.findFirst({ where: { id, run: { pipeline: { company: memberCompany(actor) } } },
-    select: { id: true, runId: true, type: true, metadata: true } });
+    select: { id: true, runId: true, type: true, metadata: true, openEnded: true } });
+  if (mine?.openEnded && isPermissionQuestion(mine)) {
+    // Allowed only on the computer or phone it was asked on (site-question-open.ts); here it can be refused.
+    const card = await cardAsShown(actor, id);
+    if (!card) throw new AppError(409, "Approval already decided");
+    return { card, shown: (card as { shown?: string }).shown, changed: false, window: null, until: null, blocked: "other_device" as const };
+  }
   if (!mine || !mayWait(mine)) throw missing();
   const { state, now, refreshed } = await tenantTx(async (tx) => {
     await lockApproval(tx, id, tenantId);

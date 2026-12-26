@@ -113,6 +113,15 @@ approvalRouter.post("/:id/paired/control", requirePermission("approval:decide"),
   res.json({ approvalId });
 });
 
+// OTO-02 (APPROVALS_WAIT): the same for a site question that waits for this phone (site-question-open.ts).
+approvalRouter.post("/:id/paired/site", requirePermission("approval:decide"), async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
+  const { askPhoneSite } = await import("./site-question-open");
+  const approvalId = await askPhoneSite(req).catch(() => null);
+  if (!approvalId) return void res.status(404).json({ error: "Not found" });
+  res.json({ approvalId });
+});
+
 const APPROVAL_STATUSES = ["PENDING", "APPROVED", "REJECTED", "EXPIRED"] as const;
 
 // GET /api/v1/approvals — list approvals for tenant.
@@ -418,6 +427,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         // OTO-02: only the date its own program set ends it. Any other date is the signing time of a phone and says nothing about this answer.
         if (approval.type === OUTSIDE_ASK) {
           if (expiresAt && expiresAt <= decidedAt) throw new AppError(409, "Approval expired");
+        } else if (siteQuestion && decision === "APPROVED") {
+          // A yes is for the last opening (site-question-open.ts) and is used within it: its end stays on the row.
+          if (!expiresAt || expiresAt <= decidedAt) throw approvalsWait() ? openAgain() : new AppError(409, "Approval expired");
         } else if (expiresAt) {
           await tx.approval.updateMany({ where: { id: approval.id, status: "PENDING", run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } }, data: { expiresAt: null } });
         }

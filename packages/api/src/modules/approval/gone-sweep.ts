@@ -14,7 +14,8 @@ import { lockRun } from "../run/lock";
 import { transitionRun } from "../run/transition";
 import { grantClockIn } from "./grant-clock";
 import { goneReason, mayWait, readWaiting, takenOver, type Blocked } from "./open-ended";
-import { endQuestions } from "./open-gate";
+import { endQuestions, isPermissionQuestion } from "./open-gate";
+import { closeGoneQuestion } from "./site-question-open";
 
 const PAGE = 200;
 
@@ -37,12 +38,20 @@ export async function sweepWaitingCards(only?: string[]): Promise<{ taken: numbe
   for (;;) {
     const page = await prisma.approval.findMany({
       where: { AND: [candidates, { id: { gt: after } }, ...(only ? [{ run: { pipeline: { company: { tenantId: { in: only } } } } }] : [])] },
-      select: { id: true, runId: true, type: true, metadata: true, run: { select: { pipeline: { select: { company: { select: { tenantId: true } } } } } } },
+      select: { id: true, runId: true, type: true, metadata: true, openEnded: true, run: { select: { pipeline: { select: { company: { select: { tenantId: true } } } } } } },
       orderBy: { id: "asc" }, take: PAGE,
     });
     for (const card of page) {
-      if (!mayWait(card)) continue;
       const { tenantId } = card.run.pipeline.company;
+      if (isPermissionQuestion(card) && card.openEnded) {
+        // A site question ends with its run too, and holds none.
+        await runWithTenant(tenantId, () => closeGoneQuestion(tenantId, card.id)).then(closed => { if (closed) done.closed += 1; }, (err) => {
+          done.failed += 1;
+          logger.error({ approvalId: card.id, runId: card.runId, err }, "Looking at a waiting site question failed");
+        });
+        continue;
+      }
+      if (!mayWait(card)) continue;
       try {
         await runWithTenant(tenantId, async () => {
           const r = await tenantTx((tx) => lookAt(tx, tenantId, card.id, card.runId));

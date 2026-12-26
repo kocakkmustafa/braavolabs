@@ -61,7 +61,7 @@ export const phoneControlInput = z.strictObject({
 type Input = z.infer<typeof phoneControlInput>;
 
 /** The live computer of this user that the grant is bound to; the newest one. Same marks as hostState (paired-outbox.ts). */
-async function liveHost({ tenantId, userId }: Actor) {
+export async function liveHost({ tenantId, userId }: Actor) {
   const { redis } = await import("../../lib/redis");
   const { relayHostEnd } = await import("../relay/bus");
   const sessions = (await createRedisRegistryStore(redis as unknown as RegistryRedis).loadTenant(tenantId))

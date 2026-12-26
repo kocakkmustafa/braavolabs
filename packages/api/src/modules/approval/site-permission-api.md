@@ -53,7 +53,7 @@ Body: `{ "context": { companyId, agentId, runId, planVersion }, "origin", "durat
 Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"? } | null }`. `null` is the one answer for every refusal: no live run of this caller, a caller who may not decide approvals (`approval:decide`), a supervised agent asked for more than `once`, no such phone, a site the phone cannot show exactly (only plain host names). Nothing is left open then. A new question replaces the open one of the same person and run (a client that was restarted can ask again).
 
 - The caller names the site, the duration and where to ask. Role, revisions, mode and every other authority value are read from the server and kept in the approval's metadata, bound by its action hash.
-- 10 minutes to answer and claim, 5 on the phone. The permission itself lasts: `once` one read within that time, `task` 24 hours at most, `always` 30 days.
+- 10 minutes to answer and claim, 5 on the phone (a question that waits: see below). The permission itself lasts: `once` one read within that time, `task` 24 hours at most, `always` 30 days.
 - **On the computer** the asking person decides through `POST /approvals/:id/decide` with the signed client proof of the same surface. An approval without it is 409; a note is 400; a reject needs no proof.
 - **The question never decides over the run.** A reject or an expiry does not cancel it, an approval does not start it and an open one does not hold it back (`open-gate.ts`). It is no gate for an n8n control and no obstacle to a playbook either.
 - **However it ends, the phone's copy ends with it** (answered elsewhere, replaced, run or scope stopped, expired): the separate `pex_` run is closed, so it does not hold the pipeline's schedule. If the computer just goes away, the next scheduled tick closes that run once its deadline has passed.
@@ -63,6 +63,21 @@ Answer: `{ "asked": { "decisionId", "actionHash", "expiresAt", "phoneApprovalId"
 Body: `{ "decisionId" }`. Answer: `{ "status": "pending|claimed|refused|used" }`.
 
 `claimed` is said to one call only. For `once` it is the permission for one read (not listed, nothing for `/check`); for `task` and `always` the permission is saved, see `/list`. `pending`: not answered, or answered while the run waits at another gate or is paused. `refused`: rejected, replaced, expired, another person's, role or policy changed since the question, or (`task` and `always` only) given before the user's last revoke. An approved `once` is one read the user just allowed; a revoke of saved permissions does not take it back.
+
+## A question that waits (`site-question-open.ts`, switch `APPROVALS_WAIT`, OFF)
+OFF: `/open`, `/withdraw` and `/approvals/:id/paired/site` are 404 and no answer above has a new field. ON:
+
+- `/request` also answers `waits: true` and `shown`. The question stays until the person answers, the computer takes it back, or its run is over. `expiresAt` is then only the end of this opening (10 minutes, on the phone 5 to sign).
+- **Choice, hash and number are made at the opening.** `POST /open {decisionId}` (the asking person, surface `desktop` or `cli`) gives `{ "opened": ... | null }`:
+  - `{ state: "open", origin, duration, actionHash, expiresAt, shown }`: sign exactly this `actionHash`. Another `shown` than the one on the screen (role, membership or agent changed): show the question again before signing.
+  - `{ state: "later" }`: the run waits or is paused; the question stays. `{ state: "over" }`: it is closed. `null`: not open, not theirs, or asked on the phone.
+  - A signature over an earlier hash is 409. A yes after its opening ran out is 409 `APPROVAL_OPEN_AGAIN`. A no counts at any age.
+- `once` ends with its opening. `task` and `always` count from the opening, not from the day of the question.
+- `POST /withdraw {decisionId}` gives `{ "withdrawn": boolean }`: the computer cancelled the question or ends.
+- `/claim` can add `over: true` to `refused` (nobody refused: the run is over, or the minutes of the yes ended before the run went on) and `granted: { actionHash, expiresAt, principal }` to `claimed`.
+- **Phone:** `POST /approvals/:id/paired/site` with `{}` and the phone's pairing handle gives `{ approvalId }`, a new `p16_` grant to review and sign, or the same one while it can still be signed. 404 for every refusal, also when the computer has not asked `/claim` for a minute: a yes would reach nobody. No push.
+- In the approval list the row carries `siteQuestion: { surface, mine }` without the site; `POST /approvals/:id/open` answers `blocked: "other_device"`: there it can only be refused.
+- Nothing is held meanwhile: no run, no lock, no budget. The hourly look closes a question whose run is over.
 
 ## Phone decisions (`phone-permission.ts`)
 1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run. With `PAIRED_PRIVATE_PUSH` on, the phone is woken once after the commit; a push that fails changes nothing.

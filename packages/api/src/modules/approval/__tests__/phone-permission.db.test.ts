@@ -406,7 +406,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const { claimSitePermission } = await import("../site-permission-request");
       const theirs = (await sp("/request", onDesktop)).body.asked;
       expect(await onComputer(theirs, "APPROVED", "desktop")).toBe(200);
-      expect(await runWithTenant(tenantId, () => claimSitePermission({ tenantId, userId: randomUUID() }, theirs.decisionId))).toBe("refused");
+      expect(await runWithTenant(tenantId, () => claimSitePermission({ tenantId, userId: randomUUID() }, theirs.decisionId))).toEqual({ status: "refused" });
 
       // An unanswered question lapses without touching the run, also while the run waits for something else.
       const { runApprovalExpiry } = await import("../expiry-cron");
@@ -536,6 +536,155 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       }
       // A site the phone would not show is not asked there.
       expect((await sp("/request", { ...onPhone, origin: "https://my_app.example.com" }, pair.ownerHandle)).body).toEqual({ asked: null });
+
+      // ---- OTO-02: a question that waits (APPROVALS_WAIT). Switch OFF: neither route is there, and nothing above had a new field.
+      const open1 = async (id: string) => (await sp("/open", { decisionId: id })).body.opened;
+      const claimOf = async (id: string) => (await sp("/claim", { decisionId: id })).body;
+      const days = (id: string) => db.approval.update({ where: { id }, data: { createdAt: new Date(Date.now() - 5 * 86_400_000), expiresAt: new Date(Date.now() - 4 * 86_400_000) } });
+      const setRun = (over: Record<string, unknown>) => db.run.update({ where: { id: runId }, data: { ...running, completedAt: null, ...over } as never });
+      const { runWithoutTenant } = await import("../../../lib/tenant-context");
+      const sweep = async () => { const { sweepWaitingCards } = await import("../gone-sweep"); return runWithoutTenant("test", () => sweepWaitingCards([tenantId])); };
+      await db.approval.updateMany({ where: { tenantId, runId, status: "PENDING" }, data: { status: "REJECTED" } });
+      await setRun({});
+      const before = (await sp("/request", onDesktop)).body.asked;
+      for (const path of ["/open", "/withdraw"]) expect((await sp(path, { decisionId: before.decisionId })).status).toBe(404);
+      expect(before.waits).toBeUndefined();
+      expect((await request(`/approvals/${before.decisionId}/paired/site`, pair.handle, {})).status).toBe(404);
+      vi.stubEnv("APPROVALS_WAIT", "true");
+
+      // Asked on the computer, answered days later: the old hash is worth nothing, the one of this opening is.
+      const wait1 = (await sp("/request", onDesktop)).body.asked;
+      expect(wait1).toMatchObject({ waits: true, shown: expect.stringMatching(/^[0-9a-f]{64}$/) });
+      await days(wait1.decisionId);
+      await runApprovalExpiry([tenantId]);
+      expect(await read(wait1.decisionId)).toMatchObject({ status: "PENDING", openEnded: true });
+      expect(await claimOf(wait1.decisionId)).toEqual({ status: "pending" });
+      expect(await onComputer(wait1, "APPROVED", "desktop")).toBe(409);
+      const opened1 = await open1(wait1.decisionId);
+      expect(opened1).toMatchObject({ state: "open", origin, duration: "always", shown: wait1.shown });
+      expect(opened1.expiresAt).toBeGreaterThan(Date.now() + 500_000);
+      expect(opened1.actionHash).not.toBe(wait1.actionHash);
+      expect(await onComputer(wait1, "APPROVED", "desktop")).toBe(409);
+      expect(await read(wait1.decisionId)).toMatchObject({ status: "PENDING" });
+      expect(await onComputer({ ...wait1, ...opened1 }, "APPROVED", "desktop")).toBe(200);
+      const taken1 = await claimOf(wait1.decisionId);
+      expect(taken1).toMatchObject({ status: "claimed", granted: { actionHash: opened1.actionHash, expiresAt: opened1.expiresAt,
+        principal: { tenantId, userId, companyId, agentId, runId, planVersion: 1 } } });
+      expect(await claimOf(wait1.decisionId)).toEqual({ status: "used" });
+      expect(await open1(wait1.decisionId)).toBeNull();
+      // The permission counts from the answer, not from the question.
+      const lasts = await db.scopedPermission.findUniqueOrThrow({ where: { decisionId: wait1.decisionId } });
+      expect(lasts.expiresAt.getTime()).toBeGreaterThan(Date.now() + 29 * 86_400_000);
+
+      // The agent was changed while it waited: the opening says so with another value. The run waits: later. Another person: nothing.
+      const wait2 = (await sp("/request", onDesktop)).body.asked;
+      await db.agent.update({ where: { id: agentId }, data: { systemPrompt: "Read and write" } });
+      const changed2 = await open1(wait2.decisionId);
+      expect(changed2.state).toBe("open");
+      expect(changed2.shown).not.toBe(wait2.shown);
+      // Two openings at once: one hash is left, and only that one counts.
+      const both = await Promise.all([open1(wait2.decisionId), open1(wait2.decisionId)]);
+      const kept2 = (await read(wait2.decisionId)).actionHash;
+      expect(both.filter((o: { actionHash: string }) => o.actionHash === kept2)).toHaveLength(1);
+      await setRun({ status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
+      expect(await open1(wait2.decisionId)).toEqual({ state: "later" });
+      expect(await claimOf(wait2.decisionId)).toEqual({ status: "pending" });
+      await setRun({});
+      const { openSiteQuestion, withdrawSiteQuestion } = await import("../site-question-open");
+      for (const actor of [{ tenantId, userId: randomUUID() }, { tenantId: randomUUID(), userId }]) {
+        expect(await runWithTenant(actor.tenantId, () => openSiteQuestion(actor, wait2.decisionId))).toBeNull();
+        expect(await runWithTenant(actor.tenantId, () => withdrawSiteQuestion(actor, wait2.decisionId))).toBe(false);
+      }
+      expect((await request(`/approvals/${wait2.decisionId}/paired/site`, pair.handle, {})).status).toBe(404); // asked on the computer
+      // A no counts at any age; it is not "over".
+      await days(wait2.decisionId);
+      expect(await onComputer(wait2, "REJECTED", null)).toBe(200);
+      expect(await claimOf(wait2.decisionId)).toEqual({ status: "refused" });
+
+      // Taken back by the computer; and the end of the run takes the question along, for the claim, the opening and the hourly look.
+      const closedBy = async (id: string) => ((await read(id)).metadata as { closedBy?: string }).closedBy;
+      const back = (await sp("/request", onDesktop)).body.asked;
+      expect((await sp("/withdraw", { decisionId: back.decisionId })).body).toEqual({ withdrawn: true });
+      expect((await sp("/withdraw", { decisionId: back.decisionId })).body).toEqual({ withdrawn: false });
+      expect([(await read(back.decisionId)).status, await closedBy(back.decisionId)]).toEqual(["REJECTED", "system:withdrawn"]);
+      expect(await closers(back.decisionId)).toEqual(["site_permission.closed"]);
+      for (const look of ["claim", "open", "sweep"]) {
+        await setRun({});
+        const ends = (await sp("/request", onDesktop)).body.asked;
+        await sweep();
+        expect((await read(ends.decisionId)).status).toBe("PENDING");
+        await setRun({ status: "COMPLETED", state: null, completedAt: new Date() });
+        if (look === "open") expect(await open1(ends.decisionId)).toEqual({ state: "over" });
+        if (look === "sweep") await sweep();
+        expect(await claimOf(ends.decisionId)).toEqual({ status: "refused", over: true });
+        expect([(await read(ends.decisionId)).status, await closedBy(ends.decisionId)]).toEqual(["REJECTED", "system:gone"]);
+        expect(await closers(ends.decisionId)).toEqual(["site_permission.closed"]);
+      }
+      await setRun({});
+      // Allowed while the run waits, and the minutes of the yes end before it goes on: not used, and not called a refusal.
+      const slow = (await sp("/request", onDesktop)).body.asked;
+      expect(await onComputer(slow, "APPROVED", "desktop")).toBe(200);
+      await setRun({ status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL" });
+      expect(await claimOf(slow.decisionId)).toEqual({ status: "pending" });
+      await db.approval.update({ where: { id: slow.decisionId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      expect(await claimOf(slow.decisionId)).toEqual({ status: "refused", over: true });
+      await setRun({});
+
+      // The phone: the first grant ran out, the question did not. The phone opens it again while the computer listens.
+      const openPhone = async (id: string) => {
+        const response = await request(`/approvals/${id}/paired/site`, pair.handle, {});
+        return response.status === 200 ? (await response.json() as { approvalId: string }).approvalId : response.status;
+      };
+      const far = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      expect(far).toMatchObject({ waits: true, phoneApprovalId: expect.stringMatching(/^p16_/) });
+      expect(await openPhone(far.decisionId)).toBe(404); // nobody listens yet
+      expect(await claimOf(far.decisionId)).toEqual({ status: "pending" });
+      expect(await openPhone(far.decisionId)).toBe(far.phoneApprovalId); // still to be signed: the same one
+      const oldYes = await signedChoice(far.phoneApprovalId, "APPROVED");
+      const lapsePhone = async (grantId: string) => {
+        const past = new Date(Date.now() - 1000);
+        // As if its minutes had passed: the row itself is never moved, so the trigger is put aside for this one write.
+        await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+          db.pairedApproval.updateMany({ where: { tenantId, approvalId: grantId }, data: { expiresAt: past } }),
+          db.approval.update({ where: { id: grantId }, data: { expiresAt: past } })]);
+        await db.run.updateMany({ where: { tenantId, approvals: { some: { id: grantId } } }, data: { deadline: past } });
+      };
+      await lapsePhone(far.phoneApprovalId);
+      await days(far.decisionId);
+      expect(await claimOf(far.decisionId)).toEqual({ status: "pending" });
+      const twice = await Promise.all([openPhone(far.decisionId), openPhone(far.decisionId)]);
+      const fresh = (await openPhone(far.decisionId)) as string;
+      expect(fresh).toMatch(/^p16_/);
+      expect(fresh).not.toBe(far.phoneApprovalId);
+      expect(twice.filter(v => v !== 404 && v !== fresh)).toEqual([]);
+      expect(await db.run.count({ where: { tenantId, idempotencyKey: "phone-site:" + far.decisionId } })).toBe(1);
+      expect((await request(`/approvals/${far.phoneApprovalId}/paired/decide`, pair.handle, oldYes)).status).not.toBe(200);
+      expect(await claimOf(far.decisionId)).toEqual({ status: "pending" });
+      expect((await review(fresh)).action).toMatchObject({ input: { approvalId: far.decisionId, authority: { origin }, choice: { duration: "task", surface: "phone" } } });
+      expect(await decide(fresh, "APPROVED")).toBe(200);
+      expect(await claimOf(far.decisionId)).toMatchObject({ status: "claimed", granted: { actionHash: (await read(far.decisionId)).actionHash } });
+      expect(await openPhone(far.decisionId)).toBe(404);
+      // Its run ended while it waited for the phone: closed with its copy, and said so.
+      const farEnds = (await sp("/request", onPhone, pair.ownerHandle)).body.asked;
+      await setRun({ status: "CANCELLED", state: null, completedAt: new Date() });
+      expect(await openPhone(farEnds.decisionId)).toBe(404);
+      expect(await claimOf(farEnds.decisionId)).toEqual({ status: "refused", over: true });
+      expect(await anchorOf(farEnds.phoneApprovalId)).toBe("CANCELLED");
+      await setRun({});
+
+      // In the list: whose it is and where it is answered, never the site. Opened there it can only be refused.
+      const listed3 = (await sp("/request", onDesktop)).body.asked;
+      const get = await fetch(base + "/approvals?status=PENDING", { headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId, role: "ADMIN" }, process.env.JWT_SECRET!) } });
+      const text = await get.text();
+      expect(text).not.toContain("example.org");
+      expect(text).toContain('"siteQuestion":{"surface":"desktop","mine":true}');
+      const card3 = await request(`/approvals/${listed3.decisionId}/open`, "", {});
+      expect([card3.status, await card3.json()]).toMatchObject([200, { blocked: "other_device", window: null }]);
+      // Switched OFF again while it waits: the old rule ends it.
+      vi.stubEnv("APPROVALS_WAIT", "false");
+      await days(listed3.decisionId);
+      expect(await claimOf(listed3.decisionId)).toEqual({ status: "refused" });
+      await db.approval.updateMany({ where: { tenantId, runId, status: "PENDING" }, data: { status: "REJECTED" } });
 
       // A supervised agent is asked about each read only.
       await db.agent.update({ where: { id: agentId }, data: { autonomy: "SUPERVISED" } });
