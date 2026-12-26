@@ -696,6 +696,9 @@ html.light ::selection {
     :where(button, a, [role="button"], [type="submit"], [type="button"]) {
       min-height: 44px;
     }
+    /* A switch keeps its 24px; what a finger can hit around it is 44px all the same. */
+    .bv-switch { min-height: 0; }
+    .bv-switch::after { content: ""; position: absolute; inset: -11px 0; }
     /* iOS zooms <16px inputs on focus — keep mobile inputs at 16px to
      * suppress that. Desktop inherits the smaller text-sm scale. */
     input, textarea, select {

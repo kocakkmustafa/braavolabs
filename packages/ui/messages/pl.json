@@ -1714,6 +1714,7 @@
         "body": "Wydaje pieniądze, jest wysokiego ryzyka lub nie można go cofnąć.",
         "phraseLabel": "Wpisz „{phrase}”, aby włączyć Zatwierdź",
         "phrase": "Zatwierdzam wysłanie",
+        "phraseAction": "Zatwierdzam to działanie",
         "reasonLabel": "Powód (zapisany wraz z decyzją)"
       },
       "oneByOne": "Każde zatwierdzenie rozstrzyga się osobno.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Budżet zadania",
       "budgetNote": "to nie jest gwarantowany limit",
       "noLimit": "Brak górnego limitu",
+      "limitOf": {
+        "tenant": "To limit całego obszaru roboczego.",
+        "company": "To limit firmy.",
+        "project": "To limit projektu.",
+        "agent": "To limit agenta.",
+        "run": "To limit tego uruchomienia.",
+        "job": "To budżet zadania."
+      },
       "unboundedBody": "Nie ustawiono budżetu zadania, więc nic nie ogranicza wydatków tego wykonania z użyciem Twoich kluczy dostawcy.",
       "reasonsHead": "Dlaczego nie zweryfikowano",
       "reason": {

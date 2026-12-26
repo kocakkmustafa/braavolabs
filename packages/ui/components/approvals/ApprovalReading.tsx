@@ -29,7 +29,7 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
         </div>
       )}
       {replay && <p role="note" data-testid="approval-make-replay" style={note}>{say("makeReplay")}</p>}
-      {target && <div><p style={label}>{say("target")}</p><p dir="ltr" style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}>{target}</p></div>}
+      {target && <div><p style={label}>{say("target")}</p><p style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}><bdi dir="ltr">{target}</bdi></p></div>}
       {agentText && <div><p style={label}>{say("agentText")}</p><p dir="auto" style={text}>{agentText}</p></div>}
       {hidden && (
         <div data-testid="approval-hidden">

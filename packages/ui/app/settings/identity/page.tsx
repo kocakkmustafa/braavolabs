@@ -363,7 +363,7 @@ export default function IdentitySettingsPage() {
                   role="switch"
                   aria-checked={isActive}
                   onClick={() => setIsActive((v) => !v)}
-                  className="flex-shrink-0 transition-all"
+                  className="bv-switch flex-shrink-0 transition-all"
                   style={{
                     width: 44,
                     height: 24,
