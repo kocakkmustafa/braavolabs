@@ -138,18 +138,23 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(odd.cost).toBe(0.0031);
   }, 60_000);
 
-  it("asks once and returns one turn under a turn limit of one, also when the model asks for a tool: chat and evaluation read the parts of that turn", async () => {
+  it("asks once under a turn limit of one, and returns that one turn or none: chat and evaluation read its parts", async () => {
     const w = await world({ company: 5 }, { name: "OPENAI", model: "gpt-6-sol" });
-    dispatch.mockReset().mockImplementation(async () => new Response(JSON.stringify({ model: "gpt-6-sol",
-      choices: [{ message: { content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "none", arguments: "{}" } }] }, finish_reason: "tool_calls" }],
-      usage: { prompt_tokens: 1_200, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1_000 } } }),
-    { status: 200, headers: { "content-type": "application/json" } }));
+    const answer = (message: unknown, finish_reason: string) => async () => new Response(JSON.stringify({ model: "gpt-6-sol", choices: [{ message, finish_reason }],
+      usage: { prompt_tokens: 1_200, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 1_000 } } }), { status: 200, headers: { "content-type": "application/json" } });
     const { runAgentLoop } = await import("../../modules/agent/claude");
-    const result = await runAgentLoop({ systemPrompt: "test", userMessage: "hello", toolNames: [], maxTurns: 1, maxTokens: 1_000, tenantId: w.tenantId,
+    const once = () => runAgentLoop({ systemPrompt: "test", userMessage: "hello", toolNames: [], maxTurns: 1, maxTokens: 1_000, tenantId: w.tenantId,
       aiConfigOverride: { provider: "OPENAI", model: "gpt-6-sol", apiKey: randomUUID() }, overrideSource: "byok-default", callSession: session(w) });
+    dispatch.mockReset().mockImplementation(answer({ content: "done" }, "stop"));
+    const result = await once();
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(result.turns).toHaveLength(1);
-    expect(result).toMatchObject({ totalInputTokens: 1_200, turns: [{ inputTokens: 1_200, cacheReadTokens: 1_000, toolCalls: [{ name: "none" }] }] });
+    expect(result).toMatchObject({ totalInputTokens: 1_200, turns: [{ inputTokens: 1_200, cacheReadTokens: 1_000 }] });
+    // A tool nobody offered: refused after the answer, not asked again, and the paid call is settled at its parts.
+    dispatch.mockReset().mockImplementation(answer({ content: "", tool_calls: [{ id: "t1", type: "function", function: { name: "none", arguments: "{}" } }] }, "tool_calls"));
+    await expect(once()).rejects.toThrow(/not allowed/);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(await w.holds()).toMatchObject([1, 2].map(() => ({ state: "settled", actual: 400n + 200n + 100n })));
   }, 60_000);
 
   it("names what the client must do: a budget that is reached is 402, a missing company 409, a foreign company 404", async () => {
@@ -237,7 +242,9 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(cheap).toMatchObject({ state: "settled", actual: cheap.maximum });
     const dear = await run(reply({ model: "claude-opus-5-5", usage: { prompt_tokens: 100_000, completion_tokens: 1_000 } }));
     expect(dear.actual).toBe(settledMicros("claude-opus-5-5", 100_000, 1_000));
-    expect((await w.events("budget.session.overrun"))).toHaveLength(1);
+    // The row names the model whose price the amount is.
+    expect((await w.events("budget.session.overrun")).map(e => e.details)).toMatchObject([
+      { answeredModel: "claude-opus-5-5", inputTokens: 100_000, outputTokens: 1_000, actualMicros: dear.actual!.toString() }]);
     expect((await db.spendFence.findUnique({ where: { tenantId: w.tenantId } }))?.halted).toBe(false);
     expect(await w.events("session.hold.settled-worst-case")).toHaveLength(7);
   }, 60_000);

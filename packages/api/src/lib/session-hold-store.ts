@@ -182,7 +182,7 @@ async function ownHold(tx: Tx, tenantId: string, userId: string, callId: string)
 }
 
 /** The counts an amount was settled from. */
-export type UsedTokens = Readonly<{ inputTokens: number; outputTokens: number } & CacheTokens>;
+export type UsedTokens = Readonly<{ inputTokens: number; outputTokens: number; answeredModel?: string } & CacheTokens>;
 
 /**
  * Close an open hold: `actual` null cancels it. Under the tenant's fence.
@@ -197,7 +197,8 @@ export async function closeHold(tx: Tx, row: SpendSessionHold, at: Date, actor: 
   const overrun = actual !== null && actual > row.maximum;
   const entry = { tenantId, actor, resource: HOLD_RESOURCE, resourceId: holdResourceId(callId), createdAt: at,
     details: { companyId, sessionId, model, maximumMicros: row.maximum.toString(), actualMicros: actual?.toString() ?? null, overrun,
-      ...(used ? { inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...cacheTokens(used) } : {}) } };
+      ...(used ? { inputTokens: used.inputTokens, outputTokens: used.outputTokens, ...cacheTokens(used),
+        ...(used.answeredModel ? { answeredModel: used.answeredModel } : {}) } : {}) } };
   await tx.activityLog.create({ data: { ...entry, action } });
   if (overrun) await tx.activityLog.create({ data: { ...entry, actor: "system", action: HOLD_ACTION.overrun } });
 }

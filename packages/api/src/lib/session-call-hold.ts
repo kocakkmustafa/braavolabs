@@ -161,10 +161,13 @@ export async function settleSessionCall(hold: SessionHold, result: ChatCompletio
     const actual = settledMicros(call.model, result.inputTokens, result.outputTokens, result);
     if (actual !== null) return closeOnce(hold, HOLD_ACTION.settle, actual, result);
   }
-  // Another model may cost more than the hold: when its price is known, the larger amount counts.
-  const others = counted ? answered.map(m => settledMicros(m, result.inputTokens, result.outputTokens, result) ?? 0n) : [];
-  return closeOnce(hold, HOLD_ACTION.worstCase, others.reduce((a, b) => (b > a ? b : a), maximum),
-    counted ? result : undefined);
+  // Another model may cost more than the hold: when its price is known, the larger amount counts, and the row names that model.
+  let amount = maximum, answeredModel: string | undefined;
+  for (const m of counted ? answered : []) {
+    const price = settledMicros(m, result.inputTokens, result.outputTokens, result) ?? 0n;
+    if (price > amount) { amount = price; answeredModel = m; }
+  }
+  return closeOnce(hold, HOLD_ACTION.worstCase, amount, counted ? { ...result, answeredModel } : undefined);
 }
 
 /** The send failed. Only a proven no-charge gives the room back. */
