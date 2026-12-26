@@ -12,7 +12,7 @@ import type { Server } from "node:http";
 const m = vi.hoisted(() => ({
   executor: true, exact: true,
   list: vi.fn(), approvals: vi.fn(), check: vi.fn(), revoke: vi.fn(), epoch: vi.fn(), observe: vi.fn(), user: vi.fn(), audit: vi.fn(),
-  ask: vi.fn(), claim: vi.fn(),
+  ask: vi.fn(), claim: vi.fn(), open: vi.fn(), withdraw: vi.fn(),
 }));
 vi.mock("../../../middleware/auth", async () => {
   const { runWithTenant } = await import("../../../lib/tenant-context");
@@ -52,6 +52,8 @@ vi.mock("../site-permission-request", async () => {
     permissionContext: z.strictObject({ companyId: z.string(), agentId: z.string(), runId: z.string(), planVersion: z.number() }) };
 });
 
+vi.mock("../site-question-open", () => ({ openSiteQuestion: m.open, withdrawSiteQuestion: m.withdraw }));
+
 const T = "tenant-1", U = "user-1";
 const auth = { authorization: `Bearer ${T}:${U}` };
 const ctx = { companyId: "co-1", agentId: "ag-1", runId: "run-1", planVersion: 2 };
@@ -77,7 +79,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 beforeEach(() => {
   m.executor = true;
   m.exact = true;
-  for (const f of [m.list, m.approvals, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit, m.ask, m.claim]) f.mockReset();
+  for (const f of [m.list, m.approvals, m.check, m.revoke, m.epoch, m.observe, m.user, m.audit, m.ask, m.claim, m.open, m.withdraw]) f.mockReset();
   m.epoch.mockResolvedValue("7");
 });
 
@@ -105,9 +107,26 @@ describe("site permission router", () => {
     for (const f of [m.list, m.check, m.revoke, m.epoch, m.audit, m.ask, m.claim]) expect(f).not.toHaveBeenCalled();
   });
 
+  it("opens and takes back a question that waits, for the caller only; 404 while APPROVALS_WAIT is off", async () => {
+    m.open.mockResolvedValue({ state: "later" });
+    m.withdraw.mockResolvedValue(true);
+    for (const path of ["/open", "/withdraw"]) expect((await call(path, { decisionId: "d1" })).status).toBe(404);
+    expect(m.open).not.toHaveBeenCalled();
+    vi.stubEnv("APPROVALS_WAIT", "true");
+    try {
+      expect(await (await call("/open", { decisionId: "d1" })).json()).toEqual({ opened: { state: "later" } });
+      expect(await (await call("/withdraw", { decisionId: "d1" })).json()).toEqual({ withdrawn: true });
+      for (const f of [m.open, m.withdraw]) expect(f).toHaveBeenCalledWith({ tenantId: T, userId: U }, "d1");
+      for (const path of ["/open", "/withdraw"]) {
+        expect((await call(path, { decisionId: "d1", userId: "other" })).status).toBe(400);
+        expect((await call(path, { decisionId: "d1" }, {})).status).toBe(401);
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("asks and claims for the caller only, with strict bodies", async () => {
     m.ask.mockResolvedValue(null);
-    m.claim.mockResolvedValue("pending");
+    m.claim.mockResolvedValue({ status: "pending" });
     expect(await (await call("/request", { origin: "https://example.com" })).json()).toEqual({ asked: null });
     expect(m.ask).toHaveBeenCalledWith(expect.anything(), { tenantId: T, userId: U }, { origin: "https://example.com" });
     expect(await (await call("/claim", { decisionId: "d1" })).json()).toEqual({ status: "pending" });

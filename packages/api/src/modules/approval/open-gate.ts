@@ -17,6 +17,17 @@ export function permissionAsker(approval: { type?: unknown; metadata?: unknown }
   return question?.authority?.userId;
 }
 
+/** Metadata key of the question run/computer-wait.ts stores. Written by the server only. */
+export const COMPUTER_QUESTION = "computerQuestion";
+
+/** Whose computer an open question waits for; undefined for every other approval, null when it cannot be read. */
+export function computerOwner(approval: { type?: unknown; metadata?: unknown }): string | null | undefined {
+  const meta = approval.metadata;
+  if (approval.type !== "INPUT" || !meta || typeof meta !== "object" || Array.isArray(meta) || !(COMPUTER_QUESTION in meta)) return undefined;
+  const userId = (meta as Record<string, { userId?: unknown } | null>)[COMPUTER_QUESTION]?.userId;
+  return typeof userId === "string" ? userId : null;
+}
+
 /**
  * Ids of the run's open INPUT gates, for a query that must check them itself (every
  * other type is known by its type). A positive list on purpose: a site question that

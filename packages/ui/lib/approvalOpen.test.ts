@@ -68,7 +68,7 @@ describe("OTO-02: a yes opens the card first", () => {
     expect(onlyNoOf({ id: `gone-${blocked}` })).toBe(blocked);
     expect(send).not.toHaveBeenCalled();
   });
-  it.each([["plan_changed", "plan_changed"], ["connection_changed", "connection_changed"], ["asks_off", "asks_off"], ["not_yours", "not_yours"], ["something_new", "onlyNo"], ["constructor", "onlyNo"]])("%s: stays, only a no", async (blocked, key) => {
+  it.each([["plan_changed", "plan_changed"], ["connection_changed", "connection_changed"], ["asks_off", "asks_off"], ["not_yours", "not_yours"], ["other_device", "other_device"], ["something_new", "onlyNo"], ["constructor", "onlyNo"]])("%s: stays, only a no", async (blocked, key) => {
     const { out, send } = await run(async () => answer({ blocked }));
     expect(out).toMatchObject({ kind: "look", say: W + key, closed: false, card: { onlyNo: blocked } });
     expect(send).not.toHaveBeenCalled();
@@ -170,7 +170,7 @@ describe("OTO-02: words and times", () => {
     const words = en.app.approvals.waiting as Record<string, string>;
     const closed = ["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone"];
     const keys = [
-      ...[...closed, "plan_changed", "connection_changed", "asks_off", "not_yours", "x"].map(blockedKey),
+      ...[...closed, "plan_changed", "connection_changed", "asks_off", "not_yours", "other_device", "x"].map(blockedKey),
       ...[...closed, "program_deadline", "x"].map((gone) => goneKey({ gone })!),
       ...["since", "programUntil", "changed", "openAgain", "noRoom", "unreadable"].map((k) => W + k),
     ];

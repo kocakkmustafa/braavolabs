@@ -17,7 +17,7 @@ import { mcpRestriction, type McpRestrictions } from "./tool-policy-config";
 import { openBoundedQuestion } from "./question-limit";
 import { logger } from "../../lib/logger";
 import { auditToolInput } from "../memory/capture-log";
-import { isOwnTool } from "./own-tool";
+import { isOwnTool, NobodyThere } from "./own-tool";
 import { errorForLog } from "../../lib/error-log";
 import {
   getTool,
@@ -1535,7 +1535,7 @@ export async function executeTool(
       if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
       ({ acknowledge, release } = claim);
     }
-    const output = await runWithToolCallContext(
+    const returned = await runWithToolCallContext(
       callContext,
       async () => {
         if (!runPin) return tool.handler(scopedInput);
@@ -1551,6 +1551,8 @@ export async function executeTool(
         return executeMcpTool(context.tenantId, parsed.slug, parsed.remoteName, scopedInput, permit, parsed.installationId, listed);
       },
     );
+    const nobody = returned instanceof NobodyThere ? returned : null;
+    const output = nobody ? nobody.answer : returned;
     // BRA-227 PR-3: the outcome row goes in before anything else can throw (the tool_calls write below)
     // PR-4a (A8): a paid handler reports failure / uncertainty by RETURNING {status:"FAILED"|"UNKNOWN"}: the record says so and the
     // call is NOT "completed" (an approval's execution record then says FAILED, never RAN). The estimate stays counted either way.
@@ -1583,6 +1585,11 @@ export async function executeTool(
         },
       });
       toolCallId = row?.id;
+    }
+
+    if (nobody) {
+      const approvalId = await (await import("../run/computer-wait")).askOwner(context, toolName, nobody);
+      if (approvalId) return { output: null, status: "PENDING_APPROVAL", durationMs, approvalId, ...(toolCallId ? { toolCallId } : {}) };
     }
 
     if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };

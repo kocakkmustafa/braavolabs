@@ -31,11 +31,14 @@ export function telegramJobStore(options: {
   botId: string;
   transaction: AuthorityTransaction;
   start: TelegramJobAuthority["start"];
-}): TelegramJobAuthority {
+  /** Writes the consent to a waiting question in the same transaction (waiting.ts). */
+  consent?: (tx: Prisma.TransactionClient) => Promise<boolean>;
+}):TelegramJobAuthority {
   const botId = botIdSchema.parse(options.botId);
   return {
     transaction: options.transaction,
     start: options.start,
+    waits: options.consent !== undefined,
     // Holds the tenant and the company first (ownership.ts), then locks the unconsumed update and its unrevoked consent FOR UPDATE and the
     // live link FOR SHARE (a revoke or relink waits for commit), then stamps
     // consumed_at on both once, in the caller's transaction. Anything missing,
@@ -44,6 +47,7 @@ export function telegramJobStore(options: {
     // the limit also covers the ownership locks taken after this.
     async take(tx: Prisma.TransactionClient, tenantId: string, updateId: string) {
       await limitLockWaits(tx);
+      if (options.consent && !await options.consent(tx)) return null;
       const seen = await tx.telegramUpdate.findFirst({ where: { tenantId, botId, updateId, consumedAt: null }, select: { companyId: true } });
       if (!seen || !await holdCompany(tx, tenantId, seen.companyId)) return null;
       const rows = await tx.$queryRaw<Row[]>`

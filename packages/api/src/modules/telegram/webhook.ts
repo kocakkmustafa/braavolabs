@@ -6,6 +6,7 @@ import type { AuthorityTransaction } from "../../lib/device-credential-store";
 import { redis } from "../../lib/redis";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { grantClockIn } from "../approval/grant-clock";
+import { approvalsWait } from "../approval/wait-switch";
 import { telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { limitLockWaits } from "./job-store";
@@ -160,7 +161,7 @@ async function linkedCommand(
   });
   if (refused && refused !== "repeated") return await mayAnswer(botId, chatId) ? refused : null;
   if (command.operation !== "STATUS") {
-    if (!refused) return command.operation === "CREATE_JOB" ? "jobReceived" : "decisionReceived";
+    if (!refused) return command.operation !== "CREATE_JOB" ? "decisionReceived" : approvalsWait() ? "jobWaits" : "jobReceived";
     // The first answer may be lost, and the message may be long settled: say how it stands now.
     if (!await mayAnswer(botId, chatId)) return null;
     if (command.operation === "CREATE_JOB") return lastJob(botId, tenantId, link.id, updateId);
@@ -190,11 +191,12 @@ async function lastJob(botId: string, tenantId: string, linkId: string, updateId
       orderBy: { receivedAt: "desc" }, select: { issuedAt: true, consumedAt: true, outcome: true } });
     if (!job) return "help";
     if (!job.consumedAt) {
+      if (approvalsWait()) return "jobWaits";
       return (await grantClockIn(tx)).getTime() - job.issuedAt.getTime() < CONFIRM_MS ? "jobReceived" : "jobNotStarted";
     }
     if (job.outcome === "started" || job.outcome === "start_replayed") return "jobStarted";
     // authority_refused says nothing about an earlier try, as in /confirm.
-    return job.outcome === "start_refused" ? "jobNotStarted" : "jobUnclear";
+    return job.outcome === "start_refused" || job.outcome === "declined" ?"jobNotStarted" : "jobUnclear";
   });
 }
 

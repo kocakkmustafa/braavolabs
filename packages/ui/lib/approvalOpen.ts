@@ -13,6 +13,8 @@ export interface OpenableCard {
   openEnded?: boolean;
   /** The value of the card as the server showed it; goes back unchanged. */
   shown?: string;
+  /** A site question that waits: where it is asked, and whether this person is asked. It is allowed there only, never from a card. */
+  siteQuestion?: { surface?: string; mine?: boolean };
   /** Ours, set here: why only a no is possible. Gone as soon as the list is read again. */
   onlyNo?: string;
 }
@@ -28,13 +30,14 @@ export function parseOpened(raw: unknown, id: string): OpenedApproval {
 
 /** What it asked about is gone: the server closes the card, at once or a little later. */
 const CLOSED = ["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone"];
-const STAYS = ["plan_changed", "connection_changed", "asks_off", "not_yours"];
+const STAYS = ["plan_changed", "connection_changed", "asks_off", "not_yours", "other_device"];
 const WORDS = "app.approvals.waiting.";
 
 /** Cards of which that was said. It never comes back, so until the server took the card away it stays with only a no. */
 const over = new Map<string, string>();
 /** Why this card can only be refused, or null. */
-export const onlyNoOf = (card: { id?: unknown; onlyNo?: string }): string | null => card.onlyNo ?? over.get(card.id as string) ?? null;
+export const onlyNoOf = (card: { id?: unknown; onlyNo?: string; siteQuestion?: { mine?: boolean } }): string | null =>
+  card.onlyNo ?? over.get(card.id as string) ?? (card.siteQuestion ? (card.siteQuestion.mine ? "other_device" : "not_yours") : null);
 
 /** Why only a no is possible now. A value this version does not know has the general sentence. */
 export const blockedKey = (value: string): string => WORDS + (CLOSED.includes(value) || STAYS.includes(value) ? value : "onlyNo");

@@ -157,6 +157,7 @@
         "connection_changed": "La connessione o i suoi permessi sono cambiati da quando è stato chiesto. Ora è possibile solo un no.",
         "asks_off": "Le richieste di programmi esterni sono disattivate. Ora è possibile solo un no.",
         "not_yours": "Solo la persona a cui è stato chiesto può dire sì. È possibile un no.",
+        "other_device": "Si può consentire solo sul computer o sul telefono in cui è stato chiesto. Un no è sempre possibile.",
         "onlyNo": "Ora è possibile solo un no.",
         "reminder": "Promemoria giornaliero",
         "reminderDesc": "Una volta al giorno tra le 9:00 e le 18:00 della tua ora, senza suono, finché qualcosa attende la tua decisione."

@@ -122,6 +122,9 @@ export interface PausedApprovalView {
   };
 }
 
+/** The tools whose question means "nobody was at the computer" (run/computer-wait.ts), not a question of the agent. */
+const COMPUTER_TOOLS = new Set(["computer_action", "computer_look", "computer_open"]);
+
 /** Read the tool name out of an approval's metadata (written by the gate), tolerating anything else. */
 export function toolNameOfApproval(metadata: unknown): string | undefined {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
@@ -168,6 +171,9 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
             default:
               return `- ${who}: APPROVED. Call it again with exactly the same input; it will run once. A different input needs a new approval.`;
           }
+        }
+        if (a.type === "INPUT" && a.toolName && COMPUTER_TOOLS.has(a.toolName)) {
+          return `- ${who}: the owner of the computer ANSWERED; their words, if any, arrive as a separate message. What you asked for was NOT done, and this answer allows nothing by itself. Do what they say. If you go on with the computer: look at the app again if you have a tool for it (what you saw before is out of date), then ask only for what is still needed; the owner decides on each action anew.`;
         }
         if (a.type === "INPUT") {
           return `- ${who}: ANSWERED. The human's answer arrives as a separate message; do NOT call this tool or ask the question again.`;

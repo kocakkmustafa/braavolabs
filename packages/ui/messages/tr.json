@@ -157,6 +157,7 @@
         "connection_changed": "Bu sorulduktan sonra bağlantı ya da yetkileri değişti. Artık yalnız hayır denebilir.",
         "asks_off": "Dış programlardan gelen istekler kapalı. Artık yalnız hayır denebilir.",
         "not_yours": "Buna yalnız sorulan kişi evet diyebilir. Hayır denebilir.",
+        "other_device": "Buna yalnız sorulduğu bilgisayarda ya da telefonda izin verilebilir. Hayır her zaman denebilir.",
         "onlyNo": "Artık yalnız hayır denebilir.",
         "reminder": "Günlük hatırlatma",
         "reminderDesc": "Kararını bekleyen bir şey varken günde bir kez, kendi saatinle 9.00 ile 18.00 arasında, sessiz."
