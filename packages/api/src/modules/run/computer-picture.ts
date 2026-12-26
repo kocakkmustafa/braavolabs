@@ -16,7 +16,7 @@ import { maxLooks, type Turns } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
 import { mayRunUseComputer } from "../team-seats/gate";
 import { fresh, seenSchema, statement, uuidSchema, verifyStatement, type Actor } from "./executor-contract";
-import { assignmentRefused, guarded, lockedKey, runRefused, runStopped, withoutSeat } from "./executor-dispatch";
+import { assignmentRefused, conflict, lockedKey, runRefused, runStopped, withoutSeat } from "./executor-dispatch";
 import { waits } from "./executor-worker";
 import { openKind, pictureKind, sightSchema } from "./look-input";
 import { answers, closeIn, type AnswerStatus } from "./proposal-end";
@@ -59,7 +59,7 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
   if (await assignmentRefused(actor, assignmentId)) return false;
   const { tenantId, userId } = actor;
   let kept = "";
-  const done = await guarded(tenantId, async tx => {
+  const take = () => scoped(tenantId, async tx => {
     const publicKey = await lockedKey(tx, actor, b.computerId, b.keyId);
     if (!publicKey || !await verifyStatement(publicKey, signature, statement.seen(actor, { ...b, assignmentId }))) return null;
     const at = await grantClockIn(tx);
@@ -93,10 +93,16 @@ export async function receiveSight(actor: Actor, assignmentId: string, body: unk
       await keep(tenantId, a.runId, png);
     }
     return true;
-  }).catch((err: unknown) => {
-    logger.warn({ err, assignmentId }, "computer look: answer not taken");
-    return null;
   });
+  let done: true | null = null;
+  // The computer reports beside its answer and sends the answer once. A race lost to a report undid all of it: tried again.
+  for (let tries = 0; ; tries++) {
+    try { done = await take(); break; } catch (err) {
+      if (tries < 3 && conflict(err)) continue;
+      logger.warn({ err, assignmentId }, "computer look: answer not taken");
+      break;
+    }
+  }
   if (!done && kept) await forget(tenantId, kept).catch(() => undefined);
   return done === true;
 }

@@ -35,7 +35,7 @@ export const audit = (tx: Tx, a: Actor, action: string, ref: string) => tx.activ
 
 const code = (err: unknown) => err as { code?: string; meta?: { code?: string } } | undefined;
 const unique = (err: unknown) => code(err)?.code === "P2002";
-const conflict = (err: unknown) => {
+export const conflict = (err: unknown) => {
   const e = code(err);
   return e?.code === "P2034" || (e?.code === "P2010" && (e.meta?.code === "40001" || e.meta?.code === "40P01"));
 };

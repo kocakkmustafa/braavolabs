@@ -1568,7 +1568,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const [colleague, outsider] = [await stranger(seed.tenantId), await stranger(other.tenantId)];
       stops.push(() => dropTenants(db, [other.tenantId]));
       let first = 0;
+      let again = async () => 0;
       const { taken } = await seer(undefined, async (send, good, assignmentId) => {
+        again = () => send(good);
         const { statement } = await import("../executor-contract");
         const resigned = async (over: object) => {
           const { signature: _s, issuedAtMs: _i, pngBase64, ...b } = { ...good, ...over } as Sent;
@@ -1584,17 +1586,52 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         refused.old = await send({ ...good, issuedAtMs: good.issuedAtMs - 3_600_000 });
         refused.person = await send(good, colleague);
         refused.tenant = await send(good, outsider);
-        vi.stubEnv("COMPUTER_LOOK", "false");
-        refused.off = await send(good);
-        vi.stubEnv("COMPUTER_LOOK", "true");
         first = await send(good);
       });
       const a = await agent([[look]]);
       await a.ended;
       await until(async () => taken.length === 1);
+      // Only now: a look that still waits is ended by the switch (the next test), whatever it is sent.
+      vi.stubEnv("COMPUTER_LOOK", "false");
+      refused.off = await again();
       expect(refused).toEqual({ bytes: 409, hash: 409, size: 409, points: 409, outcome: 409, unsigned: 409, connection: 409, old: 409, person: 409, tenant: 409, off: 404 });
       expect([first, ...taken]).toEqual([201, 409]);
       expect(a.carried).toEqual([[], [data]]);
+    }, 180_000);
+
+    it("switched off while a look waits: it is over, and stays over when the switch comes back", async () => {
+      let sent = 0;
+      const { taken } = await seer(undefined, async (send, good, assignmentId) => {
+        vi.stubEnv("COMPUTER_LOOK", "false");
+        await until(async () => (await db.executionAssignment.count({ where: { tenantId: seed.tenantId, id: assignmentId, ended: false } })) === 0);
+        vi.stubEnv("COMPUTER_LOOK", "true");
+        sent = await send(good);
+      });
+      const a = await agent([[look]]);
+      await a.ended;
+      await until(async () => taken.length === 1);
+      expect([sent, ...taken]).toEqual([409, 409]);
+      expect([a.statuses(), a.carried]).toEqual([["stopped"], [[], []]]);
+    }, 180_000);
+
+    it("a sign of life of the computer that lands while its picture is taken does not cost the picture", async () => {
+      let first = 0;
+      const { taken } = await seer(undefined, async (send, good, assignmentId) => {
+        let sending: Promise<number> | undefined;
+        // What a report writes, held until the picture waits for that row.
+        await db.$transaction(async tx => {
+          await tx.$executeRaw`UPDATE execution_assignments SET expires_at = clock_timestamp() + interval '15 seconds' WHERE id = ${assignmentId}::uuid AND tenant_id = ${seed.tenantId}`;
+          const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+          sending = send(good);
+          await until(async () => (await db.$queryRaw<unknown[]>`SELECT 1 AS waits FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`).length > 0);
+        }, { timeout: 60_000 });
+        first = await sending!;
+      });
+      const a = await agent([[look]]);
+      await a.ended;
+      await until(async () => taken.length === 1);
+      expect([first, ...taken]).toEqual([201, 409]);
+      expect([a.statuses(), a.carried]).toEqual([["looked"], [[], [data]]]);
     }, 180_000);
 
     it("the owner's no on the computer ends looking and acting for this attempt", async () => {
