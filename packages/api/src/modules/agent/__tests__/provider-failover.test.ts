@@ -625,6 +625,7 @@ describe("circuit breaker — a tripped head link is routed around before the fi
     const result = await runAgentLoop({
       systemPrompt: "sys",
       userMessage: "go",
+      model: "deepseek-chat",
       toolNames: [],
       tenantId: TENANT,
       govContext: GOV,
@@ -633,6 +634,8 @@ describe("circuit breaker — a tripped head link is routed around before the fi
     // DEEPSEEK was never dialed — the breaker re-routed pre-flight.
     expect(dialedConfigs().map((c) => c.provider)).toEqual(["GROQ"]);
     expect(result.servedBy).toBe("byok-fallback");
+    // The chosen model answered nothing and GROQ does not list it: the run says so.
+    expect(result.unknownModel).toBe("deepseek-chat");
     expect(publishRunEventMock).toHaveBeenCalledWith(
       GOV.runId,
       expect.objectContaining({

@@ -79,7 +79,7 @@ towards its threshold. The prompt is one sum, rounded up once.
 
 Only a write can cost more than the input price, so an uncounted read is never
 too low. A provider answer whose counts contradict each other counts as a prompt
-written whole, the dearest case.
+written whole, the dearest case for the prompt it reported.
 
 Maintaining the table is our job: a new model is unpriced until an exact entry
 is added. Unpriced on the customer's own key is allowed only when no customer

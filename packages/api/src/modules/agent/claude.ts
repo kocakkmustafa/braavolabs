@@ -1348,7 +1348,7 @@ async function runProviderAgentLoopInner(
   const model = resolveModelForProvider(aiConfig.provider, config.model, aiConfig.model);
   let callConfig: AIClientConfig = { ...aiConfig, model };
   const chosen = config.model?.trim();
-  let chosenRan = model === chosen;
+  let chosenRan = false; // becomes true with a turn it answered
   // SEC-BRA-04: chain began on a LOCAL provider (data must not leave).
   const startedLocal = LOCAL_PROVIDERS.has(callConfig.provider);
   assertReasoningEffortSupported(callConfig, config.reasoningEffort);
@@ -1969,7 +1969,7 @@ async function runProviderAgentLoopInner(
     // the FINAL active link, i.e. what really went on the wire last.
     provider: callConfig.provider,
     model: callConfig.model,
-    ...(chosen && !chosenRan && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
+    ...(chosen && !chosenRan && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
   };
 }

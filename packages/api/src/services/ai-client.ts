@@ -869,7 +869,7 @@ async function callAnthropic(
 
 /**
  * The written and the read part of a prompt, both inside `prompt_tokens`. Counts that contradict each other are taken
- * as a prompt written whole, the dearest case: never too low, inside the hold, and the paid answer is kept.
+ * as a prompt written whole, the dearest case for that prompt: inside the hold, and the paid answer is kept.
  * DeepSeek does not say that its hit lies inside `prompt_tokens`, so it is taken only when hit and miss add up to it.
  * Anthropic caches only what a request marks, and no request here does.
  */
