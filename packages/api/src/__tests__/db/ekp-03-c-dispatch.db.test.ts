@@ -341,6 +341,33 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     } finally { await f.dispose(); }
   }, 300_000);
 
+  it("records what a failed send on the company's key may have cost, and still goes on to the next link", async () => {
+    const f = await setup({ model: "deepseek-unlisted", aliceKey: false });
+    try {
+      const fallback = "gsk-company-" + randomUUID();
+      await f.db.userAIConfig.create({ data: { tenantId: f.tenantId, provider: "GROQ", model: "groq-unlisted",
+        encryptedApiKey: f.encrypt(fallback), fallbackOrder: 1 } });
+      const answer = reply();
+      const lost: typeof answer = async (url, init, policy) => { await answer(url, init, policy); throw Object.assign(new Error("no answer in time"), { name: "TimeoutError" }); };
+      dispatch.mockReset().mockImplementationOnce(lost).mockImplementation(answer);
+      await f.step();
+      expect(f.sent()).toEqual([f.keys.company, fallback]);
+      const rows = (await f.log("model.cost.unknown")).map(r => r.details as Record<string, unknown>);
+      expect(rows).toHaveLength(2);
+      expect(rows.find(r => r.answered === false)).toMatchObject({ runStepId: expect.any(String), provider: "DEEPSEEK", model: "deepseek-unlisted",
+        inputTokens: null, outputTokens: null, stepContinues: true });
+      expect(rows.find(r => r.answered !== false)).toMatchObject({ provider: "GROQ", inputTokens: expect.any(Number) });
+      expect(JSON.stringify(rows)).not.toContain(f.keys.company);
+
+      // Every link lost: the step ends with the provider's failure, and each send is on record.
+      dispatch.mockReset().mockImplementation(lost);
+      await expect(f.step()).rejects.toThrow();
+      expect(f.sent()).toEqual([f.keys.company, fallback, f.keys.company, fallback]);
+      expect((await f.log("model.cost.unknown")).map(r => (r.details as { answered?: false }).answered === false).sort())
+        .toEqual([false, true, true, true]);
+    } finally { await f.dispose(); }
+  }, 300_000);
+
   it("logs a failed send of unknown cost when its record cannot be written either", async () => {
     const f = await setup({ model: "deepseek-unlisted" });
     try {
@@ -412,6 +439,7 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
         dispatch.mockReset().mockImplementation(reply(401));
         await other.step().catch(() => undefined);
         expect(other.sent()).toEqual([other.keys.company, fallback]);
+        expect(await other.log("model.cost.unknown")).toHaveLength(0);
       } finally { await other.dispose(); }
     } finally { await f.dispose(); }
   }, 300_000);

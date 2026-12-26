@@ -8,6 +8,7 @@ import { z } from "zod";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
 import { normalizeEmail, stopEnrollments, suppressEmail } from "../../lib/email-suppression";
 import { assertSequencesCanSend, enrollContact } from "./enroll";
+import { resumeLost } from "./lost-steps";
 import { consentBasisSchema, MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
 
 export const outreachRouter = Router();
@@ -139,6 +140,22 @@ outreachRouter.get("/enrollments", async (req, res, next) => {
     });
 
     res.json(enrollments);
+  } catch (err) { next(err); }
+});
+
+// POST /api/v1/outreach/enrollments/:id/resume — a person starts an enrollment again whose step was lost and too late
+outreachRouter.post("/enrollments/:id/resume", async (req, res, next) => {
+  try {
+    assertSequencesCanSend();
+    const { tenantId, userId } = req.auth!;
+    await assertSeat(tenantId, userId); // EK4-04 (TEAM_SEATS): the mails then go by themselves
+    const enrollment = await prisma.outreachEnrollment.findFirst({
+      where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
+      select: { id: true },
+    });
+    if (!enrollment) throw new AppError(404, "Enrollment not found");
+    await resumeLost(tenantId, userId, enrollment.id);
+    res.json({ success: true });
   } catch (err) { next(err); }
 });
 

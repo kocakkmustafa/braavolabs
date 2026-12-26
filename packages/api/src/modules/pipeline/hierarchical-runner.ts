@@ -466,7 +466,7 @@ function ensureDelegateToolRegistered(): void {
         // (loadDelegationResumePlan) CONTINUES this same row from its checkpoint (P2, takeInterrupted) when the manager
         // delegates the same (worker, task) again; COMPLETED rows are reused as before. Known limit: if the manager
         // words the task differently, or the row has no readable checkpoint, the delegation starts in a NEW row and
-        // free tools that already ran can run again (the PENDING row stays as the record of the interrupted attempt).
+        // free tools that already ran can run again (the PENDING row stays as the record of the interrupted attempt; a good end of the run says so on it, manager-close.ts).
         // The interrupted loop already PAID for its completed turns (pause, cancel and handoff all arrive here).
         // Record that on the row (the resume floor, startingCost, sums costUsd over every delegation row) and on
         // the run's counter, exactly like the approval pause below; otherwise a resumed run forgets the spend

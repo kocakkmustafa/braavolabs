@@ -44,12 +44,14 @@ type Sent = { binding: string; model: string; outside: Admission["outside"];
 /**
  * Proven no charge: the request never reached the network layer (the
  * transport marks the token right before it sends), or the provider refused it
- * with a definite 4xx (408 excluded: a timeout may have been processed). The
- * same refusal rule the paid-tool path uses.
+ * with a definite 4xx (408 excluded: a timeout may have been processed), or with
+ * the 400 "no tools with this model", which has a name of its own. The same
+ * refusal rule the paid-tool path uses.
  */
 export function noChargeFailure(err: unknown, token: SingleSend): boolean {
   if (!reachedWire(token)) return true;
   const status = (err as { name?: unknown; status?: unknown } | null);
+  if (status?.name === "ToolsUnsupportedError") return true;
   return status?.name === "ProviderHttpError" && typeof status.status === "number" &&
     status.status >= 400 && status.status < 500 && status.status !== 408;
 }

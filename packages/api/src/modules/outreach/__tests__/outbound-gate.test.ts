@@ -87,8 +87,18 @@ vi.mock("bullmq", () => ({
 
 import { env } from "../../../config/env";
 import { outreachRouter } from "../router";
-import { processSequenceStep } from "../sequence-runner";
+import { enrollmentOfJob, processSequenceStep, scheduleStep } from "../sequence-runner";
 import { sequenceSteps } from "../steps";
+
+it.each(["cmd1x2y3z0000abcd", "7c1f2f6e-0b7a-4b1e-9d53-2f3a4b5c6d7e"])("a job id names its enrollment %s, queued the first time or again", async (enrollmentId) => {
+  queueAdd.mockReset().mockResolvedValue({});
+  for (const again of [false, true]) await scheduleStep({ tenantId: "tenant-1", enrollmentId, step: 12 }, 3_600_000, again);
+  const made = queueAdd.mock.calls.map(([, , options]) => (options as { jobId: string }).jobId);
+  expect(new Set(made).size).toBe(2);
+  expect(made.map(enrollmentOfJob)).toEqual([enrollmentId, enrollmentId]);
+  // The last parts of a UUID can be digits only.
+  expect(enrollmentOfJob(`${enrollmentId}-0-494000-12345678-1234-4123-8123-123456789012`)).toBe(enrollmentId);
+});
 
 function handler(path: string) {
   const layer = (outreachRouter as Router & { stack: any[] }).stack.find(

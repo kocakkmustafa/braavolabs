@@ -14,7 +14,7 @@ read in the same repeatable-read transaction as the holds.
 | Field | Meaning |
 |---|---|
 | `heldCalls`, `pending` | holds on the run; pending = open, never an amount |
-| `unpricedCalls` | answered tenant-key calls with no known price (`model.cost.unknown`, MAL-01). Counted as calls, never as cost |
+| `unpricedCalls` | tenant-key calls with no known price that were answered, or failed and may have been charged (`model.cost.unknown`, MAL-01). Counted as calls, never as cost |
 | `unpricedTokens` | their reported tokens; `null` if any call's usage was incomplete |
 | `toolCharges` | paid-tool reservations on the run |
 | `outsideMicroUsd` | recorded run/step cost beyond settled receipts, or paid-tool spend, whichever is higher (MAL-01 outside-ledger rule), and never less than the gap found step by step and model by model (`receipt-match.md`, `causes`). `null` until the run is finished (COMPLETED, FAILED, CANCELLED), no step is still RUNNING (a stop leaves in-flight turns that can record cost later) and every hold is closed: an open hold may have a fail-expensive estimate inside the run cost, and a live run can record cost without a new receipt revision |
