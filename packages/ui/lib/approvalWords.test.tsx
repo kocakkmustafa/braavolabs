@@ -11,7 +11,7 @@ vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k, useLocale
 import ApprovalReading from "../components/approvals/ApprovalReading";
 import ApprovalSheet from "../components/approvals/ApprovalSheet";
 import { ApprovalGroups } from "../components/inbox/InboxParts";
-import { approvalTitle, externalControl, titleInWords } from "./approvalReading";
+import { approvalTitle, externalControl, lineInWords, titleInWords } from "./approvalReading";
 import { focusIfLost } from "./focusLost";
 import { readDetails } from "./ux-approvals/approval";
 
@@ -31,7 +31,12 @@ describe("the title of a control", () => {
   it("names the exact target, without the run", () => {
     expect(externalControl(row())).toMatchObject({ action: "PAUSE", platform: "n8n", target: "conn-1 · wf-7" });
     expect(externalControl(row({ description: "PAUSE N8N webhook abc" }))?.target).toBe("abc");
-    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe("Weekly report");
+    expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"'); // a name somebody gave, not an id
+  });
+  it("one line that stands alone tells two controls apart", () => {
+    expect(lineInWords(row(), t)).toBe("app.connections.askPause · n8n · conn-1 · wf-7");
+    expect(lineInWords(row({ description: "PAUSE N8N · conn-1 · wf-8 · r1" }), t)).not.toBe(lineInWords(row(), t));
+    expect(lineInWords(row({ type: "TOOL" }), t)).toBeNull();
   });
   it("leaves every other approval and every unknown form as it is", () => {
     for (const other of [row({ type: "TOOL" }), row({ description: "WIPE N8N · c · 7 · r1" }), row({ description: "PAUSE OTHER · c · 7 · r1" }), row({ description: "PAUSE N8N · c" }), row({ description: null })]) {
@@ -51,8 +56,8 @@ describe("the title of a control", () => {
     expect(renderToStaticMarkup(<ApprovalReading approval={row({ type: "TOOL" })} t={t} />)).toBe("");
   });
   it("stands wherever an outside ask already had its own title", () => {
-    for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx"]) {
-      expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("titleInWords(");
+    for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx", "components/approvals/ApprovalCenter.tsx"]) {
+      expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("lineInWords(");
     }
   });
 });
@@ -63,6 +68,8 @@ describe("the data that is transferred", () => {
     expect(data({ kind: "input_fields", tool: "send", fields: ["to", "subject"] })).toEqual(["to, subject"]);
     expect(data({ kind: "external_control", action: "PAUSE", connectionId: "c", targetId: "7" })).toEqual(["c · 7"]);
     expect(data({ kind: "handoff", provider: "openai", model: "m-1" })).toEqual(["openai / m-1"]);
+    expect(data({ kind: "handoff", provider: "openai" })).toEqual(["openai"]);
+    expect(data({ kind: "external_control", connectionId: "c" })).toEqual(["c"]);
   });
   it("an older server, another kind or an empty one keeps the sentence", () => {
     for (const s of [undefined, null, { kind: "other" }, { kind: "input_fields", fields: [] }, { kind: "external_control", connectionId: 3 }, { kind: "handoff" }]) expect(data(s)).toEqual(["the server's sentence"]);

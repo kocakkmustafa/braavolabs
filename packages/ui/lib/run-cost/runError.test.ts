@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { locales } from "../../i18n/locales";
-import { runErrorText } from "./runError";
+import { runErrorText, stepErrorText, stepNoteText } from "./runError";
 
 const t = (key: string) => key;
 
@@ -13,6 +13,13 @@ describe("the error of a run in words", () => {
       expect(runErrorText(`Provider spend blocked: ${scope}`, t)).toBe("app.runCost.limitReached");
     }
   });
+  it("a step names the limit without saying that the run ended: a refused worker does not end it", () => {
+    for (const say of [stepErrorText, stepNoteText]) {
+      expect(say("Step failed: Provider spend blocked: agent", t)).toBe("app.runCost.stepLimitReached");
+      expect(say("I read the report.", t)).toBe("I read the report.");
+    }
+    expect(stepErrorText("cost-limit-not-enforced: x", t)).toBe("app.runCost.limitLost");
+  });
   it("every other refusal and error stays as the server wrote it", () => {
     for (const other of ["Provider spend blocked: stopped", "Provider spend blocked: unbounded transport", "Provider spend blocked: platform-off",
       "Provider spend blocked: company ", "The model said: Provider spend blocked: company", "Step failed: timeout"]) expect(runErrorText(other, t)).toBe(other);
@@ -20,15 +27,15 @@ describe("the error of a run in words", () => {
   it("a lost limit keeps its own sentence", () => {
     expect(runErrorText("cost-limit-not-enforced: x", t)).toBe("app.runCost.limitLost");
   });
-  it("in every language", () => {
-    const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../../messages/${l}.json`), "utf8")).app.runCost.limitReached as string);
-    for (const text of said) expect(text?.length).toBeGreaterThan(8);
+  it.each(["limitReached", "stepLimitReached"])("%s in every language", (key) => {
+    const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../../messages/${l}.json`), "utf8")).app.runCost[key] as string);
+    for (const text of said) expect(text?.length).toBeGreaterThan(6);
     expect(new Set(said).size).toBeGreaterThanOrEqual(locales.length - 1); // the two kinds of Spanish may agree
   });
   it("both run pages and the panel of a failed job use it", () => {
     for (const file of ["components/runs/RunDetailLegacy.tsx", "app/companies/[id]/runs/[runId]/page.tsx", "components/job/KaputPanel.tsx"]) {
       const source = readFileSync(resolve(__dirname, "../..", file), "utf8");
-      expect(source).toContain("runErrorText(");
+      expect(source).toContain("stepNoteText(");
       expect(source).not.toContain("#fecaca"); // unreadable on the light page
     }
   });

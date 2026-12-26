@@ -23,7 +23,7 @@ import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
-import { runErrorText } from "../../../../../lib/run-cost/runError";
+import { runErrorText, stepErrorText, stepNoteText } from "../../../../../lib/run-cost/runError";
 
 interface RunStep {
   id: string;
@@ -529,7 +529,7 @@ export default function RunDetailPage() {
                               className="text-sm"
                               style={{ color: "var(--color-on-surface)", lineHeight: 1.55 }}
                             >
-                              {step.reasoning}
+                              {stepNoteText(step.reasoning, t)}
                               {isRunning && (
                                 <span
                                   className="inline-block animate-blink"
@@ -583,7 +583,7 @@ export default function RunDetailPage() {
                                   lineHeight: 1.6,
                                 }}
                               >
-                                {step.reasoning}
+                                {stepNoteText(step.reasoning, t)}
                               </p>
                             </div>
                           )}
@@ -600,7 +600,7 @@ export default function RunDetailPage() {
                                   border: "1px solid rgba(255,77,77,0.20)",
                                 }}
                               >
-                                {runErrorText(step.error, t)}
+                                {stepErrorText(step.error, t)}
                               </p>
                             </div>
                           )}

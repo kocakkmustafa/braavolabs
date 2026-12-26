@@ -2157,6 +2157,7 @@
       "stale": "El límite cambió o la oferta venció, y no se inició nada. Revisa la nueva oferta.",
       "limitLost": "El límite de costo que aprobaste ya no se puede garantizar, así que no se gastó nada más. Inicia la ejecución de nuevo para ver el límite actual.",
       "limitReached": "Esta ejecución se detuvo porque se alcanzó un límite de gasto.",
+      "stepLimitReached": "Se alcanzó un límite de gasto.",
       "expired": "Esta oferta caducó y no se inició nada. Cierra esta ventana y vuelve a iniciar para obtener una nueva.",
       "noticeTitle": "Problema al iniciar la ejecución",
       "malformed": "No se pudo leer el límite de costo de esta ejecución. No se inició nada. Recarga la página e inténtalo de nuevo.",

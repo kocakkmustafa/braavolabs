@@ -69,9 +69,8 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
 
   useEffect(() => { heading.current?.focus(); }, [approval.id]);
   useEffect(() => { setTyped(""); setReason(""); setAnswer(""); }, [approval.id]);
-  // The button of the answer was off while it was sent, or is gone now: the keyboard stays in the sheet.
+  // The button of the answer goes off while it is sent, or is gone after it: the keyboard stays in the sheet.
   useEffect(() => {
-    if (busy) return;
     const frame = requestAnimationFrame(() => focusIfLost(heading.current));
     return () => cancelAnimationFrame(frame);
   }, [busy, cut]);

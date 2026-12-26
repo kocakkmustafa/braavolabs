@@ -102,7 +102,7 @@ export function externalControl(a: Described): { action: string; platform: strin
   if (a.type !== "EXTERNAL_CONTROL" || typeof a.description !== "string") return null;
   const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
   if (!rest || !Object.hasOwn(CONTROL_TITLES, action!) || !Object.hasOwn(PLATFORMS, platform!)) return null;
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation "(.+)"$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
   return target ? { action: action!, platform: PLATFORMS[platform!]!, target, webhook: rest.startsWith("webhook ") } : null;
 }
 
@@ -113,6 +113,11 @@ export function titleInWords(a: Described, t: Say): string | null {
   const control = externalControl(a);
   if (!control) return null;
   return `${t(`app.connections.${control.action === "TRIGGER" && control.webhook ? "triggerWebhook" : CONTROL_TITLES[control.action]}`)} · ${control.platform}`;
+}
+
+/** The same where the title stands alone, without the card that names the target: two controls must not read alike. */
+export function lineInWords(a: Described, t: Say): string | null {
+  return [titleInWords(a, t), externalControl(a)?.target].filter(Boolean).join(" · ") || null;
 }
 
 /** The title of an approval. */

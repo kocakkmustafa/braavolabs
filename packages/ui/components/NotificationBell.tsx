@@ -9,7 +9,7 @@ import { useWaiting } from "./inbox/WaitingCountProvider";
 import { badgeText, type WaitingState } from "../lib/ux-inbox/waiting-count";
 import { jumpTab, nothingWaiting, waitingTotal } from "../lib/ux-inbox/waiting";
 import type { T } from "./inbox/InboxParts";
-import { outsideAsk, titleInWords } from "../lib/approvalReading";
+import { outsideAsk, lineInWords } from "../lib/approvalReading";
 
 type Approval = { id: string; type?: string; outsideAsk?: unknown; description?: string; action?: string; amountUsd?: number | string | null };
 /**
@@ -155,7 +155,7 @@ function LegacyNotificationBell() {
           </p>
           {data?.items?.slice(0, 5).map(item => <a key={item.id} href="/approvals" style={{ display: "block", padding: "12px 16px", borderTop: "1px solid var(--color-outline-variant)", color: "var(--color-on-surface)", textDecoration: "none", overflowWrap: "anywhere" }}>
             <p style={{ fontSize: 12, fontWeight: 600, margin: "0 0 4px" }}>{outsideAsk(item) ? all("app.approvalCenter.type.OUTSIDE_ASK") : t("spend")}</p>
-            <p style={{ fontSize: 12, margin: 0, color: "var(--color-on-surface-variant)" }}>{titleInWords(item, all) ?? item.description ?? item.action}</p>
+            <p style={{ fontSize: 12, margin: 0, color: "var(--color-on-surface-variant)" }}>{lineInWords(item, all) ?? item.description ?? item.action}</p>
             {item.amountUsd != null && item.amountUsd !== "" && <p style={{ fontSize: 12, margin: "4px 0 0" }}>{formatCurrency(item.amountUsd, "USD", locale)}</p>}
           </a>)}
           <div style={{ padding: 12 }}><a href="/approvals" className="bv-btn bv-btn-ghost" style={{ display: "flex", justifyContent: "center" }}>{t("viewAll")}</a></div>

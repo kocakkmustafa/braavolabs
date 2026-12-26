@@ -65,7 +65,7 @@ describe("an outside ask on the web", () => {
   it("the bell, the dashboard and the run page never put the program's words into a sentence of ours", () => {
     for (const [file, translators] of [["components/NotificationBell.tsx", ["all"]], ["app/dashboard/page.tsx", ["words", "t"]], ["components/runs/RunDetailLegacy.tsx", ["t"]]] as const) {
       const source = readFileSync(resolve(__dirname, "..", file), "utf8");
-      expect([...source.matchAll(/titleInWords\((a|item), (\w+)\) \?\? /g)].map((m) => m[2]), file).toEqual(translators);
+      expect([...source.matchAll(/lineInWords\((a|item), (\w+)\) \?\? /g)].map((m) => m[2]), file).toEqual(translators);
     }
   });
 
