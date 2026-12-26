@@ -49,7 +49,11 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
   let server: ReturnType<ReturnType<typeof express>["listen"]> | undefined;
   const push = vi.fn();
   const realFetch = globalThis.fetch;
-  const sent = () => push.mock.calls.flatMap(([, init]) => JSON.parse(String((init as RequestInit).body)) as Message[]);
+  // A round looks at every tenant, as in production, and other test files use this database at the same time: only what
+  // goes to a phone of this case counts.
+  const phones = new Set<string>();
+  const beside: string[] = [];
+  const sent = () => push.mock.calls.flatMap(([, init]) => JSON.parse(String((init as RequestInit).body)) as Message[]).filter(x => phones.has(x.to));
 
   beforeEach(async () => {
     for (const f of FLAGS) vi.stubEnv(f, "true");
@@ -76,12 +80,12 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     server?.close();
-    await dropTenants(db, [seed.tenantId]);
+    await dropTenants(db, [seed.tenantId, ...beside.splice(0)]);
     await db.$disconnect();
   });
 
-  async function person(id: string, pushToken: string, locale: string) {
-    const { tenantId, companyId } = seed;
+  async function person(id: string, pushToken: string, locale: string, of = seed) {
+    const { tenantId, companyId } = of;
     await db.user.create({ data: { id, tenantId, email: `${id}@example.test`, role: "OWNER", emailVerifiedAt: new Date() } });
     await db.companyMember.create({ data: { tenantId, companyId, userId: id, role: "OWNER" } });
     const own = await import("../../../lib/pushOwnership");
@@ -89,6 +93,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     await runWithTenant(tenantId, async () => {
       await own.createPushSession(actor, actor.pushSessionId, new Date(Date.now() + 120_000));
       await own.registerPushDevice(actor, { token: pushToken, platform: "ios", revision: 1, locale });
+      if (of === seed) phones.add(pushToken);
     });
   }
   const call = async (method: string, path: string, body?: unknown, who = userId) => {
@@ -99,12 +104,12 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
   const round = async (m: ReturnType<typeof markers>) => (await import("../executor-stall-notice")).sweepStalls(m.store);
 
   /** One step a signed computer took: claimed, acknowledged and, if asked, handed its effect. */
-  async function taken(dispatch: boolean, owner = userId) {
+  async function taken(dispatch: boolean, owner = userId, of = seed) {
     const { changeWorkSession, joinWorkSession, readWorkSession } = await import("../../../lib/work-session");
     const { tenantTx } = await import("../../../lib/db");
     const { statement, computerIdFor } = await import("../executor-contract");
     const x = await import("../executor-dispatch");
-    const { tenantId, companyId, pipelineId } = seed;
+    const { tenantId, companyId, pipelineId } = of;
     const actor = { tenantId, userId: owner };
     const { sessionId } = await db.$transaction(tx => changeWorkSession(tx, actor, companyId));
     const { id: runId } = await db.$transaction(async tx => {
@@ -155,11 +160,11 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     const m = markers();
     // At work: nobody hears anything.
     await round(m); await round(m);
-    expect(push).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
 
     await s.silentFor(20_000);
     await round(m);
-    expect(push, "a round must pass before it is announced").not.toHaveBeenCalled();
+    expect(sent(), "a round must pass before it is announced").toEqual([]);
     await round(m);
     expect(sent()).toEqual([expect.objectContaining({ to: token, title: "Bir bilgisayar adımı takıldı",
       body: expect.stringContaining("bilinmiyor"), data: { v: 1, kind: "run", id: s.runId } })]);
@@ -260,7 +265,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     await old.silentFor(2 * 60 * 60_000);
     const m = markers();
     await round(m); await round(m);
-    expect(push).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
     expect((await call("GET", "/stalls")).body.stalls).toHaveLength(1); // still on the screen
 
     const fresh = await taken(false);
@@ -268,7 +273,7 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     const { sweepStalls } = await import("../executor-stall-notice");
     const down = { set: vi.fn(async () => { throw new Error("no store"); }), get: vi.fn(async () => { throw new Error("no store"); }) } as never;
     await sweepStalls(down); await sweepStalls(down);
-    expect(push).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
     await round(m);
     expect(sent()).toHaveLength(1);
 
@@ -277,23 +282,32 @@ describe.skipIf(!hasTestDb)("a stuck computer step reaches its owner", () => {
     const third = await taken(false);
     await third.silentFor(20_000);
     await round(m); await round(m);
-    expect(push).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
   }, 60_000);
 
   it("announces it when the marker was written only after the wait for the store was over, and once", async () => {
+    // Another file's stuck step in the same database, met first by every round: it must not use up the late write of this one.
+    const others = await seedTenant(db, "stall-beside");
+    beside.push(others.tenantId);
+    const them = randomUUID();
+    await person(them, `ExponentPushToken[${randomUUID()}]`, "en", others);
+    await (await taken(true, them, others)).silentFor(20_000);
     const s = await taken(true);
     await s.silentFor(20_000);
     const m = markers();
-    const late = m.set.getMockImplementation()!;
+    const mine = "computer-stall:told:" + s.assignmentId + ":unknown";
+    const [late, read] = [m.set.getMockImplementation()!, m.get.getMockImplementation()!];
+    let [writes, reads] = [0, 0];
     // The test itself lets the write through: a fixed delay was over too early on a busy machine.
     let write!: () => void;
     const held = new Promise<void>(done => { write = done; });
-    m.set.mockImplementationOnce((...a) => held.then(() => late(...a)));
-    m.get.mockResolvedValueOnce(null);
+    m.set.mockImplementation((...a) => (a[0] === mine && !writes++ ? held.then(() => late(...a)) : late(...a)));
+    m.get.mockImplementation(async key => (key === mine && !reads++ ? null : read(key)));
     await round(m); await round(m);
-    expect(push).not.toHaveBeenCalled();
+    expect(sent()).toEqual([]);
+    expect([writes, reads]).toEqual([1, 1]);
     write();
-    await vi.waitFor(() => expect(m.held.size).toBe(1));
+    await vi.waitFor(() => expect(m.held.has(mine)).toBe(true));
     await round(m); await round(m);
     expect(sent()).toHaveLength(1);
     // A step that another process announced stays quiet here.
