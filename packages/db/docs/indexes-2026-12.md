@@ -72,6 +72,9 @@ in one file therefore holds for all files after it, until another file sets it a
 build. A version of the code that holds this file needs neither of the two orders below for the nine. What stays true: no long transaction open
 (a build still waits for it, now up to 5 minutes), and a build that takes longer than 15 minutes is cancelled as described below: for a
 table of that size take order 2. The file helps only while it is pending together with the nine; on a database that has them it does nothing.
+The nine share the 30 minutes of the deploy job, so for large tables order 2 stays the better one.
+`scripts/deploy-platform.sh` takes a file with a `SET` for the whole connection only after a review by hand, as it does with every other pending file that sets
+such limits. A deploy in which only the nine are pending passed that script without a review before this file and does not any more.
 It does not help the three earlier concurrent builds named below. It sets long limits and not none because the check of the migrations
 allows neither a `RESET` nor a missing limit, and because a build that waits for ever would hold the whole deploy.
 
@@ -92,10 +95,11 @@ The rest of this section describes a version without that file. These files of 2
 | `20261225000200_second_steps` | 3 s | 30 s |
 
 One of them pending in the same run is enough; with `20261225000200` among them it is 3 s and 30 s. Many older migrations set
-such limits too, so the same is true for a database that is further behind. `20261225110000_run_owner` and
-`20261225120000_outside_ask_type` set limits as well, but run after the nine and do not touch them. `20261223002300`, `20261223002500` and
+such limits too, so the same is true for a database that is further behind. `20261225110000_run_owner`,
+`20261225120000_outside_ask_type` and `20261225160000_approvals_wait` set limits as well, but run after the nine and do not touch them. `20261223002300`, `20261223002500` and
 `20261224000200` are
-concurrent builds too and stand under the limits of the files before them in the same way.
+concurrent builds too and stand under the limits of the files before them in the same way. So do older ones on a database that is
+further behind: `rg -l CONCURRENTLY packages/db/prisma/migrations` names them all; treat every pending one like these three.
 
 What follows: a build that takes longer than 30 s, or waits longer than 3 s for a transaction that is already open, is cancelled.
 The run stops there (P3018), the files after it are not applied, and an index marked `INVALID` stays: no query uses it, writes may still pay for it.
