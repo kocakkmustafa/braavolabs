@@ -75,6 +75,7 @@ import { lockRunForSteering, refuseDuringSignedStep, refuseHandoffOfReviewedStep
 import { editChat, loadChat, postChat, CHAT_RATE_LIMIT } from "./chat";
 import { rowSummarySelect, withRowSummary } from "./row-summary";
 import { ownRunStep } from "./own-run-step";
+import { rerunStand } from "./rerun-stand";
 import { rerunOwned } from "./run-owner";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { assertSeat } from "../team-seats/gate";
@@ -1630,7 +1631,7 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
         step.stepIndex,
         step.input,
         undefined,
-        { budget, rerunOf: step.id },
+        { budget, rerunOf: step.id, rerunStand: rerunStand(step.run) },
       ), req.auth!.userId);
     } finally {
       // Never hides the step's own answer or error.

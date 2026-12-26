@@ -15,6 +15,33 @@ export class SpendBlocked extends Error {
   constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
 }
 
+/**
+ * Not sent only because the run waits: a pause, or the approval of another step. Nothing was paid and what was reserved is given back,
+ * so the step can go on later. Every other reason (a stop, a cancel, a limit, a halted tenant) stays an ordinary refusal.
+ */
+export class SpendWaits extends SpendBlocked {
+  constructor(readonly runStatus: "PAUSED" | "WAITING_APPROVAL") { super("the run waits"); }
+}
+
+type Claim = { tenantId: string; runId: string; runStepId: string; companyId?: string; claimStartedAt?: Date };
+
+/** The refusal of a step that may not spend now: `blocked`, unless its run only waits and the step is still this worker's. */
+async function refusal(claim: Claim, blocked: SpendBlocked): Promise<SpendBlocked> {
+  const { tenantId, runId, runStepId: id, companyId, claimStartedAt } = claim;
+  try {
+    return await runWithTenant(tenantId, () => tenantTx(async tx => {
+      const fence = await tx.spendFence.findUnique({ where: { tenantId } });
+      const step = await tx.runStep.findFirst({
+        where: { id, runId, status: "RUNNING", startedAt: claimStartedAt,
+          run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+        select: { run: { select: { status: true } } },
+      });
+      const status = step?.run.status;
+      return !fence?.halted && (status === "PAUSED" || status === "WAITING_APPROVAL") ? new SpendWaits(status) : blocked;
+    }));
+  } catch { return blocked; }
+}
+
 export type Attempt = Readonly<Call & {
   runId: string; stepId: string; companyId: string; provider: string; model: string;
   source: ProviderChainSource | undefined;
@@ -72,8 +99,23 @@ export async function reconcileProviderCall(key: Call, authority: Pick<ProviderA
 }
 
 const digest = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
-function attemptId(tenant: string, run: string, step: string, turn: number) {
-  return digest(["provider.v1", tenant, run, step, turn]);
+/** `again`: how many earlier claims of the step reserved this turn and sent nothing. */
+function attemptId(tenant: string, run: string, step: string, turn: number, again = 0) {
+  return digest(["provider.v1", tenant, run, step, turn, ...(again ? [again] : [])]);
+}
+
+/** A reservation an earlier claim of the step gave back: the ledger holds the proof that nothing was sent. */
+const givenBack = (row: { state: string; actual: bigint | null; claimAt: Date } | undefined, claim: Date | undefined) =>
+  row?.state === "cancelled" && row.actual === null && !!claim && row.claimAt.getTime() < claim.getTime();
+
+async function sendsAgain(tx: Prisma.TransactionClient,
+  s: { tenantId: string; runId: string; stepId: string; claim: Date }, turn: number): Promise<number> {
+  const rows = await tx.spendHold.findMany({ where: { tenantId: s.tenantId, runId: s.runId, stepId: s.stepId, state: "cancelled" },
+    select: { callId: true, state: true, actual: true, claimAt: true } });
+  const byId = new Map(rows.map(r => [r.callId, r]));
+  let again = 0;
+  while (givenBack(byId.get(attemptId(s.tenantId, s.runId, s.stepId, turn, again)), s.claim)) again++;
+  return again;
 }
 
 // This proves continuity only within the governed step. It cannot certify
@@ -83,6 +125,7 @@ async function settledPrefix(
   tx: Prisma.TransactionClient,
   scope: { tenantId: string; runId: string; stepId: string; agentId: string; companyId: string; projectId: string },
   turns: number,
+  claim: Date,
   resumeAt?: Date,
 ) {
   const { tenantId, runId, stepId, companyId, projectId, agentId } = scope;
@@ -90,15 +133,23 @@ async function settledPrefix(
     where: { tenantId, runId, stepId },
     select: { callId: true, agentId: true, companyId: true, projectId: true, claimAt: true, state: true, actual: true },
   });
-  if (rows.length !== turns) return false;
-  const ids = new Set<string>();
+  const byId = new Map(rows.map(r => [r.callId, r]));
+  // One settled call for each turn, and before it only what earlier claims gave back. The turn that comes next has nothing else.
+  let known = 0;
+  for (let turn = 0; turn <= turns; turn++) {
+    let again = 0;
+    while (givenBack(byId.get(attemptId(tenantId, runId, stepId, turn, again)), claim)) again++;
+    known += again;
+    if (turn === turns) break;
+    if (byId.get(attemptId(tenantId, runId, stepId, turn, again))?.state !== "settled") return false;
+    known++;
+  }
+  if (known !== rows.length) return false;
   for (const row of rows) {
-    if (row.state !== "settled" || row.actual === null || row.companyId !== companyId ||
+    if ((row.state === "settled") !== (row.actual !== null) || row.companyId !== companyId ||
         row.projectId !== projectId || row.agentId !== agentId ||
         (resumeAt && row.claimAt.getTime() >= resumeAt.getTime())) return false;
-    ids.add(row.callId);
   }
-  for (let i = 0; i < turns; i++) if (!ids.has(attemptId(tenantId, runId, stepId, i))) return false;
   return true;
 }
 
@@ -113,7 +164,7 @@ export async function resumedTurnBase(scope: {
   const context = currentTenantContext();
   if (!claimStartedAt || !context || (context.kind === "tenant" ? context.tenantId !== tenantId
     : context.reason !== "worker:pipeline-runs")) throw new SpendBlocked("invalid resume");
-  return runWithTenant(tenantId, () => tenantTx(async tx => {
+  const base = await runWithTenant(tenantId, () => tenantTx(async tx => {
     const step = await tx.runStep.findFirst({
       where: { id: stepId, runId, startedAt: claimStartedAt, status: "RUNNING",
         run: { status: "RUNNING", pipeline: { company: { tenantId } } } },
@@ -124,13 +175,15 @@ export async function resumedTurnBase(scope: {
     const turn = (step?.transcript as { turn?: unknown } | null)?.turn;
     if (!step?.agentId || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
         !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
-          projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt) ||
+          projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt, claimStartedAt) ||
         (turn === 0 && await tx.activityLog.findFirst({ where: { tenantId, resource: "run", resourceId: runId,
           action: "model.cost.unknown", details: { path: ["runStepId"], equals: stepId } }, select: { id: true } }))) {
-      throw new SpendBlocked("unverified checkpoint");
+      return null;
     }
     return turn;
   }));
+  if (base === null) throw await refusal(scope, new SpendBlocked("unverified checkpoint"));
+  return base;
 }
 
 const usd = (micros: bigint) => String(Number(micros) / 1e6);
@@ -161,9 +214,16 @@ export async function reservedProviderCall(
   if (source === "trial") throw new SpendBlocked("trial unsupported");
   // Spending policy: the platform key is OFF here too, not only in the production authority.
   if (source !== "byok-default" && source !== "byok-fallback" && source !== "member-key") throw new SpendBlocked("platform-off");
+  const context = currentTenantContext();
+  if (context?.kind !== "tenant" && !(context?.kind === "system" && context.reason === "worker:pipeline-runs")) {
+    throw new SpendBlocked("invalid context");
+  }
+  if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
-  const callId = attemptId(tenantId, runId, stepId, turn);
+  // Only a turn that an earlier claim reserved and gave back unsent (a pause in that moment) gets a number of its own.
+  const again = await runWithTenant(tenantId, () => tenantTx(tx => sendsAgain(tx, { tenantId, runId, stepId, claim: claimStartedAt }, turn)));
+  const callId = attemptId(tenantId, runId, stepId, turn, again);
   const payload = JSON.parse(JSON.stringify(request.payload)) as unknown[];
   if (request.bound !== undefined && !validBound(request.bound)) throw new SpendBlocked("invalid bound");
   const bound = request.bound === undefined ? undefined : Object.freeze({ ...request.bound });
@@ -198,16 +258,11 @@ export async function reservedProviderCall(
       }
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
-      if (!await settledPrefix(tx, { ...a, tenantId }, turn)) return null;
+      if (!await settledPrefix(tx, { ...a, tenantId }, turn, claimStartedAt)) return null;
       return a;
     },
     reconcile: async () => false,
   });
-  const context = currentTenantContext();
-  if (context?.kind !== "tenant" && !(context?.kind === "system" && context.reason === "worker:pipeline-runs")) {
-    throw new SpendBlocked("invalid context");
-  }
-  if (context.kind === "tenant" && context.tenantId !== tenantId) throw new SpendBlocked("tenant mismatch");
   if (process.env.RUN_LOOP_BUDGET === "true") {
     // Do not burn a durable loop receipt on an out-of-order delivery.
     // Admission still rechecks under the spend fence after this preflight.
@@ -218,9 +273,9 @@ export async function reservedProviderCall(
         select: { agentId: true, run: { select: { pipelineId: true } } },
       });
       return !!step?.agentId && settledPrefix(tx, { tenantId, runId, stepId, companyId,
-        agentId: step.agentId, projectId: step.run.pipelineId }, turn);
+        agentId: step.agentId, projectId: step.run.pipelineId }, turn, claimStartedAt);
     }));
-    if (!ready) throw new SpendBlocked("unverified turn");
+    if (!ready) throw await refusal(scope, new SpendBlocked("unverified turn"));
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
     const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
@@ -228,17 +283,24 @@ export async function reservedProviderCall(
       const result = await runWithTenant(tenantId, () => claimLoopEvent(loop, {
         tenantId, runId, kind, eventId, binding,
       }));
-      if (result.action !== "allow") throw new SpendBlocked("loop " + result.reason);
+      if (result.action !== "allow") {
+        const blocked = new SpendBlocked("loop " + result.reason);
+        throw result.reason === "forbidden" ? await refusal(scope, blocked) : blocked;
+      }
     };
     // A directed delegation is delivered to its worker on the first turn.
     // Resumed turns continue that same message. User chat is never counted.
-    if (scope.hierarchical === "worker" && turn === 0) {
+    if (scope.hierarchical === "worker" && turn === 0 && again === 0) {
       await claim("agent_message", digest(["delegation.v1", tenantId, runId, stepId]));
     }
     await claim("turn", callId);
   }
   const decision = await runWithTenant(tenantId, () => reserve(store, attempt));
-  if (decision.decision !== "allow") throw new SpendBlocked(tooSmall ?? decision.reason);
+  if (decision.decision !== "allow") {
+    const blocked = new SpendBlocked(tooSmall ?? decision.reason);
+    // "forbidden" is all the ledger says about a run that is not at work. A limit has a reason of its own.
+    throw tooSmall === undefined && decision.reason === "forbidden" ? await refusal(scope, blocked) : blocked;
+  }
   // A lost response, Stop or exception is NOT proof of no charge. Never
   // replay this attempt or use token-price estimates as final evidence.
   let result: ChatCompletionResult;
@@ -264,7 +326,9 @@ export async function reservedProviderCall(
     // Only a proven no-charge (nothing reached the provider) closes the hold here.
     // Any other failure keeps it open at its maximum until a terminal receipt.
     if (await providerAuthority.noCharge?.(attempt).catch(() => false)) {
-      await reconcileProviderCall(attempt, providerAuthority).catch(() => undefined);
+      const closed = await reconcileProviderCall(attempt, providerAuthority).then(r => r.state === "cancelled" || r.state === "duplicate", () => false);
+      // Nothing left and nothing is held: now a refusal can turn out to be a pause.
+      if (closed && err instanceof SpendBlocked) throw await refusal(scope, err);
     }
     throw err;
   }

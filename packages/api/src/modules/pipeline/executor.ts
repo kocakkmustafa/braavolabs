@@ -50,11 +50,13 @@ import {
   toolNameOfApproval,
   type PausedApprovalView,
 } from "./approval-resume";
-import { runApprovedPausedCalls } from "./approved-calls";
+import { runApprovedPausedCalls, type ReplayRefused } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
+import type { RerunStand } from "../run/rerun-stand";
+import { ActionRefusedError } from "../agent/action-refused";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -188,6 +190,8 @@ export interface StepDelivery {
   budget?: GroupBudget;
   /** The row a manual rerun set RUNNING while this call works (run/router.ts): it is not another worker's attempt to wait for. */
   rerunOf?: string;
+  /** The run as the person found it who asked for the rerun; only when it was over (run/rerun-stand.ts). */
+  rerunStand?: RerunStand;
   /** The runner passed the approval of this step's stage in this job, or the stage needs none (stage-approval.ts). */
   stageApproved?: boolean;
   workerId?: string;
@@ -982,6 +986,7 @@ export async function executeStep(
     // ids of the tool_calls rows the replay itself wrote: they belong to this step's usage accounting exactly once, even when the
     // resumed model then calls nothing (Codex #383 P2)
     const replayToolCallIds: string[] = [];
+    let replayRefused: ReplayRefused | undefined;
     if (resumed) {
       try {
         const replay = await runApprovedPausedCalls({
@@ -999,6 +1004,7 @@ export async function executeStep(
           approvalIds: resumed.approvalIds,
           ...(extraTools ? { extraTools } : {}),
         });
+        replayRefused = replay.refused;
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
@@ -1012,6 +1018,12 @@ export async function executeStep(
     }
 
     if (toolGuard?.paused) throw new HandoffInterrupt(run.id,"PAUSED",null,0);
+    if (replayRefused) {
+      const now = await prisma.run.findFirst({ where: { id: run.id, pipeline: { company: { tenantId: stepTenantId } } }, select: { status: true } });
+      if (now && ["PAUSED", "WAITING_APPROVAL", "CANCELLED"].includes(now.status)) throw new HandoffInterrupt(run.id, now.status, null, 0);
+      // The run only waited and goes on already: the model is told that the call did not start and may ask again.
+      if (replayRefused.by === "refused") throw new ActionRefusedError(replayRefused.error);
+    }
     // Execute agent loop — govContext threads through to every tool call so that
     // approvals, tenant isolation, rate limits, and audit logs are enforced.
     //
@@ -1057,6 +1069,7 @@ export async function executeStep(
           companyId: run.pipeline.company.id,
           runId: run.id,
           runStepId: runStep.id,
+          ...(delivery.rerunStand ? { rerun: delivery.rerunStand } : {}),
           claimStartedAt, ...(toolGuard ? {toolGuard} : {}),
           // MAL-01: production authority for tenant-key routes (flag ON only). Platform keys stay OFF.
           ...(process.env.PROVIDER_SPEND_CAP === "true" ? { providerAuthority: tenantKeyProviderAuthority(), runLimit: runLimitOf(run, delivery.budget, remaining / 1_000_000) } : {}),
@@ -1265,7 +1278,10 @@ export async function executeStep(
 
     // Cut because its run was stopped hard: nobody goes on with it, so it ends as a failed step (a person can repeat it).
     const cutByStop = err instanceof HandoffInterrupt && err.runStatus === "FAILED" && !err.handoffLedgerId && !toolGuard;
-    if (err instanceof HandoffInterrupt && !cutByStop) {
+    // The run a person repeated this step on was started again or ended anew: that run does the step itself, nobody goes on with this one.
+    const cutByChange = !!delivery.rerunStand && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
+      ["RUNNING", "FAILED", "COMPLETED"].includes(err.runStatus);
+    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange) {
       const interruptNote = stopParked
         ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
         : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -1333,7 +1349,7 @@ export async function executeStep(
       };
     }
 
-    const errorMsg = cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
+    const errorMsg = cutByChange ? "The run changed while this step was being repeated." : cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
 
     await flushExitCost();
     if (!await finishOwned({

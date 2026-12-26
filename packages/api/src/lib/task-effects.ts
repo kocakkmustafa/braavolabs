@@ -4,24 +4,33 @@ import type { Prisma } from "@prisma/client";
 import { canonicalize } from "../modules/approval/exact-action";
 import { tenantTx } from "./db";
 import { toolScope } from "./run-loop-store";
+import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 
-type Scope = { tenantId: string; companyId: string; runId: string; runStepId: string; claimStartedAt?: Date; hierarchical?: string };
+type Scope = { tenantId: string; companyId: string; runId: string; runStepId: string; claimStartedAt?: Date; hierarchical?: string; rerun?: RerunStand };
+
+/** The step may not act now. `waiting`: its run only waits (a pause, an approval). */
+export class TaskUnavailable extends Error {
+  constructor(readonly waiting: boolean) { super("Task unavailable"); }
+}
 
 // A retry can replace the step row, provider call id and approval. Only the
 // logical step and scoped action survive. Never persist arguments or outputs.
 export async function claimEffect(scope: Scope, tool: string, input: unknown) {
   const { tenantId, companyId, runId, runStepId, claimStartedAt } = scope;
   const where = await toolScope(tenantId, () => tenantTx(async tx => {
-    const [step] = await tx.$queryRaw<{ step_index: number }[]>`
-      SELECT s.step_index FROM run_steps s JOIN runs r ON r.id = s.run_id
+    const [step] = await tx.$queryRaw<{ step_index: number; status: string; completed_at: Date | null }[]>`
+      SELECT s.step_index, r.status::text AS status, r.completed_at FROM run_steps s JOIN runs r ON r.id = s.run_id
       JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
       WHERE s.id = ${runStepId} AND r.id = ${runId} AND c.id = ${companyId}
         AND c.tenant_id = ${tenantId} AND c.status = 'ACTIVE'
-        AND r.status = 'RUNNING' AND s.status = 'RUNNING'
+        AND s.status = 'RUNNING'
         AND (${claimStartedAt ?? null}::timestamptz IS NULL OR
              s.started_at = (${claimStartedAt ?? null}::timestamptz AT TIME ZONE 'UTC'))
       FOR UPDATE OF r,s FOR SHARE OF p,c`;
-    if (!step) throw new Error("Task unavailable");
+    if (!step) throw new TaskUnavailable(false);
+    if (!mayWork(scope.rerun, { status: step.status, completedAt: step.completed_at })) {
+      throw new TaskUnavailable(step.status === "PAUSED" || step.status === "WAITING_APPROVAL");
+    }
     const effectKey = scope.hierarchical ? runEffectKey(tool, input) : stepEffectKey(step.step_index, tool, input);
     const key = { tenantId, runId, effectKey };
     const inserted = await tx.taskEffect.createMany({ data: [key], skipDuplicates: true });
