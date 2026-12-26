@@ -28,7 +28,7 @@ const candidates: Prisma.ApprovalWhereInput = {
     { run: { pipeline: { company: { status: "ARCHIVED" } } } },
     { type: { in: ["HANDOFF", "EXTERNAL_CONTROL", OUTSIDE_ASK] } },
     { metadata: { path: ["gate"], equals: "step" } },
-    { type: "INPUT", metadata: { path: [COMPUTER_QUESTION, "step"], string_starts_with: "" } },
+    { metadata: { path: [COMPUTER_QUESTION, "step"], string_starts_with: "" } },
   ],
 };
 
