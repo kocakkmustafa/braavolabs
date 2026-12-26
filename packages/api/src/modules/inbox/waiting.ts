@@ -10,6 +10,7 @@
  */
 import { memberCompany } from "../../lib/company-scope";
 import { prisma } from "../../lib/db";
+import { notAnchorRun } from "../run/anchor-run";
 import { bucketWhere, jobStaleAfterMs } from "../run/job-bucket-query";
 
 export const STUCK_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -31,6 +32,7 @@ export async function countWaiting(actor: { tenantId: string; userId: string }, 
       where: {
         AND: [
           tenantScope,
+          notAnchorRun, // the run list leaves them out as well
           bucketWhere("stuck", now, jobStaleAfterMs()),
           { updatedAt: { gte: new Date(now.getTime() - STUCK_WINDOW_MS) } },
         ],

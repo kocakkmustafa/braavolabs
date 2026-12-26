@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
+import express from "express";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { signedApproval } from "@braavo/core";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -154,6 +157,44 @@ it.each([
   }
   // A decided click drops its picture, whichever way it was decided.
   await vi.waitFor(() => expect(drop.mock.calls).toEqual(click ? Array(3).fill(["t", approvalId]) : []));
+});
+
+it("the route hands on what the phone says it shows: a readable review is allowed with its name in the list, never without", async () => {
+  const pass = (_req: unknown, _res: unknown, next: () => void) => next();
+  let source: TelegramAuthority | undefined;
+  vi.doMock("./gate-store", () => ({ telegramGateStore: () => source }));
+  vi.doMock("../../lib/db", () => ({ prisma: {}, tenantTx: async () => null }));
+  vi.doMock("../../lib/device-credential-store", () => ({ pairingAuthority: () => async () => null }));
+  vi.doMock("../auth/pairing-sessions", () => ({
+    bindPairingRequest: async (map: WeakMap<object, unknown>, req: object) => { map.set(req, phone); return true; },
+  }));
+  vi.doMock("../device-pairing/handle", () => ({ takePairingHandle: () => "handle" }));
+  vi.doMock("../../middleware/rateLimit", () => ({ rateLimit: () => pass }));
+  vi.doMock("../../middleware/auth", () => ({ authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
+    req.auth = { tenantId: "t", userId: "u" };
+    runWithTenant("t", next);
+  } }));
+  vi.doMock("../jobs/router", () => ({ startJob: async () => null }));
+  const { telegramRouter } = await import("./router");
+  const server = express().use(express.json(), telegramRouter({ botId: ids.botId, secret: "", route: async () => "t" })).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/decide`;
+    const decide = async (shows?: string) => {
+      const f = await fixture("APPROVED", { op: "execute", review: { kind: "computer.command.v1" } }, "run.executor.effect.v1");
+      source = f.source;
+      const answer = await fetch(url, {
+        method: "POST", headers: { "content-type": "application/json", ...(shows ? { "X-Braavo-Shows": shows } : {}) },
+        body: JSON.stringify({ updateId: "one", ...await f.sign("APPROVED") }),
+      });
+      return [answer.status, f.tx.committed];
+    };
+    expect(await decide()).toEqual([404, false]);
+    expect(await decide("computer.input.v1")).toEqual([404, false]);
+    expect(await decide("computer.input.v1, computer.command.v1")).toEqual([200, true]);
+  } finally {
+    server.close();
+  }
 });
 
 it("rejects signed decisions beyond the phone review byte limit", async () => {

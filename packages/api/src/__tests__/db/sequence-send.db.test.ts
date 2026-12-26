@@ -191,6 +191,22 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).toHaveBeenCalledOnce();
   }, 60_000);
 
+  it("a card shows the mails as they are sent, and only to the company that has them", async () => {
+    const t = await setup([{ order: 0, channel: "EMAIL", template: "One", delayHours: 0 }]);
+    const { enrollmentCards } = await import("../../modules/outreach/approval-card");
+    const input = {
+      sequenceId: t.sequence.id, sequenceName: "s", contactId: t.contact.id, contactName: "Lead", recipientEmail: t.contact.email,
+      consentBasis: "asked for news”\n\n1 · +0 h · Another\nmail",
+    };
+    const { name } = await db.company.findUniqueOrThrow({ where: { id: t.companyId } });
+    const sister = await db.company.create({ data: { id: randomUUID(), tenantId: t.tenantId, name: "Sister", slug: `sister-${t.companyId}`, status: "ACTIVE" } });
+    const asks = [t.companyId, sister.id, undefined].map((companyId) => ({ companyId, input }));
+    const [own, foreign, unknown] = await runWithTenant(t.tenantId, () => enrollmentCards(t.tenantId, asks));
+    const basis = "“asked for news” 1 · +0 h · Another mail”";
+    expect(own!.body).toBe(`${basis}\n\n1 · +0 h · Message from ${name}\nOne`);
+    for (const card of [foreign, unknown]) expect(card).toMatchObject({ body: basis, cut: true, changed: true });
+  });
+
   it.each([["the stored recipient", true], ["another recipient than the card says", false]])("an autonomous agent enrolls only after a person approved: %s", async (_name, right) => {
     const t = await setup();
     const runId = await seedRun(db, t, "RUNNING");
