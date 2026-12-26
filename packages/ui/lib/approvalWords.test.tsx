@@ -110,3 +110,12 @@ describe("the sheet after an answer that was not sent", () => {
     for (const file of ["components/approvals/ApprovalSheet.tsx", "components/inbox/JobsInbox.tsx"]) expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("focusIfLost(");
   });
 });
+
+// Triggering starts one run now. In Italian and Arabic the word was the one for switching on, next to "active" on the same row.
+describe("the words for a trigger", () => {
+  it.each([["it", "Avvia", "Richiama webhook", "Trigger"], ["ar", "استدعاء", "استدعاء الويب هوك", "مُشغّل"]])("%s: do not read as switching on", (locale, trigger, webhook, step) => {
+    const { app: { connections }, uiCopy } = JSON.parse(readFileSync(resolve(__dirname, "../messages", `${locale}.json`), "utf8"));
+    expect([connections.trigger, connections.triggerWebhook, uiCopy.m8a14bed991c3]).toEqual([trigger, webhook, step]);
+    for (const other of [connections.activeTag, connections.resume, connections.pause]) expect(other).not.toBe(connections.trigger);
+  });
+});

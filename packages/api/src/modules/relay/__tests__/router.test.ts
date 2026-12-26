@@ -1534,11 +1534,12 @@ describe("relay commands v2 (RELAY_COMMAND_RECEIPTS)", () => {
       { type: "turn", turnId: "turn-1", text: "dropped" },
       { type: "command-receipt", commandId, outcome: "written", turnId: "turn-1", message: "dropped" },
       { type: "command-receipt", commandId, outcome: "refused_stale_turn" },
+      { type: "command-receipt", commandId, outcome: "refused_not_taken" },
       { type: "turn", turnId: null },
     ]) expect((await s.send(body, postEvent)).res.statusCode).toBe(202);
     expect(await s.read()).toEqual([]);
     const events = await s.read("turn,command-receipt");
-    expect(events.map(e => e.type)).toEqual(["turn", "command-receipt", "command-receipt", "turn"]);
+    expect(events.map(e => e.type)).toEqual(["turn", "command-receipt", "command-receipt", "command-receipt", "turn"]);
     expect(JSON.stringify(events)).not.toContain("dropped");
     expect((await s.read("turn")).map(e => e.type)).toEqual(["turn", "turn"]);
 
