@@ -229,6 +229,7 @@ describe("draft decisions respect company lifecycle", () => {
     expect(contactFindFirst).toHaveBeenCalled();
     expect(tenantTxMock).toHaveBeenCalledOnce();
     expect(sendEmail).toHaveBeenCalledWith({
+      kind: "contact",
       to: "recipient@example.com", subject: "Subject",
       body: expect.stringMatching(/^Body<hr>.*unsubscribe.*Test Street 1/s),
       outbound: { tenantId: "tenant-1" },
@@ -352,6 +353,7 @@ describe("draft decisions respect company lifecycle", () => {
     const edit = await invoke("patch", { content: { body: "changed after claim" } });
     expect(edit.error).toMatchObject({ statusCode: 409 });
     expect(sendEmail).toHaveBeenCalledWith({
+      kind: "contact",
       to: "recipient@example.com", subject: "Subject",
       body: expect.stringMatching(/^Body<hr>.*unsubscribe.*Test Street 1/s),
       outbound: { tenantId: "tenant-1" },

@@ -19,6 +19,7 @@ import { draftAnchorPrefix } from "../run/anchor-run";
 import { artifactReviewRouter } from "./artifact-review-router";
 import { artifactReviewTransport, type ClearedDraftProducer } from "./artifact-review-transport";
 import { grantClockIn } from "./grant-clock";
+import { approvalsWait } from "./wait-switch";
 
 // KOD-07 (BRA-434), mounted at /api/v1/artifact-review/v1. Contract: artifact-review.md.
 // The CLI (owner side) publishes a plan or spec, the linked phone reads and signs it, the CLI reads the outcome.
@@ -31,6 +32,9 @@ export const artifactReviewEnabled = () => process.env.ARTIFACT_REVIEW === "true
 const uuid = z.string().uuid();
 /** Published drafts of one person in 24 hours, whatever became of them. Requests at the same moment may pass it by their number. */
 export const dailyDrafts = 200;
+/** APPROVALS_WAIT: a draft that nobody signed in time is published again when the person comes back. That is the same draft, so it
+ * counts once; what is published in a day, repeats included, has this ceiling. */
+export const dailyPublishings = 2_000;
 // The phone shows no text with half pairs or signs that turn the writing direction: such a draft could never be signed.
 const unshowable = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 const publishBody = z.strictObject({
@@ -125,22 +129,28 @@ async function anchorFor({ tenantId, userId }: Scope, pipelineId: string, revisi
     const now = await grantClockIn(tx);
     // Runs of refused drafts count too: they stay in the table.
     if (await tx.run.count({ where: { id: { startsWith: draftAnchorPrefix }, tenantId, ownerUserId: userId,
-      createdAt: { gte: new Date(now.getTime() - 24 * 3_600_000) } } }) >= dailyDrafts) return null;
+      createdAt: { gte: new Date(now.getTime() - 24 * 3_600_000) } } }) >= (approvalsWait() ? dailyPublishings : dailyDrafts)) return null;
     return (await tx.run.create({ select: { id: true }, data: { id: draftAnchorPrefix + randomUUID(), tenantId, workspaceId: pipeline.companyId,
       pipelineId, ownerUserId: userId, trigger: "manual", status: "WAITING_APPROVAL", state: "NEEDS_APPROVAL", input: {},
       deadline: new Date(now.getTime() + reviewTtlMs), idempotencyKey: "artifact-draft:" + userId + ":" + revision } })).id;
   });
 }
 
+/** Has this person room for this draft today? */
+async function roomFor(tx: Tx, { tenantId, userId }: Scope, { kind, sessionId: draftSessionId, digest }: z.infer<typeof publishBody>["draft"]) {
+  const since = { gte: new Date((await grantClockIn(tx)).getTime() - 24 * 3_600_000) };
+  const published = await tx.artifactDraft.count({ where: { tenantId, userId, clearedAt: since } });
+  if (published < dailyDrafts) return true;
+  if (!approvalsWait() || published >= dailyPublishings) return false;
+  const drafts = await tx.artifactDraft.groupBy({ by: ["draftSessionId", "kind", "digest"], where: { tenantId, userId, clearedAt: since } });
+  return drafts.length < dailyDrafts || drafts.some(d => d.draftSessionId === draftSessionId && d.kind === kind && d.digest === digest);
+}
+
 async function publish(origin: Scope, body: unknown) {
   const { pipelineId, replaces, draft } = publishBody.parse(body);
   const { tenantId, userId, sessionId } = origin;
   await sweep(origin);
-  const phone = await transaction(async tx => {
-    const since = new Date((await grantClockIn(tx)).getTime() - 24 * 3_600_000);
-    return await tx.artifactDraft.count({ where: { tenantId, userId, clearedAt: { gte: since } } }) < dailyDrafts
-      ? linked(tx, origin, { sessionId }) : null;
-  });
+  const phone = await transaction(async tx => await roomFor(tx, origin, draft) ? linked(tx, origin, { sessionId }) : null);
   if (!phone) return null;
   // A replacement stays on the run of the review it names; the lock compares person, session and phone again.
   const runId = replaces === null ? await anchorFor(origin, pipelineId, draft.revision)

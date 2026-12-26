@@ -2,6 +2,7 @@
  * The mail service behind `sendEmail`, chosen with EMAIL_PROVIDER (docs/account-mail.md).
  * SendGrid is the default and its request is unchanged. A name that is not in the list
  * sends nothing: a typing error must not hand mail to another company.
+ * Google is not in the list on purpose: it serves account mail only (ACCOUNT_MAIL_PROVIDER, google-mail.ts).
  */
 
 /** Why a mail did not leave. Only fixed words or a status, never the provider's text: it can repeat the address. */
@@ -11,6 +12,9 @@ export class EmailSendError extends Error {
     this.name = "EmailSendError";
   }
 }
+
+/** Reasons that prove that nothing left: a clear answer of the provider, no connection, or our own refusal. */
+export const NOTHING_LEFT = /^(http_[34]\d\d|no_key|bad_settings|unknown_provider|no_kind|wrong_kind|agent_call|bad_address|daily_cap|address_cap|cap_unknown|egress_denied|token_\w+|ENOTFOUND|EAI_AGAIN|ECONNREFUSED)$/;
 
 export interface OutgoingEmail {
   to: string;
@@ -91,6 +95,21 @@ export type EmailProviderName = keyof typeof PROVIDERS;
 export function emailProviderName(env: NodeJS.ProcessEnv = process.env): EmailProviderName | undefined {
   const name = env.EMAIL_PROVIDER?.trim().toLowerCase() || "sendgrid";
   return Object.hasOwn(PROVIDERS, name) ? name as EmailProviderName : undefined;
+}
+
+/** The provider of account mail: its own setting, or the one of all mail while that is empty. An unknown name is undefined. */
+export function accountMailProviderName(env: NodeJS.ProcessEnv = process.env): EmailProviderName | "google" | undefined {
+  const own = env.ACCOUNT_MAIL_PROVIDER?.trim().toLowerCase();
+  if (!own) return emailProviderName(env);
+  return own === "google" ? own : undefined;
+}
+
+/** Why contact mail cannot leave in production; asked before anything is claimed. */
+export function contactMailProblem(env: NodeJS.ProcessEnv = process.env): "unknown_provider" | "no_key" | undefined {
+  if (env.NODE_ENV !== "production" || env.OFFLINE_MODE === "true") return undefined;
+  const name = emailProviderName(env);
+  if (!name) return "unknown_provider";
+  return env[PROVIDERS[name].keyName] ? undefined : "no_key";
 }
 
 export function emailProvider(name: EmailProviderName): EmailProvider {

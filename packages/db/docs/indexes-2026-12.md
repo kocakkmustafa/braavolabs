@@ -8,7 +8,8 @@ PostgreSQL 18.6 on a Mac with other work running, made-up rows: 200 tenants (one
 180 days, 800,000 steps, 960,000 tool calls, 150,000 memory items, 200,000 edges, 133,000 loop receipts, 133,000 tool
 completions, 40,000 reviews, 20,000 hand-overs. The queries were sent through Prisma with the where-clauses of the code. Time is
 the median of 7 (deletes: 3, rolled back) after one warm round. Pages (8 kB, read or found in memory) do not depend on the load
-of the machine and are the better number. The first eight indexes were there together in the "after" column; the ninth (`memory_items`) was measured after them, pages only.
+of the machine and are the better number. The first eight indexes were there together in the "after" column; the ninth (`memory_items`) was
+measured after them, pages only.
 
 Not measured: a server of the production size or version, and row-level security (the queries ran as the owner of the tables).
 PostgreSQL 18 can skip over the first column of an index, 16 cannot, so the "before" of the receipt tables is not better on 16.
@@ -47,8 +48,9 @@ machine was too busy to name the difference.
 | `approvals(decided_by)` | read when a user is deleted or exports the personal data, once each, 2,800 pages |
 | `tenant_connectors(connector_id)`, `media_assets(company_id)`, `skill_reports(version_id)` and other foreign keys to users, agents, companies and connectors | one read of a small table for a rare deletion; not measured |
 
-`runs(pipeline_id)` and `tool_calls(tool_name)` are covered by the new indexes now. They stay: dropping an index is a separate step,
-after the new ones were seen in use. The ninth has a price: a recall changes `last_used_at` of up to ten items, and each change now writes the index.
+`runs(pipeline_id)`, `tool_calls(tool_name)` and `memory_items(company_id)` are covered by the new indexes now: each is the first
+column of one of them. They stay: dropping an index is a separate step, after the new ones were seen in use. The ninth has a price: a recall
+changes `last_used_at` of up to ten items, and each change now writes the index.
 
 ## How it is built on a filled table
 
@@ -56,11 +58,61 @@ after the new ones were seen in use. The ninth has a price: a recall changes `la
   `CREATE INDEX CONCURRENTLY` is refused inside a transaction. So each index stands alone in its file.
 - `CONCURRENTLY` lets reads and writes go on. It reads the table twice and waits for transactions that are already open, so a long
   transaction holds it up, without blocking others. In the trial, writes to steps and tool calls went on while eight were built (13 s).
-- These files cannot set time limits of their own, and `migrate deploy` uses one connection: limits set for the session by an earlier
-  migration of the same run stay in force (`20261224000800` sets 3 s for locks and 30 s for statements). A long transaction or a large
-  table then breaks the build off. So apply these nine in a run after the earlier migrations, or build them by hand first under the
-  same names; `IF NOT EXISTS` then passes over them (`docs/runbooks/deploy-rollback.md`).
-- If a build breaks off, it leaves an index marked `INVALID`, which `IF NOT EXISTS` would take for a finished one. Look before the retry:
-  `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` then `DROP INDEX CONCURRENTLY <name>;`.
-  Prisma refuses the next run (P3009) until `prisma migrate resolve --rolled-back <migration>`; the runbook says who decides that.
+- These files cannot set time limits of their own: a second statement in the file would put the build into a transaction.
+- If a build breaks off, it leaves an index marked `INVALID`. Next section.
 - Way back: `DROP INDEX CONCURRENTLY <name>;`. No data and no code depends on them.
+
+## Time limits of the same run
+
+`prisma migrate deploy` applies everything that is pending, in the order of the names, on one connection. A `SET` (not `SET LOCAL`)
+in one file therefore holds for all files after it, until another file sets it again. No migration up to here resets it.
+**The limits of the last file before the nine hold for all nine builds.** These files of 2026-12-24 and 2026-12-25 run before them and set limits:
+
+| Migration | `lock_timeout` | `statement_timeout` |
+|---|---|---|
+| `20261224000000_assignment_ended_reason` | 3 s | 30 s |
+| `20261224000100_assignment_ended_reason_validate` | 3 s | 30 s |
+| `20261224000300_paired_stop_executing_run` | 3 s | 30 s |
+| `20261224000400_phone_installations` | 3 s | 30 s |
+| `20261224000500_phone_installations_validate` | 3 s | 30 s |
+| `20261224000600_watch_decision_commit` | 3 s | 30 s |
+| `20261224000700_watch_decision_commit_validate` | 3 s | 30 s |
+| `20261224000800_rls_fail_closed_switch` | 3 s | 30 s |
+| `20261225000100_users_token_version` | 5 s | 60 s |
+| `20261225000110_users_authority_version` | 3 s | 60 s |
+| `20261225000200_second_steps` | 3 s | 30 s |
+
+One of them pending in the same run is enough; with `20261225000200` among them it is 3 s and 30 s. Many older migrations set
+such limits too, so the same is true for a database that is further behind. `20261225110000_run_owner` and
+`20261225120000_outside_ask_type` set limits as well, but run after the nine and do not touch them. `20261223002300`, `20261223002500` and
+`20261224000200` are
+concurrent builds too and stand under the limits of the files before them in the same way.
+
+What follows: a build that takes longer than 30 s, or waits longer than 3 s for a transaction that is already open, is cancelled.
+The run stops there (P3018), the files after it are not applied, and an index marked `INVALID` stays: no query uses it, writes may still pay for it.
+
+**Two safe orders.** For both: no long transaction open, in any table of the database, a dump included; a build waits for it even on an empty table.
+
+1. *Earlier migrations first.* One run with a version of the code that does not hold the nine yet, then a second run in which nothing
+   that sets a limit is pending before them. With a version that holds all of them there is no first run: it applies everything at once.
+   The three other concurrent builds named above are in that first run if they are pending: build them by hand first, as in order 2.
+2. *The indexes by hand first.* Build each with the statement of its file, same name, `CONCURRENTLY`, one at a time, in a session
+   without limits (`SHOW lock_timeout;` and `SHOW statement_timeout;` say 0). Check that none is `INVALID`, then deploy: `IF NOT EXISTS`
+   passes over them. The same for the three others if they are pending. An index whose table or column does not exist there yet cannot be
+   built by hand; the run builds it, on a new table within moments, but under the limits: that is why no long transaction may be open.
+
+**Seeing and repairing a stopped build:**
+
+1. `SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;` lists it. Expected: no row. A build that is still
+   running is listed too: `SELECT * FROM pg_stat_progress_create_index;` must be empty before anything is dropped.
+2. `DROP INDEX CONCURRENTLY <name>;`, in a session without limits and outside a transaction. **Before** the next step: `IF NOT EXISTS` takes
+   the broken index for a finished one, so without the
+   drop the next run is green and the index stays `INVALID`.
+3. Build it by hand as in order 2, or leave it to the next run. That run has no limits only if no file with a limit is pending before it.
+4. Prisma refuses every run (P3009) until `prisma migrate resolve --rolled-back <migration>`; `docs/runbooks/deploy-rollback.md` says who
+   decides that.
+5. Run `migrate deploy` again, then the query of step 1 again.
+
+Tried on 2026-12-26 with the Prisma of this repository and PostgreSQL 18 on small made-up tables: the limits of an earlier file were in force in a
+later one; an open transaction stopped the build after 3 s (P3018) and left it `INVALID`; without the drop the next run was green and
+the index still `INVALID`. Not tried: the 30 s limit on a large table, and PostgreSQL 16.

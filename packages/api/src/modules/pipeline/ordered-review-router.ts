@@ -16,6 +16,7 @@ import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, r
 import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
 import { lockSignerKey, orderedSigningFields } from "./ordered-review-signer";
+import { giveTime } from "./ordered-review-time";
 import { listOrderedReviews, reviewCard, viewOrderedReview } from "./ordered-review-view";
 import { enqueueRun } from "./runner";
 
@@ -37,6 +38,7 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
     if (cursor?.resumeCursor == null) deny();
     const { scope, row } = await currentReviewScope(tx, tenantId, runId, cursor.resumeCursor);
     if (!row || row.closed) deny();
+    await giveTime(tx, tenantId, runId, scope.stepIndex, "read");
     const s = await lockReviewScope(tx, tenantId, scope, "waiting");
     if (s.orderedApprovers[row.position] !== userId || row.actionHash !== scope.actionHash) deny();
     await requireIssuedInputs(tx, tenantId, scope, s.inputs);
@@ -73,6 +75,7 @@ export async function decideOrderedReview(actor: Actor, runId: string, raw: unkn
       }), { status: 409, message: "Run cannot be cancelled from its current state" });
       return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     }
+    await giveTime(tx, tenantId, runId, body.stepIndex, "signed");
     // Another undecided approval still holds the run; its decision starts it.
     if (await hasOpenApproval(tx, runId, tenantId)) return { closed: true, start: false, from: "NEEDS_APPROVAL" as JobState };
     const { from } = await resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true });

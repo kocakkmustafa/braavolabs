@@ -259,8 +259,9 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
 
       // AJS-10: the same decision asked for from the linked Telegram chat. `ask` stores what the webhook stores for a yes or a no.
       const chatId = String(5_000_000 + Math.floor(Math.random() * 1_000_000_000));
-      const link = await db.telegramLink.create({ data: { ...account, botId: BOT, chatId, senderId: chatId,
+      const linkChat = () => db.telegramLink.create({ data: { ...account, botId: BOT, chatId, senderId: chatId,
         phoneSessionId: pair.phoneScope.sessionId, verifiedAt: new Date(Date.now() - 1000), expiresAt: new Date(Date.now() + 600_000) } });
+      let link = await linkChat();
       const ask = async (approvalId: string, operation: "APPROVED" | "REJECTED") => {
         const updateId = randomUUID();
         await db.telegramUpdate.create({ data: { tenantId, botId: BOT, updateId, linkId: link.id, chatType: "private",
@@ -338,6 +339,47 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await mark(late.id)).toBeUndefined();
       expect(await open(late.id)).toBe(404);
       expect((await run(late.runId)).status).toBe("WAITING_APPROVAL");
+
+      // A control that waits (APPROVALS_WAIT), days old and without a date: with the switch OFF nobody can ask for it.
+      reset();
+      const old = await waiting();
+      await db.approval.update({ where: { id: old.id }, data: { expiresAt: null, openEnded: true, createdAt: new Date(Date.now() - 5 * 86_400_000) } });
+      expect(await open(old.id)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ expiresAt: null });
+      vi.stubEnv("APPROVALS_WAIT", "true");
+      // Not marked and lapsed: the switch alone gives it nothing.
+      expect(await open(late.id)).toBe(404);
+      // Asked at the same moment: one grant, and the control has its minutes from now.
+      const oldAnswers = await Promise.all([1, 2, 3].map(() => open(old.id)));
+      const oldGrants = [...new Set(oldAnswers.filter(a => typeof a === "string"))] as string[];
+      expect(oldGrants).toHaveLength(1);
+      const minutes = (await approval(old.id)).expiresAt!.getTime() - Date.now();
+      expect(minutes).toBeGreaterThan(4 * 60_000);
+      expect(minutes).toBeLessThanOrEqual(5 * 60_000 + 2_000);
+      // Signed, then the minutes pass: the signature is refused, the control still waits, and asking again gives a new grant.
+      const lapsedYes = await signed(oldGrants[0], "APPROVED");
+      const lapsedRun = (await approval(oldGrants[0])).runId;
+      const past = new Date(Date.now() - 1000);
+      await db.approval.update({ where: { id: old.id }, data: { expiresAt: past } });
+      await db.run.update({ where: { id: lapsedRun }, data: { deadline: past } });
+      expect(await decide(oldGrants[0], lapsedYes)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ status: "PENDING", decidedBy: null, openEnded: true });
+      await db.$executeRaw`UPDATE paired_approvals SET revoked_at = clock_timestamp() WHERE approval_id = ${oldGrants[0]}`;
+      const again = await open(old.id) as string;
+      expect(again).toMatch(/^p16_/);
+      expect(again).not.toBe(oldGrants[0]);
+      expect(await run(lapsedRun)).toMatchObject({ status: "CANCELLED", idempotencyKey: null });
+      // The control has fresh minutes now; the first signature is still worth nothing.
+      expect(await decide(oldGrants[0], lapsedYes)).toBe(404);
+      expect(await approval(old.id)).toMatchObject({ status: "PENDING" });
+      expect(calls).toEqual([]);
+      expect(await decide(again, await signed(again, "APPROVED"))).toBe(200);
+      expect(calls).toEqual([`${old.targetId}/deactivate`]);
+      expect(await approval(old.id)).toMatchObject({ status: "APPROVED", decidedBy: userId, consumedAt: expect.any(Date) });
+      expect((await run(old.runId)).status).toBe("RUNNING");
+      expect(await open(old.id)).toBe(404);
+      vi.stubEnv("APPROVALS_WAIT", "false");
+      reset();
 
       // Answered elsewhere in the meantime: that answer stands.
       const elsewhere = await waiting();
@@ -432,6 +474,87 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(await told(stopped.runId)).toEqual([expect.stringContaining("was not run")]);
       expect((await run(stoppedAnchor)).status).toBe("CANCELLED");
       expect(calls).toEqual([]);
+
+      // APPROVALS_WAIT with RUN_BUDGET_SOURCE: the run gave its unused budget away while it waited and asks for it with the yes.
+      reset();
+      vi.stubEnv("APPROVALS_WAIT", "true");
+      vi.stubEnv("RUN_BUDGET_SOURCE", "true");
+      await db.run.updateMany({ where: { tenantId, status: { in: ["RUNNING", "WAITING_APPROVAL"] } }, data: { status: "CANCELLED", completedAt: new Date() } });
+      await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [{ name: "s", agentRole: "ops", order: 0 }], config: { monthlyBudgetUsd: 5 } } });
+      await db.activityLog.create({ data: { tenantId, actor: userId, action: "pipeline.budget.update", resource: "pipeline", resourceId: pipelineId,
+        details: { monthlyBudgetUsd: 5 } } });
+      const waitingWith = async () => {
+        const w = await waiting();
+        await db.approval.update({ where: { id: w.id }, data: { expiresAt: null, openEnded: true } });
+        await db.run.update({ where: { id: w.runId }, data: { budgetUsd: 4 } });
+        return w;
+      };
+      const other = await db.run.create({ data: { pipelineId, tenantId, workspaceId: companyId, status: "RUNNING", budgetUsd: 4 } });
+      const room = (free: boolean) => db.run.update({ where: { id: other.id }, data: free ? { status: "COMPLETED", completedAt: new Date() } : { status: "RUNNING", completedAt: null } });
+      const poor = await waitingWith();
+      const poorGrant = await open(poor.id) as string;
+      const poorYes = await signed(poorGrant, "APPROVED");
+      const noRoom = await request(`/approvals/${poorGrant}/paired/decide`, pair.handle, poorYes);
+      expect(noRoom.status).toBe(409);
+      expect(await noRoom.json()).toMatchObject({ code: "RUN_BUDGET_NO_ROOM" });
+      for (const id of [poor.id, poorGrant]) expect(await approval(id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      expect(await mark(poor.id)).toBeUndefined();
+      expect((await run(poor.runId)).status).toBe("WAITING_APPROVAL");
+      expect(calls).toEqual([]);
+      // Asked for in the chat: told the same, and the message stays open.
+      link = await linkChat(); // unlinked further up
+      const poorAsk = await ask(poorGrant, "APPROVED");
+      const noRoomChat = await request("/telegram/decide", pair.handle, { ...poorYes, updateId: poorAsk });
+      expect(noRoomChat.status).toBe(409);
+      expect(await noRoomChat.json()).toMatchObject({ code: "RUN_BUDGET_NO_ROOM" });
+      expect(await message(poorAsk)).toEqual({ consumedAt: null, outcome: null });
+      for (const id of [poor.id, poorGrant]) expect(await approval(id)).toMatchObject({ status: "PENDING", decidedBy: null });
+      // There is room: the same signature is taken.
+      await room(true);
+      expect(await chatDecide(poorAsk, poorYes)).toBe(200);
+      expect(calls).toEqual([`${poor.targetId}/deactivate`]);
+      expect((await run(poor.runId)).status).toBe("RUNNING");
+      await db.run.update({ where: { id: poor.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
+
+      // The room goes between the signature and the start: the control waits again, for the answer itself and for the sweeper.
+      for (const how of ["settle", "sweep"]) {
+        reset();
+        const raced = await waitingWith();
+        const { action } = await commitOnly(await open(raced.id) as string);
+        await room(false);
+        await runWithTenant(tenantId, async () => how === "settle" ? settlePhoneControl(account, action, "APPROVED")
+          : void await sweepLostResumes({ tenantId, now: Date.now() + RESUME_GRACE_MS + 1000 }));
+        expect(await approval(raced.id), how).toMatchObject({ status: "PENDING", decidedBy: null, decidedAt: null, expiresAt: null, consumedAt: null });
+        expect((await mark(raced.id))?.resume).toBe("no_budget");
+        expect((await run(raced.runId)).status).toBe("WAITING_APPROVAL");
+        expect(calls).toEqual([]);
+        await room(true);
+        if (how === "settle") {
+          const next = await open(raced.id) as string;
+          expect(await decide(next, await signed(next, "APPROVED"))).toBe(200);
+          expect(calls).toEqual([`${raced.targetId}/deactivate`]);
+        }
+        await db.run.update({ where: { id: raced.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
+      }
+
+      // A job of the same run comes to its end between the signature and the order: the run is not over before the order was sent.
+      reset();
+      const ending = await waitingWith();
+      const { action: endingAction } = await commitOnly(await open(ending.id) as string);
+      const { writeLifecycle } = await import("../../run/write-lifecycle");
+      const end = () => runWithTenant(tenantId, () => writeLifecycle(ending.runId, tenantId, "COMPLETED", { completedAt: new Date() }, { onlyIfStatus: ["RUNNING", "WAITING_APPROVAL"] }));
+      expect(await end()).toBe(false);
+      expect((await run(ending.runId)).status).toBe("WAITING_APPROVAL");
+      // An order that nobody sends any more (a day later) does not hold the run.
+      const signedAt = (await db.approval.findUniqueOrThrow({ where: { id: ending.id } })).decidedAt!;
+      const { status, state } = await db.run.findUniqueOrThrow({ where: { id: ending.runId } });
+      await db.approval.update({ where: { id: ending.id }, data: { decidedAt: new Date(Date.now() - 25 * 60 * 60_000) } });
+      expect(await end()).toBe(true);
+      await db.approval.update({ where: { id: ending.id }, data: { decidedAt: signedAt } });
+      await db.run.update({ where: { id: ending.runId }, data: { status, state, completedAt: null } });
+      await runWithTenant(tenantId, () => settlePhoneControl(account, endingAction, "APPROVED"));
+      expect(calls).toEqual([`${ending.targetId}/deactivate`]);
+      expect(await end()).toBe(true);
     } finally {
       server.close();
       await db.approval.deleteMany({ where: { tenantId } });

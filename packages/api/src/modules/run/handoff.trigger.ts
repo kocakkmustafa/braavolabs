@@ -22,6 +22,7 @@
 import type { HandoffReason } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { waitingColumns } from "../approval/wait-switch";
 import { ProviderExhaustedError, isHandoffTriggerEligible } from "../../services/provider-chain";
 import { createHandoff, resolveViableHandoffTarget } from "./handoff.service";
 
@@ -78,6 +79,7 @@ export async function maybeOpenAutoHandoff(
       data: {
         runId,
         tenantId: ledger.tenantId, // SEC-BRA-05
+        ...waitingColumns(),
         type: "HANDOFF",
         status: "PENDING",
         description: `Provider ${err.provider} exhausted the chain. Continue this run with ${viable.provider}?`,

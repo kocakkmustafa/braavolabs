@@ -4,6 +4,8 @@ import { publicStepInput } from "../run/effect-input";
 import { deny, isSpent, planSteps, reviewedAgent, type ReviewContent } from "./ordered-review";
 import { connectorTitle, digest, groupOf } from "./ordered-review-content";
 import { currentReviewScope } from "./ordered-review-gate";
+import { givenDeadlines, reviewWaits } from "./ordered-review-time";
+import { approvalsWait } from "../approval/wait-switch";
 
 // EKP-08 w: what people see of an ordered review (docs/ordered-review.md). Only the named reviewers and the person who
 // answers for the run get anything, and of the run's texts no more than the run view shows. Nothing here can decide.
@@ -82,14 +84,16 @@ export async function viewOrderedReview(actor: Actor, runId: string) {
     const row = await tx.orderedStepReview.findFirst({ where: { tenantId, runId, stepIndex: run.resumeCursor, memberships: { hasSome: mine } } });
     if (!row) deny();
     const { scope, content } = await currentReviewScope(tx, tenantId, runId, row.stepIndex);
-    const lapsed = !!run.deadline && run.deadline <= new Date();
+    // A review that waits has no end to show; the time for one signature comes with the reading of whoever's turn it is.
+    const waits = await reviewWaits(tx, tenantId, { runId, stepIndex: row.stepIndex, deadline: run.deadline });
+    const lapsed = !waits && !!run.deadline && run.deadline <= new Date();
     return { ...await reviewCard(tx, tenantId, runId, row, content), runStatus: run.status, state: stateOf(row),
       // Something changed since it was issued, so nobody can sign it any more.
       outdated: !row.closed && (lapsed || row.actionHash !== scope.actionHash),
       // The review is over and what is shown here is not what it was about any more.
       changed: row.closed && row.actionHash !== scope.actionHash,
       myTurn: !row.closed && run.status === "WAITING_APPROVAL" && mine.includes(row.memberships[row.position + 1]),
-      expiresAt: row.closed ? null : run.deadline?.toISOString() ?? null };
+      expiresAt: row.closed || waits ? null : run.deadline?.toISOString() ?? null };
   });
 }
 
@@ -109,6 +113,7 @@ export async function listOrderedReviews(actor: Actor) {
     const page = open.slice(0, LIST_MAX);
     const plans = new Map((await tx.run.findMany({ where: { tenantId, id: { in: page.map(r => r.runId) } },
       select: { id: true, pipeline: { select: { name: true, steps: true, company: { select: { name: true } } } } } })).map(r => [r.id, r.pipeline]));
+    const given = approvalsWait() ? await givenDeadlines(tx, tenantId, page.map(r => r.runId)) : () => false;
     const items = page.flatMap(({ runId, stepIndex, position, memberships, run, myTurn }) => {
       const pipeline = plans.get(runId);
       if (!pipeline) return [];
@@ -116,7 +121,8 @@ export async function listOrderedReviews(actor: Actor) {
       let stepName: string | null = null;
       try { stepName = planSteps(steps)[stepIndex]?.name ?? null; } catch { /* the plan was edited into something unreadable */ }
       return { runId, stepIndex, position, reviewerCount: memberships.length - 1, stepName, pipelineName: pipeline.name,
-        companyName: pipeline.company.name, runStatus: run.status, expiresAt: run.deadline?.toISOString() ?? null,
+        companyName: pipeline.company.name, runStatus: run.status,
+        expiresAt: given({ runId, stepIndex, deadline: run.deadline }) ? null : run.deadline?.toISOString() ?? null,
         myTurn, requester: mine.includes(memberships[0]) };
     });
     return { items, more: open.length > LIST_MAX };
