@@ -271,3 +271,21 @@ export function settledMicros(model: string, inputTokens: number, outputTokens: 
   const prompt = BigInt(inputTokens - written - read) * input + BigInt(written) * writeRate + BigInt(read) * readRate;
   return cost(1n, prompt) + cost(BigInt(outputTokens), output);
 }
+
+/** From this prompt size on a client's cache count is looked at: providers cache from about here on, and below it little money is at stake. */
+export const UNUSUAL_CACHE_FROM = 1_024;
+/** Fewer tokens than this not read from the cache are unusual: the next turn of a chat adds the last answer and a new message. */
+export const UNUSUAL_CACHE_REST = 8;
+
+/**
+ * A client's own count that says practically the whole prompt was read from the
+ * cache and costs less for it. Not a share: in a long chat 99.9% is normal
+ * (spend-policy.md has the numbers). Returns the price without the parts, or
+ * null when there is nothing to mark. It never changes a price.
+ */
+export function unusualCacheRead(model: string, inputTokens: number, outputTokens: number, cache: CacheTokens): bigint | null {
+  const read = cache.cacheReadTokens ?? 0;
+  if (!read || inputTokens < UNUSUAL_CACHE_FROM || inputTokens - read >= UNUSUAL_CACHE_REST) return null;
+  const counted = settledMicros(model, inputTokens, outputTokens, cache), without = settledMicros(model, inputTokens, outputTokens);
+  return counted !== null && without !== null && counted < without ? without : null;
+}

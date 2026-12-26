@@ -2158,6 +2158,8 @@
       "close": "Schließen",
       "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
       "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb wurde nichts weiter ausgegeben. Starten Sie den Lauf erneut, um das aktuelle Limit zu sehen.",
+      "limitReached": "Dieser Lauf wurde gestoppt, weil ein Ausgabenlimit erreicht wurde.",
+      "stepLimitReached": "Ein Ausgabenlimit wurde erreicht.",
       "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
       "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",

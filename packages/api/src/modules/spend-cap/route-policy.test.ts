@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PLATFORM_SPEND_POLICY, PlatformSpendOff, WORST_CASE_FACTOR, assertNotPlatformRoute, capAllows, isMeteredRoute, listPrice,
-  measureCall, platformRouteAllows, routeOf, samePricedModel, settledMicros, validBound, worstCaseMicros,
+  measureCall, platformRouteAllows, routeOf, samePricedModel, settledMicros, unusualCacheRead, validBound, worstCaseMicros,
 } from "./route-policy";
 import { MODEL_PRICES } from "../../lib/modelPricing";
 
@@ -196,5 +196,55 @@ describe("the written and the read part of a prompt (provider pages, 2026-12-26)
         expect(settledMicros(model, input, 333, cache(w, r))! <= held, `${model} ${input} ${w}/${r}`).toBe(true);
       }
     }
+  });
+});
+
+describe("an unusual share of the prompt read from the cache", () => {
+  const unusual = (input: number, read: number, model = "gpt-6-sol", write = 0) =>
+    unusualCacheRead(model, input, 100, { cacheReadTokens: read, cacheWriteTokens: write }) !== null;
+
+  it("marks a prompt read whole or but for fewer than 8 tokens, from 1,024 tokens on, and names the price without the parts", () => {
+    expect(unusualCacheRead("gpt-6-sol", 100_000, 100, { cacheReadTokens: 100_000 })).toBe(settledMicros("gpt-6-sol", 100_000, 100));
+    expect([unusual(1_024, 1_024), unusual(1_023, 1_023), unusual(100_000, 99_993), unusual(100_000, 99_992)]).toEqual([true, false, true, false]);
+    // A written part was not read.
+    expect(unusual(100_000, 99_000, "gpt-6-sol", 1_000)).toBe(false);
+  });
+
+  it("marks nothing without a read part, a lower price or a price at all", () => {
+    expect(unusualCacheRead("gpt-6-sol", 100_000, 100, {})).toBeNull();
+    expect(unusual(100_000, 100_000, "claude-haiku-5-5")).toBe(false);
+    expect(unusual(100_000, 100_000, "no-such-model")).toBe(false);
+  });
+
+  // A provider reads whole blocks (128 tokens, others 64) of what the last request sent. `added`: last answer plus new message.
+  const chat = (turns: number, system: number, added: (turn: number) => number, block: number) => {
+    let sent = 0, marked = 0, above99 = 0, above999 = 0;
+    for (let turn = 0, input = system; turn < turns; input += added(turn), turn++) {
+      const read = Math.floor(sent / block) * block;
+      if (unusual(input, read)) marked++;
+      if (read / input >= 0.99) above99++;
+      if (read / input >= 0.999) above999++;
+      sent = input;
+    }
+    return { marked, above99, above999, last: sent };
+  };
+
+  it("leaves long chats alone, where a share alone would mark them all the time", () => {
+    for (const block of [64, 128]) {
+      const talk = chat(400, 6_000, t => 300 + (t * 613) % 1_600, block);
+      expect(talk).toMatchObject({ marked: 0 });
+      expect(talk.last).toBeGreaterThan(400_000);
+      expect(talk.above99).toBeGreaterThan(250);
+      const steps = chat(3_000, 12_000, t => 40 + (t * 37) % 121, block);
+      expect(steps).toMatchObject({ marked: 0 });
+      expect(steps.last).toBeGreaterThan(300_000);
+      expect(steps.above99).toBeGreaterThan(2_500);
+      expect(steps.above999).toBeGreaterThan(500);
+    }
+  });
+
+  it("marks the very same prompt sent again only where its end falls on a block", () => {
+    const again = (block: number) => Array.from({ length: 1_280 }, (_, i) => 50_000 + i).filter(n => unusual(n, Math.floor(n / block) * block)).length / 1_280;
+    expect([again(128), again(64)]).toEqual([8 / 128, 8 / 64]);
   });
 });

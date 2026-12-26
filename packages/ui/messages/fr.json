@@ -2158,6 +2158,8 @@
       "close": "Fermer",
       "stale": "La limite a changé ou l’offre a expiré, et rien n’a démarré. Examinez la nouvelle offre.",
       "limitLost": "La limite de coût que vous avez approuvée ne peut plus être garantie, donc rien de plus n’a été dépensé. Relancez l’exécution pour voir la limite actuelle.",
+      "limitReached": "Cette exécution s’est arrêtée car une limite de dépenses a été atteinte.",
+      "stepLimitReached": "Une limite de dépenses a été atteinte.",
       "expired": "Cette offre a expiré et rien n’a démarré. Fermez cette fenêtre et relancez pour en obtenir une nouvelle.",
       "noticeTitle": "Problème au démarrage de l’exécution",
       "malformed": "La limite de coût de cette exécution n’a pas pu être lue. Rien n’a démarré. Rechargez la page et réessayez.",

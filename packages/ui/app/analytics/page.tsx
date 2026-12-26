@@ -16,6 +16,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { sounds } from "../../lib/sounds";
 import RunPlace from "../../components/RunPlace";
+import { stepNoteText } from "../../lib/run-cost/runError";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 
 const STATUS_STYLES: Record<string, { bg: string; color: string; border: string }> = {
@@ -477,7 +478,7 @@ function RunRow({ run, expanded, detail, onToggle }: {
                     })()}
                   </div>
                   {step.reasoning && (
-                    <p className="bv-caption mt-1" style={{ color: "var(--bv-text-faint)" }}>{t("app.analytics.reasoningPrefix")} {step.reasoning}</p>
+                    <p className="bv-caption mt-1" style={{ color: "var(--bv-text-faint)" }}>{t("app.analytics.reasoningPrefix")} {stepNoteText(step.reasoning, t)}</p>
                   )}
                   {step.toolCalls?.length > 0 && (
                     <p className="bv-caption mt-1" style={{ color: "var(--bv-text-faint)" }}>{t("app.analytics.toolCallsTemplate", { count: step.toolCalls.length })}</p>
