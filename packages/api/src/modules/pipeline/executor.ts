@@ -337,7 +337,8 @@ async function claimPausedStepRow(
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
   const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0,
-    only !== null && marker.approvalIds.length === 0 && asksInTurns(messages));
+    only !== null && marker.approvalIds.length === 0 && asksInTurns(messages))
+    + (messages.some((m) => m.refused === "later") ? " A result above that says the action was not started is not finished: if it is still needed, call it again with exactly the same input." : "");
   return {
     kind: "resume",
     rowId: row.id,
@@ -1344,9 +1345,9 @@ export async function executeStep(
 
     // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A
     // FAILED row newer than their retry would end it at once (goes-on.ts), so this attempt is put aside like one that was rolled back.
-    const startedAgain = !!delivery.rerunStand && (!!toolGuard || process.env.RUN_TASK_EFFECTS === "true") &&
-      (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
-        .catch(() => null))?.status === "RUNNING";
+    const startedAgain = !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || process.env.RUN_TASK_EFFECTS === "true") &&
+      ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
+        .catch(() => null))?.status ?? "");
     await flushExitCost();
     if (!await finishOwned({
       status: startedAgain ? "ROLLED_BACK" : "FAILED",

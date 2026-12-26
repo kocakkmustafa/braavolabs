@@ -208,10 +208,11 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(await s.work()).toMatchObject({ status: "COMPLETED" });
       expect(act).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(wire.sent[1])).toContain("not started");
+      expect(JSON.stringify(wire.sent[1])).toContain("is not finished: if it is still needed, call it again");
     }, 30_000);
 
-    it("nor when the model does not ask again after the wait", async () => {
-      on(EFFECTS);
+    it.each([[[EFFECTS]], [[EFFECTS, LOOP]]])("nor when the model does not ask again after the wait (%s)", async (names) => {
+      on(...names);
       const s = await setup("RUNNING");
       wire.turns = [['{"to":"a"}']];
       wire.during = () => s.set({ status: "PAUSED", state: null });

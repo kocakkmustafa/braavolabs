@@ -18,6 +18,12 @@ describe("readManagerCheckpoint", () => {
     expect(readManagerCheckpoint({ messages })).toEqual(messages);
   });
 
+  it("keeps the mark of an action that was not started, and only its two known values", () => {
+    const messages = [user, ask("a", "b"), { ...answer("a"), refused: "refused" }, { ...answer("b"), refused: "later" }];
+    expect(readManagerCheckpoint({ messages })).toEqual(messages);
+    expect(readManagerCheckpoint({ messages: [user, ask("a"), { ...answer("a"), refused: "other" }] })).toEqual([user, ask("a"), answer("a")]);
+  });
+
   it("accepts the first user message plus a complete truncated tail", () => {
     const messages = [user, { ...ask("a"), content: "Checking" }, answer("a"), ask("b"), answer("b"), guidance];
     expect(readManagerCheckpoint({ messages, truncated: true, turn: 20 })).toEqual(messages);

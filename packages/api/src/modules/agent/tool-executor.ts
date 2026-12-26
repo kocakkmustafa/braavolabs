@@ -581,7 +581,7 @@ export async function executeTool(
     const {checkDispatch,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>checkDispatch(event)).catch(() => { throw new ResumeClaimError(false); })) {
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
     }
   }
   // Request-scoped connector tools take precedence over the global registry.
@@ -1489,7 +1489,7 @@ export async function executeTool(
     const {beginTool,toolScope} = await import("../../lib/run-loop-store");
     if (!await toolScope(tenantId,()=>beginTool(event)).catch(() => { throw new ResumeClaimError(false); })) {
       guard.paused = true;
-      return {status:"FAILED",output:null,error:"Run stopped before dispatch",durationMs:0};
+      return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,...await runNotAtWork(context)};
     }
   }
   // --- Execute with tenant-scoped input ---

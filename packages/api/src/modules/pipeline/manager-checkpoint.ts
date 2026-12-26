@@ -22,7 +22,7 @@ export function readManagerCheckpoint(transcript: unknown): ChatMessage[] | null
 
     if (role === "tool") {
       if (toolCalls !== undefined || !nonBlank(content) || !nonBlank(toolCallId) || !pending.delete(toolCallId)) return null;
-      messages.push({ role, content, toolCallId });
+      messages.push({ role, content, toolCallId, ...(item.refused === "refused" || item.refused === "later" ? { refused: item.refused } : {}) });
       continue;
     }
 

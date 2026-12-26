@@ -421,7 +421,7 @@ interface TurnProgress { begun: Set<number>; done: Map<number, AgentTurnResult["
 const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
   role: "tool" as const,
   toolCallId: tc.id,
-  content: tc.error ? JSON.stringify({ error: tc.error }) : JSON.stringify(tc.output ?? {}),
+  content: tc.error ? JSON.stringify({ error: tc.refused === "later" ? tc.error + ". The run was waiting. Call it again with exactly the same input if it is still needed" : tc.error }) : JSON.stringify(tc.output ?? {}),
   ...(tc.refused ? { refused: tc.refused } : {}),
 }));
 
@@ -503,7 +503,7 @@ async function executeToolCalls(
       // D-005 (E5/T7): thread the request-scoped connector tools so the
       // executor resolves + gates them with their DERIVED meta.
       if (govContext.toolGuard?.paused || govContext.toolGuard?.waiting) {
-        return {id:call.id,name:call.name,input,output:null,durationMs:0,error:"Deferred by tool loop pause"};
+        return {id:call.id,name:call.name,input,output:null,durationMs:0,error:"Deferred by tool loop pause",...(process.env.RUN_TASK_EFFECTS === "true" ? {refused:"later" as const} : {})};
       }
       if (govContext.assertResumeClaim) await govContext.assertResumeClaim();
       // BRA-209: the decision can restore RUNNING before this queued call starts.
