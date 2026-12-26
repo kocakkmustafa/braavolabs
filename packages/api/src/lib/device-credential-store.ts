@@ -22,7 +22,7 @@ export async function auditPairing(tx: Prisma.TransactionClient, scope: Scope, c
 }
 
 /**
- * Whoever ends a pairing writes its log row first. The row holds the workspace, and only then the person is locked: the
+ * Ending a phone and signing out write their log row first. The row holds the workspace, and only then the person is locked: the
  * order of closing an account (user/account-closure.ts), so neither waits for the other. This error takes the row back
  * when there was nothing to end.
  */
