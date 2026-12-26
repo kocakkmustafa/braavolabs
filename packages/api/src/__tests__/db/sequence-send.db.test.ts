@@ -191,6 +191,104 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).toHaveBeenCalledOnce();
   }, 60_000);
 
+  /** An enrollment of `ageMs` ago whose job is gone. */
+  async function lost(t: Awaited<ReturnType<typeof setup>>, ageMs: number, over: object = {}) {
+    const then = new Date(Date.now() - ageMs);
+    const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: t.contact.id, createdAt: then, updatedAt: then, ...over } });
+    enrollments.push(row.id);
+    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: t.userId, action: runner.ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id,
+      createdAt: then, details: { consentBasis: "asked", contactEmail: t.contact.email!.toLowerCase(), contactName: "Lead" } } });
+    return row.id;
+  }
+  const sweep = async (tenantId: string) => {
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const { sweepLostSteps } = await import("../../modules/outreach/lost-steps");
+    return runWithoutTenant("cron:outreach-lost-steps", () => sweepLostSteps({ tenantId }));
+  };
+  const HOUR = 3_600_000;
+
+  it("a step whose job is gone is queued again and mailed once, also by two sweeps at the same time", async () => {
+    const t = await setup([mail(0, "One")]);
+    const other = await setup();
+    const id = await lost(t, 2 * HOUR);
+    expect(await sweep(other.tenantId)).toEqual({ queued: 0, paused: 0 });
+    const both = await Promise.all([sweep(t.tenantId), sweep(t.tenantId)]);
+    expect(both.map((r) => r.queued).sort()).toEqual([0, 1]);
+    await ends(t, id, "COMPLETED");
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(await t.logs("outreach.requeued")).toMatchObject([{ resourceId: id, actor: "system", details: { step: 0, reason: "job_lost" } }]);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+  }, 60_000);
+
+  it("the sweep leaves alone what has a job or just changed, and keeps the moment a step is due", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 5 }]);
+    const { answer } = await t.enroll();
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 }); // just made
+    const old = new Date(Date.now() - 2 * HOUR);
+    await db.outreachEnrollment.update({ where: { id: answer.id }, data: { createdAt: old, updatedAt: old } });
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 }); // has its job
+    for (const job of await waiting(answer.id)) await job.remove();
+    expect(await sweep(t.tenantId)).toEqual({ queued: 1, paused: 0 });
+    const [job] = await waiting(answer.id);
+    expect(Math.abs(job!.timestamp + job!.delay - (old.getTime() + 5 * HOUR))).toBeLessThan(60_000);
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("with a switch off the sweep does nothing", async () => {
+    const t = await setup();
+    const id = await lost(t, 2 * HOUR);
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "false");
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "true");
+    vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "");
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+    expect(await t.row(id)).toMatchObject({ status: "ACTIVE", currentStep: 0 });
+  }, 60_000);
+
+  it("more than a day late: paused, and only a person of the company starts it again, once", async () => {
+    const t = await setup([mail(0, "One")]);
+    const other = await setup();
+    const id = await lost(t, 26 * HOUR);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 1 });
+    expect((await t.row(id)).status).toBe("PAUSED");
+    expect(await t.logs("outreach.paused")).toMatchObject([{ resourceId: id, details: { step: 0, reason: "job_lost" } }]);
+    expect(await sweep(t.tenantId)).toEqual({ queued: 0, paused: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+
+    expect((await other.post("/enrollments/:id/resume", id)).error).toMatchObject({ statusCode: 404 });
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "false");
+    expect((await t.post("/enrollments/:id/resume", id)).error).toBeDefined();
+    vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "true");
+    expect((await t.row(id)).status).toBe("PAUSED");
+    const twice = await Promise.all([1, 2].map(() => t.post("/enrollments/:id/resume", id)));
+    expect(twice.filter((r) => r.error === undefined)).toHaveLength(1);
+    expect(twice.find((r) => r.error)!.error).toMatchObject({ statusCode: 409, code: "ENROLLMENT_NOT_RESUMABLE" });
+    await ends(t, id, "COMPLETED");
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(await t.logs("outreach.resumed")).toMatchObject([{ resourceId: id, actor: t.userId }]);
+  }, 60_000);
+
+  it("a mail that may have gone out is not repeated: the sweep lets it end in a pause nobody can resume", async () => {
+    const t = await setup([mail(0, "One"), mail(1, "Two")]);
+    const id = await lost(t, 2 * HOUR, { currentStep: 1, lastSentAt: new Date(Date.now() - 2 * HOUR) });
+    expect(await sweep(t.tenantId)).toEqual({ queued: 1, paused: 0 });
+    await ends(t, id, "PAUSED");
+    await vi.waitFor(async () => expect(await t.logs("outreach.paused")).toMatchObject([{ details: { step: 0, reason: "delivery_uncertain" } }]), { timeout: 5_000 });
+    expect((await t.post("/enrollments/:id/resume", id)).error).toMatchObject({ statusCode: 409, code: "ENROLLMENT_NOT_RESUMABLE" });
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("a later step counts from the mail before it", async () => {
+    const t = await setup([mail(0, "One"), { ...mail(1, "Two"), delayHours: 72 }]);
+    const id = await lost(t, 100 * HOUR, { currentStep: 1, lastSentAt: new Date(Date.now() - 70 * HOUR) });
+    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: "system", action: "outreach.email_sent", resource: "outreach_enrollment", resourceId: id,
+      createdAt: new Date(Date.now() - 70 * HOUR), details: { step: 0, recipientEmail: t.contact.email!.toLowerCase() } } });
+    expect(await sweep(t.tenantId)).toEqual({ queued: 1, paused: 0 });
+    const [job] = await waiting(id);
+    expect(job!.data.step).toBe(1);
+    expect(Math.abs(job!.delay - 2 * HOUR)).toBeLessThan(60_000);
+  }, 60_000);
+
   it("a card shows the mails as they are sent, and only to the company that has them", async () => {
     const t = await setup([{ order: 0, channel: "EMAIL", template: "One", delayHours: 0 }]);
     const { enrollmentCards } = await import("../../modules/outreach/approval-card");
