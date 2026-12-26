@@ -138,6 +138,28 @@
         "outsideBy": "Ini bukan langkah agen. Ini berasal dari program luar {program} ({platform}).",
         "outsideText": "Kata-katanya sendiri, tidak diperiksa",
         "outsideEffect": "Tidak ada yang terjadi di sini. Program membaca jawaban Anda dan melanjutkan sendiri."
+      },
+      "waiting": {
+        "since": "Menunggu sejak {value}",
+        "programUntil": "Program menunggu sampai {value}",
+        "changed": "Ini sudah berubah. Baca lagi, lalu putuskan. Tidak ada yang dikirim.",
+        "openAgain": "Tidak ada yang dikirim. Baca sekali lagi dan setujui lagi.",
+        "noRoom": "Saat ini tidak ada ruang dalam anggaran untuk ini. Permintaan tetap menunggu; naikkan batas atau coba nanti.",
+        "unreadable": "Anggaran tidak dapat dibaca saat ini, jadi tidak ada yang dikirim. Permintaan tetap menunggu; coba nanti.",
+        "run_over": "Prosesnya sudah selesai. Tidak ada lagi yang perlu memutuskan ini.",
+        "workspace_gone": "Perusahaan ini diarsipkan. Tidak ada lagi yang perlu memutuskan ini.",
+        "connection_gone": "Koneksinya dihapus. Tidak ada lagi yang perlu memutuskan ini.",
+        "step_gone": "Langkah ini tidak ada lagi dalam rencana. Tidak ada lagi yang perlu memutuskan ini.",
+        "takeover_gone": "Pengambilalihan tidak mungkin lagi. Tidak ada lagi yang perlu memutuskan ini.",
+        "program_deadline": "Program berhenti menunggu. Tidak ada lagi yang perlu memutuskan ini.",
+        "goneOther": "Hal yang ditanyakan sudah tidak ada. Tidak ada lagi yang perlu memutuskan ini.",
+        "plan_changed": "Rencananya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
+        "connection_changed": "Koneksi atau izinnya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
+        "asks_off": "Permintaan dari program luar dimatikan. Sekarang hanya bisa menjawab tidak.",
+        "not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
+        "onlyNo": "Sekarang hanya bisa menjawab tidak.",
+        "reminder": "Pengingat harian",
+        "reminderDesc": "Sekali sehari antara pukul 9.00 dan 18.00 waktu Anda, tanpa suara, selama ada yang menunggu keputusan Anda."
       }
     },
     "companies": {
@@ -333,6 +355,7 @@
       "aiModelsRefresh": "Perbarui model",
       "aiModelsRefreshing": "Memperbarui…",
       "aiModelsLive": "Daftar langsung dari penyedia",
+      "aiModelRetired": "Model ini tidak lagi ditawarkan. Pilih yang lain.",
       "aiModelsStatic": "Katalog bawaan (cadangan)",
       "aiUnknownError": "Kesalahan tidak dikenal",
       "aiSaveFailed": "Gagal menyimpan",
@@ -3876,7 +3899,8 @@
       "stopped": "Penghentian global sedang aktif, jadi ini tidak dilakukan. Admin dapat mencabutnya; setelah itu coba lagi.",
       "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
       "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
-      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya."
+      "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya.",
+      "modelEnded": "Model ini tidak lagi ditawarkan. Pilih yang lain."
     },
     "forecast": {
       "loadFailed": "Prakiraan tidak dapat dimuat. Coba lagi.",

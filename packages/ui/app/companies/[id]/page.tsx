@@ -1,4 +1,5 @@
 "use client";
+import { AGENT_MODEL_NAMES, isRetiredModel } from "@/lib/model-lists";
 import { LocalizedUiError, useLocalizedFailure } from "../../../lib/localized-error";
 
 import { useTranslations as useIconTranslations } from "next-intl";
@@ -134,6 +135,22 @@ export default function CompanyDetailPage() {
     });
     return () => { active = false; };
   }, [revision, tenantId, companyId, hydrated]);
+
+  // An agent stores only the model's name, and a name of another provider is not used at run time. So whether an old
+  // name matters is known only with the provider; it is asked for only when there is such a name.
+  const oldName = isRetiredModel(modelDraft) || Boolean(company?.agents?.some((a: { model?: string | null }) => isRetiredModel(a.model)));
+  const [aiProvider, setAiProvider] = useState<{ tenantId: typeof tenantId; id: string | null }>({ tenantId, id: null });
+  useEffect(() => {
+    const owner = captureAuthSession();
+    if (!oldName || !hydrated || !owner.token) return;
+    let active = true;
+    api.getAIConfig(owner.token)
+      .then(config => { if (active && isAuthSessionCurrent(owner)) setAiProvider({ tenantId, id: config.provider }); })
+      .catch(() => {}); // without the answer there is no notice; a run still says it
+    return () => { active = false; };
+  }, [oldName, hydrated, tenantId]);
+  const noLongerOffered = (model: string | null | undefined) =>
+    aiProvider.tenantId === tenantId && aiProvider.id !== null && isRetiredModel(model, aiProvider.id);
 
   useEffect(() => {
     if (!token || !company || tab !== "runs") return;
@@ -606,22 +623,7 @@ export default function CompanyDetailPage() {
                                 }}
                               />
                               <datalist id={`model-options-${a.id}`}>
-                                <option value="claude-opus-5-5" />
-                                <option value="claude-sonnet-5-5" />
-                                <option value="claude-haiku-5-5" />
-                                <option value="gpt-4o" />
-                                <option value="gpt-4o-mini" />
-                                <option value="o1-mini" />
-                                <option value="gemini-1.5-pro" />
-                                <option value="gemini-1.5-flash" />
-                                <option value="llama-3.3-70b-versatile" />
-                                <option value="mistral-large-latest" />
-                                <option value="deepseek-chat" />
-                                <option value="deepseek-reasoner" />
-                                <option value="moonshot-v1-128k" />
-                                <option value="qwen-max" />
-                                <option value="gemma3:4b" />
-                                <option value="gemma3:12b" />
+                                {AGENT_MODEL_NAMES.map((name) => <option key={name} value={name} />)}
                               </datalist>
                               <button
                                 onClick={() => handleSaveModel(a.id)}
@@ -649,6 +651,9 @@ export default function CompanyDetailPage() {
                                 {t("app.companyDetail.editLabel")}
                               </button>
                             </div>
+                          )}
+                          {noLongerOffered(editingAgentId === a.id ? modelDraft : a.model) && (
+                            <p role="status" style={{ fontSize: 12, color: "var(--bv-status-failed)", marginTop: 2 }}>{t("app.settings.aiModelRetired")}</p>
                           )}
                           {modelError && editingAgentId === a.id && (
                             <p style={{ fontSize: 10, color: "var(--bv-status-failed)", marginTop: 2 }}>{modelError}</p>

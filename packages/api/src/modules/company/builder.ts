@@ -1,3 +1,4 @@
+import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import crypto from "crypto";
 import * as cron from "node-cron";
 import { defaultRepeatStrategy } from "bullmq";
@@ -598,6 +599,7 @@ async function createFromPreview(
           role: agentDef.role,
           systemPrompt: agentDef.systemPrompt,
           tools: agentTools[agentIndex],
+          model: NEW_AGENT_MODEL,
         },
       });
     }

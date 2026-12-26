@@ -138,6 +138,28 @@
         "outsideBy": "Non è un passo di un agente. Arriva dal programma esterno {program} ({platform}).",
         "outsideText": "Parole sue, non verificate",
         "outsideEffect": "Qui non succede nulla. Il programma legge la tua risposta e prosegue da solo."
+      },
+      "waiting": {
+        "since": "In attesa da: {value}",
+        "programUntil": "Il programma attende fino a: {value}",
+        "changed": "Questa richiesta è cambiata. Rileggila, poi decidi. Non è stato inviato nulla.",
+        "openAgain": "Non è stato inviato nulla. Rileggi la richiesta e approvala di nuovo.",
+        "noRoom": "Al momento nel budget non c’è spazio per questo. La richiesta resta in attesa; aumenta il limite o riprova più tardi.",
+        "unreadable": "Al momento il budget non può essere letto, quindi non è stato inviato nulla. La richiesta resta in attesa; riprova più tardi.",
+        "run_over": "L’esecuzione è terminata. Nessuno deve più decidere.",
+        "workspace_gone": "L’azienda è archiviata. Nessuno deve più decidere.",
+        "connection_gone": "La connessione è stata eliminata. Nessuno deve più decidere.",
+        "step_gone": "Questo passaggio non è più nel piano. Nessuno deve più decidere.",
+        "takeover_gone": "Non è più possibile subentrare. Nessuno deve più decidere.",
+        "program_deadline": "Il programma non attende più. Nessuno deve più decidere.",
+        "goneOther": "Ciò che era stato chiesto non esiste più. Nessuno deve più decidere.",
+        "plan_changed": "Il piano è cambiato da quando è stato chiesto. Ora è possibile solo un no.",
+        "connection_changed": "La connessione o i suoi permessi sono cambiati da quando è stato chiesto. Ora è possibile solo un no.",
+        "asks_off": "Le richieste di programmi esterni sono disattivate. Ora è possibile solo un no.",
+        "not_yours": "Solo la persona a cui è stato chiesto può dire sì. È possibile un no.",
+        "onlyNo": "Ora è possibile solo un no.",
+        "reminder": "Promemoria giornaliero",
+        "reminderDesc": "Una volta al giorno tra le 9:00 e le 18:00 della tua ora, senza suono, finché qualcosa attende la tua decisione."
       }
     },
     "companies": {
@@ -333,6 +355,7 @@
       "aiModelsRefresh": "Aggiorna modelli",
       "aiModelsRefreshing": "Aggiornamento…",
       "aiModelsLive": "Elenco aggiornato dal provider",
+      "aiModelRetired": "Questo modello non è più disponibile. Scegline un altro.",
       "aiModelsStatic": "Catalogo integrato (ripiego)",
       "aiUnknownError": "Errore sconosciuto",
       "aiSaveFailed": "Salvataggio non riuscito",
@@ -3876,7 +3899,8 @@
       "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
       "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
-      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato."
+      "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato.",
+      "modelEnded": "Questo modello non è più disponibile. Scegline un altro."
     },
     "forecast": {
       "loadFailed": "Impossibile caricare la previsione. Riprova.",

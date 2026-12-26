@@ -211,6 +211,7 @@ export function mountScreen(
       if (name === "next/dynamic") return { __esModule: true, default: () => () => null };
       if (name === "next/navigation") return { useParams: () => h.params, useSearchParams: () => new URLSearchParams(h.search), useRouter: () => router };
       if (STUBS.test(name)) return new Proxy({ __esModule: true }, { get: (o: any, k) => (k in o ? o[k] : () => null) });
+      if (name === "@/lib/model-lists") return load(resolve(UI, "lib/model-lists.ts"));
       if (name.endsWith("/Toast")) return { useToast: () => ({ toast() {} }) };
       if (name.endsWith("/lib/api") || (name === "./api" && dirname(path) === resolve(UI, "lib"))) return transport;
       if (name.endsWith("/lib/store")) return { ...auth, useAppStore: store };

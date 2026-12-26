@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { ZodError } from "zod";
 import { ACCOUNT_CLOSED, accountClosedMessageFor } from "../lib/account-closure-copy";
 import { logger } from "../lib/logger";
+import { isRetiredRefusal } from "../lib/retired-models";
 import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
@@ -78,6 +79,12 @@ export function errorHandler(
   // ONY-05: a call outside a run while the global Stop is on.
   if (err instanceof ScopeStopError) {
     res.status(409).json({ error: err.message, code: "SCOPE_STOPPED" });
+    return;
+  }
+
+  // The workspace's own choice of a model that its provider has ended: the person can change it.
+  if (isRetiredRefusal(err)) {
+    res.status(400).json({ error: err.message, code: "MODEL_NOT_OFFERED" });
     return;
   }
 

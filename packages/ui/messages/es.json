@@ -138,6 +138,28 @@
         "outsideBy": "Esto no es un paso de un agente. Viene del programa externo {program} ({platform}).",
         "outsideText": "Sus propias palabras, sin comprobar",
         "outsideEffect": "Aquí no pasa nada. El programa lee tu respuesta y sigue por su cuenta."
+      },
+      "waiting": {
+        "since": "En espera desde: {value}",
+        "programUntil": "El programa espera hasta: {value}",
+        "changed": "Esto cambió. Léelo de nuevo y luego decide. No se envió nada.",
+        "openAgain": "No se envió nada. Léelo una vez más y apruébalo de nuevo.",
+        "noRoom": "Ahora no hay espacio en el presupuesto para esto. Sigue en espera; sube el límite o inténtalo más tarde.",
+        "unreadable": "Ahora no se puede leer el presupuesto, por eso no se envió nada. Sigue en espera; inténtalo más tarde.",
+        "run_over": "La ejecución terminó. Ya nadie tiene que decidir sobre esto.",
+        "workspace_gone": "La empresa está archivada. Ya nadie tiene que decidir sobre esto.",
+        "connection_gone": "La conexión se eliminó. Ya nadie tiene que decidir sobre esto.",
+        "step_gone": "Este paso ya no está en el plan. Ya nadie tiene que decidir sobre esto.",
+        "takeover_gone": "Ya no es posible tomar el control. Ya nadie tiene que decidir sobre esto.",
+        "program_deadline": "El programa dejó de esperar. Ya nadie tiene que decidir sobre esto.",
+        "goneOther": "Lo que se preguntaba ya no existe. Ya nadie tiene que decidir sobre esto.",
+        "plan_changed": "El plan cambió desde que se preguntó esto. Ahora solo es posible un no.",
+        "connection_changed": "La conexión o sus permisos cambiaron desde que se preguntó esto. Ahora solo es posible un no.",
+        "asks_off": "Las peticiones de programas externos están desactivadas. Ahora solo es posible un no.",
+        "not_yours": "Solo la persona a la que se le preguntó puede decir que sí. Es posible un no.",
+        "onlyNo": "Ahora solo es posible un no.",
+        "reminder": "Recordatorio diario",
+        "reminderDesc": "Una vez al día entre las 9:00 y las 18:00 de tu hora, sin sonido, mientras algo espera tu decisión."
       }
     },
     "companies": {
@@ -333,6 +355,7 @@
       "aiModelsRefresh": "Actualizar modelos",
       "aiModelsRefreshing": "Actualizando…",
       "aiModelsLive": "Lista en vivo del proveedor",
+      "aiModelRetired": "Este modelo ya no se ofrece. Elige otro.",
       "aiModelsStatic": "Catálogo integrado (respaldo)",
       "aiUnknownError": "Error desconocido",
       "aiSaveFailed": "Error al guardar",
@@ -3876,7 +3899,8 @@
       "stopped": "La parada global está activada, por eso no se ha hecho. Un administrador puede retirarla; después, inténtalo de nuevo.",
       "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada.",
       "seat": "No tienes plaza. Puedes leerlo todo, pero no iniciar trabajos. Pide una plaza a un administrador del espacio.",
-      "planPaid": "Este espacio ya paga un plan. Cambia o cancela ese plan donde se compró."
+      "planPaid": "Este espacio ya paga un plan. Cambia o cancela ese plan donde se compró.",
+      "modelEnded": "Este modelo ya no se ofrece. Elige otro."
     },
     "forecast": {
       "loadFailed": "No se pudo cargar el pronóstico. Vuelve a intentarlo.",

@@ -10,7 +10,7 @@
  * Usage (repo root .env supplies DATABASE_URL etc. for module imports):
  *   pnpm --filter api exec tsx scripts/live/tool-use-smoke.ts --provider GROQ
  *   pnpm --filter api exec tsx scripts/live/tool-use-smoke.ts --provider OLLAMA --model qwen2.5:7b
- *   pnpm --filter api exec tsx scripts/live/tool-use-smoke.ts --provider DEEPSEEK --model deepseek-chat
+ *   pnpm --filter api exec tsx scripts/live/tool-use-smoke.ts --provider DEEPSEEK --model deepseek-flash
  *
  * Key resolution: SMOKE_<PROVIDER>_KEY > <PROVIDER>_API_KEY env. Local
  * providers (OLLAMA / LMSTUDIO / CUSTOM) run keyless; OLLAMA needs

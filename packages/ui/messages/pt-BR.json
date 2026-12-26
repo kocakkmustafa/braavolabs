@@ -138,6 +138,28 @@
         "outsideBy": "Isto não é uma etapa de um agente. Vem do programa externo {program} ({platform}).",
         "outsideText": "Palavras dele, não verificadas",
         "outsideEffect": "Nada acontece aqui. O programa lê sua resposta e continua sozinho."
+      },
+      "waiting": {
+        "since": "Aguardando desde: {value}",
+        "programUntil": "O programa aguarda até: {value}",
+        "changed": "Isto mudou. Leia de novo e depois decida. Nada foi enviado.",
+        "openAgain": "Nada foi enviado. Leia mais uma vez e aprove de novo.",
+        "noRoom": "Não há espaço no orçamento para isto agora. O pedido continua aguardando; aumente o limite ou tente mais tarde.",
+        "unreadable": "Não é possível ler o orçamento agora, por isso nada foi enviado. O pedido continua aguardando; tente mais tarde.",
+        "run_over": "A execução terminou. Ninguém precisa mais decidir isto.",
+        "workspace_gone": "A empresa foi arquivada. Ninguém precisa mais decidir isto.",
+        "connection_gone": "A conexão foi excluída. Ninguém precisa mais decidir isto.",
+        "step_gone": "Esta etapa não está mais no plano. Ninguém precisa mais decidir isto.",
+        "takeover_gone": "Não é mais possível assumir. Ninguém precisa mais decidir isto.",
+        "program_deadline": "O programa parou de aguardar. Ninguém precisa mais decidir isto.",
+        "goneOther": "O que foi perguntado não existe mais. Ninguém precisa mais decidir isto.",
+        "plan_changed": "O plano mudou desde a pergunta. Agora só é possível um não.",
+        "connection_changed": "A conexão ou suas permissões mudaram desde a pergunta. Agora só é possível um não.",
+        "asks_off": "Os pedidos de programas externos estão desativados. Agora só é possível um não.",
+        "not_yours": "Só a pessoa a quem isto foi perguntado pode dizer sim. Um não é possível.",
+        "onlyNo": "Agora só é possível um não.",
+        "reminder": "Lembrete diário",
+        "reminderDesc": "Uma vez por dia entre 9:00 e 18:00 no seu horário, sem som, enquanto algo aguarda sua decisão."
       }
     },
     "companies": {
@@ -333,6 +355,7 @@
       "aiModelsRefresh": "Atualizar modelos",
       "aiModelsRefreshing": "Atualizando…",
       "aiModelsLive": "Lista atual do provedor",
+      "aiModelRetired": "Este modelo não é mais oferecido. Escolha outro.",
       "aiModelsStatic": "Catálogo integrado (alternativa)",
       "aiUnknownError": "Erro desconhecido",
       "aiSaveFailed": "Falha ao salvar",
@@ -3876,7 +3899,8 @@
       "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",
       "generic": "Ocorreu um erro inesperado. Tente novamente ou contate o suporte com a referência exibida.",
       "seat": "Você não tem um lugar. Você pode ler tudo, mas não iniciar trabalhos. Peça um lugar a um administrador do espaço.",
-      "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado."
+      "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado.",
+      "modelEnded": "Este modelo não é mais oferecido. Escolha outro."
     },
     "forecast": {
       "loadFailed": "Não foi possível carregar a previsão. Tente novamente.",

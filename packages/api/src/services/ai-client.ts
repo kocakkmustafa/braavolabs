@@ -4,6 +4,7 @@ import { refuseStoppedWork } from "../modules/governance/stopped-work";
 import { assertMemberPayerConfig, currentMemberPayer } from "../lib/member-key-scope";
 import { consumeSingleSend, markWire, unmarkWire, type SingleSend } from "../lib/single-send";
 import { answeredUnlisted, reportedModel } from "../lib/modelPricing";
+import { isRetiredModel, isRetiredRefusal, refusesTheModel, RETIRED_MODELS, retiredModelMessage } from "../lib/retired-models";
 import { modelText } from "../lib/model-text";
 /**
  * Unified AI Client — routes to the correct provider based on tenant config.
@@ -92,6 +93,24 @@ export interface ChatToolCall {
   id: string;
   name: string;
   argumentsJson: string;
+  carry?: ReasoningCarry;
+}
+
+/**
+ * What a reasoning model wants back with its own tool calls in the next request. It sits on the call, so it lives and
+ * is stored with the transcript. It is opaque: never shown, never read here, and sent only to the model it came from.
+ */
+export interface ReasoningCarry {
+  /** `PROVIDER/model` that wrote it. */
+  by: string;
+  /** Gemini: the signature of this call's part. */
+  signature?: string;
+  /** Gemini gave the call its id; its response has to name it. */
+  ownId?: true;
+  /** Chat Completions: field of this call (`extra_content`, the way of Google's compatible address). */
+  extra?: Record<string, unknown>;
+  /** Chat Completions: reasoning fields of the whole assistant message, on its first call only. */
+  message?: Record<string, unknown>;
 }
 
 export interface ChatMessage {
@@ -106,7 +125,8 @@ export interface ChatMessage {
 }
 
 /** Normalized stop reason across providers. */
-export type ChatStopReason = "stop" | "tool_calls" | "length" | "unknown";
+/** "refused": the provider held the answer back (safety and similar rules). */
+export type ChatStopReason = "stop" | "tool_calls" | "length" | "refused" | "unknown";
 
 export interface ChatCompletionResult {
   /** Exact catalog id from the wire only. Never use configured fallback for attribution. */
@@ -170,8 +190,10 @@ export class ProviderHttpError extends Error {
   readonly provider: AIProviderType;
   readonly model: string;
 
-  constructor(provider: AIProviderType, model: string, status: number) {
-    super(`${provider} API error ${status}`);
+  /** `body` is only looked at, never kept. */
+  constructor(provider: AIProviderType, model: string, status: number, body = "") {
+    super(isRetiredModel(provider, model) && refusesTheModel(status, body)
+      ? retiredModelMessage(provider, model) : `${provider} API error ${status}`);
     this.name = "ProviderHttpError";
     this.provider = provider;
     this.model = model;
@@ -236,14 +258,15 @@ export function createTenantApiKeyResolver(
 
 export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   ANTHROPIC:  "claude-sonnet-5-5",
-  OPENAI:     "gpt-4o",
-  GOOGLE:     "gemini-1.5-pro",
-  MISTRAL:    "mistral-large-latest",
-  GROQ:       "llama-3.3-70b-versatile",
-  OPENROUTER: "openai/gpt-4o",
-  DEEPSEEK:   "deepseek-chat",
+  OPENAI:     "gpt-6-sol",
+  GOOGLE:     "gemini-3.5-flash-lite",
+  MISTRAL:    "mistral-small-latest",
+  GROQ:       "openai/gpt-oss-120b",
+  OPENROUTER: "openai/gpt-6-sol",
+  DEEPSEEK:   "deepseek-flash",
+  // No current Kimi model costs about as much as this one, so none is chosen for the person (lib/retired-models.ts).
   KIMI:       "moonshot-v1-128k",
-  QWEN:       "qwen-max",
+  QWEN:       "qwen4-max",
   CEREBRAS:   "gpt-oss-120b",
   ZHIPU:      "glm-4.7-flash",
   // Local-first defaults — Gemma 3 4B is the sweet spot for 16GB MacBooks
@@ -253,23 +276,23 @@ export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   CUSTOM:     "gpt-4o",
 };
 
-// Valid Anthropic model IDs as of 2026-04. Invalid IDs like
-// "claude-opus-4-6" and "claude-sonnet-4-6" removed (they return 400 from API).
+// The offered models, from each provider's own model pages (read 2026-12-25). A name that leaves this list goes to
+// lib/retired-models.ts. packages/ui/lib/model-lists.ts holds the same list; retired-models.test.ts compares them.
 //
 // Local provider model lists are *suggestions* — the actual catalogue is
 // whatever the user has pulled into their Ollama/LM Studio instance. The
 // UI lets them type any tag.
 export const PROVIDER_MODELS: Record<AIProviderType, string[]> = {
   ANTHROPIC:  ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-  OPENAI:     ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o1", "o1-mini"],
-  GOOGLE:     ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-pro"],
-  MISTRAL:    ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "open-mistral-7b"],
-  GROQ:       ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
-  OPENROUTER: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5", "meta-llama/llama-3.3-70b-instruct", "google/gemini-pro-1.5"],
-  DEEPSEEK:   ["deepseek-chat", "deepseek-reasoner", "deepseek-coder"],
-  KIMI:       ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k", "moonshot-v1-auto"],
-  QWEN:       ["qwen-max", "qwen-plus", "qwen-turbo", "qwen-long", "qwen2.5-72b-instruct", "qwen2.5-32b-instruct"],
-  CEREBRAS:   ["gpt-oss-120b", "glm-4.7"],
+  OPENAI:     ["gpt-6-sol", "gpt-6-luna"],
+  GOOGLE:     ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-neon"],
+  MISTRAL:    ["mistral-small-latest", "mistral-large-4-0"],
+  GROQ:       ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+  OPENROUTER: ["openai/gpt-6-sol", "openai/gpt-6-luna", "anthropic/claude-sonnet-5.5", "google/gemini-3.5-flash-lite", "meta-llama/llama-3.3-70b-instruct"],
+  DEEPSEEK:   ["deepseek-flash", "deepseek-v4-pro"],
+  KIMI:       ["kimi-k3.1-pro", "kimi-k3"],
+  QWEN:       ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"],
+  CEREBRAS:   ["gpt-oss-120b"],
   ZHIPU:      ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash", "glm-4.7", "glm-4.6"],
   OLLAMA:     ["gemma3:4b", "gemma3:12b", "gemma3:27b", "llama3.2:3b", "llama3.3:70b", "qwen2.5:14b", "qwen2.5-coder:14b", "deepseek-r1:8b", "phi3:14b"],
   LMSTUDIO:   ["google/gemma-3-4b-it", "google/gemma-3-12b-it", "meta-llama/llama-3.2-3b-instruct", "qwen/qwen2.5-14b-instruct"],
@@ -285,9 +308,21 @@ function modelFamily(entry: string): string {
 }
 
 /**
+ * Offered here from the beginning and still offered. With RETIRED_MODELS these are the names that a local server or a
+ * person's own endpoint is not asked for. The newer ones are not among them: such a server may well have them.
+ */
+const OFFERED_FROM_THE_START: readonly string[] = [
+  "mistral-small-latest", "meta-llama/llama-3.3-70b-instruct", "gpt-oss-120b",
+  "glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash", "glm-4.7", "glm-4.6",
+];
+
+/** Offered now or once: which provider a name belongs to does not change when it is no longer offered. */
+const knownModels = (provider: AIProviderType): string[] => [...PROVIDER_MODELS[provider], ...(RETIRED_MODELS[provider] ?? [])];
+
+/**
  * Is `model` plausibly served by `provider`?
  *
- *   Cloud providers — prefix match against the PROVIDER_MODELS catalogue
+ *   Cloud providers — prefix match against the PROVIDER_MODELS catalogue and the names it held before
  *   (ANTHROPIC additionally accepts any `claude-*` id: the catalogue only
  *   lists current models but older ids like claude-3-5-sonnet are still
  *   valid API models and must not be silently swapped).
@@ -303,10 +338,7 @@ export function isModelCompatibleWithProvider(provider: AIProviderType, model: s
   if (!m) return false;
 
   if (LOCAL_PROVIDERS.has(provider)) {
-    for (const [p, entries] of Object.entries(PROVIDER_MODELS) as Array<[AIProviderType, string[]]>) {
-      if (LOCAL_PROVIDERS.has(p)) continue;
-      if (entries.some((e) => m.startsWith(modelFamily(e)))) return false;
-    }
+    if ([...OFFERED_FROM_THE_START, ...Object.values(RETIRED_MODELS).flat()].some((e) => m.startsWith(modelFamily(e)))) return false;
     // ANTHROPIC catalogue families don't cover legacy claude ids — treat the
     // whole `claude-` namespace as cloud-only.
     if (m.startsWith("claude-")) return false;
@@ -314,7 +346,8 @@ export function isModelCompatibleWithProvider(provider: AIProviderType, model: s
   }
 
   if (provider === "ANTHROPIC") return m.startsWith("claude-");
-  return PROVIDER_MODELS[provider].some((e) => m.startsWith(modelFamily(e)));
+  // An ended name stays with its provider too, so that the run ends with the sentence and not on another model.
+  return isRetiredModel(provider, m) || knownModels(provider).some((e) => m.startsWith(modelFamily(e)));
 }
 
 /**
@@ -355,14 +388,14 @@ export function resolveModelForProvider(
  */
 export const TOOL_CAPABLE_MODEL_PREFIXES: Record<AIProviderType, string[]> = {
   ANTHROPIC:  ["claude-"],
-  OPENAI:     ["gpt-4", "gpt-3.5-turbo", "o1", "o3"],
+  OPENAI:     ["gpt-6-sol", "gpt-6-luna", "gpt-4", "gpt-3.5-turbo", "o1", "o3"],
   GOOGLE:     ["gemini-"],
   MISTRAL:    ["mistral-large", "mistral-medium", "mistral-small", "codestral"],
-  GROQ:       ["llama-3.1-", "llama-3.3-", "mixtral-", "qwen"],
+  GROQ:       ["openai/gpt-oss", "llama-3.1-", "llama-3.3-", "mixtral-", "qwen"],
   OPENROUTER: [],   // passthrough — capability belongs to the routed model
-  DEEPSEEK:   ["deepseek-chat"],
+  DEEPSEEK:   ["deepseek-flash", "deepseek-v4", "deepseek-chat"],
   KIMI:       ["moonshot-", "kimi-"],
-  QWEN:       ["qwen-max", "qwen-plus", "qwen-turbo", "qwen2.5-"],
+  QWEN:       ["qwen4", "qwen3", "qwen-max", "qwen-plus", "qwen-turbo", "qwen2.5-"],
   CEREBRAS:   ["gpt-oss", "glm-"],
   ZHIPU:      ["glm-"],
   OLLAMA:     ["qwen2.5", "llama3.1", "llama3.2", "llama3.3", "mistral"],
@@ -443,15 +476,15 @@ export const PROVIDER_INFO: Record<AIProviderType, {
   setupHint: string;
 }> = {
   ANTHROPIC:  { label: "Anthropic Claude", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at console.anthropic.com" },
-  OPENAI:     { label: "OpenAI (GPT-4o, o1)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.openai.com" },
+  OPENAI:     { label: "OpenAI (GPT-6)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.openai.com" },
   GOOGLE:     { label: "Google Gemini",     cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at aistudio.google.com" },
   MISTRAL:    { label: "Mistral",           cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at console.mistral.ai" },
-  GROQ:       { label: "Groq (fast Llama)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at console.groq.com — fastest cloud inference" },
+  GROQ:       { label: "Groq (fast)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at console.groq.com — fastest cloud inference" },
   OPENROUTER: { label: "OpenRouter (any model)", cost: "byok-cloud", privacy: "cloud", setupHint: "openrouter.ai — single key, 100+ models" },
-  DEEPSEEK:   { label: "DeepSeek (Chat / R1 reasoner)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.deepseek.com — strong reasoning at low $/M tokens" },
-  KIMI:       { label: "Kimi by Moonshot",  cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.moonshot.ai — 128k context, OpenAI-compatible" },
+  DEEPSEEK:   { label: "DeepSeek", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.deepseek.com — strong reasoning at low $/M tokens" },
+  KIMI:       { label: "Kimi by Moonshot",  cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at platform.kimi.ai — OpenAI-compatible" },
   QWEN:       { label: "Qwen by Alibaba",   cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at modelstudio.console.alibabacloud.com (DashScope) — strong on multilingual + Chinese" },
-  CEREBRAS:   { label: "Cerebras (fast, free tier)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at cloud.cerebras.ai — free ~1M tokens/day (8k context); gpt-oss-120b + GLM-4.7" },
+  CEREBRAS:   { label: "Cerebras (fast, free tier)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at cloud.cerebras.ai — free ~1M tokens/day; gpt-oss-120b" },
   ZHIPU:      { label: "Zhipu GLM (free Flash)", cost: "byok-cloud", privacy: "cloud", setupHint: "Get key at z.ai — GLM-4.x-Flash permanently free (text + vision); GLM-4.7/4.6 paid; OpenAI-compatible" },
   OLLAMA:     { label: "Ollama (local Gemma)",   cost: "free",       privacy: "local", setupHint: "Install ollama.com → run `ollama pull gemma3:4b` → set base URL to http://localhost:11434/v1" },
   LMSTUDIO:   { label: "LM Studio (local)",      cost: "free",       privacy: "local", setupHint: "Install lmstudio.ai → load Gemma 3 4B → start server → use http://localhost:1234/v1" },
@@ -491,6 +524,7 @@ export function toOpenAITools(tools: ChatToolDef[]): Array<Record<string, unknow
 export function toOpenAIMessages(
   systemPrompt: string,
   messages: ChatMessage[],
+  to?: Pick<AIClientConfig, "provider" | "model">,
 ): Array<Record<string, unknown>> {
   const out: Array<Record<string, unknown>> = [{ role: "system", content: systemPrompt }];
   for (const m of messages) {
@@ -503,7 +537,9 @@ export function toOpenAIMessages(
         // OpenAI allows null content alongside tool_calls; an empty string
         // trips some stricter shims, so normalize "" → null.
         content: m.content || null,
+        ...carryFor(m.toolCalls[0], to)?.message,
         tool_calls: m.toolCalls.map((tc) => ({
+          ...carryFor(tc, to)?.extra,
           id: tc.id,
           type: "function",
           function: { name: tc.name, arguments: tc.argumentsJson },
@@ -514,6 +550,61 @@ export function toOpenAIMessages(
     }
   }
   return out;
+}
+
+const modelId = (config: Pick<AIClientConfig, "provider" | "model">) => `${config.provider}/${config.model}`;
+
+/** A carry goes back only to the model that wrote it: another one cannot read it and may refuse the request. */
+function carryFor(call: ChatToolCall | undefined, to?: Pick<AIClientConfig, "provider" | "model">): ReasoningCarry | undefined {
+  return to && call?.carry?.by === modelId(to) ? call.carry : undefined;
+}
+
+/** Fields of the assistant message that the provider's own page asks to send back with the tool calls. */
+const REPLAYED_FIELDS: Partial<Record<AIProviderType, readonly string[]>> = {
+  DEEPSEEK: ["reasoning_content"],
+  KIMI: ["reasoning_content"],
+  CEREBRAS: ["reasoning"],
+  OPENROUTER: ["reasoning_details"],
+};
+
+function withCarry(calls: ChatToolCall[], message: Record<string, any>, config: AIClientConfig): ChatToolCall[] {
+  const kept = Object.fromEntries((REPLAYED_FIELDS[config.provider] ?? []).filter((f) => message[f]).map((f) => [f, message[f]]));
+  // Google's compatible address puts the signature there; a person reaches it as a CUSTOM endpoint.
+  const extras = new Map<string, unknown>((config.provider === "CUSTOM" && Array.isArray(message.tool_calls) ? message.tool_calls : [])
+    .filter((tc: any) => tc?.id && tc.extra_content && typeof tc.extra_content === "object")
+    .map((tc: any) => [tc.id, tc.extra_content]));
+  return calls.map((call, i) => {
+    const extra = extras.get(call.id);
+    const first = i === 0 && Object.keys(kept).length > 0;
+    return first || extra
+      ? { ...call, carry: { by: modelId(config), ...(extra ? { extra: { extra_content: extra } } : {}), ...(first ? { message: kept } : {}) } }
+      : call;
+  });
+}
+
+/** The answer's text. Some reasoning models (Mistral Large 4) answer with a list of chunks; only its text chunks are the answer. */
+function openAIText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((c: any) => (c?.type === "text" && typeof c.text === "string" ? c.text : "")).join("");
+}
+
+/**
+ * Request fields that differ by model. All of these models think by default; where the provider lets it be turned off
+ * it is, as the models before them did not think either and the token limit of a request includes the thinking.
+ */
+function modelFields({ provider, model }: AIClientConfig, maxTokens: number): Record<string, unknown> {
+  const m = model.trim().toLowerCase();
+  // `max_tokens` is refused by the o-series and by later OpenAI models; Kimi K3 names only the new field.
+  const limit = (provider === "OPENAI" && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
+    ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
+  // From GPT-5.4 on Chat Completions takes tools only with "none".
+  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
+  if (provider === "DEEPSEEK" && /^deepseek-(flash|v4)/.test(m)) return { ...limit, thinking: { type: "disabled" } };
+  if (provider === "QWEN" && /^qwen(3\.[5-9]|4)-/.test(m)) return { ...limit, enable_thinking: false };
+  // Always reasons, and at "high" when nothing is said.
+  if (provider === "MISTRAL" && m.startsWith("mistral-large-4")) return { ...limit, reasoning_effort: "low" };
+  return limit;
 }
 
 function normalizeOpenAIToolCalls(raw: unknown): ChatToolCall[] {
@@ -540,6 +631,7 @@ function normalizeOpenAIFinishReason(reason: unknown): ChatStopReason {
     case "tool_calls":
     case "function_call": return "tool_calls";
     case "length": return "length";
+    case "content_filter": return "refused";
     default: return "unknown";
   }
 }
@@ -556,25 +648,40 @@ export function toGeminiTools(tools: ChatToolDef[]): Array<Record<string, unknow
 }
 
 /** Gemini: canonical transcript → `contents` with functionCall /
- * functionResponse parts. Gemini has no tool-call ids — functionResponse
- * needs the function NAME, resolved from the assistant turn that requested
- * the call (toolCallId → name lookup). */
-export function toGeminiContents(messages: ChatMessage[]): Array<Record<string, unknown>> {
-  const idToName = new Map<string, string>();
+ * functionResponse parts. functionResponse needs the function NAME, resolved
+ * from the assistant turn that requested the call (toolCallId → name lookup),
+ * and the call's id where Gemini gave one.
+ *
+ * Gemini 3 and later sign their tool calls and refuse a request whose calls
+ * come back without the signature. Calls that another model made (failover,
+ * an older transcript) have none; Google's page names a fixed text for them. */
+export function toGeminiContents(messages: ChatMessage[], model = ""): Array<Record<string, unknown>> {
+  const idToCall = new Map<string, { name: string; ownId?: string }>();
+  const signs = !/^gemini-((pro|flash)$|[12][.-])/.test(model.trim().toLowerCase()) && model !== "";
+  let results: Array<Record<string, unknown>> | undefined;
   const contents: Array<Record<string, unknown>> = [];
   for (const m of messages) {
     if (m.role === "system") continue;
+    if (m.role !== "tool") results = undefined;
     if (m.role === "assistant") {
       const parts: Array<Record<string, unknown>> = [];
       if (m.content) parts.push({ text: m.content });
-      for (const tc of m.toolCalls ?? []) {
-        idToName.set(tc.id, tc.name);
-        parts.push({ functionCall: { name: tc.name, args: safeParseArgs(tc.argumentsJson) } });
+      const own = m.toolCalls?.map((tc) => carryFor(tc, { provider: "GOOGLE", model })) ?? [];
+      const signed = own.some((carry) => carry?.signature);
+      for (const [i, tc] of (m.toolCalls ?? []).entries()) {
+        const ownId = own[i]?.ownId ? tc.id : undefined;
+        idToCall.set(tc.id, { name: tc.name, ...(ownId ? { ownId } : {}) });
+        // Of parallel calls only the first is signed.
+        const signature = own[i]?.signature ?? (signs && !signed && i === 0 ? "skip_thought_signature_validator" : undefined);
+        parts.push({
+          functionCall: { ...(ownId ? { id: ownId } : {}), name: tc.name, args: safeParseArgs(tc.argumentsJson) },
+          ...(signature ? { thoughtSignature: signature } : {}),
+        });
       }
       if (parts.length === 0) parts.push({ text: "" });
       contents.push({ role: "model", parts });
     } else if (m.role === "tool") {
-      const name = (m.toolCallId && idToName.get(m.toolCallId)) || "unknown_function";
+      const call = m.toolCallId ? idToCall.get(m.toolCallId) : undefined;
       let response: Record<string, unknown>;
       try {
         const parsed = JSON.parse(m.content);
@@ -585,7 +692,10 @@ export function toGeminiContents(messages: ChatMessage[]): Array<Record<string, 
       } catch {
         response = { result: m.content };
       }
-      contents.push({ role: "user", parts: [{ functionResponse: { name, response } }] });
+      const part = { functionResponse: { ...(call?.ownId ? { id: call.ownId } : {}), name: call?.name ?? "unknown_function", response } };
+      // The answers to parallel calls belong to one turn.
+      if (results) results.push(part);
+      else contents.push({ role: "user", parts: (results = [part]) });
     } else {
       // Same steering-after-tool-results case as the Anthropic projection:
       // fold a plain user turn into a directly preceding user content so
@@ -673,6 +783,7 @@ function normalizeAnthropicStopReason(reason: string | null): ChatStopReason {
     case "stop_sequence": return "stop";
     case "tool_use": return "tool_calls";
     case "max_tokens": return "length";
+    case "refusal": return "refused";
     default: return "unknown";
   }
 }
@@ -721,7 +832,7 @@ async function callAnthropic(
     if (isEgressRuleDenial(err)) {
       throw new Error("Refusing to call ANTHROPIC: destination policy rejected the request.");
     }
-    throw new ProviderHttpError("ANTHROPIC", config.model, providerStatus(err));
+    throw new ProviderHttpError("ANTHROPIC", config.model, providerStatus(err), err instanceof Error ? err.message : "");
   }
 
   const content = response.content
@@ -805,20 +916,12 @@ async function callOpenAICompatible(
     }
     return headers;
   };
-  const requestMessages = toOpenAIMessages(systemPrompt, messages);
-
-  // o-series reasoning models (o1 / o3 …) reject `max_tokens` — they take
-  // `max_completion_tokens` instead. OpenAI-only quirk; every other
-  // compatible provider still expects `max_tokens`.
-  const usesCompletionTokensParam =
-    config.provider === "OPENAI" && /^o\d/.test(config.model.trim());
+  const requestMessages = toOpenAIMessages(systemPrompt, messages, config);
 
   const requestBody: Record<string, unknown> = {
     model: config.model,
     messages: requestMessages,
-    ...(usesCompletionTokensParam
-      ? { max_completion_tokens: maxTokens }
-      : { max_tokens: maxTokens }),
+    ...modelFields(config, maxTokens),
   };
   if (reasoningEffort !== undefined) requestBody.reasoning_effort = reasoningEffort;
   if (tools?.length) {
@@ -918,21 +1021,23 @@ async function callOpenAICompatible(
     // means the MODEL cannot do native function-calling (gemma3,
     // deepseek-reasoner, …) — signal the caller to downgrade to
     // prompt-embedding instead of failing the run (plan §2.1).
-    if (tools?.length && response.status === 400 && /tool|function/i.test(errorText)) {
+    const refusal = new ProviderHttpError(config.provider, config.model, response.status, errorText);
+    // A missing signature is a fault of the request, not of the model; without its tools the run would go on half blind.
+    if (tools?.length && response.status === 400 && /tool|function/i.test(errorText) && !/signature/i.test(errorText) && !isRetiredRefusal(refusal)) {
       throw new ToolsUnsupportedError(config.provider, config.model);
     }
-    throw new ProviderHttpError(config.provider, config.model, response.status);
+    throw refusal;
   }
 
   const data = await response.json() as any;
   const choice = data.choices?.[0] ?? {};
   const message = choice.message ?? {};
   // `content` is null when the model answers with tool calls only.
-  const content = typeof message.content === "string" ? message.content : "";
+  const content = openAIText(message.content);
   const usage = data.usage ?? {};
   const inputTokens = usage.prompt_tokens ?? usage.prompt_eval_count;
   const outputTokens = usage.completion_tokens ?? usage.eval_count;
-  const toolCalls = normalizeOpenAIToolCalls(message.tool_calls);
+  const toolCalls = withCarry(normalizeOpenAIToolCalls(message.tool_calls), message, config);
 
   return {
     content,
@@ -958,6 +1063,9 @@ async function callOpenAICompatible(
 
 // ─── Google Gemini implementation ─────────────────────────
 
+/** `promptFeedback.blockReason` and the finish reasons that mean "held back" (generateContent reference). */
+const GEMINI_REFUSALS = /^(SAFETY|RECITATION|LANGUAGE|OTHER|BLOCKLIST|PROHIBITED_CONTENT|SPII|MODEL_ARMOR|IMAGE_\w+)$/;
+
 async function callGoogle(
   config: AIClientConfig,
   systemPrompt: string,
@@ -968,7 +1076,7 @@ async function callGoogle(
 ): Promise<ChatCompletionResult> {
   // Convert canonical transcript to Gemini format (functionCall /
   // functionResponse parts included — see toGeminiContents).
-  const contents = toGeminiContents(messages);
+  const contents = toGeminiContents(messages, config.model);
 
   // API key travels in the x-goog-api-key header — NOT the URL query
   // string, which leaks into access logs and proxies (D-001).
@@ -993,17 +1101,19 @@ async function callGoogle(
 
   if (!response.ok) {
     const errorText = await response.text().catch(() => "unknown error");
-    if (tools?.length && response.status === 400 && /tool|function/i.test(errorText)) {
+    const refusal = new ProviderHttpError("GOOGLE", config.model, response.status, errorText);
+    // "Function call … is missing a thought_signature" speaks about the request, not about what the model can do.
+    if (tools?.length && response.status === 400 && /tool|function/i.test(errorText) && !/signature/i.test(errorText) && !isRetiredRefusal(refusal)) {
       throw new ToolsUnsupportedError("GOOGLE", config.model);
     }
-    throw new ProviderHttpError("GOOGLE", config.model, response.status);
+    throw refusal;
   }
 
   const data = await response.json() as any;
   const candidate = data.candidates?.[0] ?? {};
   const parts: any[] = Array.isArray(candidate.content?.parts) ? candidate.content.parts : [];
-  const content = parts
-    .filter((p) => typeof p?.text === "string")
+  const text = parts
+    .filter((p) => typeof p?.text === "string" && p.thought !== true)
     .map((p) => p.text)
     .join("");
   const usage = data.usageMetadata ?? {};
@@ -1013,15 +1123,29 @@ async function callGoogle(
   const outputTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
   const uncounted = usage.totalTokenCount != null && usage.totalTokenCount > inputTokens + outputTokens;
 
-  // Gemini has no tool-call ids — synthesize stable ones so the canonical
-  // transcript (and the tool-result round trip) can reference them.
+  // Older Gemini models give their calls no id — synthesize stable ones so the
+  // canonical transcript (and the tool-result round trip) can reference them.
   const toolCalls: ChatToolCall[] = parts
     .filter((p) => p?.functionCall && typeof p.functionCall.name === "string")
-    .map((p, i) => ({
-      id: `gemini_call_${i}`,
-      name: p.functionCall.name as string,
-      argumentsJson: JSON.stringify(p.functionCall.args ?? {}),
-    }));
+    .map((p, i) => {
+      const ownId = typeof p.functionCall.id === "string" && p.functionCall.id !== "";
+      const signature = typeof p.thoughtSignature === "string" && p.thoughtSignature !== "";
+      return {
+        id: ownId ? p.functionCall.id as string : `gemini_call_${i}`,
+        name: p.functionCall.name as string,
+        argumentsJson: JSON.stringify(p.functionCall.args ?? {}),
+        ...(ownId || signature ? { carry: {
+          by: modelId(config),
+          ...(signature ? { signature: p.thoughtSignature as string } : {}),
+          ...(ownId ? { ownId: true as const } : {}),
+        } } : {}),
+      };
+    });
+
+  // A held back prompt has no candidate at all; a held back answer names its reason instead of STOP.
+  const reason: unknown = data.promptFeedback?.blockReason ?? candidate.finishReason;
+  const refused = toolCalls.length === 0 && typeof reason === "string" && GEMINI_REFUSALS.test(reason);
+  const content = text;
 
   return {
     content,
@@ -1039,7 +1163,7 @@ async function callGoogle(
           ? "stop"
           : candidate.finishReason === "MAX_TOKENS"
             ? "length"
-            : "unknown",
+            : refused ? "refused" : "unknown",
     ...(tools?.length ? { toolUseMode: "native" as const } : {}),
   };
 }

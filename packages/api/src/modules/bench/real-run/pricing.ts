@@ -29,6 +29,9 @@ export const PRICE_WARNING = "prices not verified by the founder; check pricing.
 const SRC = "lib/modelPricing.ts (public list prices mirror)";
 export const REAL_RUN_PRICES: Record<string, RealRunPrice> = {
   "ANTHROPIC/claude-sonnet-5-5": { inputPerM: 2, outputPerM: 10, asOf: "2026-11-01", source: SRC },
+  "OPENAI/gpt-6-sol": { inputPerM: 2, outputPerM: 10, asOf: "2026-12-25", source: SRC },
+  "GOOGLE/gemini-3.5-flash-lite": { inputPerM: 0.3, outputPerM: 2.5, asOf: "2026-12-25", source: SRC },
+  // No longer offered; kept so that an earlier run can still be priced.
   "OPENAI/gpt-4o": { inputPerM: 2.5, outputPerM: 10, asOf: "2026-06-01", source: SRC },
   "GOOGLE/gemini-1.5-pro": { inputPerM: 1.25, outputPerM: 5, asOf: "2026-06-01", source: SRC },
 };
@@ -42,11 +45,11 @@ export const CONSERVATIVE_COST_PROVIDERS: ReadonlySet<string> = new Set(["GOOGLE
 
 export const REAL_RUN_DEFAULT_MODELS: Record<string, string> = {
   ANTHROPIC: "claude-sonnet-5-5",
-  OPENAI: "gpt-4o",
-  GOOGLE: "gemini-1.5-pro",
+  OPENAI: "gpt-6-sol",
+  GOOGLE: "gemini-3.5-flash-lite",
 };
 
-/** GOOGLE's default model may be retired: it joins a run only with an explicit --model-GOOGLE. */
+/** GOOGLE joins a run only with an explicit --model-GOOGLE. */
 export const REAL_RUN_DEFAULT_PROVIDERS: readonly string[] = ["ANTHROPIC", "OPENAI"];
 
 export function priceFor(provider: string, model: string, table = REAL_RUN_PRICES): RealRunPrice | null {

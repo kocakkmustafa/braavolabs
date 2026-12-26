@@ -17,10 +17,11 @@ import { useApprovalDecision } from "../../lib/useApprovalDecision";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../lib/store";
 import { sounds } from "../../lib/sounds";
 import { ApprovalsEmpty, ApprovalsLoadError, ApprovalsLoading } from "./ApprovalsStatus";
-import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsView, initialApprovalsLoad, startApprovalsLoad, type ApprovalsLoad } from "../../lib/approvalsState";
+import { approvalsAlert, approvalsFailed, approvalsLoaded, approvalsRemove, approvalsReplace, approvalsView, initialApprovalsLoad, startApprovalsLoad, type ApprovalsLoad } from "../../lib/approvalsState";
 import { controlRefused, decisionErrorKind, decisionMessageKey, needsStopReason, refreshesLists, reviewToSend } from "../../lib/inboxActions";
 import BrandMotion from "../BrandMotion";
 import { approvalMotion } from "../../lib/brandMotion";
+import { decideCard, oneTap, waitingLines } from "../../lib/approvalOpen";
 import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "./ApprovalReading";
 
@@ -40,6 +41,8 @@ export default function ApprovalsLegacy() {
   const requestSeq = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Nothing was sent: what to do, said on the card itself. */
+  const [look, setLook] = useState<{ id: string; text: string } | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const noteRef = useRef<string | undefined>(undefined);
   // Karara bağlanmış kimlikler: tazeleme yanıtı onları listeye geri getirmesin (ApprovalCenter ile aynı kural).
@@ -56,12 +59,29 @@ export default function ApprovalsLegacy() {
 
   useEffect(() => { loadApprovals(); }, [loadApprovals]);
 
+  /** False once the person left this page. */
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const decide = useApprovalDecision({
     scopeKey: sessionRevision,
     captureSession: captureAuthSession,
     isSessionCurrent: (session) => !!session.token && isAuthSessionCurrent(session),
-    request: async (id, decision) => ({ ran: true, result: await api.decideApproval(token!, id, decision, noteRef.current, reviewToSend(approvals.find((a) => a.id === id), decision)) }),
-    onBusy: (_id, busy) => { setLoading(busy); if (busy) setError(null); },
+    request: async (id, decision) => {
+      const card = approvals.find((a) => a.id === id);
+      if (!card) return { ran: false };
+      const note = noteRef.current;
+      const session = captureAuthSession();
+      const tap = oneTap(() => isAuthSessionCurrent(session) ? captureAuthSession().token : null, () => here.current);
+      const answer = await decideCard<any, unknown>(card, decision, (cardId, shown) => api.openApproval(tap.token(), cardId, shown),
+        (now, window) => api.decideApproval(tap.yes(), id, decision, note, reviewToSend(now, decision), window));
+      if (answer.kind === "sent") return { ran: true, result: answer.result };
+      // Nothing was sent: the card is shown as it is now, and only another tap says yes to that.
+      setLoad((prev) => approvalsReplace(prev, answer.card));
+      if (answer.closed) { setError(t(answer.say)); loadApprovals(); }
+      else if (!answer.card.onlyNo) setLook({ id, text: t(answer.say) });
+      return { ran: false };
+    },
+    onBusy: (_id, busy) => { setLoading(busy); if (busy) { setError(null); setLook(null); } },
     onCommit: (id) => { committed.current.add(id); setLoad((prev) => approvalsRemove(prev, id)); },
     onSuccess: (decision) => decision === "APPROVED" ? sounds.success() : sounds.click(),
     onBlocked: (reason) => {
@@ -77,6 +97,8 @@ export default function ApprovalsLegacy() {
       sounds.error();
     },
   });
+
+  const when = (iso: string) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" });
 
   if (!hydrated || !token) return (
     <div className="flex items-center justify-center min-h-[60vh]">
@@ -200,7 +222,7 @@ export default function ApprovalsLegacy() {
                   ↗ {a.runId?.slice(0, 8)}
                 </a>
                 <span className="bv-caption" style={{ marginInlineStart: "auto" }}>
-                  {formatDisplayDateTime(a.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}
+                  {waitingLines(a, when, t)?.map((line) => <span key={line} style={{ display: "block" }}>{line}</span>) ?? when(a.createdAt)}
                 </span>
               </div>
 
@@ -239,6 +261,8 @@ export default function ApprovalsLegacy() {
                   />
                 </div>
               )}
+
+              {look?.id === a.id && <p role="alert" className="bv-caption mb-4" style={{ color: "var(--bv-status-failed)" }}>{look!.text}</p>}
 
               {/* Divider */}
               <div className="bv-divider mb-4" />

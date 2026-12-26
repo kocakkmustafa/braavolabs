@@ -37,7 +37,7 @@ import { createHandoff } from "../../src/modules/run/handoff.service";
 
 const OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
 const OLLAMA_MODEL = "gemma3:4b";
-const OPENAI_MODEL = "gpt-4o-mini";
+const OPENAI_MODEL = "gpt-6-luna";
 const EVIDENCE_DIR =
   process.env.E3_EVIDENCE_DIR ??
   resolve(process.cwd(), "findings-e3");

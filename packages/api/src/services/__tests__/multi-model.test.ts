@@ -11,6 +11,7 @@
  *   • cost = REAL sum of candidates + synthesizer (rule #8 accounting);
  *     candidate phase reaching maxCostUsd skips the synthesis call.
  */
+import { retiredModelMessage } from "../../lib/retired-models";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../../lib/logger", () => ({
@@ -224,6 +225,13 @@ describe("compareAcrossModels — candidate failures (allSettled)", () => {
     expect(await compareAcrossModels(TENANT, "task")).toMatchObject({ synthesisStatus: "unavailable", synthesizerError: "Global stop is engaged (company)" });
     runAgentLoopMock.mockRejectedValue(stop());
     await expect(compareAcrossModels(TENANT, "task")).rejects.toThrow("Global stop is engaged (company)");
+  });
+
+  it("a model that is no longer offered is named, as a candidate and as the synthesizer", async () => {
+    const ended = () => Object.assign(new Error(retiredModelMessage("OPENAI", "gpt-4o")), { name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o", costSoFarUsd: 0 });
+    const error = ended().message;
+    runAgentLoopMock.mockRejectedValueOnce(ended()).mockResolvedValueOnce(loopResult()).mockResolvedValueOnce(loopResult()).mockRejectedValueOnce(ended());
+    expect(await compareAcrossModels(TENANT, "task")).toMatchObject({ failed: [{ error }], synthesisStatus: "unavailable", synthesizerError: error });
   });
 
   it("includes failed candidates before starting a debate round", async () => {

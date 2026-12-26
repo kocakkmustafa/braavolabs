@@ -134,6 +134,10 @@ describe("classifyProviderError — TRANSIENT / FAILOVER / FATAL", () => {
     ).toBe("TRANSIENT");
   });
 
+  it("a model that is gone (410) is no reason to ask another provider", () => {
+    expect(classifyProviderError(new Error("GROQ API error 410"))).toBe("FATAL");
+  });
+
   it("401 / 402 / 403 / quota / credit → FAILOVER (next chain link)", () => {
     expect(classifyProviderError(new Error("DEEPSEEK API error 401: invalid api key"))).toBe(
       "FAILOVER",

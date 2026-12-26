@@ -7,7 +7,7 @@ import { decisionErrorKind, actionOkKey, decideResult, decisionMessageKey, recei
 import {
   createRowLock, failLoad, finishLoad, refreshGroupsFirstPage, refreshRunsFirstPage, startLoad, type Load,
 } from "./inboxState";
-import { allowedActions, mergeById } from "./inbox";
+import { actionErrorKey, allowedActions, mergeById } from "./inbox";
 import { ApprovalGroups, type T } from "../components/inbox/InboxParts";
 
 vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a href={href} {...p}>{children}</a> }));
@@ -55,11 +55,15 @@ describe("onay kararı sonucu (ENGEL 1, 5)", () => {
     expect(decisionMessageKey(r.kind)).toBe("app.inbox.takenBack");
     expect(refreshesLists(r.kind)).toBe(true);
   });
+  it("OTO-02: a run that cannot go on for its budget says so, whatever was asked of it", () => {
+    for (const [code, key] of [["RUN_BUDGET_NO_ROOM", "noRoom"], ["RUN_BUDGET_UNREADABLE", "unreadable"]]) expect(actionErrorKey({ status: 409, code })).toBe(`app.approvals.waiting.${key}`);
+    expect(actionErrorKey({ status: 409 })).toBe("app.inbox.conflict.generic");
+  });
   it("an answer whose card leaves the list is told above the list, in both inboxes", () => {
     for (const page of ["InboxLegacy", "JobsInbox"]) {
       const source = readFileSync(new URL(`../components/inbox/${page}.tsx`, import.meta.url), "utf8");
       expect(source, page).toMatch(/if \(key && refreshesLists\(res\.kind\)\) setGone\(\{ run, text: t\(key\) \}\);\s+else if \(key\) setApprovalErrors\(/);
-      expect(source, page).toMatch(/setApprovalErrors\(.*\n    setGone\(null\);\n    const res = await decideResult/); // an old answer does not stand beside the next one
+      expect(source, page).toMatch(/setApprovalErrors\(.*\n    setGone\(null\);\n(?:    const (?:session|tap) = .*\n)*    const res = await decideResult/); // an old answer does not stand beside the next one
       expect(source, page).toContain("<bdi>{gone.run}</bdi>: {gone.text}</p>"); // and it names its run
       expect(source.match(/setNotice\(/g), page).toHaveLength(2); // the lasting warning is never written over
     }

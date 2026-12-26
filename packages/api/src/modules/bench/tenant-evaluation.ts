@@ -23,6 +23,7 @@ import { ROLE_RANK, roleCan, type AppRole } from "../../lib/rbac";
 import { tenantBudgetSet } from "../../lib/provider-authority";
 import { SpendBlocked } from "../../lib/provider-reservation";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { isRetiredRefusal } from "../../lib/retired-models";
 import { AppError } from "../../middleware/error";
 import { isModelCompatibleWithProvider, LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { listTenantProviderLinks, type ProviderChainLink } from "../../services/provider-chain";
@@ -52,6 +53,7 @@ export const EVALUATION_ERROR = {
   COST_CAP: "COST_CAP",
   BUDGET_SET: "BUDGET_SET",
   MODEL_NOT_ALLOWED: "MODEL_NOT_ALLOWED",
+  MODEL_NOT_OFFERED: "MODEL_NOT_OFFERED",
   STOPPED: "STOPPED",
   /** The answer was empty or cut at the output limit: a score would measure the limit, not the profile. */
   OUTPUT_LIMIT: "OUTPUT_LIMIT",
@@ -313,6 +315,7 @@ function refusalOf(err: unknown): EvaluationError {
   if (err instanceof TeamModelDenied) return "MODEL_NOT_ALLOWED";
   if (err instanceof UnsupportedReasoningEffortError) return "UNSUPPORTED_EFFORT";
   if (err instanceof ScopeStopError) return "STOPPED";
+  if (isRetiredRefusal(err)) return "MODEL_NOT_OFFERED";
   if (err instanceof SpendBlocked) return err.reason.startsWith("budget") ? "BUDGET_SET" : "RUN_ERROR";
   return "RUN_ERROR";
 }

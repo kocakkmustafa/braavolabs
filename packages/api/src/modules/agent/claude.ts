@@ -15,7 +15,7 @@ import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthor
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { mintSingleSend, type SingleSend } from "../../lib/single-send";
-import { isMeteredRoute, measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
+import { isMeteredRoute, listPriceAt, measureCall, routeOf, worstCaseMicros } from "../spend-cap/route-policy";
 import { observeServerLoop } from "../run/execution-host";
 import { ResumeClaimError, drainDispatches } from "./resume-claim";
 import { Prisma } from "@prisma/client";
@@ -42,6 +42,7 @@ import {
   type ChatToolCall,
   type ChatToolDef,
 } from "../../services/ai-client";
+import { isRetiredRefusal } from "../../lib/retired-models";
 import {
   buildTenantProviderChain,
   classifyProviderError,
@@ -246,7 +247,7 @@ function costForUsage(
     return (inputTokens / 1_000_000) * p.input + (outputTokens / 1_000_000) * p.output;
   }
   if (FREE_PROVIDERS.has(provider)) return 0;
-  const price = priceForModel(model);
+  const price = listPriceAt(model, inputTokens) ?? priceForModel(model);
   if (!price) {
     logger.warn(
       { provider, model },
@@ -1608,6 +1609,8 @@ async function runProviderAgentLoopInner(
                 // The log is then the only trace of the possible charge. Ids only: neither error may carry provider data here.
                 .catch(() => logger.error({ tenantId: gov.tenantId, runId: gov.runId, runStepId: gov.runStepId, provider: sendConfig.provider },
                   "Member key: a failed send of unknown cost could not be recorded"));
+              // The sentence names only the model; the step ends with it, as every refusal of a model does.
+              if (isRetiredRefusal(err)) throw err;
               throw new SpendBlocked("unavailable");
             });
           }
@@ -1629,7 +1632,7 @@ async function runProviderAgentLoopInner(
             settled = posted;
             return posted.result;
           } catch (err) {
-            if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked) throw err;
+            if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked || isRetiredRefusal(err)) throw err;
             throw new SpendBlocked("unavailable");
           }
         }
@@ -1826,7 +1829,8 @@ async function runProviderAgentLoopInner(
     }).finally(() => { ledger.acted ||= progress.begun.size > 0; });
 
     turns.push({
-      content: result.content,
+      // An empty answer would look like finished work without a result.
+      content: result.content || (result.stopReason === "refused" ? "[The provider held the answer back and gave no text.]" : result.content),
       toolCalls: toolCallResults,
       inputTokens: result.inputTokens,
       outputTokens: result.outputTokens,

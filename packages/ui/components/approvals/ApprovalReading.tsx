@@ -1,4 +1,5 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
+import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
 import { contentCut, escapeTexts, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
@@ -11,6 +12,7 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
   const { target, agentText } = escapeTexts(approval);
   const hidden = hiddenFields(approval);
   const cut = contentCut(approval);
+  const onlyNo = onlyNoOf(approval as { id?: unknown; onlyNo?: string });
   const replay = isMakeReplay(approval);
   const outside = outsideAsk(approval);
   if (!outside && !target && !agentText && !hidden && !cut && !replay) return null;
@@ -34,7 +36,8 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
           {hidden.more > 0 && <p style={note}>{say("valuesUnnamed", { n: hidden.more })}</p>}
         </div>
       )}
-      {cut && <p role="note" data-testid="approval-cut" style={note}>{say(ownContent(approval.artifact)?.changed ? "changed" : "cut")}</p>}
+      {onlyNo ? <p role="alert" data-testid="approval-only-no" style={note}>{t(blockedKey(onlyNo))}</p>
+        : cut && <p role="note" data-testid="approval-cut" style={note}>{say(ownContent(approval.artifact)?.changed ? "changed" : "cut")}</p>}
     </div>
   );
 }

@@ -1,11 +1,12 @@
 "use client";
 import Link from "next/link";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { InboxBucket, JobReceipt } from "@ai-company-os/core";
 import {
   allowedActions, nextTabIndex, receiptVerified,
   type InboxApproval, type InboxApprovalGroup, type InboxRun, type RunAction,
 } from "../../lib/inbox";
+import { waitingLines } from "../../lib/approvalOpen";
 import { needsStopReason } from "../../lib/inboxActions";
 import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "../approvals/ApprovalReading";
@@ -115,6 +116,8 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   // BRA-240 (#386 Ş1): `dangerGate` (yalnız bayrak `UX_INBOX` açıkken) onay merkezindeki güvenceyi taşır: harcama / yüksek risk /
   // geri alınamaz (okunamayan tutar dâhil) onayda onay ifadesi yazılana dek "Approve" devre dışı. Verilmezse eski davranış birebir.
   const [typed, setTyped] = useState("");
+  // What was typed as a yes belongs to the text it was typed under.
+  useEffect(() => { setTyped(""); }, [a.shown]);
   const [reason, setReason] = useState("");
   const gated = dangerGate && isDangerous(a as unknown as Pick<CenterApproval, "amountUsd" | "details">);
   const phrase = t("app.approvalCenter.danger.phrase");
@@ -133,7 +136,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
         {approvalTitle(a, t) || a.metadata?.toolName || a.type || t("app.inbox.approvalUntitled")}
       </p>
       <p style={muted}>
-        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null].filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}
+        {[a.metadata?.toolName, amount ? t("app.inbox.amount", { value: amount }) : null, ...(waitingLines(a, (iso) => when(iso, locale), t) ?? [when(a.createdAt, locale), expires ? t("app.inbox.expires", { value: expires }) : null])].filter(Boolean).map((part, i) => <Fragment key={i}>{i > 0 && " · "}<bdi>{part}</bdi></Fragment>)}
       </p>
       {risk && <p data-testid="job-risk" style={{ ...muted, fontWeight: 600 }}>{risk}</p>}
       {content && <ArtifactView artifact={content} t={t} />}

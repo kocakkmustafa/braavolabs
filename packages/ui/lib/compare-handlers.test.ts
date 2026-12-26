@@ -160,6 +160,31 @@ describe("actual company page load retirement", () => {
 });
 
 
+describe("an agent's model that is no longer offered", () => {
+  const notice = "app.settings.aiModelRetired";
+  const page = async (model: string, aiConfig: unknown) => {
+    const h = compareHarness(resolve(process.cwd(), "app/companies/[id]/page.tsx"));
+    h.aiConfig = aiConfig;
+    h.pendingCompany = deferred(); h.render();
+    h.pendingCompany.resolve({ id: h.companyId, name: "Synthetic", status: "ACTIVE", pipelines: [], agents: [{ id: "a", name: "A", role: "r", model, tools: [] }] });
+    await settle(); h.render();
+    h.where((n: any) => n.props?.className === "bv-glass" && n.props.onClick).props.onClick(); // the model stands on the opened card
+    h.render(); for (let i = 0; i < 3; i++) { await settle(); h.render(); }
+    return h;
+  };
+  it("is told where the workspace's own provider has ended it", async () => {
+    expect((await page("claude-sonnet-4-20250514", { provider: "ANTHROPIC" })).text()).toContain(notice);
+  });
+  it.each([["another provider", { provider: "GROQ" }], ["no provider", { provider: null }]])("is not told with %s, where the name is not used", async (_name, config) => {
+    const h = await page("claude-sonnet-4-20250514", config);
+    expect(h.text()).toContain("claude-sonnet-4-20250514");
+    expect(h.text()).not.toContain(notice);
+  });
+  it("asks for the provider only when there is an old name", async () => {
+    expect((await page("claude-sonnet-5-5", { provider: "ANTHROPIC" })).calls.filter((c: any[]) => c[0] === "ai")).toEqual([]);
+  });
+});
+
 describe("loaded company owner scope before effects", () => {
   const page = () => compareHarness(resolve(process.cwd(), "app/companies/[id]/page.tsx"));
   it.each(["new tenant", "new login in same tenant"])("hides an already loaded company synchronously for %s on the same route", async kind => {

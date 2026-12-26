@@ -88,6 +88,53 @@ describe("streamOpenAICompatible", () => {
   });
 });
 
+describe("rules by model", () => {
+  const TOOL = [{ name: "t", description: "d", inputSchema: { type: "object" } }];
+  const sent = async (provider: any, model: string, messages: any[] = [{ role: "user", content: "q" }]) => {
+    const fetchImpl = fakeFetch(sse("[DONE]"));
+    await collectStream(streamOpenAICompatible({ provider, model }, { messages, maxTokens: 10, tools: TOOL }, { fetchImpl }));
+    return JSON.parse((fetchImpl.mock.calls[0] as any)[1].body);
+  };
+
+  it("names the limit as the model wants it and turns thinking off where the provider allows it", async () => {
+    const gpt = await sent("OPENAI", "gpt-6-sol");
+    expect(gpt).toMatchObject({ max_completion_tokens: 10, reasoning_effort: "none" });
+    expect(gpt).not.toHaveProperty("max_tokens");
+    expect(await sent("DEEPSEEK", "deepseek-flash")).toMatchObject({ max_tokens: 10, thinking: { type: "disabled" } });
+    expect(await sent("QWEN", "qwen4-max")).toMatchObject({ max_tokens: 10, enable_thinking: false });
+    expect(await sent("GROQ", "openai/gpt-oss-120b")).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("sends reasoning back with the tool calls, and only to the model that wrote it", async () => {
+    const fetchImpl = fakeFetch(sse(
+      { choices: [{ delta: { reasoning_content: "first " } }] },
+      { choices: [{ delta: { reasoning_content: "second" } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "a", function: { name: "t", arguments: "{}" } }, { index: 1, id: "b", function: { name: "t", arguments: "{}" } }] } }] },
+      { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      "[DONE]",
+    ));
+    const { toolCalls } = await collectStream(streamOpenAICompatible({ provider: "KIMI", model: "kimi-k3" }, { messages: [], maxTokens: 10 }, { fetchImpl }));
+    expect(toolCalls.map((c) => c.carry)).toEqual([{ by: "KIMI/kimi-k3", message: { reasoning_content: "first second" } }, undefined]);
+    const history = [{ role: "assistant", content: "", toolCalls }, { role: "tool", toolCallId: "a", content: "r" }, { role: "tool", toolCallId: "b", content: "r" }];
+    const same = await sent("KIMI", "kimi-k3", history);
+    expect(same.messages[0].reasoning_content).toBe("first second");
+    expect(JSON.stringify(same)).not.toContain("carry");
+    expect(JSON.stringify(await sent("GROQ", "openai/gpt-oss-120b", history))).not.toContain("first second");
+  });
+
+  it("keeps the pieces of a reasoning list in order and reads an answer that comes as a list", async () => {
+    const fetchImpl = fakeFetch(sse(
+      { choices: [{ delta: { reasoning_details: [{ index: 0, text: "x" }] } }] },
+      { choices: [{ delta: { reasoning_details: [{ index: 0, text: "y" }], content: [{ type: "thinking", thinking: [] }, { type: "text", text: "Hello" }] } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: "a", function: { name: "t", arguments: "{}" } }] }, finish_reason: "tool_calls" }] },
+      "[DONE]",
+    ));
+    const result = await collectStream(streamOpenAICompatible({ provider: "OPENROUTER", model: "openai/gpt-6-sol" }, { messages: [], maxTokens: 10 }, { fetchImpl }));
+    expect(result.text).toBe("Hello");
+    expect(result.toolCalls[0].carry?.message).toEqual({ reasoning_details: [{ index: 0, text: "x" }, { index: 0, text: "y" }] });
+  });
+});
+
 describe("streamAnthropic", () => {
   it("maps official SDK stream events to normalized events", async () => {
     const events = [

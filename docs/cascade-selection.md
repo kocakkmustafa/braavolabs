@@ -12,7 +12,7 @@ as Ask, without a company ID. It returns `Cache-Control: private, no-store`:
 {
   "selectionContract": "exact-single-v1",
   "selections": [
-    {"provider": "OPENAI", "model": "gpt-4o", "reasoningEfforts": []}
+    {"provider": "OPENAI", "model": "gpt-6-sol", "reasoningEfforts": []}
   ]
 }
 ```

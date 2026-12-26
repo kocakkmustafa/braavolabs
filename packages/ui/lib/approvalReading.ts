@@ -1,3 +1,4 @@
+import { onlyNoOf } from "./approvalOpen";
 /**
  * KOD-02: what a person can read of a waiting approval. One rule for every web approval, the same as on the phone
  * (mobile `lib/inboxModel.ts`): nobody approves content of which only the beginning is here, and an input value that the
@@ -13,6 +14,8 @@ export interface ReadableApproval {
   descriptionCut?: unknown;
   /** OTO-02: who asks and what, when it is a program outside and no agent. */
   outsideAsk?: unknown;
+  /** OTO-02 (`lib/approvalOpen.ts`): the server said that only a no is possible now, and why. */
+  onlyNo?: string;
 }
 type Artifact = NonNullable<ReadableApproval["artifact"]>;
 
@@ -46,7 +49,7 @@ const cutBehind = (value: unknown, length: number) => typeof value === "string" 
 
 /** Something of what would be approved is not here: no yes is offered. An older server only ends a text with a sign, behind a fixed length. */
 export function contentCut(a: ReadableApproval): boolean {
-  if (a.descriptionCut) return true;
+  if (onlyNoOf(a as { id?: unknown; onlyNo?: string }) || a.descriptionCut) return true;
   // What an escape would reach is not here at all: a stored target that the server could not read.
   if (a.type === "SANDBOX_ESCAPE" && !escapeTexts(a).target) return true;
   // An outside program that asks without its name or its words: nobody knows what the yes would be to.

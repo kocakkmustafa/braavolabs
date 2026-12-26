@@ -11,6 +11,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useRef, useState, useId } from "react";
 import { useRouter } from "next/navigation";
+import { isRetiredModel, OFFERED_MODELS } from "@/lib/model-lists";
 import { useTranslations } from "next-intl";
 import { prepareExportPart, type ExportProgress } from "../../lib/personal-export";
 import { api, apiFetch, ApiRequestError } from "../../lib/api";
@@ -78,25 +79,24 @@ const NAV_ITEMS = [
 // STATIC FALLBACK catalogue only: the live list comes from
 // GET /api/v1/settings/ai-providers/:provider/models (JIT proxy, 5-min
 // server cache) and this list is used when that endpoint is unavailable or
-// the tenant has no key for the provider. Keep it in sync with
-// PROVIDER_MODELS in ai-client.ts.
+// the tenant has no key for the provider (lib/model-lists.ts).
 //
 // Forge palette rule: NO GREEN anywhere (ok/success = arc-blue #3B82F6
 // family). D-012: OPENAI/OLLAMA/LMSTUDIO chips used to be green/emerald
 // (#10a37f/#34d399/#10b981) — remapped to the blue family below.
 const RAW_PROVIDER_LABELS: Record<string, { label: string; color: string; models: string[]; local?: boolean; defaultBaseUrl?: string; setupHint?: string }> = {
-  ANTHROPIC:  { label: "Anthropic Claude",   color: "#d97706", models: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] },
-  OPENAI:     { label: "OpenAI",             color: "#38bdf8", models: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "o1", "o1-mini"] },
-  GOOGLE:     { label: "Google Gemini",      color: "#4285f4", models: ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-pro"] },
-  MISTRAL:    { label: "Mistral AI",         color: "#ff6b35", models: ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "open-mistral-7b"] },
-  GROQ:       { label: "Groq",               color: "#f97316", models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"] },
-  OPENROUTER: { label: "OpenRouter",         color: "#8b5cf6", models: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5", "meta-llama/llama-3.3-70b-instruct", "google/gemini-pro-1.5"] },
-  DEEPSEEK:   { label: "DeepSeek",           color: "#4d6bfe", models: ["deepseek-chat", "deepseek-reasoner", "deepseek-coder"] },
-  KIMI:       { label: "Kimi (Moonshot)",    color: "#6366f1", models: ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k", "moonshot-v1-auto"] },
-  QWEN:       { label: "Qwen (DashScope)",   color: "#7c3aed", models: ["qwen-max", "qwen-plus", "qwen-turbo", "qwen-long", "qwen2.5-72b-instruct", "qwen2.5-32b-instruct"] },
+  ANTHROPIC:  { label: "Anthropic Claude",   color: "#d97706", models: OFFERED_MODELS.ANTHROPIC },
+  OPENAI:     { label: "OpenAI",             color: "#38bdf8", models: OFFERED_MODELS.OPENAI },
+  GOOGLE:     { label: "Google Gemini",      color: "#4285f4", models: OFFERED_MODELS.GOOGLE },
+  MISTRAL:    { label: "Mistral AI",         color: "#ff6b35", models: OFFERED_MODELS.MISTRAL },
+  GROQ:       { label: "Groq",               color: "#f97316", models: OFFERED_MODELS.GROQ },
+  OPENROUTER: { label: "OpenRouter",         color: "#8b5cf6", models: OFFERED_MODELS.OPENROUTER },
+  DEEPSEEK:   { label: "DeepSeek",           color: "#4d6bfe", models: OFFERED_MODELS.DEEPSEEK },
+  KIMI:       { label: "Kimi (Moonshot)",    color: "#6366f1", models: OFFERED_MODELS.KIMI },
+  QWEN:       { label: "Qwen (DashScope)",   color: "#7c3aed", models: OFFERED_MODELS.QWEN },
   // Cerebras + Zhipu GLM — OpenAI-compatible cloud, generous free tiers (Forge FAZ 1 / 1A)
-  CEREBRAS:   { label: "Cerebras (free tier)", color: "#f59e0b", models: ["gpt-oss-120b", "glm-4.7"] },
-  ZHIPU:      { label: "Zhipu GLM (free Flash)", color: "#818cf8", models: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash", "glm-4.7", "glm-4.6"] },
+  CEREBRAS:   { label: "Cerebras (free tier)", color: "#f59e0b", models: OFFERED_MODELS.CEREBRAS },
+  ZHIPU:      { label: "Zhipu GLM (free Flash)", color: "#818cf8", models: OFFERED_MODELS.ZHIPU },
   // Self-hosted / local-first providers — runs on the user's own hardware
   // (laptop, on-prem server, private cloud). Tenant supplies a baseUrl
   // pointing at their own /v1/chat/completions endpoint. Plan-gated to
@@ -105,13 +105,13 @@ const RAW_PROVIDER_LABELS: Record<string, { label: string; color: string; models
   OLLAMA:     {
     label: "Ollama (self-hosted · Gemma 3)", color: "var(--color-primary)", local: true,
     defaultBaseUrl: "http://localhost:11434/v1",
-    models: ["gemma3:4b", "gemma3:12b", "gemma3:27b", "llama3.2:3b", "llama3.3:70b", "qwen2.5:14b", "qwen2.5-coder:14b", "deepseek-r1:8b", "phi3:14b"],
+    models: OFFERED_MODELS.OLLAMA,
     setupHint: "Install ollama.com → run `ollama pull gemma3:4b` → keep terminal open with `ollama serve`",
   },
   LMSTUDIO:   {
     label: "LM Studio (self-hosted)", color: "#2563eb", local: true,
     defaultBaseUrl: "http://localhost:1234/v1",
-    models: ["google/gemma-3-4b-it", "google/gemma-3-12b-it", "meta-llama/llama-3.2-3b-instruct", "qwen/qwen2.5-14b-instruct"],
+    models: OFFERED_MODELS.LMSTUDIO,
     setupHint: "Install lmstudio.ai → load Gemma 3 4B → start Local Server",
   },
   CUSTOM:     {
@@ -208,6 +208,8 @@ function SettingsContent() {
   const [notifs, setNotifs] = useState({
     runCompleted: true, spendApproval: true, pipelineErrors: true,
   });
+  /** Null: this server has no daily reminder. */
+  const [reminders, setReminders] = useState<boolean | null>(null);
   const [notifsLoaded, setNotifsLoaded] = useState(false);
 
   // Profile state — loaded from /users/me, saved via PATCH /users/me
@@ -289,6 +291,7 @@ function SettingsContent() {
     api.getNotificationPrefs(token).then((p) => {
       if (!publish()) return;
       setNotifs({ spendApproval: p.approvals, pipelineErrors: p.risks, runCompleted: p.runs });
+      setReminders(typeof p.approvalReminders === "boolean" ? p.approvalReminders : null);
       setNotifsLoaded(true);
     }).catch(() => { if (publish()) setNotifsLoaded(true); });
     api.listCompanies(token).then((c: any[]) => {
@@ -494,6 +497,7 @@ function SettingsContent() {
         approvals: notifs.spendApproval,
         risks: notifs.pipelineErrors,
         runs: notifs.runCompleted,
+        ...(reminders === null ? {} : { approvalReminders: reminders }),
       });
       if (!current()) return;
       setSaved(true);
@@ -787,6 +791,32 @@ function SettingsContent() {
                     </div>
                   ))}
                 </div>
+                {/* OTO-02: only while the server has the reminder. With approvals off there is none, whatever this says. */}
+                {reminders !== null && (() => {
+                  const on = reminders && notifs.spendApproval;
+                  return (
+                    <div className="flex items-center justify-between py-3.5 border-t border-outline-variant/15">
+                      <div>
+                        <p className="text-sm font-medium text-on-surface">{t("app.approvals.waiting.reminder")}</p>
+                        <p className="bv-caption mt-0.5">{t("app.approvals.waiting.reminderDesc")}</p>
+                      </div>
+                      <button
+                        data-testid="approval-reminders"
+                        aria-label={t("app.approvals.waiting.reminder")}
+                        aria-pressed={on}
+                        disabled={!notifs.spendApproval}
+                        onClick={() => setReminders(!on)}
+                        className="relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4 disabled:opacity-50"
+                        style={{
+                          background: on ? "var(--bv-cobalt-glow)" : "var(--color-surface-container-high)",
+                          border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--color-outline-variant)"}`,
+                        }}
+                      >
+                        <span className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
+                      </button>
+                    </div>
+                  );
+                })()}
                 {!notifsLoaded && (
                   <p className="bv-caption mt-2" style={{ color: "var(--color-outline)" }}>…</p>
                 )}
@@ -1126,6 +1156,9 @@ function SettingsContent() {
                         <option key={m} value={m} />
                       ))}
                     </datalist>
+                    {isRetiredModel(aiModel, aiProvider) && (
+                      <p role="status" className="text-xs mt-1" style={{ color: "var(--bv-status-failed)" }}>{t("app.settings.aiModelRetired")}</p>
+                    )}
                     {/* Catalogue source badge: live proxy list vs built-in fallback */}
                     <p className="text-[10px] mt-1 text-outline opacity-60">
                       {liveModels[aiProvider] ? t("app.settings.aiModelsLive") : t("app.settings.aiModelsStatic")}

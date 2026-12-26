@@ -1,6 +1,10 @@
 /** BRA-P0-04e — sayfa durum makinesinin saf parçaları (jsdom'suz test edilebilsin diye sayfadan ayrıldı). */
 import type { InboxApprovalGroup } from "./inbox";
 
+/** The card as the server has it now takes the place of the one on the screen; its run stays. */
+export const replaceApproval = (load: Load<InboxApprovalGroup[]>, card: InboxApprovalGroup["approvals"][number]): Load<InboxApprovalGroup[]> =>
+  load.status !== "ready" ? load : { ...load, data: load.data.map((g) => ({ ...g, approvals: g.approvals.map((a) => (a.id === card.id ? { ...card, runId: a.runId } : a)) })) };
+
 export type Load<D> =
   | { status: "loading" }
   | { status: "error" }

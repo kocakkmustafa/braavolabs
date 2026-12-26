@@ -6,6 +6,7 @@ import { dirname, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as transport from "./api";
+import * as modelLists from "./model-lists";
 import * as auth from "./store";
 
 export function privateToastHarness() {
@@ -69,6 +70,7 @@ export function privateToastHarness() {
       if (name.endsWith("/store")) return { ...auth, useAppStore: store };
       if (name.endsWith("/api")) return transport;
       if (name.endsWith("/Toast")) return load(toastFile);
+      if (name.endsWith("/model-lists")) return modelLists;
       if (name.endsWith("/useCostConsent")) return { useCostConsent: () => ({ dialog: null }) }; // run starts: see run-cost/
       if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: auth.useAppStore.getState().token, hydrated: true }) };
       return { default: () => null };

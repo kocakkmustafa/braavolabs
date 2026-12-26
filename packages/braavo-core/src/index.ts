@@ -1,5 +1,6 @@
 export * from "./providers";
 export * from "./stream";
+export * from "./model-wire";
 export * from "./effort";
 export * from "./company";
 export * as relay from "./relay-protocol";

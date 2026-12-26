@@ -14,7 +14,7 @@ own switch. Storage: `spend_session_holds`, kind `code` (schema batch 5).
 
 ```json
 { "version": "session-hold.v1", "callId": "…", "sessionId": "…", "companyId": "…",
-  "provider": "DEEPSEEK", "model": "deepseek-chat",
+  "provider": "DEEPSEEK", "model": "deepseek-flash",
   "inputBytes": 5120, "messageCount": 2, "maxOutputTokens": 2048 }
 ```
 

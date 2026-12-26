@@ -1,5 +1,6 @@
 /** Real loopback HTTP/auth/tenant context, provider-link discovery, selection and
  * cascade orchestration. Persistence, Redis storage and inference are synthetic. */
+import { retiredModelMessage } from "../../../lib/retired-models";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
 import http from "node:http";
@@ -214,6 +215,10 @@ describe("selected cascade execution", () => {
     const result = await post(); expect(result.status).toBe(kind === "provider-429" ? 429 : 500);
     expect(JSON.stringify(result.body)).not.toContain("synthetic-private-diagnostic"); expect(m.run).toHaveBeenCalledOnce();
     expect(m.compare).not.toHaveBeenCalled(); expect(m.research).not.toHaveBeenCalled();
+  });
+  it("answers a model that is no longer offered with its sentence and code", async () => {
+    m.run.mockRejectedValue(Object.assign(new Error(retiredModelMessage("OPENAI", "gpt-4o")), { name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o", costSoFarUsd: 0 }));
+    expect(await post()).toMatchObject({ status: 400, body: { error: retiredModelMessage("OPENAI", "gpt-4o"), code: "MODEL_NOT_OFFERED" } });
   });
   it("also rejects a second opinion at the service boundary before tenant/provider work", async () => {
     await expect(runTenantSelectedCascade(TENANT, payload.prompt, choice, {secondOpinion: true})).rejects.toMatchObject({statusCode: 400});
