@@ -136,7 +136,7 @@ function shellImages(lines, first, built) {
       while (i < rest.length && (rest[i].startsWith("-") || (canBeOptions(rest[i]) && i + 1 < rest.length))) {
         i += canBeOptions(rest[i]) || isBareFlag(rest[i]) ? 1 : 2;
       }
-      const ref = unquote(rest[i] ?? "");
+      const ref = unquote((rest[i] ?? "").replace(/[)`]+$/, "")); // the end of `x=$(docker run "$image")` is no part of the name
       if (ref.startsWith("$") || built.has(ref)) continue;
       found.push({ line, ref: ref || `<no image found> ${m[0].trim()}` });
     }

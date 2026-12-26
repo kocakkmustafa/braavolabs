@@ -172,6 +172,9 @@ test("docker run: an unquoted variable or a list before the image does not hide 
   assert.deepEqual(step("docker pull $image || exit 1"), []);
   assert.deepEqual(step("docker pull $image 2>/dev/null\ndocker run --rm $image 2>&1\ndocker pull $image # don't"), []);
   assert.deepEqual(step("docker run --rm $image sh"), at5);
+  assert.deepEqual(step('id=$(docker run -d "$image")\nid=`docker create "$image"`'), []);
+  assert.deepEqual(step(`id=$(docker run -d redis:7@${A})`), []);
+  assert.deepEqual(step("id=$(docker run -d redis:7)"), at5);
   assert.deepEqual(step("docker run $OPTS --new-flag redis:7"), at5);
 });
 
