@@ -61,7 +61,7 @@ it("the files of the mails are loaded by known files only, whole or in parts", (
   const loads = (name: string) => Object.keys(mentions(new RegExp(`["'\`]\\.[^"'\`\\n]*/${name}(\\.js)?["'\`]`, "g")));
   expect(loads("google-mail")).toEqual(["account-mail", "email-templates", "email"].map(name => `api/src/integrations/${name}.ts`));
   expect(loads("email-templates")).toEqual(["api/src/modules/auth/auth.service.ts", "api/src/modules/auth/second-step.ts", "api/src/modules/run/enrollment-code.ts"]);
-  expect(loads("account-mail")).toEqual(["api/src/index.ts", "api/src/integrations/email-templates.ts", "api/src/modules/auth/auth.service.ts", "api/src/modules/ops/router.ts"]);
+  expect(loads("account-mail")).toEqual(["api/src/index.ts", "api/src/integrations/email-templates.ts", "api/src/modules/auth/auth.service.ts", "api/src/modules/ops/router.ts", "api/src/modules/run/enrollment-code.ts"]);
   expect(loads("auth\\.service")).toEqual(["auth/auth.router", "auth/second-step", "auth/sign-out-everywhere", "sso/sso.router", "user/account-closure"].map(name => `api/src/modules/${name}.ts`));
   expect(loads("enrollment-code")).toEqual(["api/src/modules/run/executor-dispatch.ts", "api/src/modules/run/executor.router.ts"]);
   expect(loads("email-providers")).toEqual([
