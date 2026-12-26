@@ -10,7 +10,7 @@ import { approvalsWait } from "../approval/wait-switch";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { limitLockWaits } from "./job-store";
 import { CONFIRM_MS, StartRefused } from "./jobs";
-import { holdOwner } from "./ownership";
+import { holdAgents, holdOwner } from "./ownership";
 import { linkStands, livePhoneSession } from "./phone-session";
 
 // AJS-10 c, phone side. The actor is the authenticated phone session, never a
@@ -127,6 +127,8 @@ export async function giveConsent(
   // The consent names the session that made the link, as the database demands; the confirming one is in the log.
   const { phoneSessionId } = row.link;
   if (!await linkStands(pairing, { tenantId, userId, sessionId: phoneSessionId })) return null;
+  // Held until the start is through, so the job is made for the agent that was shown.
+  if (waits) await holdAgents(tx, tenantId, companyId);
   if (waits && (await whoStarts(tx, tenantId, companyId))?.shown !== shown) throw new StartRefused();
   // A link revoked after this read is refused again by take.
   const consent = await tx.telegramJobConsent.createMany({ skipDuplicates: true, data: [{

@@ -12,6 +12,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import type { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
 import { memberCompany } from "../../lib/company-scope";
+import { roleCan } from "../../lib/rbac";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { matchesN8n, REVIEW_WINDOW_MS, reviewFor } from "../external/n8n-approval";
@@ -35,7 +36,7 @@ const OLD_LIMIT_MS = 24 * 60 * 60_000;
 
 /** Why only a no is possible now. The clients have their own words for each. */
 export type Blocked = "run_over" | "workspace_gone" | "connection_gone" | "connection_changed" | "not_yours" |
-  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device";
+  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device" | "owner_gone";
 
 const refused = (code: string, message: string) => new AppError(409, message, undefined, code);
 export const changedNow = () => refused("APPROVAL_CHANGED", "This changed since it was opened; read it again");
@@ -75,6 +76,12 @@ export async function goneReason(tx: Tx, tenantId: string, row: WaitingRow): Pro
     const conn = typeof connectionId === "string" && await tx.externalConnection.findFirst({
       where: { id: connectionId, tenantId, OR: companyScope(company.id) }, select: { id: true } });
     if (!conn) return "connection_gone";
+  }
+  // Only the owner of the computer can answer it. Once they left the company or may not decide any more, nobody can.
+  const owner = computerOwner(row);
+  if (owner !== undefined) {
+    const person = owner && await tx.companyMember.findFirst({ where: { tenantId, companyId: company.id, userId: owner }, select: { user: { select: { role: true } } } });
+    if (!person || !roleCan(person.user.role, "approval:decide")) return "owner_gone";
   }
   return (await cardNow(tx, tenantId, row)).gone ? "step_gone" : null;
 }

@@ -22,7 +22,7 @@ const oneSchema = z.strictObject({ updateId: scopeSchema.shape.userId });
 const yesSchema = confirmSchema.extend({ shown: z.string().regex(/^[a-f0-9]{64}$/) });
 export type WaitingYes = z.infer<typeof yesSchema>;
 
-/** Opens one waiting question; decides nothing. `shown` is null when only a no is possible for this person. */
+/** Opens one waiting question; decides nothing. `shown` is null when only a no is possible: for this person, or because no agent is left to do it. */
 export async function openTelegramJob(botId: string, pairing: AuthorityTransaction, actor: Scope, body: unknown) {
   const parsed = oneSchema.safeParse(body);
   if (!approvalsWait() || !parsed.success || currentTenantId() !== actor.tenantId) return null;
@@ -38,7 +38,7 @@ export async function openTelegramJob(botId: string, pairing: AuthorityTransacti
     // A consent stored by the older way may name another plan, and it cannot be replaced.
     const mayStart = !row.consent && await onlyOwner(tx, tenantId, row.companyId, userId);
     return { updateId, companyId: row.companyId, message: row.message, issuedAt: row.issuedAt, confirmBefore: row.link.expiresAt,
-      company: who?.company ?? null, agent: who?.agent ?? null, shown: mayStart && who ? who.shown : null };
+      company: who?.company ?? null, agent: who?.agent ?? null, shown: mayStart && who?.agent ? who.shown : null };
   });
 }
 

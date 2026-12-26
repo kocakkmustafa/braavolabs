@@ -532,6 +532,29 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       expect((await yes(s)).status).toBe(201);
     });
 
+    it("the agent that was shown cannot be changed while its job is being made", async () => {
+      const s = await old();
+      let edited = false;
+      let edit: Promise<unknown> | undefined;
+      start.mockImplementationOnce(async () => {
+        edit = db.agent.updateMany({ where: { companyId: s.companyId }, data: { role: "other" } }).then(() => { edited = true; });
+        await new Promise(done => setTimeout(done, 400));
+        expect(edited).toBe(false);
+        return 201;
+      });
+      expect((await yes(s)).status).toBe(201);
+      await edit;
+      expect(edited).toBe(true);
+    });
+
+    it("without an agent it can only be refused, and the refusal works", async () => {
+      const s = await old();
+      await db.agent.deleteMany({ where: { companyId: s.companyId } });
+      expect(await opened(s)).toMatchObject({ company: "C", agent: null, shown: null });
+      expect((await call(s, "/decline", { updateId: s.updateId })).status).toBe(200);
+      expect((await listed(s)).jobs).toEqual([]);
+    });
+
     it("a changed plan or another refusal of the start spends nothing; the next yes may name the new plan", async () => {
       const s = await old();
       start.mockResolvedValueOnce(409);

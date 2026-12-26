@@ -14,12 +14,12 @@ import { lockRun } from "../run/lock";
 import { transitionRun } from "../run/transition";
 import { grantClockIn } from "./grant-clock";
 import { goneReason, mayWait, readWaiting, takenOver, type Blocked } from "./open-ended";
-import { endQuestions, isPermissionQuestion } from "./open-gate";
+import { COMPUTER_QUESTION, endQuestions, isPermissionQuestion } from "./open-gate";
 import { closeGoneQuestion } from "./site-question-open";
 
 const PAGE = 200;
 
-/** Only what can need a change: a question or a tool call of a run that still lives has nothing that could be gone. */
+/** Only what can need a change: a question or a tool call of a run that still lives has nothing that could be gone, except the owner of a computer. */
 const candidates: Prisma.ApprovalWhereInput = {
   status: "PENDING", id: { not: { startsWith: "p16_" } },
   OR: [
@@ -28,6 +28,7 @@ const candidates: Prisma.ApprovalWhereInput = {
     { run: { pipeline: { company: { status: "ARCHIVED" } } } },
     { type: { in: ["HANDOFF", "EXTERNAL_CONTROL", OUTSIDE_ASK] } },
     { metadata: { path: ["gate"], equals: "step" } },
+    { type: "INPUT", metadata: { path: [COMPUTER_QUESTION, "step"], string_starts_with: "" } },
   ],
 };
 

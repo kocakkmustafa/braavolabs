@@ -400,7 +400,9 @@ question on the phone, and does not name the app. The answer allows nothing: the
 goes on, looks again where it may look, and proposes anew, so the owner signs what is
 there then; a yes to the earlier question stays refused. Only the owner can answer
 (`409` for others, `not_yours` when they open it); everyone who may decide can refuse, which
-ends the run like the no to every question. A Stop closes the question with the run. A
+ends the run like the no to every question. When the owner leaves the company or may not
+decide any more, the hourly look closes the question with the reason `owner_gone`, and the
+run ends with it. A Stop closes the question with the run. A
 no of the owner to an action is an answer and opens no question.
 
 **A click takes two answers.** Nobody can approve a point without its picture, so
