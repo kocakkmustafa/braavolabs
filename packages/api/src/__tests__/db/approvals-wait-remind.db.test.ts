@@ -28,7 +28,7 @@ vi.mock("../../services/push", () => ({ notifyUser, notifyTenantUsers: vi.fn(asy
     createdAt: later(-hoursOld), ...data } as never });
   const remind = async (now = NOW) => {
     const { remindOfWaiting } = await import("../../modules/approval/reminder");
-    return runWithoutTenant("test:oto-02", () => remindOfWaiting({ now, tenantId: seed.tenantId }));
+    return runWithoutTenant("test:oto-02", () => remindOfWaiting({ now, tenantIds: [seed.tenantId] }));
   };
   const told = () => notifyUser.mock.calls.map(c => c[0]);
 

@@ -91,6 +91,25 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect((await call(admin, `/${question.id}/decide`, { decision: "APPROVED", note: "blue" })).status).toBe(200);
   });
 
+  it("a card from before the switch that is over by the old rule can still be refused, not approved", async () => {
+    const past = { openEnded: false, expiresAt: new Date(Date.now() - 60_000) };
+    const no = (id: string) => call(admin, `/${id}/decide`, { decision: "REJECTED" });
+    for (const data of [{ ...past }, { ...past, ...old }, { ...past, type: "EXTERNAL_CONTROL", metadata: { connectionId: randomUUID(), action: "TRIGGER", targetId: "t" } }]) {
+      const a = await card(data);
+      expect((await yes(a.id)).status).toBe(409);
+      expect((await row(a.id)).status).toBe("PENDING");
+      const refused = await no(a.id);
+      expect(refused.status, JSON.stringify([data, refused.body])).toBe(200);
+      expect(await row(a.id)).toMatchObject({ status: "REJECTED", decidedBy: admin });
+      expect((await db.run.findUniqueOrThrow({ where: { id: a.runId } })).status).toBe("CANCELLED");
+    }
+    // The end an outside program set itself, and a site question, stay an end for every answer; with the switch OFF all of them.
+    const ask = await card({ ...past, type: "OUTSIDE_ASK", metadata: { outsideAsk: { connectionId: randomUUID(), request: randomUUID(), program: "Flow", platform: "N8N", text: "May I?", textHash: "x" } } });
+    expect((await no(ask.id)).status).toBe(409);
+    vi.stubEnv("APPROVALS_WAIT", "false");
+    expect((await no((await card(past)).id)).status).toBe(409);
+  });
+
   it("the window belongs to one person, one card and one state", async () => {
     const a = await card(old), b = await card(old);
     const { window } = (await open(a.id)).body;

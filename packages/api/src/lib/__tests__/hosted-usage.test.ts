@@ -130,6 +130,6 @@ describe("EK4-06 wiring (source-level)", () => {
     expect(runner).toContain("await measureRunCpu(job.data.tenantId, ");
     expect(times(runner, /startCpuMeter\(\)/g)).toBe(1);
     expect(runner).toMatch(/export function runStandaloneWorker\(.*\n\s+startCpuMeter\(\);/);
-    expect(read("modules/approval/expiry-cron.ts")).toMatch(/await runApprovalExpiryImpl\(\);\n\s+\} finally \{[^}]*await sampleStoredBytes\(\)/);
+    expect(read("modules/approval/expiry-cron.ts")).toMatch(/await runApprovalExpiryImpl\(only\);\n\s+\} finally \{[^}]*await sampleStoredBytes\(\)/);
   });
 });

@@ -9,7 +9,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { OUTSIDE_ASK } from "../external/outside-ask-text";
 import { closeOpenApprovals, type ClosedApproval } from "../governance/scope-stop";
-import { lockOpenCards } from "../run/ended-cards";
+import { lockOpenCards, signedAndNotSent } from "../run/ended-cards";
 import { lockRun } from "../run/lock";
 import { transitionRun } from "../run/transition";
 import { grantClockIn } from "./grant-clock";
@@ -30,13 +30,13 @@ const candidates: Prisma.ApprovalWhereInput = {
   ],
 };
 
-/** Call it system-scoped. Returns what it did; a card that fails is left for the next hour and stops nothing else. */
-export async function sweepWaitingCards(): Promise<{ taken: number; closed: number; failed: number }> {
+/** Call it system-scoped; `only`: these tenants. Returns what it did; a card that fails is left for the next hour and stops nothing else. */
+export async function sweepWaitingCards(only?: string[]): Promise<{ taken: number; closed: number; failed: number }> {
   const done = { taken: 0, closed: 0, failed: 0 };
   let after = "";
   for (;;) {
     const page = await prisma.approval.findMany({
-      where: { AND: [candidates, { id: { gt: after } }] },
+      where: { AND: [candidates, { id: { gt: after } }, ...(only ? [{ run: { pipeline: { company: { tenantId: { in: only } } } } }] : [])] },
       select: { id: true, runId: true, type: true, metadata: true, run: { select: { pipeline: { select: { company: { select: { tenantId: true } } } } } } },
       orderBy: { id: "asc" }, take: PAGE,
     });
@@ -80,6 +80,8 @@ async function lookAt(tx: Prisma.TransactionClient, tenantId: string, id: string
     await log("approval.waits", {});
     return { taken: true, siblings: [] };
   }
+  // An order of this run was signed and goes out in a moment: closing the run now would drop it. The next hour looks again.
+  if (row.type !== "HANDOFF" && row.run.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) return { siblings: [] };
   const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Prisma.InputJsonObject : {};
   const { count } = await tx.approval.updateMany({ where: mine,
     data: { status: "REJECTED", decidedAt: now, metadata: { ...metadata, closedBy: "system:gone", gone } } });

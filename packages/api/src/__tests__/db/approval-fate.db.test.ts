@@ -67,7 +67,8 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
     await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: userId, role: "MEMBER" } });
     const { runRouter } = await import("../../modules/run/router");
     const { approvalRouter } = await import("../../modules/approval/router");
-    ({ runApprovalExpiry } = await import("../../modules/approval/expiry-cron"));
+    const cron = await import("../../modules/approval/expiry-cron");
+    runApprovalExpiry = () => cron.runApprovalExpiry([seed.tenantId]);
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));
     stop = getHandler(runRouter as Router, "post", "/:id/stop");
     decide = getHandler(approvalRouter as Router, "post", "/:id/decide");

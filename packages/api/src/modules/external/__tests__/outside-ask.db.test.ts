@@ -146,7 +146,7 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect((await decide(late.card.id, "APPROVED")).status).toBe(409);
     expect((await flow({ op: "withdraw", request: late.request })).body.status).toBe("expired");
     const { runApprovalExpiry } = await import("../../approval/expiry-cron");
-    await runApprovalExpiry();
+    await runApprovalExpiry([a.tenantId, b.tenantId]);
     expect((await db.approval.findUniqueOrThrow({ where: { id: late.card.id } })).status).toBe("REJECTED");
     expect(await status(late.request)).toBe("expired");
 
@@ -302,7 +302,7 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
       expect(own.expiresAt!.getTime() - Date.now()).toBeLessThanOrEqual(600_000);
       await db.approval.updateMany({ where: { id: { in: [yes.card.id, no.card.id, back.card.id, own.id] } }, data: { createdAt: weekAgo } });
       await db.approval.update({ where: { id: own.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
-      await runApprovalExpiry();
+      await runApprovalExpiry([a.tenantId, b.tenantId]);
       expect(await status(request)).toBe("expired");
       for (const r of [yes, no, back]) expect(await status(r.request)).toBe("waiting");
       expect((await flow({ op: "ask", request: yes.request, text: "Send invoice 1042?" })).body.status).toBe("waiting");

@@ -30,7 +30,7 @@ import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } 
 import { APPROVAL_LIST_SELECT } from "./list-select";
 import { againIfEnded } from "../../lib/deadlock";
 import { presentApprovals } from "./present";
-import { changedNow, checkWindow, oldLimit, openAgain, openCard, shownNow, useUntil } from "./open-ended";
+import { changedNow, checkWindow, mayWait, oldLimit, openAgain, openCard, shownNow, takenOver, useUntil } from "./open-ended";
 import { approvalsWait } from "./wait-switch";
 import { expiryNotificationsEnabled } from "./expiry-notifications";
 import { completeOutsideAsk, mayAsk } from "../external/outside-ask";
@@ -412,6 +412,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           (!(waits && expiresAt === null) && (!(expiresAt instanceof Date) || !Number.isFinite(expiresAt.getTime())))) {
         throw new AppError(503, "Approval timing unavailable");
       }
+      // OTO-02: a card from before the switch, not taken over by the sweep yet: its old end stops a yes, never a no.
+      const lateNo = !waits && decision === "REJECTED" && approvalsWait() && approval.type !== OUTSIDE_ASK && mayWait(approval);
       if (waits) {
         // OTO-02: only the date its own program set ends it. Any other date is the signing time of a phone and says nothing about this answer.
         if (approval.type === OUTSIDE_ASK) {
@@ -424,6 +426,12 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         else if (decision === "APPROVED" && !(approval.type === "INPUT" && approvalsWait()) && oldLimit(approval) <= decidedAt.getTime()) {
           throw approvalsWait() ? openAgain() : new AppError(409, "Approval expired");
         }
+      } else if (lateNo && expiresAt! <= decidedAt) {
+        // The database keeps the old end too, so the card is taken over here as the sweep would do it.
+        await tx.approval.updateMany({
+          where: { id: approval.id, status: "PENDING", openEnded: false, run: { pipeline: { company: { tenantId: req.auth!.tenantId } } } },
+          data: takenOver(approval),
+        });
       } else if (expiresAt! <= decidedAt) throw approval.type === "EXTERNAL_CONTROL" ? controlRefused("Approval expired") : new AppError(409, "Approval expired");
       // A supplied proof must verify: never fall back to an unstamped decision.
       const supplied = client !== undefined && client !== null;

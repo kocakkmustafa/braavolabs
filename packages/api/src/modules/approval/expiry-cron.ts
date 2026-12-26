@@ -61,8 +61,9 @@ const EXPIRY_INTERVAL_MS = 60 * 60 * 1000; // run hourly
 const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 /** Exported for unit tests (E3/T3 — B6.1 HANDOFF branch). Not part of the
- * public cron surface; initApprovalExpiryCron drives it on the timer. */
-export async function runApprovalExpiry(): Promise<void> {
+ * public cron surface; initApprovalExpiryCron drives it on the timer. `only`: the cards of
+ * these tenants, for tests that share a database with others. */
+export async function runApprovalExpiry(only?: string[]): Promise<void> {
   // BR-P0-004: a cron sweep spans every tenant by design, so it has no single
   // tenant to bind. Marked here (on the exported entry point rather than the
   // timer) so direct callers — tests, manual invocations — are scoped too.
@@ -78,11 +79,11 @@ export async function runApprovalExpiry(): Promise<void> {
       await import("./artifact-review-mount").then(m => m.sweepLeftDrafts()).catch((err) => logger.error({ err }, "Erasing left drafts failed"));
     }
     if (approvalsWait()) {
-      await sweepWaitingCards().then((done) => { if (done.taken || done.closed || done.failed) logger.info(done, "Waiting approvals looked at"); })
+      await sweepWaitingCards(only).then((done) => { if (done.taken || done.closed || done.failed) logger.info(done, "Waiting approvals looked at"); })
         .catch((err) => logger.error({ err }, "Looking at waiting approvals failed"));
     }
     try {
-      await runApprovalExpiryImpl();
+      await runApprovalExpiryImpl(only);
     } finally {
       // EK4-06 (HOSTED_USAGE_METER, default OFF): the daily sample of stored bytes, after the work that matters.
       await sampleStoredBytes().catch((err) => logger.error({ err }, "Sampling stored bytes failed"));
@@ -90,16 +91,16 @@ export async function runApprovalExpiry(): Promise<void> {
   });
 }
 
-async function runApprovalExpiryImpl(): Promise<void> {
-  await closeOverdue();
+async function runApprovalExpiryImpl(only?: string[]): Promise<void> {
+  await closeOverdue(only);
   // After the cards that are over were closed: nobody is reminded of those.
   if (approvalsWait()) {
-    await remindOfWaiting().then((done) => { if (done.sent || done.failed) logger.info(done, "Reminded of waiting approvals"); })
+    await remindOfWaiting({ tenantIds: only }).then((done) => { if (done.sent || done.failed) logger.info(done, "Reminded of waiting approvals"); })
       .catch((err) => logger.error({ err }, "Reminding of waiting approvals failed"));
   }
 }
 
-async function closeOverdue(): Promise<void> {
+async function closeOverdue(only?: string[]): Promise<void> {
   const now = await grantClock();
   if (!Number.isFinite(now.getTime())) throw new Error("Approval timing unavailable");
   const cutoff = new Date(now.getTime() - APPROVAL_TTL_MS);
@@ -121,6 +122,7 @@ async function closeOverdue(): Promise<void> {
       where: {
         status: "PENDING",
         ...due,
+        ...(only && { run: { pipeline: { company: { tenantId: { in: only } } } } }),
         ...(after && { AND: [{ OR: [
           { createdAt: { gt: after.createdAt } },
           { createdAt: after.createdAt, id: { gt: after.id } },

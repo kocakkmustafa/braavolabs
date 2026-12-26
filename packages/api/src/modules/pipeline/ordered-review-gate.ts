@@ -7,6 +7,7 @@ import { notifyUser } from "../../services/push";
 import { DEFAULT_GRANT_TTL_MS, hasOpenApproval, isExactActionApprovalEnabled } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { endQuestions } from "../approval/open-gate";
+import { approvalsWait } from "../approval/wait-switch";
 import { ResumeClaimError } from "../agent/resume-claim";
 import { lostRunRefusal, ownsRunIn } from "../run/run-owner";
 import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
@@ -276,7 +277,8 @@ const LAPSED_PAGE = 200;
  * cancelled and the review closed, like an expired approval; what else the run asked for is closed with it. That
  * includes a fully signed review whose run was never started; one held by another approval is left to that
  * approval. The step never starts. Returns how many. With APPROVALS_WAIT a review that nobody has decided stays open,
- * unless the run has a deadline of its own or its company is archived.
+ * unless the run has a deadline of its own, its company is archived, or nobody could answer it any more: a changed plan, agent,
+ * input or reviewer makes every signature useless, a no as well, and only the end of the run is left.
  */
 export async function closeLapsedReviews(now: Date): Promise<number> {
   if (!isOrderedReviewGateEnabled() || !isJobStateDualWriteEnabled()) return 0;
@@ -292,7 +294,9 @@ export async function closeLapsedReviews(now: Date): Promise<number> {
     for (const run of runs) {
       try {
         const { tenantId } = run.pipeline.company;
-        const ended = await runWithTenant(tenantId, () => tenantTx(tx => closeLapsed(tx, tenantId, run.id, run.resumeCursor!, now)));
+        // In a transaction of its own: it locks the run first, closing locks the approvals first.
+        const useless = approvalsWait() && await runWithTenant(tenantId, () => tenantTx(tx => unanswerable(tx, tenantId, run.id, run.resumeCursor!)));
+        const ended = await runWithTenant(tenantId, () => tenantTx(tx => closeLapsed(tx, tenantId, run.id, run.resumeCursor!, now, useless)));
         if (!ended) continue;
         closed += 1;
         await runWithTenant(tenantId, () => endQuestions(tenantId, ended));
@@ -305,11 +309,26 @@ export async function closeLapsedReviews(now: Date): Promise<number> {
   }
 }
 
-async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: number, now: Date): Promise<ClosedApproval[] | null> {
+/** An open review of a waiting run for which no new reading could be signed. A paused run is looked at when it goes on. */
+async function unanswerable(tx: Tx, tenantId: string, runId: string, stepIndex: number): Promise<boolean> {
+  const open = await tx.orderedStepReview.count({ where: { tenantId, runId, stepIndex, closed: false, run: { tenantId, status: "WAITING_APPROVAL" } } });
+  if (open === 0) return false;
+  try {
+    const { scope, row } = await currentReviewScope(tx, tenantId, runId, stepIndex);
+    const { inputs, memberships } = await lockReviewScope(tx, tenantId, scope, "lapsed");
+    await requireIssuedInputs(tx, tenantId, scope, inputs);
+    return !row || row.actionHash !== scope.actionHash || row.planVersion !== scope.planVersion || memberships.join() !== row.memberships.join();
+  } catch (err) {
+    if (err instanceof OrderedReviewUnavailable || err instanceof z.ZodError) return true;
+    throw err; // not known: the next hour looks again
+  }
+}
+
+async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: number, now: Date, useless: boolean): Promise<ClosedApproval[] | null> {
   const key = { tenantId, runId, stepIndex };
   const row = await tx.orderedStepReview.findFirst({ where: key, select: { closed: true, challenge: true, decisions: true } });
   if (!row || isSpent(row.decisions) || (row.closed && await hasOpenApproval(tx, runId, tenantId))) return null;
-  if (!row.closed) {
+  if (!row.closed && !useless) {
     const run = await tx.run.findFirst({ where: { id: runId, tenantId }, select: { deadline: true, pipeline: { select: { company: { select: { status: true } } } } } });
     if (run && run.pipeline.company.status !== "ARCHIVED" && await reviewWaits(tx, tenantId, { runId, stepIndex, deadline: run.deadline })) return null;
   }
@@ -321,7 +340,7 @@ async function closeLapsed(tx: Tx, tenantId: string, runId: string, stepIndex: n
   const ended = await tx.orderedStepReview.updateMany({ where: { ...key, challenge: row.challenge }, data: { closed: true } });
   if (!cancelled.ok || still !== 1 || ended.count !== 1) deny(); // decided or moved meanwhile: roll the cancel back
   await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
-    action: "orderedReview.expired", details: { stepIndex } } });
+    action: "orderedReview.expired", details: { stepIndex, ...(useless ? { outdated: true } : {}) } } });
   return siblings;
 }
 

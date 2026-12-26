@@ -26,7 +26,7 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     baseUrl: "https://flow.example.invalid", encryptedCredentials: randomUUID() } });
   const ask = (connectionId: string, expiresAt: Date | null, openEnded = true) => card({ type: "OUTSIDE_ASK", expiresAt, openEnded, nonce: randomUUID(), actionHash: randomUUID(),
     metadata: { outsideAsk: { connectionId, request: randomUUID(), program: "Flow", platform: "N8N", text: "May I?", textHash: "x" } } });
-  const cron = async () => (await import("../../modules/approval/expiry-cron")).runApprovalExpiry();
+  const cron = async () => (await import("../../modules/approval/expiry-cron")).runApprovalExpiry([seed.tenantId, other.tenantId]);
   const shown = async (id: string) => {
     const { presentApprovals } = await import("../../modules/approval/present");
     const { APPROVAL_LIST_SELECT } = await import("../../modules/approval/list-select");
@@ -98,10 +98,23 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     const { runWithoutTenant } = await import("../../lib/tenant-context");
     for (let i = 0; i < 5; i++) {
       const a = await card({ openEnded: true, metadata: { gate: "step", stepIndex: 0, stepName: "Another" } });
-      const [, yes] = await Promise.all([runWithoutTenant("test", sweepWaitingCards),
+      const [, yes] = await Promise.all([runWithoutTenant("test", () => sweepWaitingCards([seed.tenantId])),
         db.approval.updateMany({ where: { id: a.id, status: "PENDING" }, data: { status: "APPROVED", decidedAt: new Date() } })]);
       expect((await row(a.id)).status).toBe(yes.count ? "APPROVED" : "REJECTED");
     }
+  });
+
+  it("a run whose signed order is not sent yet is left alone until it is", async () => {
+    const control = { type: "EXTERNAL_CONTROL", metadata: { connectionId: randomUUID(), action: "TRIGGER", targetId: "t" } };
+    const signed = await card({ ...control, status: "APPROVED", decidedAt: new Date(), openEnded: true });
+    const gone = await beside(signed.runId, control);
+    const mark = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "x", action: "approval.approved", resource: "approval", resourceId: signed.id,
+      details: { runId: signed.runId, channel: "phone", resume: "open" } } });
+    await cron();
+    expect(await row(gone.id)).toMatchObject({ status: "PENDING", run: { status: "WAITING_APPROVAL" } });
+    await db.activityLog.update({ where: { id: mark.id }, data: { details: { runId: signed.runId, channel: "phone", resume: "not_started" } } });
+    await cron();
+    expect(await row(gone.id)).toMatchObject({ status: "REJECTED", metadata: { gone: "connection_gone" }, run: { status: "CANCELLED" } });
   });
 
   it("the switch off again: the old rule closes marked cards too", async () => {

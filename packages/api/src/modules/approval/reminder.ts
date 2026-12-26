@@ -35,13 +35,13 @@ export function localDay(now: Date, zone: string): { day: Date; hour: number } {
 }
 
 /** Call it system-scoped. A person whose reminder fails stops nobody else. */
-export async function remindOfWaiting(opts: { now?: Date; tenantId?: string } = {}): Promise<{ sent: number; failed: number }> {
+export async function remindOfWaiting(opts: { now?: Date; tenantIds?: string[] } = {}): Promise<{ sent: number; failed: number }> {
   const now = opts.now ?? await grantClock();
   const done = { sent: 0, failed: 0 };
   let after = "";
   for (;;) {
     const page = await prisma.notificationPref.findMany({
-      where: { id: { gt: after }, approvals: true, approvalReminders: true, timeZone: { not: null }, ...(opts.tenantId ? { user: { tenantId: opts.tenantId } } : {}) },
+      where: { id: { gt: after }, approvals: true, approvalReminders: true, timeZone: { not: null }, ...(opts.tenantIds ? { user: { tenantId: { in: opts.tenantIds } } } : {}) },
       select: { id: true, userId: true, timeZone: true, remindedOn: true, user: { select: { tenantId: true, role: true } } },
       orderBy: { id: "asc" }, take: PAGE,
     });

@@ -40,7 +40,7 @@ d("ordered review in a real sequential run", () => {
   let during: Record<string, () => Promise<void>>; // what happens while the agent works on a step
   let origin: string;
   let wait: { maxMs: number }; // how long a job waits for the worker that has the step
-  let runApprovalExpiry: typeof import("../../approval/expiry-cron").runApprovalExpiry;
+  let runApprovalExpiry: () => Promise<void>;
   const writer = () => db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } } });
   const setWriter = (data: object) => db.agent.updateMany({ where: { companyId: seed.companyId, role: "writer", company: { tenantId: seed.tenantId } }, data });
 
@@ -81,7 +81,8 @@ d("ordered review in a real sequential run", () => {
     app.use("/api/v1/pipelines", pipelineRouter);
     app.use("/api/v1/runs", (await import("../../run/router")).runRouter);
     app.use("/api/v1/approvals", (await import("../../approval/router")).approvalRouter);
-    ({ runApprovalExpiry } = await import("../../approval/expiry-cron"));
+    const cron = await import("../../approval/expiry-cron");
+    runApprovalExpiry = () => cron.runApprovalExpiry([seed.tenantId]);
     app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");
     await new Promise(r => server.once("listening", r));
@@ -651,6 +652,48 @@ d("ordered review in a real sequential run", () => {
       await setPlan();
     } finally { delete process.env.APPROVALS_WAIT; }
   }, 120_000);
+
+  it("a review that nobody can answer any more ends when its time is over, a paused one after it goes on (APPROVALS_WAIT)", async () => {
+    process.env.APPROVALS_WAIT = "true";
+    const before = await writer();
+    try {
+      const lapse = async (runId: string) => {
+        const { deadline } = await run(runId);
+        const past = new Date(Date.now() - 1000);
+        await setRun(runId, { deadline: past });
+        const [row] = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "orderedReview.selected" } });
+        expect((row.details as { issuedDeadline?: string }).issuedDeadline).toBe(deadline!.toISOString());
+        await db.activityLog.update({ where: { id: row.id }, data: { details: { ...row.details as object, issuedDeadline: past.toISOString() } } });
+      };
+      const lost = await start(), paused = await start(), good = await start();
+      for (const runId of [lost, paused, good]) await lapse(runId);
+      await setRun(paused, { status: "PAUSED", state: "PAUSED" });
+      await runApprovalExpiry();
+      expect([(await run(lost)).status, (await run(paused)).status, (await run(good)).status]).toEqual(["WAITING_APPROVAL", "PAUSED", "WAITING_APPROVAL"]);
+
+      // The agent was changed: neither a yes nor a no can be signed for what was issued.
+      await setWriter({ systemPrompt: "changed" });
+      expect((await read(first, lost)).status).not.toBe(200);
+      await setRun(good, { deadline: new Date(Date.now() + 60_000) }); // its time is not over: left alone
+      await runApprovalExpiry();
+      expect([(await run(lost)).status, (await run(paused)).status, (await run(good)).status]).toEqual(["CANCELLED", "PAUSED", "WAITING_APPROVAL"]);
+      expect(await review(lost)).toMatchObject({ closed: true, decisions: [] });
+      expect(await review(paused)).toMatchObject({ closed: false });
+
+      // A reviewer who may not decide any more.
+      await setWriter({ systemPrompt: before.systemPrompt });
+      const demoted = await start();
+      await lapse(demoted);
+      await setRole(second, "MEMBER");
+      await runApprovalExpiry();
+      expect((await run(demoted)).status).toBe("CANCELLED");
+      expect(ran).toEqual(["draft", "draft", "draft", "draft"]);
+    } finally {
+      delete process.env.APPROVALS_WAIT;
+      await setWriter({ systemPrompt: before.systemPrompt });
+      await setRole(second, "ADMIN");
+    }
+  }, 90_000);
 
   it("a group of reviewed steps waits at each one, and a spent one is not asked for again (APPROVALS_WAIT)", async () => {
     process.env.APPROVALS_WAIT = "true";

@@ -3,6 +3,7 @@ import { RESUME_MAX_AGE_MS } from "./sweep-batch";
 import { prisma, tenantTx } from "../../lib/db";
 import { publishRunEvent } from "../../lib/runEvents";
 import { hasGate, isPermissionQuestion } from "../approval/open-gate";
+import { approvalsWait } from "../approval/wait-switch";
 import { closeOpenApprovals, type ClosedApproval } from "../governance/scope-stop";
 import { recoverCrashedRun, type CrashRecoveryOutcome } from "./crash-recovery";
 import { isJobStateDualWriteEnabled, transitionRun, type TransitionOptions, type TransitionOutcome } from "./transition";
@@ -57,7 +58,7 @@ export async function endWithCards(tx: Tx, runId: string, to: End, opts: Transit
       return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
     }
     // Signed on the phone a moment ago, and its order is not sent yet: whoever sends it also continues the run (approval/phone-control.ts).
-    if (live?.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) {
+    if (approvalsWait() && live?.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) {
       return { ok: false, reason: "illegal_transition", from: "NEEDS_APPROVAL", to };
     }
   }
@@ -66,7 +67,8 @@ export async function endWithCards(tx: Tx, runId: string, to: End, opts: Transit
   return o;
 }
 
-async function signedAndNotSent(tx: Tx, tenantId: string, runId: string): Promise<boolean> {
+/** Hold the locks of the run: an order signed on the phone whose sender has still to come. */
+export async function signedAndNotSent(tx: Tx, tenantId: string, runId: string): Promise<boolean> {
   // Only as long as the sweeper would still send the run on: after that nobody does, and the run may end.
   const signed = await tx.approval.findMany({ where: { runId, type: "EXTERNAL_CONTROL", status: "APPROVED", consumedAt: null,
     decidedAt: { gte: new Date(Date.now() - RESUME_MAX_AGE_MS) },

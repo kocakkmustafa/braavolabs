@@ -31,11 +31,14 @@ import { lockApproval, lockRun } from "./lock";
 import { scanLiveRunIds } from "./pending-sweeper";
 import { closeResume, enqueueResume, QueueTimeoutError, RESUME_OPEN, resumeJobId, stampResume, withinQueueTime } from "./resume-job";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "./resume";
+import { approvalsWait } from "../approval/wait-switch";
 import { isBudgetRefusal } from "../spend-cap/run-budget";
-import { batchOf, RESUME_MAX_AGE_MS, RESUME_SWEEP_INTERVAL_MS } from "./sweep-batch";
+import { batchOf, RESUME_MAX_AGE_MS, RESUME_SWEEP_BATCH, RESUME_SWEEP_INTERVAL_MS } from "./sweep-batch";
 import { transitionRun } from "./transition";
 
 export { RESUME_MAX_AGE_MS };
+/** The newest ones, and with APPROVALS_WAIT also the older ones in turn: a run that waits for days keeps its mark. */
+const inTurn = <T>(newestFirst: T[], now: number): T[] => approvalsWait() ? batchOf(newestFirst, now) : newestFirst.slice(0, RESUME_SWEEP_BATCH);
 /** Longer than a control and the queueing after it can take. */
 export const RESUME_GRACE_MS = 2 * 60_000;
 /** Reading the list of live jobs may take longer than one add. */
@@ -81,7 +84,7 @@ export async function sweepLostResumes(opts: { now?: number; tenantId?: string }
   if (!decided.length) return result;
   if (decided.length === SCAN) logger.warn({ scan: SCAN }, "Approval resume sweeper: older decisions of live runs were not searched");
   const byId = new Map(decided.map((a) => [a.id, a]));
-  const marks = batchOf(await prisma.activityLog.findMany({
+  const marks = inTurn(await prisma.activityLog.findMany({
     where: { resource: "approval", resourceId: { in: [...byId.keys()] }, details: { path: ["resume"], equals: RESUME_OPEN },
       ...(opts.tenantId ? { tenantId: opts.tenantId } : {}) },
     select: { tenantId: true, resourceId: true, details: true },
@@ -159,7 +162,7 @@ export async function sweepLostRejections(opts: { now?: number; tenantId?: strin
     orderBy: { decidedAt: "desc" }, take: SCAN,
   });
   let cancelled = 0;
-  for (const { id, runId, decidedAt, run } of batchOf(rejected, now)) {
+  for (const { id, runId, decidedAt, run } of inTurn(rejected, now)) {
     const tenantId = run.pipeline?.company.tenantId;
     if (!tenantId) continue;
     try {
