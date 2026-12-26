@@ -7,7 +7,7 @@ const record = vi.hoisted(() => vi.fn());
 const settle = vi.hoisted(() => vi.fn());
 const list = vi.hoisted(() => vi.fn());
 const read = vi.hoisted(() => vi.fn());
-const { known, refused, settleMany, correct } = vi.hoisted(() => ({ known: vi.fn(), refused: vi.fn(), settleMany: vi.fn(), correct: vi.fn() }));
+const { known, refused, unusual, settleMany, correct } = vi.hoisted(() => ({ known: vi.fn(), refused: vi.fn(), unusual: vi.fn(), settleMany: vi.fn(), correct: vi.fn() }));
 const role = vi.hoisted(() => ({ value: "ADMIN" }));
 vi.mock("../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {
@@ -22,7 +22,7 @@ vi.mock("../../middleware/rateLimit", () => ({
 }));
 vi.mock("../../lib/db", () => ({ tenantTx: (fn: (tx: unknown) => unknown) => fn({}) }));
 vi.mock("../../lib/usage-report-store", () => ({ recordUsageReport: record, settleUsageReport: settle,
-  listUnknownReports: list, readUsageReports: read, listKnownReports: known, listRefusedReports: refused,
+  listUnknownReports: list, readUsageReports: read, listKnownReports: known, listRefusedReports: refused, listUnusualCache: unusual,
   settleUsageReports: settleMany, correctUsageReport: correct }));
 
 async function post(body: unknown, path = "/usage-reports", method = "POST") {
@@ -39,7 +39,7 @@ async function post(body: unknown, path = "/usage-reports", method = "POST") {
 }
 
 afterEach(() => { vi.unstubAllEnvs(); record.mockReset(); settle.mockReset(); list.mockReset(); read.mockReset();
-  for (const f of [known, refused, settleMany, correct]) f.mockReset();
+  for (const f of [known, refused, unusual, settleMany, correct]) f.mockReset();
   role.value = "ADMIN"; });
 
 describe("GET /spend/usage-reports", () => {
@@ -171,13 +171,14 @@ describe("MAL-01: settle many, correct, and what a cap refused", () => {
   });
 
   it("is 404 while the flag is off and 403 for a MEMBER, on every new route", async () => {
-    const all = () => Promise.all([post({}, MANY), post({}, FIX), post(null, "/usage-reports/refused", "GET"), post(null, "/usage-reports/known-cost", "GET")]);
+    const all = () => Promise.all([post({}, MANY), post({}, FIX), post(null, "/usage-reports/refused", "GET"), post(null, "/usage-reports/known-cost", "GET"),
+      post(null, "/usage-reports/unusual-cache", "GET")]);
     vi.stubEnv("PROVIDER_SPEND_CAP", "false");
-    expect((await all()).map(r => r.status)).toEqual([404, 404, 404, 404]);
+    expect((await all()).map(r => r.status)).toEqual([404, 404, 404, 404, 404]);
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     role.value = "MEMBER";
-    expect((await all()).map(r => r.status)).toEqual([403, 403, 403, 403]);
-    for (const f of [known, refused, settleMany, correct]) expect(f).not.toHaveBeenCalled();
+    expect((await all()).map(r => r.status)).toEqual([403, 403, 403, 403, 403]);
+    for (const f of [known, refused, unusual, settleMany, correct]) expect(f).not.toHaveBeenCalled();
   });
 
   it("settles many with tenant and person from auth", async () => {
@@ -204,7 +205,7 @@ describe("MAL-01: settle many, correct, and what a cap refused", () => {
     expect(correct).toHaveBeenCalledWith({}, "t1", "u1", "cli:call-1", { y: 1 });
   });
 
-  it("lists known and refused reports with a checked cursor", async () => {
+  it("lists known, refused and unusual reports with a checked cursor", async () => {
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     known.mockResolvedValue({ reports: [], next: null }); refused.mockResolvedValue({ reports: [], next: null });
     expect((await post(null, "/usage-reports/known-cost?after=a.1", "GET")).status).toBe(200);
@@ -212,5 +213,8 @@ describe("MAL-01: settle many, correct, and what a cap refused", () => {
     expect((await post(null, "/usage-reports/refused", "GET")).status).toBe(200);
     expect(refused).toHaveBeenCalledWith({}, "t1", undefined);
     expect((await post(null, "/usage-reports/refused?after=a%20b", "GET")).status).toBe(400);
+    unusual.mockResolvedValue({ calls: [], next: null });
+    expect(await post(null, "/usage-reports/unusual-cache?after=r1", "GET")).toEqual({ status: 200, body: { calls: [], next: null } });
+    expect(unusual).toHaveBeenCalledWith({}, "t1", "r1");
   });
 });
