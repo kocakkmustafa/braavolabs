@@ -156,8 +156,6 @@ async function settledPrefix(
   return true;
 }
 
-// Only a persisted, settled checkpoint of a previous claim can advance
-// the attempt sequence. An old, truncated or modified prompt is not a counter.
 /**
  * A request of unknown price that was answered, or that ended the step. One that failed on the company's key is on record
  * too (`stepContinues`): the loop itself goes on after it with the next send, and so may a resume.
@@ -169,6 +167,8 @@ async function unpricedEnded(tx: Prisma.TransactionClient, tenantId: string, run
   return await count() > await count({ details: { path: ["stepContinues"], equals: true } });
 }
 
+// Only a persisted, settled checkpoint of a previous claim can advance
+// the attempt sequence. An old, truncated or modified prompt is not a counter.
 // Turn 0 (paused before the first request) counts only while the step has no hold at all
 // and no request of unknown price on record: such a request is sent without a hold.
 export async function resumedTurnBase(scope: {
