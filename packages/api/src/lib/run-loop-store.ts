@@ -47,10 +47,14 @@ export function runLoopStore(claim: Claim, transaction: Transaction = tenantTx):
         const limits = maxTurns === null || maxAgentMessages === null ||
           (last && (Number(last.maxTurns) !== maxTurns || Number(last.maxAgentMessages) !== maxAgentMessages))
           ? null : { maxTurns, maxAgentMessages };
-        const result = decide({
+        let result = decide({
           authorized: true, limits, usage: { turns: Number(last?.turns ?? 0), agentMessages: Number(last?.agentMessages ?? 0) },
           prior: prior && { kind: prior.kind === "turn" ? "turn" : "agent_message", binding: prior.binding },
         });
+        // A rerun sends no message of its own to count, but a run that used up its messages is over for a rerun as well.
+        if (result.action === "allow" && rerun && limits && last && last.agentMessages > 0 && Number(last.agentMessages) >= limits.maxAgentMessages) {
+          result = { version: result.version, action: "stop", reason: "agentMessages" };
+        }
         if (result.action === "allow") {
           if (!limits || prior) throw new Error("Invalid loop admission");
           await tx.runLoopReceipt.create({ data: {

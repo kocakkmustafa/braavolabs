@@ -337,6 +337,13 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
   });
 
   describe("under the spend cap", () => {
+    /** Of two clicks one starts. The other lost the row or met the new attempt (409), or read the row only after it was taken (400: RUNNING). */
+    const oneStarted = (both: { status: number; body: Record<string, any> }[]) => {
+      const [started, refused] = [...both].sort((a, b) => a.status - b.status);
+      expect(started).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(`${refused.status} ${JSON.stringify(refused.body)}`)
+        .toMatch(/^409 .*(already being rerun|rerun meanwhile|later attempt|newer attempt)|^400 .*Only FAILED or ROLLED_BACK/);
+    };
     const actuals = async (s: Setup) => (await db.spendHold.findMany({ where: { runId: s.runId }, orderBy: { createdAt: "asc" } })).map(h => [h.state, h.stepId, Number(h.actual)]);
 
     it.each([[CAP], [EFFECTS, CAP], [EFFECTS, LOOP, CAP], [EFFECTS, LOOP, CAP, "RUN_COST_ATTRIBUTION", "GOVERNANCE_SCOPE_STOP"]])(
@@ -401,11 +408,13 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       const limits = (turns: number, messages = 20) => { vi.stubEnv("RUN_MAX_TURNS", String(turns)); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", String(messages)); };
       const receipts = async (s: Setup) => (await db.runLoopReceipt.findMany({ where: { runId: s.runId }, orderBy: { sequence: "asc" } })).map(r => Number(r.turns));
       /** The run took `n` turns before it ended. */
-      const took = async (s: Setup, n: number, maxTurns: number) => {
+      const took = async (s: Setup, n: number, maxTurns: number, messages = 0) => {
         const { status, state, completedAt } = await s.run();
         await s.set({ status: "RUNNING", state: null, completedAt: null });
         for (let i = 1; i <= n; i++) await db.runLoopReceipt.create({ data: { tenantId: s.tenantId, runId: s.runId, eventId: String(i).repeat(64), binding: "a".repeat(64),
-          kind: "turn", sequence: i, turns: i, agentMessages: 0, maxTurns, maxAgentMessages: 20 } });
+          kind: "turn", sequence: i, turns: i, agentMessages: 0, maxTurns, maxAgentMessages: messages || 20 } });
+        for (let i = 1; i <= messages; i++) await db.runLoopReceipt.create({ data: { tenantId: s.tenantId, runId: s.runId, eventId: "abcdef"[i].repeat(64), binding: "a".repeat(64),
+          kind: "agent_message", sequence: n + i, turns: n, agentMessages: i, maxTurns, maxAgentMessages: messages } });
         await s.set({ status, state, completedAt });
       };
       const WORDS = "Provider spend blocked: the run's limit of AI turns is reached. Start the job as a new run to go on.";
@@ -444,6 +453,42 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         expect(await fresh.work()).toMatchObject({ status: "COMPLETED" });
       }, 60_000);
 
+      it("a run that used up its messages between agents is not rerun either; a ceiling of 0 does not touch a run without messages", async () => {
+        on(CAP, TURNS); limits(20, 2);
+        const s = await setup();
+        await took(s, 1, 20, 2);
+        const before = await s.run();
+        expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe(WORDS.replace("AI turns", "messages between agents"));
+        expect(wire.sent).toHaveLength(0);
+        expect(await s.holds()).toEqual([]);
+        await runUntouched(s, before);
+        limits(20, 0);
+        const plain = await setup();
+        expect((await plain.rerun()).body.status).toBe("COMPLETED");
+      }, 60_000);
+
+      it("the counter itself asks for the stand: a run started again, or ended again, takes no turn of the rerun", async () => {
+        on(CAP, TURNS); limits(20);
+        const { runLoopStore } = await import("../../lib/run-loop-store");
+        const { claimLoopEvent } = await import("../../modules/pipeline/loop-budget");
+        const { runWithTenant } = await import("../../lib/tenant-context");
+        const s = await setup();
+        const { completedAt } = await s.run();
+        const startedAt = new Date();
+        const row = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "RUNNING", reasoning: "seed", startedAt, rerunClaim: startedAt } });
+        const claim = (id: string) => runWithTenant(s.tenantId, () => claimLoopEvent(runLoopStore({ tenantId: s.tenantId, runId: s.runId, companyId: s.companyId,
+          runStepId: row.id, claimStartedAt: startedAt, rerun: { status: "FAILED", completedAt: completedAt! } }),
+        { tenantId: s.tenantId, runId: s.runId, kind: "turn", eventId: id.repeat(64), binding: "a".repeat(64) }));
+        await s.set({ status: "RUNNING", state: null, completedAt: null });
+        expect(await claim("1")).toMatchObject({ action: "stop", reason: "forbidden" });
+        await s.set({ status: "FAILED", completedAt: new Date("2026-12-02T10:00:00Z") });
+        expect(await claim("2")).toMatchObject({ action: "stop", reason: "forbidden" });
+        await s.set({ completedAt });
+        expect(await claim("3")).toMatchObject({ action: "allow" });
+        expect(await receipts(s)).toEqual([1]);
+      }, 30_000);
+
       it("a ceiling reached between two turns ends it after the action, with the same words", async () => {
         on(CAP, TURNS, EFFECTS, LOOP); limits(3);
         const s = await setup();
@@ -461,15 +506,19 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         const s = await setup();
         await took(s, 2, 20);
         expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe("Provider spend blocked: loop unknown");
         expect(wire.sent).toHaveLength(0);
         expect(await receipts(s)).toEqual([1, 2]);
       }, 30_000);
 
       it("a used-up budget refuses it", async () => {
-        on(CAP, TURNS); limits(20);
+        on(CAP, TURNS, EFFECTS, LOOP); limits(20);
         const s = await setup();
-        await s.set({ budgetUsd: 0.000001 });
-        expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+        await s.set({ budgetUsd: 0.5, costUsd: 0.5 });
+        expect(await s.rerun()).toMatchObject({ status: 409, body: { error: expect.stringContaining("Run budget exhausted") } });
+        await s.set({ budgetUsd: 0.000001, costUsd: null });
+        expect(await s.rerun()).toMatchObject({ status: 200, body: { status: "FAILED" } });
+        expect((await s.steps())[0].error).toMatch(/^Provider spend blocked: /);
         expect(wire.sent).toHaveLength(0);
         expect(await s.holds()).toEqual([]);
       }, 30_000);
@@ -503,28 +552,32 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         const s = await setup();
         wire.turns = [['{"to":"a"}']];
         const both = await Promise.all([s.rerun(), s.rerun()]);
-        expect(both.map(r => r.status).sort()).toEqual([200, 409]);
+        oneStarted(both);
         expect(act).toHaveBeenCalledTimes(1);
         expect(await receipts(s)).toEqual([1, 2]);
       }, 30_000);
     });
 
-    it("its cost is not added twice when the run was started again meanwhile", async () => {
+    it.each([["started again", 0], ["started again, with run cost that no step explains,", 0.4], ["cancelled, with such cost,", 0.4]] as const)(
+      "its cost is counted once when the run was %s meanwhile", async (what, unexplained) => {
       on(CAP, "JOB_STATE_DUAL_WRITE");
       const s = await setup();
+      if (unexplained) await s.set({ costUsd: unexplained });
       const rows = async () => Number((await db.runStep.aggregate({ where: { runId: s.runId }, _sum: { costUsd: true } }))._sum.costUsd ?? 0);
       wire.turns = [['{"to":1}'], []];
       let turn = 0;
       wire.during = async () => {
         if (++turn !== 2) return;
+        expect(await rows()).toBeGreaterThan(0);
+        if (what.startsWith("cancelled")) return void await s.set({ status: "CANCELLED", state: null });
         expect((await s.post(`${s.runId}/retry`)).status).toBeLessThan(300);
-        // the new pass begins with what the rows say (readRunCostSeed)
-        await s.set({ costUsd: await rows() });
+        // the new pass begins with what the rows say, or the run if that is more (startOfPassUsd)
+        await s.set({ costUsd: Math.max(unexplained, await rows()) });
       };
       expect((await s.rerun()).status).toBe(200);
       expect(turn).toBe(2);
       expect(await rows()).toBeGreaterThan(0);
-      expect(Number((await s.run()).costUsd)).toBeCloseTo(await rows(), 6);
+      expect(Number((await s.run()).costUsd)).toBeCloseTo(unexplained + await rows(), 6);
     }, 60_000);
 
     const changes: [string, Record<string, unknown>][] = [
@@ -599,7 +652,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       const s = await setup();
       wire.turns = [['{"to":"a"}']];
       const both = await Promise.all([s.rerun(), s.rerun()]);
-      expect(both.map(r => r.status).sort()).toEqual([200, 409]);
+      oneStarted(both);
       expect(act).toHaveBeenCalledTimes(1);
       expect(await s.holds()).toEqual(["settled", "settled"]);
     }, 30_000);

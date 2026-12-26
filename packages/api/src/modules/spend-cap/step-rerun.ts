@@ -38,11 +38,12 @@ export async function admitStepRerun(tenantId: string, step: Step, spentUsd: num
  * After the step ran: add what the rerun paid to the run cost. Its row alone would hide run cost that no step explains. A step another
  * worker finished is already in that worker's run. Best effort: the row has the cost, the answer to the caller stands.
  * `stand`: the run was over when the person asked. If it was started again meanwhile, that pass began with the costs of all rows, this
- * one's included as far as it was written: adding would count it twice. Then the run cost is only raised to what its rows say.
+ * one's included as far as it was written: adding would count it twice. Then the run cost is only raised to what its rows say
+ * and `unexplainedUsd`, the run cost that no row explained when the person asked (a manager's own turns).
  */
 export async function addRerunCost(
   tenantId: string, runId: string, result: { stepId: string; costUsd: number; priorPortionUsd?: number; lateCompleted?: boolean; lostOwnership?: boolean },
-  stand?: RerunStand,
+  stand?: RerunStand, unexplainedUsd = 0,
 ): Promise<void> {
   if (!sourceOn() || !result.stepId || result.lateCompleted || result.lostOwnership) return;
   const paid = result.costUsd - (result.priorPortionUsd ?? 0);
@@ -56,7 +57,9 @@ export async function addRerunCost(
       const { count } = await tx.run.updateMany({ where: { ...as, costUsd: null }, data: { costUsd: paid } });
       if (count > 0 || (await tx.run.updateMany({ where: as, data: { costUsd: { increment: paid } } })).count > 0 || !stand) return;
       const rows = (await tx.runStep.aggregate({ where: { runId, costUsd: { gte: 0, lt: 100_000 }, run: { pipeline: { company: { tenantId } } } }, _sum: { costUsd: true } }))._sum.costUsd;
-      if (rows) await tx.run.updateMany({ where: { ...where, OR: [{ costUsd: null }, { costUsd: { lt: rows } }] }, data: { costUsd: rows } });
+      if (!rows) return;
+      const known = rows.plus(Math.max(0, unexplainedUsd));
+      await tx.run.updateMany({ where: { ...where, OR: [{ costUsd: null }, { costUsd: { lt: known } }] }, data: { costUsd: known } });
     });
   } catch (err) {
     logger.warn({ runId, stepId: result.stepId, err: err instanceof Error ? err.name : "unknown" }, "step rerun: its cost could not be added to the run");

@@ -68,7 +68,9 @@ refused.
 - only the newest attempt of a step can be rerun (`409 STEP_ATTEMPT_SUPERSEDED`), so two requests cannot run it twice from two rows;
 - the monthly limits must have room (`402 SPEND_STOPPED`, or `409 RUN_BUDGET_UNREADABLE`);
 - what the rerun paid is added to the run cost. A rerun that ran nothing, or whose step another worker finished, adds nothing.
-  If the run was started again meanwhile, its cost is only raised to the sum of its step rows, so nothing is counted twice.
+  If an ended run was started again (or cancelled) meanwhile, its cost is only raised to the sum of its step rows and the cost that no
+  row explained when the person asked, so nothing is counted twice. **Limit:** the new pass writes its own total when it ends. Without
+  `RUN_SINGLE_OWNER` that total can miss a turn of the rerun that was priced after the pass began; the step row and the hold keep it.
 
 ## Which month
 
