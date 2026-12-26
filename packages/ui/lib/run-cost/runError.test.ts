@@ -29,6 +29,16 @@ describe("the error of a run in words", () => {
     }
     expect(stepErrorText("cost-limit-not-enforced: x", t)).toBe("app.runCost.limitLost");
   });
+  it("a used-up ceiling of the run says what helps, in the words the server writes", () => {
+    const server = readFileSync(resolve(__dirname, "../../../api/src/modules/spend-cap/spend-stop.ts"), "utf8");
+    expect(server).toContain("`the run's limit of ${what} is reached. Start the job as a new run to go on.`");
+    for (const what of ["AI turns", "messages between agents"]) {
+      expect(server).toContain(`"${what}"`);
+      const text = `Provider spend blocked: the run's limit of ${what} is reached. Start the job as a new run to go on.`;
+      for (const say of [runErrorText, stepErrorText, stepNoteText]) for (const said of [text, `Step failed: ${text}`]) expect(say(said, t)).toBe("app.runCost.loopLimitReached");
+    }
+    expect(runErrorText("Provider spend blocked: loop unknown", t)).toBe("Provider spend blocked: loop unknown");
+  });
   it("every other refusal and error stays as the server wrote it", () => {
     for (const other of ["Provider spend blocked: stopped", "Provider spend blocked: unbounded transport", "Provider spend blocked: platform-off",
       "Provider spend blocked: company ", "The model said: Provider spend blocked: company", "Step failed: timeout"]) expect(runErrorText(other, t)).toBe(other);
@@ -36,7 +46,7 @@ describe("the error of a run in words", () => {
   it("a lost limit keeps its own sentence", () => {
     expect(runErrorText("cost-limit-not-enforced: x", t)).toBe("app.runCost.limitLost");
   });
-  it.each(["limitReached", "stepLimitReached"])("%s in every language", (key) => {
+  it.each(["limitReached", "stepLimitReached", "loopLimitReached"])("%s in every language", (key) => {
     const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../../messages/${l}.json`), "utf8")).app.runCost[key] as string);
     for (const text of said) expect(text?.length).toBeGreaterThan(6);
     expect(new Set(said).size).toBeGreaterThanOrEqual(locales.length - 1); // the two kinds of Spanish may agree

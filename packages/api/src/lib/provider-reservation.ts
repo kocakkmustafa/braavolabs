@@ -7,6 +7,7 @@ import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
 import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
+import { loopRefusal } from "../modules/spend-cap/spend-stop";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
@@ -281,7 +282,7 @@ export async function reservedProviderCall(
     if (!ready) throw await refusal(scope, new SpendBlocked("unverified turn"));
     const { runLoopStore } = await import("./run-loop-store");
     const { claimLoopEvent } = await import("../modules/pipeline/loop-budget");
-    const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt });
+    const loop = runLoopStore({ tenantId, runId, companyId, runStepId: stepId, claimStartedAt, ...(rerun ? { rerun } : {}) });
     const neverHeld = () => runWithTenant(tenantId, () => tenantTx(async tx =>
       !await tx.spendHold.findFirst({ where: { tenantId, runId, stepId, callId }, select: { callId: true } })));
     const claim = async (kind: "agent_message" | "turn", eventId: string) => {
@@ -292,7 +293,7 @@ export async function reservedProviderCall(
       // reservation below still takes one call for this turn and no second.
       if (result.action !== "allow" && result.reason === "conflict" && await neverHeld()) return;
       if (result.action !== "allow") {
-        const blocked = new SpendBlocked("loop " + result.reason);
+        const blocked = new SpendBlocked(loopRefusal(result.reason));
         throw result.reason === "forbidden" ? await refusal(scope, blocked) : blocked;
       }
     };

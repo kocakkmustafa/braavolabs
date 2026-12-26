@@ -528,9 +528,17 @@ budgets.
   server also compares the run with the one the person saw
   (`modules/run/rerun-stand.ts`): cancelled, started again, or started again and ended since, the rerun is refused.
 - With the switch on, only the newest attempt of a step can run again, and the cost of a rerun is added to its run (`step-rerun.ts`): the
-  limits count spend without a reservation from the run and step costs.
-- **Still refused with `RUN_LOOP_BUDGET` on:** a rerun on an ended run. The table of the loop receipts takes a row only for a run on `RUNNING`
-  (`run_loop_receipts`); nothing is sent or held, the step says `FAILED`. Starting the whole run again works.
+  limits count spend without a reservation from the run and step costs. If the run was started again meanwhile, that pass has already
+  counted the rows: then the run cost is only raised to the sum of its rows and the cost no row explained before (run-budget.md, "Step
+  reruns").
+- **With `RUN_LOOP_BUDGET` on**, a rerun counts its turns and messages like any other step, and goes on where the run ended: the ceilings
+  (`RUN_MAX_TURNS`, `RUN_MAX_AGENT_MESSAGES`) hold for the run, not for each attempt. `run_loop_receipts` takes a receipt in the same stand
+  as `guard_spend_hold` (`guard_run_loop_receipt`, migration `20261226200000_rerun_loop_receipts`); a receipt names no step, so which attempt
+  works is checked by the server (`lib/run-loop-store.ts`).
+- **A used-up ceiling refuses a rerun**, the one of the turns and the one of the messages (a rerun sends no message, but the run is over for
+  it as well; a ceiling of 0 messages does not refuse a run that never sent one). A retry (`POST /runs/:id/retry`) keeps the run and its
+  receipts: used-up turns refuse it too, used-up messages refuse its next message. The step ends as `FAILED` and says that the limit is reached and that the job has to be started as a new run
+  (`loopRefusal` in `spend-stop.ts`; the web app shows it in its own languages). A run whose ceilings were changed since is refused too.
 - **Still refused:** a rerun on an ended run paid with a member's own key (`MEMBER_PROVIDER_KEYS`). The key is handed out only while the run is
   `RUNNING`; the reservation is cancelled, nothing is sent, the step says `FAILED`.
 - **What the mark does not prove:** that a person asked. The server role writes `run_steps`, so the database checks state and claim time only.
