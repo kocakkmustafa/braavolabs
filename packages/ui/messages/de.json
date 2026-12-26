@@ -1714,6 +1714,7 @@
         "body": "Sie gibt Geld aus, ist hochriskant oder nicht rückgängig zu machen.",
         "phraseLabel": "Tippe „{phrase}“, um Freigeben zu aktivieren",
         "phrase": "Ich genehmige das Senden",
+        "phraseAction": "Ich genehmige diese Aktion",
         "reasonLabel": "Grund (wird mit deiner Entscheidung gespeichert)"
       },
       "oneByOne": "Jede Freigabe wird einzeln entschieden.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Ihr Aufgabenbudget",
       "budgetNote": "kein garantiertes Limit",
       "noLimit": "Keine Obergrenze",
+      "limitOf": {
+        "tenant": "Es ist das Limit des ganzen Arbeitsbereichs.",
+        "company": "Es ist das Limit des Unternehmens.",
+        "project": "Es ist das Limit des Projekts.",
+        "agent": "Es ist das Limit des Agenten.",
+        "run": "Es ist das Limit dieses Laufs.",
+        "job": "Es ist das Budget der Aufgabe."
+      },
       "unboundedBody": "Es ist kein Aufgabenbudget festgelegt, daher begrenzt nichts, was dieser Lauf mit Ihren Anbieter-Schlüsseln ausgibt.",
       "reasonsHead": "Warum nicht geprüft",
       "reason": {

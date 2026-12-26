@@ -12,7 +12,7 @@ import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading
 import ApprovalReading from "../approvals/ApprovalReading";
 import RunPlace from "../RunPlace";
 import { dimmed } from "../start/styles";
-import { canApprove, decisionNote, isDangerous, type CenterApproval } from "../../lib/ux-approvals/approval";
+import { canApprove, decisionNote, isDangerous, phraseKey, type CenterApproval } from "../../lib/ux-approvals/approval";
 
 export type T = (key: string, values?: Record<string, string | number>) => string;
 
@@ -120,7 +120,7 @@ function ApprovalCard({ a, busy, error, onDecide, t, locale, risk = null, danger
   useEffect(() => { setTyped(""); }, [a.shown]);
   const [reason, setReason] = useState("");
   const gated = dangerGate && isDangerous(a as unknown as Pick<CenterApproval, "amountUsd" | "details">);
-  const phrase = t("app.approvalCenter.danger.phrase");
+  const phrase = t(phraseKey(a as unknown as CenterApproval));
   const confirmed = canApprove(gated, typed, phrase, locale);
   const amount = money(a.amountUsd, locale);
   // INPUT (ask_user): onay = ajana yanıt; not yanıt olarak gider (API decideSchema.note) → not zorunlu.

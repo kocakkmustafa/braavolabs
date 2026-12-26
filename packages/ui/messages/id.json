@@ -1714,6 +1714,7 @@
         "body": "Menghabiskan uang, berisiko tinggi, atau tidak dapat dibatalkan.",
         "phraseLabel": "Ketik “{phrase}” untuk mengaktifkan Setujui",
         "phrase": "Saya menyetujui pengiriman",
+        "phraseAction": "Saya menyetujui tindakan ini",
         "reasonLabel": "Alasan (disimpan bersama keputusanmu)"
       },
       "oneByOne": "Setiap persetujuan diputuskan satu per satu.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Anggaran tugas Anda",
       "budgetNote": "bukan batas yang dijamin",
       "noLimit": "Tanpa batas atas",
+      "limitOf": {
+        "tenant": "Ini batas seluruh ruang kerja.",
+        "company": "Ini batas perusahaan.",
+        "project": "Ini batas proyek.",
+        "agent": "Ini batas agen.",
+        "run": "Ini batas proses ini.",
+        "job": "Ini anggaran tugas."
+      },
       "unboundedBody": "Tidak ada anggaran tugas, jadi tidak ada yang membatasi pengeluaran eksekusi ini dengan kunci penyedia Anda.",
       "reasonsHead": "Mengapa belum terverifikasi",
       "reason": {

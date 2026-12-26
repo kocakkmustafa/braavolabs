@@ -55,6 +55,13 @@ describe("the title of a control", () => {
     }
     expect(renderToStaticMarkup(<ApprovalReading approval={row({ type: "TOOL" })} t={t} />)).toBe("");
   });
+  it("says the target once: the line of the data goes only where it is the same", () => {
+    const withTarget = (targetId: string) => sheet(row({ details: { dataTransferStructured: { kind: "external_control", connectionId: "conn-1", targetId } } }));
+    expect(withTarget("wf-7").split("conn-1 · wf-7").length - 1).toBe(1);
+    expect(withTarget("wf-7")).not.toContain("app.approvalCenter.field.data");
+    expect(withTarget("wf-8")).toContain("conn-1 · wf-8");
+    expect(sheet(row({ details: null }))).toContain("app.approvalCenter.field.data");
+  });
   it("stands wherever an outside ask already had its own title", () => {
     for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx", "components/approvals/ApprovalCenter.tsx"]) {
       expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("lineInWords(");

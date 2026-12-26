@@ -1714,6 +1714,7 @@
         "body": "它会花钱、风险高或无法撤销。",
         "phraseLabel": "输入“{phrase}”以启用批准",
         "phrase": "我批准发送",
+        "phraseAction": "我批准此操作",
         "reasonLabel": "原因（随你的决定一起保存）"
       },
       "oneByOne": "每项审批都需逐一决定。",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "你的任务预算",
       "budgetNote": "并非有保证的上限",
       "noLimit": "没有上限",
+      "limitOf": {
+        "tenant": "这是整个工作区的上限。",
+        "company": "这是公司的上限。",
+        "project": "这是项目的上限。",
+        "agent": "这是智能体的上限。",
+        "run": "这是此次运行的上限。",
+        "job": "这是任务的预算。"
+      },
       "unboundedBody": "未设置任务预算，因此此次运行使用你的提供商密钥的花费不受任何限制。",
       "reasonsHead": "为何未验证",
       "reason": {

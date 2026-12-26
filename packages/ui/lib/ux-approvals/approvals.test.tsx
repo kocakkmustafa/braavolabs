@@ -7,7 +7,7 @@ vi.mock("next/link", () => ({ default: ({ href, children, ...p }: any) => <a hre
 import ApprovalSheet from "../../components/approvals/ApprovalSheet";
 import { showApprovalCenter, uxApprovalsEnabled } from "./flag";
 import {
-  canApprove, decisionNote, isDangerous, parseAmount, phraseMatches, readDetails, reversibleKey, textOrUnknown, toolName,
+  canApprove, decisionNote, isDangerous, parseAmount, phraseKey, phraseMatches, readDetails, reversibleKey, textOrUnknown, toolName,
   type CenterApproval,
 } from "./approval";
 
@@ -93,6 +93,16 @@ describe("onay cümlesi", () => {
   it("eksik/fazla/boş eşleşmez; boş cümle asla eşleşmez", () => {
     for (const s of ["", "gönderimi", "gönderimi onaylıyorum.", "onaylıyorum"]) expect(phraseMatches(s, phrase, "tr")).toBe(false);
     expect(phraseMatches("", "", "tr")).toBe(false);
+  });
+  it("the curly apostrophe of a phone keyboard is the same apostrophe", () => {
+    expect(phraseMatches("J\u2019approuve cette action", "J'approuve cette action", "fr")).toBe(true);
+    expect(phraseMatches("J approuve cette action", "J'approuve cette action", "fr")).toBe(false);
+  });
+  it("says 'sending' only where the message to be sent is on the card", () => {
+    const own = (kind: string, more = {}) => phraseKey({ artifact: { kind, title: null, body: "x", source: "action", ...more } as any });
+    for (const kind of ["email", "message", "social_post"]) expect(own(kind)).toBe("app.approvalCenter.danger.phrase");
+    for (const key of [own("text"), own("email", { source: "draft" }), phraseKey({ artifact: null }), phraseKey({})]) expect(key).toBe("app.approvalCenter.danger.phraseAction");
+    expect(sheet(base({ amountUsd: 1 }))).toContain("danger.phraseAction");
   });
   it("canApprove: tehlikesizde her zaman, tehlikelide yalnız eşleşince", () => {
     expect(canApprove(false, "", phrase)).toBe(true);

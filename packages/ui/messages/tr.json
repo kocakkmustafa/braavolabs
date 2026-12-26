@@ -1714,6 +1714,7 @@
         "body": "Para harcıyor, yüksek riskli ya da geri alınamaz.",
         "phraseLabel": "Onayla'yı açmak için “{phrase}” yaz",
         "phrase": "Gönderimi onaylıyorum",
+        "phraseAction": "Bu işlemi onaylıyorum",
         "reasonLabel": "Sebep (kararınla birlikte kaydedilir)"
       },
       "oneByOne": "Her onay tek tek karara bağlanır.",
@@ -2139,6 +2140,14 @@
       "budgetLabel": "Görev bütçen",
       "budgetNote": "garantili bir sınır değil",
       "noLimit": "Üst sınır yok",
+      "limitOf": {
+        "tenant": "Bu, tüm çalışma alanının limiti.",
+        "company": "Bu, şirketin limiti.",
+        "project": "Bu, projenin limiti.",
+        "agent": "Bu, ajanın limiti.",
+        "run": "Bu, bu çalıştırmanın limiti.",
+        "job": "Bu, görevin bütçesi."
+      },
       "unboundedBody": "Görev bütçesi belirlenmemiş; bu çalıştırmanın sağlayıcı anahtarlarında ne kadar harcayacağını hiçbir şey sınırlamıyor.",
       "reasonsHead": "Neden doğrulanmadı",
       "reason": {
