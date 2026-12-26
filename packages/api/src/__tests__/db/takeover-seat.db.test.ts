@@ -136,11 +136,11 @@ describe.skipIf(!hasTestDb)("a seat for approving a takeover (Postgres)", () => 
     const before = await o.now();
     let answer!: ReturnType<typeof yes>;
     await db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM approvals WHERE id = ${o.id} FOR UPDATE`;
+      const [{ pid }] = await tx.$queryRaw<[{ pid: number }]>`SELECT pg_backend_pid() AS pid FROM approvals WHERE id = ${o.id} FOR UPDATE`;
       answer = yes(second, o.id);
       await vi.waitFor(async () => {
         const [{ waiting }] = await db.$queryRaw<[{ waiting: boolean }]>`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE OF a%') AS waiting`;
+          WHERE ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`; // this request, held by this very lock
         expect(waiting).toBe(true);
       }, { timeout: 10_000, interval: 25 });
       await seat("revoke", second);
