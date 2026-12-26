@@ -134,7 +134,12 @@ describe("source scan: who can write a site question (ONY-06 d, BRA-P0-05)", () 
 
   it("only the server's own site question module writes the key; a new writer has to be added here", () => {
     expect(having(/scopedPermissionQuestion/)).toEqual(["modules/approval/open-gate.ts"]);
-    expect(having(/\[PERMISSION_QUESTION\]\s*:\s*\{/)).toEqual(["modules/approval/site-permission-request.ts"]);
+    expect(having(/\[PERMISSION_QUESTION\]\s*:\s*\{/)).toEqual(["modules/approval/site-permission-request.ts", "modules/approval/site-question-open.ts"]);
+  });
+
+  it("only run/computer-wait.ts writes the key of a computer question; a new writer has to be added here", () => {
+    expect(having(/computerQuestion/)).toEqual(["modules/approval/open-gate.ts"]);
+    expect(having(/\[COMPUTER_QUESTION\]\s*:\s*\{/)).toEqual(["modules/run/computer-wait.ts"]);
   });
 
   it("the scan sees a write in each of these forms, and no filter", () => {
@@ -161,9 +166,9 @@ describe("source scan: who can write a site question (ONY-06 d, BRA-P0-05)", () 
     ]) expect(writesInput(s), s).toBe(true);
   });
 
-  it("INPUT approvals are created in three known places, and every metadata edit keeps the stored keys", () => {
+  it("INPUT approvals are created in four known places, and every metadata edit keeps the stored keys", () => {
     expect(sources.filter(({ s }) => writesInput(s)).map(({ f }) => f).sort()).toEqual([
-      "modules/agent/question-limit.ts", "modules/agent/tool-executor.ts", "modules/approval/site-permission-request.ts"]);
+      "modules/agent/question-limit.ts", "modules/agent/tool-executor.ts", "modules/approval/site-permission-request.ts", "modules/run/computer-wait.ts"]);
     // No approval write takes its metadata, or its whole data, from a request, a webhook or a tool input.
     const writes = sources.flatMap(({ f, s }) => [...s.matchAll(/\bapproval\.(?:create|update|updateMany|upsert)\(/g)]
       .map((m) => ({ f, block: s.slice(m.index, m.index + 1500).split(/\n\s*\}\);/)[0] })));
