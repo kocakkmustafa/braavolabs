@@ -359,6 +359,7 @@ describe("turn-boundary failover — canonical transcript moves to the next link
     const result = await runAgentLoop({
       systemPrompt: "sys",
       userMessage: "what time is it?",
+      model: "deepseek-chat",
       toolNames: ["get_time"],
       tenantId: TENANT,
       govContext: GOV,
@@ -368,6 +369,8 @@ describe("turn-boundary failover — canonical transcript moves to the next link
     expect(result.finalContent).toBe("groq finished it");
     expect(result.provider).toBe("GROQ");
     expect(result.servedBy).toBe("byok-fallback");
+    // The chosen model did the first turn, so it is not one nobody lists.
+    expect(result).not.toHaveProperty("unknownModel");
 
     // The canonical transcript travelled: GROQ received the SAME turn-2
     // transcript DEEPSEEK died on — assistant tool call + tool result intact.
@@ -622,6 +625,7 @@ describe("circuit breaker — a tripped head link is routed around before the fi
     const result = await runAgentLoop({
       systemPrompt: "sys",
       userMessage: "go",
+      model: "deepseek-chat",
       toolNames: [],
       tenantId: TENANT,
       govContext: GOV,
@@ -630,6 +634,8 @@ describe("circuit breaker — a tripped head link is routed around before the fi
     // DEEPSEEK was never dialed — the breaker re-routed pre-flight.
     expect(dialedConfigs().map((c) => c.provider)).toEqual(["GROQ"]);
     expect(result.servedBy).toBe("byok-fallback");
+    // The chosen model answered nothing and GROQ does not list it: the run says so.
+    expect(result.unknownModel).toBe("deepseek-chat");
     expect(publishRunEventMock).toHaveBeenCalledWith(
       GOV.runId,
       expect.objectContaining({

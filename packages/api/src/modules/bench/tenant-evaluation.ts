@@ -253,12 +253,12 @@ async function execute(
     const changed = want !== req.judge && result.effectiveReasoningEffort !== undefined && result.effectiveReasoningEffort !== want.reasoningEffort;
     const answered = result.turns[0]?.answeredModel ?? want.model;
     if (free) return result;
-    const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens) : null;
+    const usage = result.totalOutputTokens > 0 && !result.turns.some(t => t.usageIncomplete) ? settledMicros(want.model, result.totalInputTokens, result.totalOutputTokens, result.turns[0]) : null;
     if (usage === null || !samePricedModel(want.model, answered)) {
       d.costEstimated = true; // Unknown usage or another model answered: the worst case stays counted.
     } else {
-      // The higher of the list price and the loop's own metering (cache writes).
-      d.costMicros = spent + Math.max(Number(usage), Math.ceil((Number(result.totalCostUsd) || 0) * 1e6));
+      // The higher of the list price and the loop's own metering; toFixed drops what a float adds to a whole micro-unit.
+      d.costMicros = spent + Math.max(Number(usage), Math.ceil(Number(((Number(result.totalCostUsd) || 0) * 1e6).toFixed(3))));
     }
     if (!samePricedModel(want.model, answered)) throw new Refused("RUN_ERROR");
     if (changed) throw new Refused("MODEL_NOT_ALLOWED");
