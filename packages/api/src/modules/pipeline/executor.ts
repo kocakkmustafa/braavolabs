@@ -336,7 +336,7 @@ async function claimPausedStepRow(
   if (!takenOver) {
     // Asked again since it was parked: the claim names the new cards, so the messages it leaves behind have to name them too.
     // A worker that takes over from this one would not find its call in them otherwise.
-    const followed = marker.approvalIds.some((id) => !parkedWith.includes(id));
+    const followed = parkedWith.some((id) => !marker.approvalIds.includes(id));
     claimedAt = new Date();
     const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
       where: { id: row!.id, status: "PENDING", ...tenantScope },

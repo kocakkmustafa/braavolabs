@@ -31,7 +31,7 @@ vi.mock("../../../lib/db", () => ({
     approval: { count: async () => 0, findMany: async () => [{ id: "decision", status: "APPROVED" }] },
     runStep: {
       findMany: async () => [{
-        id: "paused", status: "PENDING", output: buildApprovalPauseMarker(["decision"]),
+        id: "paused", status: "PENDING", output: buildApprovalPauseMarker(parked),
         transcript: { kept: 1, messages: [{ role: "user", content: "prior context" }] }, costUsd: 0,
       }],
       updateMany: async ({ data }: { data: { startedAt: Date } }) => {
@@ -44,8 +44,9 @@ vi.mock("../../../lib/db", () => ({
   },
 }));
 let claimed: Date;
+let parked = ["decision"];
 beforeEach(() => { follow.mockImplementation(async ({ approvalIds, messages }) => ({ approvalIds: [...approvalIds], messages })); });
-afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
+afterEach(() => { parked = ["decision"]; vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 it.each([null, "former", "current"])("checks the paused agent (%s) before approval replay", async agentId => {
   vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
@@ -100,10 +101,11 @@ it("does not revoke the winner's grant after losing the step claim", async () =>
   expect(model).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("SH-RIGHTS2: the claim keeps the ids and the messages that belong together (asked again: %s)", async (again) => {
+it.each(["a new card", "a card the step waits for too", ""])("SH-RIGHTS2: the claim keeps the ids and the messages that belong together (asked again: %s)", async (again) => {
   vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
   finish.mockResolvedValue({ count: 1 });
   step.mockImplementation(() => ({ id: "paused", agentId: "current", status: "RUNNING", startedAt: claimed }));
+  if (again.includes("too")) parked = ["decision", "newer"];
   const messages = [{ role: "user", content: "names the new card" }];
   if (again) follow.mockResolvedValue({ approvalIds: ["newer"], messages });
   // The worker dies right after the claim: whoever takes over has only what the claim wrote.
