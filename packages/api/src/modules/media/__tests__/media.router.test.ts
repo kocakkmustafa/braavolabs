@@ -487,6 +487,17 @@ describe("POST /media/generate", () => {
     }
   });
 
+  it("our own refusal before sending costs nothing and says why", async () => {
+    const { AppError } = await import("../../../middleware/error");
+    const { deniedBeforeSend } = await import("../../../lib/egress-rules");
+    recordGenerationMock.mockClear();
+    generateImageMock.mockRejectedValueOnce(deniedBeforeSend(new AppError(402, "No FAL API key configured")));
+    const { nextErr } = await invoke(handler, { body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "a cat", n: 1, width: 1024, height: 1024,
+      acknowledgedCostUsd: estimateImage("fal-ai/flux/schnell", 1, 1024, 1024).usd } }, allowed);
+    expect(nextErr).toMatchObject({ statusCode: 402, message: "No FAL API key configured" });
+    expect(recordGenerationMock).toHaveBeenCalledWith(expect.objectContaining({ status: "FAILED", estimatedCostUsd: 0 }));
+  });
+
   it("(n) n=5 on generate → zod validation error, service never called", async () => {
     const { nextErr } = await invoke(handler, {
       body: { kind: "image", model: "fal-ai/flux/schnell", prompt: "x", n: 5, acknowledgedCostUsd: 100 },
