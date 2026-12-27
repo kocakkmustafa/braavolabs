@@ -26,7 +26,8 @@ export function withTeamActor<T>({ tenantId, userId, role }: Actor, companyId: s
 }
 
 export class TeamModelDenied extends AppError {
-  constructor() { super(403, "Team model policy denied dispatch"); }
+  /** `rulesUnreadable`: not a rule but a failed read refused the call. The text is the same. */
+  constructor(readonly rulesUnreadable = false) { super(403, "Team model policy denied dispatch"); }
 }
 
 // Server-owned snapshot. Once a tenant opts in, every company needs an explicit
@@ -35,7 +36,7 @@ function readRules(): z.infer<typeof policies> | undefined {
   const raw = process.env.TEAM_MODEL_POLICIES;
   if (raw === undefined) return;
   try { return policies.parse(JSON.parse(raw)); }
-  catch { throw new TeamModelDenied(); }
+  catch { throw new TeamModelDenied(true); }
 }
 
 /**
@@ -89,13 +90,13 @@ export function teamDispatch(tenant?: string, team?: Team, chainTenant?: string)
     const member = await runWithTenant(tenantId, () => prisma.companyMember.findFirst({
       where: { tenantId, companyId, userId, company: { tenantId }, user: { tenantId } },
       select: { user: { select: { role: true } } },
-    })).catch(() => { throw new TeamModelDenied(); });
+    })).catch(() => { throw new TeamModelDenied(true); });
     if (!member || member.user.role !== role) throw new TeamModelDenied();
     // A worker actor holds only while it still owns the run (ownership can move mid-run).
     if (runId) {
       const owned = await runWithTenant(tenantId, () => prisma.run.findFirst({
         where: { id: runId, ownerUserId: userId, pipeline: { companyId, company: { tenantId } } }, select: { id: true },
-      })).catch(() => null);
+      })).catch(() => { throw new TeamModelDenied(true); });
       if (!owned) throw new TeamModelDenied();
     }
     return effort;

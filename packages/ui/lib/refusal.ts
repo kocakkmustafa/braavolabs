@@ -30,6 +30,12 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   RUN_COST_SHARE: { key: "costShare", money: ["costUsd", "budgetUsd"], count: ["percent"] },
   CONNECTOR_CAP_REACHED: { key: "connectorCap", detail: true },
   BUDGET_INVALID: { key: "budgetInvalid", detail: true },
+  CONNECTOR_CAP_GONE: { key: "connectorGone" },
+  // The work ran, or a part of it: never "start again"
+  JOB_BUDGET_OVER_AFTER_WORK: { key: "afterWork", detail: true },
+  RUN_BUDGET_EXHAUSTED_AFTER_ACTION: { key: "afterAction", detail: true },
+  STOPPED_AFTER_WORK: { key: "stoppedAfterWork", detail: true },
+  HANDOFF_INCOMPLETE: { key: "handoff", detail: true },
   // Try again later
   SPEND_BUDGET_UNREADABLE: { key: "unreadable" },
   RUN_BUDGET_UNREADABLE: { key: "unreadable" },
@@ -40,6 +46,7 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   MEMBER_KEY_NEEDED: { key: "memberKey" },
   SPEND_PRICE_UNKNOWN: { key: "price" },
   TEAM_MODEL_DENIED: { key: "team" },
+  TEAM_RULES_UNREADABLE: { key: "teamUnread" },
   SPEND_COMPANY_NEEDED: { key: "company" },
   SPEND_COMPANY_INACTIVE: { key: "company" },
   // Somebody has to release it
@@ -98,7 +105,9 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
     // An amount is never rounded to less than the server wrote: a limit "of at least" would then be too small.
     values[field] = typeof value === "string" ? value : money.includes(field) ? formatCurrency(value, "USD", locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value, locale);
   }
-  const said = t(`surface.refusal.${key}`, values);
+  const plain = t(`surface.refusal.${key}`, values);
+  // Something was sent or paid before the stop. "unreadable" says that itself.
+  const said = reason.params.mayHaveCost && key !== "unreadable" ? `${plain}${plain.endsWith("。") ? "" : " "}${t("surface.refusal.paidBefore")}` : plain;
   return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
 }
 

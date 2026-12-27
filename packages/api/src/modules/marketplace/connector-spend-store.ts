@@ -101,7 +101,9 @@ export const CONNECTOR_CALL_OPEN_MS = 10 * 60_000;
  * ENT-06 e: the last look at an install inside the reservation transaction. A call may cost all that is left of the cap, so an install
  * has one paid call open at a time. The spend row stays locked until the commit: a second reservation waits here and then sees the first.
  */
-export async function installRefusal(tx: Tx, a: { tenantId: string; installationId: string; estimateMicros: number }): Promise<string | null> {
+export async function installRefusal(tx: Tx, a: { tenantId: string; installationId: string; estimateMicros: number;
+  /** Told with each answer: the connector was switched off or lost its cap. The text of the refusal is the same. */
+  onGone?: (gone: boolean) => void }): Promise<string | null> {
   const { tenantId, installationId } = a;
   // Adding nothing takes the row lock and returns the committed amount. No row = it throws = refused.
   const { spendUsd } = await tx.tenantConnectorSpend.update({
@@ -109,6 +111,7 @@ export async function installRefusal(tx: Tx, a: { tenantId: string; installation
   });
   const install = await tx.tenantConnector.findFirst({ where: { id: installationId, tenantId, isEnabled: true }, select: { spendCapUsd: true } });
   const now = install && connectorCallCeilingUsd(install, Number(spendUsd));
+  a.onGone?.(now === null);
   if (now === null || now <= 0) return CAP_REACHED;
   if (Math.round(now * 1_000_000) !== a.estimateMicros) return "the amount left for this connector changed; the action was not run";
   const recent = { tenantId, resource: "run", createdAt: { gte: new Date(Date.now() - CONNECTOR_CALL_OPEN_MS) } };

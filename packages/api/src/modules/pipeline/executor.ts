@@ -23,6 +23,8 @@ import { maybeOpenAutoHandoff } from "../run/handoff.trigger";
 import { AppError } from "../../middleware/error";
 import { agentEffort } from "../../services/reasoning-effort";
 import { spendStopEventFields } from "../spend-cap/spend-stop";
+import type { RefusalReason } from "../spend-cap/refusal-reason";
+import { markThrown } from "../spend-cap/refusal-mark";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
@@ -403,6 +405,8 @@ export interface StepExecutionResult {
    * `costUsd` are the finished row's. The runner either restores it (this job carries the run) or stands down (the finisher does).
    */
   lateCompleted?: boolean;
+  /** FAILED: the code of the refusal behind `reasoning`, when it is one of ours. */
+  errorReason?: RefusalReason;
   /** BRA-360: we ran but our row changed owners. Only the winner may update the run. */
   lostOwnership?: boolean;
   /**
@@ -1448,7 +1452,9 @@ export async function executeStep(
         );
     }
 
-    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...spendStopEventFields(errorMsg) });
+    const said = cutByChange || cutByStop ? null
+      : await markThrown({ tenantId: run.pipeline.company.tenantId, resource: "run", resourceId: runId, stepId: runStep.id }, err);
+    await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...(said ? { errorReason: said } : {}), ...spendStopEventFields(errorMsg) });
 
     // E3/T3 automatic handoff trigger (§2.3b — B3): ONLY a marked provider
     // chain-exhaustion with a trustworthy classification (FAILOVER, or a
@@ -1475,6 +1481,7 @@ export async function executeStep(
       stepId: runStep.id,
       status: "FAILED",
       reasoning: `Step failed: ${errorMsg}`,
+      ...(said ? { errorReason: said } : {}),
       output: null,
       // BRA-335 PR-1: what was paid before the failure is part of the run total in the same pass; a taken-over row's earlier legs are
       // carried too (the runner's seed skipped that RUNNING row)
