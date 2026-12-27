@@ -16,6 +16,7 @@
  * tenant's Twilio bill.
  */
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { redis } from "../../lib/redis";
 import { isDeniedBeforeSend } from "../../lib/egress-rules";
@@ -28,6 +29,7 @@ import {
   legalConfigMissingError,
   missingVoiceLegalConfig,
 } from "../../lib/outbound-gates";
+import { refuseStoppedWork } from "../governance/stopped-work";
 
 export interface OutboundCallRequest {
   voiceAgentId: string;
@@ -47,6 +49,14 @@ export interface OutboundCallResult {
 
 const E164_RE = /^\+[1-9]\d{1,14}$/;
 
+// Count and take in one step: two calls at the same moment cannot both have the last place.
+const TAKE_SLOT = `
+redis.call('zremrangebyscore', KEYS[1], 0, ARGV[1])
+if redis.call('zcard', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('zadd', KEYS[1], ARGV[3], ARGV[4])
+redis.call('expire', KEYS[1], 3660)
+return 1`;
+
 /**
  * Per-hour outbound rate limit. Keyed by voiceAgentId; the ZSET
  * stores call timestamps so the count is exact across a sliding
@@ -58,17 +68,13 @@ async function consumeOutboundQuota(voiceAgentId: string, limitPerHour: number):
   const now = Date.now();
   const windowStart = now - 60 * 60 * 1000;
   try {
-    await redis.zremrangebyscore(key, 0, windowStart);
-    const count = await redis.zcard(key);
-    if (count >= limitPerHour) {
+    const slot = `${now}-${Math.random()}`;
+    if (await redis.eval(TAKE_SLOT, 1, key, windowStart, limitPerHour, now, slot) !== 1) {
       throw new AppError(
         429,
         `Outbound call rate limit hit (${limitPerHour}/hour for this voice agent). Adjust the cap on Settings → Voice if this is legitimate burst dialing.`,
       );
     }
-    const slot = `${now}-${Math.random()}`;
-    await redis.zadd(key, now, slot);
-    await redis.expire(key, 60 * 60 + 60);
     return { key, slot };
   } catch (err) {
     if (err instanceof AppError) throw err;
@@ -120,8 +126,11 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
   if (!agent) throw new AppError(404, "Voice agent not found in this tenant");
   if (!agent.isActive) throw new AppError(409, "Voice agent is disabled");
 
-  // Rate limit per-hour. NULL = no cap.
-  const quota = agent.outboundPerHour ? await consumeOutboundQuota(agent.id, agent.outboundPerHour) : null;
+  // ONY-05: a call started by hand belongs to no run, so nothing else asks for the global Stop.
+  await refuseStoppedWork({ tenantId: req.tenantId, companyId: agent.companyId });
+
+  // Rate limit per-hour. NULL = no cap, 0 = no calls.
+  const quota = agent.outboundPerHour !== null ? await consumeOutboundQuota(agent.id, agent.outboundPerHour) : null;
 
   const provider = await getProviderAdapter(agent.provider);
   const providerCall = await provider.placeOutboundCall({
@@ -133,20 +142,22 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     // Refused by the egress rules before it was sent: no call was placed, so it
     // does not use up the hour. If this fails the slot expires on its own.
     if (quota && isDeniedBeforeSend(err)) await redis.zrem(quota.key, quota.slot).catch(() => undefined);
-    throw err;
+    if (err instanceof AppError || isDeniedBeforeSend(err)) throw err;
+    // Sent, but no answer came back: the phone may be ringing. A second call would be paid too.
+    logger.error({ err, voiceAgentId: agent.id }, "Outbound call without an answer from the provider");
+    throw new AppError(502, "The provider did not confirm the call. It may have been placed: check with the provider before calling again.", undefined, "CALL_UNCONFIRMED");
   });
 
-  const call = await prisma.voiceCall.create({
-    data: {
-      voiceAgentId: agent.id,
-      tenantId: req.tenantId,
-      direction: "OUTBOUND",
-      callerNumber: agent.phoneNumber ?? "",
-      calleeNumber: req.calleeNumber,
-      status: "RINGING",
-      providerCallId: providerCall.providerCallId,
-      initiatedByRunStepId: req.initiatedByRunStepId,
-    },
+  const call = await recordOutboundCall(providerCall.providerCallId, {
+    voiceAgentId: agent.id,
+    tenantId: req.tenantId,
+    direction: "OUTBOUND",
+    callerNumber: agent.phoneNumber ?? "",
+    calleeNumber: req.calleeNumber,
+    initiatedByRunStepId: req.initiatedByRunStepId,
+  }).catch((err: unknown) => {
+    logger.error({ err, voiceAgentId: agent.id, providerCallId: providerCall.providerCallId }, "Outbound call placed but not recorded");
+    throw new AppError(502, "The call was placed, but it could not be recorded. Do not call again.", undefined, "CALL_NOT_RECORDED");
   });
   await prisma.activityLog.create({
     data: {
@@ -157,8 +168,24 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
       resourceId: call.id,
       details: { voiceAgentId: agent.id, calleeNumber: req.calleeNumber },
     },
+  }).catch((err: unknown) => {
+    // The call is on record. An error here would only make somebody call again.
+    logger.error({ err, callId: call.id }, "Activity entry of an outbound call could not be written");
   });
   return { callId: call.id, providerCallId: providerCall.providerCallId, status: "ringing" };
+}
+
+/** The provider can report the call before our own row is written; that row is then completed, never a second one made. */
+async function recordOutboundCall(providerCallId: string, data: Omit<Prisma.VoiceCallUncheckedCreateInput, "providerCallId" | "status">): Promise<{ id: string }> {
+  try {
+    return await prisma.voiceCall.create({ data: { ...data, status: "RINGING", providerCallId }, select: { id: true } });
+  } catch (err) {
+    if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") throw err;
+    // Only our own row of this voice agent. Its status is the provider's and stays.
+    return prisma.voiceCall.update({
+      where: { providerCallId, tenantId: data.tenantId, voiceAgentId: data.voiceAgentId }, data, select: { id: true },
+    });
+  }
 }
 
 export async function recordInboundCall(input: {
