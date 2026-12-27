@@ -39,8 +39,9 @@ export function useLocalizedFailure() {
     const kind = classifyFailure(error);
     const { code, errorReason } = (error ?? {}) as { code?: unknown; errorReason?: unknown };
     const given = readReason(errorReason);
-    // Every stop has the code SCOPE_STOPPED; the reason says when it was a lock, support or a stop state that could not be read.
-    if (kind !== "session" && (kind !== "stopped" || (given && given.code !== "SCOPE_STOPPED"))) {
+    // Every stop has the code SCOPE_STOPPED; the reason says when it was a lock, support or a stop state that could not be read,
+    // or when something was sent before it: then it is not said that nothing ran.
+    if (kind !== "session" && (kind !== "stopped" || (given && (given.code !== "SCOPE_STOPPED" || given.params.mayHaveCost)))) {
       const reason = given ?? (typeof code === "string" ? { code, params: {} } : null);
       const refused = reason && refusalSentence(reason, t as Say, locale);
       if (refused) return refused;

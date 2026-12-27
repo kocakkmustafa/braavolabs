@@ -23,6 +23,7 @@ import { prisma } from "../../lib/db";
 import { assertSeat } from "../team-seats/gate";
 import { AppError } from "../../middleware/error";
 import { errorReasonField } from "../spend-cap/refusal-reason";
+import { readRefusalMarks } from "../spend-cap/refusal-mark";
 import { isSpendBlocked, SPEND_BLOCKED_PREFIX } from "../spend-cap/spend-stop";
 import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
@@ -361,7 +362,8 @@ researchRouter.get("/:id", async (req, res, next) => {
       },
     });
     if (!session) throw new AppError(404, "Research session not found");
-    res.json({ ...session, ...errorReasonField(session.error) });
+    const marks = await readRefusalMarks({ tenantId: req.auth!.tenantId, resource: "research_session", resourceId: session.id }, [session.error]);
+    res.json({ ...session, ...errorReasonField(session.error, marks, { paid: Number(session.costUsd ?? 0) > 0 }) });
   } catch (err) { next(err); }
 });
 

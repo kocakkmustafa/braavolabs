@@ -5,7 +5,7 @@ import { logger } from "../lib/logger";
 import { isRetiredRefusal } from "../lib/retired-models";
 import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
-import { refusalReason, spendRefusalStatus } from "../modules/spend-cap/refusal-reason";
+import { spendRefusalStatus, thrownReason } from "../modules/spend-cap/refusal-reason";
 import { isSpendBlocked, SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScope, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
 export class AppError extends Error {
@@ -59,11 +59,13 @@ export function errorHandler(
   _next: NextFunction,
 ) {
   // What was refused, in a code and values: beside the old text, for a client that says it in its own words.
-  let errorReason = refusalReason(err?.message);
-  // The start of a run says "Spend limit reached" and names the limit in its details.
+  let errorReason = thrownReason(err);
+  // The start of a run says "Spend limit reached" and names the limit in its details, or that paid calls are stopped after an overrun.
   if (!errorReason && err instanceof AppError && err.code === SPEND_STOPPED) {
-    const scope = spendStopScope((err.details as { scope?: unknown } | undefined)?.scope);
-    if (scope) errorReason = { code: SPEND_STOPPED, params: { scope } };
+    const details = err.details as { scope?: unknown; halted?: unknown } | undefined;
+    const scope = spendStopScope(details?.scope);
+    if (details?.halted === true) errorReason = { code: "SPEND_HALTED", params: {} };
+    else if (scope) errorReason = { code: SPEND_STOPPED, params: { scope } };
   }
   if (err instanceof AppError) {
     const code = err.code ?? errorReason?.code;

@@ -15,7 +15,7 @@
  */
 import { redis } from "./redis";
 import { logger } from "./logger";
-import { errorReasonField } from "../modules/spend-cap/refusal-reason";
+import { errorReasonField, paidBefore, type RefusalReason } from "../modules/spend-cap/refusal-reason";
 import type { RunEvent } from "@ai-company-os/core";
 
 // Built-in Omit isn't distributive over unions; this one is, so callers get
@@ -38,7 +38,10 @@ export async function publishRunEvent(runId: string, ev: RunEventInput): Promise
   try {
     const seq = await redis.incr(SEQ_KEY(runId));
     await redis.expire(SEQ_KEY(runId), SEQ_TTL_SECONDS);
-    const full = { ...ev, ...("error" in ev ? errorReasonField(ev.error) : {}), runId, seq, ts: new Date().toISOString() } as RunEvent;
+    // The writer may know more than the text says (`errorReason`); a run that has cost something says so beside a stop.
+    const known: { errorReason?: RefusalReason | null } = "errorReason" in ev && ev.errorReason ? { errorReason: ev.errorReason } : "error" in ev ? errorReasonField(ev.error) : {};
+    const paid = ev.type === "RUN_FAILED" && Number(ev.costUsd ?? 0) > 0;
+    const full = { ...ev, ...(known.errorReason !== undefined ? { errorReason: paidBefore(known.errorReason, paid) } : {}), runId, seq, ts: new Date().toISOString() } as RunEvent;
     const payload = JSON.stringify(full);
     const buf = BUFFER_KEY(runId);
     await redis

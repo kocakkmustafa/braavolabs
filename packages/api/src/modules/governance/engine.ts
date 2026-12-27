@@ -347,6 +347,12 @@ async function runCheck(
  * disagreement → allowed (legacy behaviour).
  */
 export function checkJobBudget(ctx: CheckContext): GovernanceCheckResult {
+  const result = jobBudgetResult(ctx);
+  // The work was done and paid when this was found: the record says so beside the reason (spend-cap/refusal-mark.ts).
+  return result.allowed || !ctx.finalCheck ? result : { ...result, details: { ...result.details, finalCheck: true } };
+}
+
+function jobBudgetResult(ctx: CheckContext): GovernanceCheckResult {
   const run = ctx.run;
   const scope = checkJobScope({
     runTenantId: run.tenantId,

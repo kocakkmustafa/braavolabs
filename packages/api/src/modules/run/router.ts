@@ -83,6 +83,7 @@ import { rerunOwned } from "./run-owner";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { assertSeat } from "../team-seats/gate";
 import { errorReasonField, withStepReasons } from "../spend-cap/refusal-reason";
+import { readRefusalMarks } from "../spend-cap/refusal-mark";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { toPublicRun } from "./public-run";
 import { targetField } from "./computer-target";
@@ -263,7 +264,9 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-SEC-01: tenant check above used the raw row; strip company secrets from the response.
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
-    const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => withStepReasons({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }));
+    const marks = await readRefusalMarks({ tenantId: req.auth!.tenantId, resource: "run", resourceId: run.id },
+      [run.error, ...run.steps.flatMap(s => [s.error, s.reasoning, ...(s.toolCalls ?? []).map(c => c.error)])]);
+    const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => withStepReasons({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }, marks));
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
@@ -280,7 +283,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
-    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error, marks, { paid: Number(run.costUsd ?? 0) > 0 }), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
