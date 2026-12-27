@@ -508,6 +508,7 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
 import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { mayHaveCalled } from "../voice/call-outcome";
 
 import type { Refusal } from "./action-refused";
 import type { RerunStand } from "../run/rerun-stand";
@@ -1656,7 +1657,7 @@ export async function executeTool(
 
     logger.error({ toolName, error }, "Tool execution failed");
     const timedOutPaid = paidReservation !== null && err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(refused ? { refused } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
+    return { output: null, status: "FAILED", durationMs, error, ...((uncertain && !notSent) || timedOutPaid || mayHaveCalled(err) ? { outcomeUnknown: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(refused ? { refused } : {}), ...(failedCallId ? { toolCallId: failedCallId } : {}) };
   } finally {
     if (event && guard) {
       const {finishTool,toolScope} = await import("../../lib/run-loop-store");

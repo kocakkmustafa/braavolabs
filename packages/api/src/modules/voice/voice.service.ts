@@ -30,6 +30,7 @@ import {
   missingVoiceLegalConfig,
 } from "../../lib/outbound-gates";
 import { refuseStoppedWork } from "../governance/stopped-work";
+import { callNotRecorded, callUnconfirmed } from "./call-outcome";
 
 export interface OutboundCallRequest {
   voiceAgentId: string;
@@ -145,7 +146,7 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     if (err instanceof AppError || isDeniedBeforeSend(err)) throw err;
     // Sent, but no answer came back: the phone may be ringing. A second call would be paid too.
     logger.error({ err, voiceAgentId: agent.id }, "Outbound call without an answer from the provider");
-    throw new AppError(502, "The provider did not confirm the call. It may have been placed: check with the provider before calling again.", undefined, "CALL_UNCONFIRMED");
+    throw callUnconfirmed();
   });
 
   const call = await recordOutboundCall(providerCall.providerCallId, {
@@ -157,7 +158,7 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     initiatedByRunStepId: req.initiatedByRunStepId,
   }).catch((err: unknown) => {
     logger.error({ err, voiceAgentId: agent.id, providerCallId: providerCall.providerCallId }, "Outbound call placed but not recorded");
-    throw new AppError(502, "The call was placed, but it could not be recorded. Do not call again.", undefined, "CALL_NOT_RECORDED");
+    throw callNotRecorded();
   });
   await prisma.activityLog.create({
     data: {

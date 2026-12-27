@@ -13,6 +13,7 @@ import { getSubscription, updateSubscriptionSeats, type StripeConfig } from "@ai
 import { env } from "../../config/env";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { redis } from "../../lib/redis";
 import { roleCan } from "../../lib/rbac";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
@@ -120,41 +121,55 @@ const quantitySchema = z.object({
   expectedQuantity: z.number().int().min(0),
 }).strict();
 
+/** Two managers at one moment would both see the old number, and the last one would win: read and update are one step. */
+async function changeQuantityOnce(who: { tenantId: string; userId: string }, wish: z.infer<typeof quantitySchema>) {
+  const key = `team-seats:quantity:${who.tenantId}`;
+  if (await redis.set(key, "1", "EX", 120, "NX") === null) {
+    throw new AppError(409, "The number of bought seats is being changed right now. Load it again.", undefined, "SEATS_STALE");
+  }
+  // If the release fails the claim ends by itself.
+  try { return await changeQuantity(who, wish); } finally { await redis.del(key).catch(() => undefined); }
+}
+
+async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: string }, { quantity, expectedQuantity }: z.infer<typeof quantitySchema>) {
+  const config = stripeConfig();
+  const state = await readSeats(tenantId);
+  const streams = state.streams.filter(s => s.source === "stripe");
+  if (streams.length !== 1) throw new AppError(409, "This Team plan was not bought on the web. Change the seats in the store.", undefined, "SEATS_NOT_STRIPE");
+  const { streamId } = streams[0]!;
+  const subscription = await getSubscription(config, streamId);
+  const item = subscription && stripeSeatItem(subscription);
+  if (!item) throw new AppError(502, "The subscription could not be read.", undefined, "SEATS_UNAVAILABLE");
+  if (item.quantity !== expectedQuantity) {
+    throw new AppError(409, "The number of bought seats changed in the meantime. Load it again.", { quantity: item.quantity }, "SEATS_STALE");
+  }
+  // Fewer seats than people sitting on them would switch somebody off silently: free the seats first.
+  const after = (state.capacity ?? item.quantity) - item.quantity + quantity;
+  if (quantity < item.quantity && after < state.assigned.length) {
+    throw new AppError(409, "More members have a seat than would be left. Take seats away first.", { assigned: state.assigned.length }, "SEATS_IN_USE");
+  }
+  if (quantity > item.quantity && state.match.state !== "team-active" && state.match.state !== "team-ending") {
+    const [status, message, code] = REFUSED.term;
+    throw new AppError(status, message, undefined, code);
+  }
+  const changed = quantity !== item.quantity;
+  if (changed) {
+    const log = (action: string) => prisma.activityLog.create({ data: {
+      tenantId, actor: userId, action, resource: "tenant", resourceId: tenantId, details: { from: item.quantity, to: quantity },
+    } });
+    await log("billing.seat_quantity_requested");
+    await updateSubscriptionSeats(config, streamId, item.id, quantity, quantity > item.quantity);
+    await log("billing.seat_quantity_changed");
+  }
+  return { changed, quantity };
+}
+
 seatsRouter.post("/quantity", ...manage, async (req, res, next) => {
   try {
     const { tenantId, userId } = req.auth!;
-    const { quantity, expectedQuantity } = quantitySchema.parse(req.body);
-    const config = stripeConfig();
-    const state = await readSeats(tenantId);
-    const streams = state.streams.filter(s => s.source === "stripe");
-    if (streams.length !== 1) throw new AppError(409, "This Team plan was not bought on the web. Change the seats in the store.", undefined, "SEATS_NOT_STRIPE");
-    const { streamId } = streams[0]!;
-    const subscription = await getSubscription(config, streamId);
-    const item = subscription && stripeSeatItem(subscription);
-    if (!item) throw new AppError(502, "The subscription could not be read.", undefined, "SEATS_UNAVAILABLE");
-    if (item.quantity !== expectedQuantity) {
-      throw new AppError(409, "The number of bought seats changed in the meantime. Load it again.", { quantity: item.quantity }, "SEATS_STALE");
-    }
-    // Fewer seats than people sitting on them would switch somebody off silently: free the seats first.
-    const after = (state.capacity ?? item.quantity) - item.quantity + quantity;
-    if (quantity < item.quantity && after < state.assigned.length) {
-      throw new AppError(409, "More members have a seat than would be left. Take seats away first.", { assigned: state.assigned.length }, "SEATS_IN_USE");
-    }
-    if (quantity > item.quantity && state.match.state !== "team-active" && state.match.state !== "team-ending") {
-      const [status, message, code] = REFUSED.term;
-      throw new AppError(status, message, undefined, code);
-    }
-    const changed = quantity !== item.quantity;
-    if (changed) {
-      const log = (action: string) => prisma.activityLog.create({ data: {
-        tenantId, actor: userId, action, resource: "tenant", resourceId: tenantId, details: { from: item.quantity, to: quantity },
-      } });
-      await log("billing.seat_quantity_requested");
-      await updateSubscriptionSeats(config, streamId, item.id, quantity, quantity > item.quantity);
-      await log("billing.seat_quantity_changed");
-    }
+    const changed = await changeQuantityOnce({ tenantId, userId }, quantitySchema.parse(req.body));
     // Nothing is counted here: the signed Stripe event brings the new number.
-    res.status(changed ? 202 : 200).json({ changed, quantity });
+    res.status(changed.changed ? 202 : 200).json(changed);
   } catch (err) { next(err); }
 });
 

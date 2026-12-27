@@ -21,6 +21,7 @@ import { decrypt } from "../../../lib/encryption";
 import { env } from "../../../config/env";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
+import { callUnconfirmed } from "../call-outcome";
 import type { VoiceProviderAdapter } from "../voice.service";
 
 interface VapiCredentials {
@@ -91,10 +92,12 @@ export const vapiAdapter: VoiceProviderAdapter = {
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       logger.error({ status: res.status, body: body.slice(0, 300) }, "Vapi outbound failed");
+      // 4xx: refused, no call. Anything else can come after the call was already started.
+      if (res.status >= 500 || res.status === 408) throw callUnconfirmed();
       throw new AppError(502, `Vapi outbound call failed: ${res.status}`);
     }
     const json = (await res.json()) as { id?: string };
-    if (!json.id) throw new AppError(502, "Vapi did not return a call id");
+    if (!json.id) throw callUnconfirmed();
     return { providerCallId: json.id };
   },
 
