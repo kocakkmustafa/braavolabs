@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(49);
+SELECT plan(51);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -193,6 +193,7 @@ SELECT is(
   || 'telegram_updates.telegram_update_binding>guard_telegram_binding,'
   || 'telegram_updates.telegram_update_fact>guard_telegram_fact,'
   || 'usage_reports.retain_usage_report>retain_ledger_row,'
+  || 'usage_reports.spend_record_no_truncate>refuse_spend_change,'
   || 'usage_reports.usage_report_immutable>guard_usage_report',
   'schema batch tables carry their transition and retention triggers');
 SELECT is(
@@ -343,9 +344,11 @@ SELECT is(
     WHERE NOT t.tgisinternal AND (c.relname IN ('webhook_credentials', 'spend_session_holds', 'tenant_connector_spend')
       OR (c.relname = 'tenant_connectors' AND t.tgname LIKE 'mirror_%'))),
   'spend_session_holds.retain_spend_session_hold>retain_spend_state,'
+  || 'spend_session_holds.spend_record_no_truncate>refuse_spend_change,'
   || 'spend_session_holds.spend_session_hold_transition>guard_spend_session_hold,'
   || 'tenant_connector_spend.guard_connector_spend>guard_connector_spend,'
   || 'tenant_connector_spend.retain_connector_spend>retain_ledger_row,'
+  || 'tenant_connector_spend.spend_record_no_truncate>refuse_spend_change,'
   || 'tenant_connectors.mirror_connector_spend_insert>mirror_connector_spend,'
   || 'tenant_connectors.mirror_connector_spend_update>mirror_connector_spend,'
   || 'webhook_credentials.guard_webhook_credential>guard_webhook_credential,'
@@ -409,6 +412,8 @@ SELECT is(
   || E'run_cost_consents.guard_run_cost_consent>guard_run_cost_consent\n'
   || E'run_cost_consents.retain_run_cost_consent>retain_ledger_row\n'
   || E'run_model_costs.guard_run_model_cost>guard_run_model_cost\n'
+  || E'run_model_costs.retain_run_model_cost>retain_ledger_row\n'
+  || E'run_model_costs.spend_record_no_truncate>refuse_spend_change\n'
   || E'runs.guard_run_member_payer_insert>guard_run_member_payer\n'
   || E'runs.guard_run_member_payer_update>guard_run_member_payer\n'
   || E'runs.guard_run_target_insert>guard_run_target\n'
@@ -496,5 +501,21 @@ SELECT is(
   (SELECT string_agg(tablename || '.' || policyname, ',' ORDER BY tablename, policyname) FROM pg_policies WHERE schemaname = 'public'
     AND (qual ~ 'current_tenant_id\(\) IS NULL' OR with_check ~ 'current_tenant_id\(\) IS NULL')),
   NULL, 'no policy opens without a tenant except through rls_open()');
+-- Spend records are append-only (20261228010000): the triggers stand on the log and on the holds, and the function is pinned and closed.
+SELECT is(
+  (SELECT string_agg(c.relname || '.' || t.tgname || '>' || t.tgfoid::regproc::text, E'\n' ORDER BY c.relname COLLATE "C", t.tgname COLLATE "C")
+     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    WHERE NOT t.tgisinternal AND t.tgenabled = 'O' AND c.relname IN ('activity_log', 'spend_holds') AND t.tgname LIKE 'spend\_record\_%'),
+  E'activity_log.spend_record_no_truncate>refuse_spend_change\n'
+  || E'activity_log.spend_record_no_update>refuse_spend_change\n'
+  || E'activity_log.spend_record_retained>retain_ledger_row\n'
+  || E'spend_holds.spend_record_no_truncate>refuse_spend_change',
+  'spend records carry their append-only triggers');
+SELECT is(
+  (SELECT p.prosecdef::text || ':' || coalesce(array_to_string(p.proconfig, ','), '-') || ':' ||
+            (p.proacl IS NOT NULL AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0))::text
+     FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'refuse_spend_change'),
+  'false:search_path=pg_catalog:true',
+  'the refusal of a changed spend record is an invoker function with a pinned path, closed to PUBLIC');
 SELECT * FROM finish();
 ROLLBACK;

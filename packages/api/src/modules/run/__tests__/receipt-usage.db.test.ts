@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, forgetSpend, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
 
 const stream = vi.hoisted(() => ({ current: null as EventEmitter | null }));
 vi.mock("../../../lib/redis", () => ({ redis: { duplicate: () => {
@@ -82,14 +82,15 @@ describe.skipIf(!hasTestDb)("run receipt snapshots", () => {
         [`event: run-receipts\ndata: ${JSON.stringify(detail)}\n\n`], ["event: done\ndata: {}\n\n"],
       ]);
       // Same ledger sum, different allocation. Neither call is trustworthy.
-      const reprice = (id: string, callId: string, actualMicros: string) => db.activityLog.update({
-        where: { id }, data: { details: { callId, runStepId: step.id, actualMicros } },
-      });
-      await reprice(zero.id, first.callId, "1");
-      await reprice(paid.id, second.callId, "72");
+      const reprice = async (row: typeof zero, callId: string, actualMicros: string) => {
+        await forgetSpend(db, "activity_log", "id", row.id);
+        await db.activityLog.create({ data: { ...row, details: { callId, runStepId: step.id, actualMicros } } });
+      };
+      await reprice(zero, first.callId, "1");
+      await reprice(paid, second.callId, "72");
       expect(await read()).toMatchObject({ status: "unknown", settled: null });
-      await reprice(zero.id, first.callId, "0");
-      await reprice(paid.id, second.callId, "73");
+      await reprice(zero, first.callId, "0");
+      await reprice(paid, second.callId, "73");
       expect(await read()).toMatchObject({ revision: 6 });
       // MAL-03 coverage: a stopped run whose step still runs is not settled yet.
       expect((await read()).coverage).toMatchObject({ outsideMicroUsd: null, covered: false });

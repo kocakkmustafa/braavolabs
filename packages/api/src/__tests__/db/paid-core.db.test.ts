@@ -59,6 +59,17 @@ d("paid-call execution core on a real database", () => {
   beforeAll(async () => {
     db = makeClient();
     await db.$connect();
+    ({ executeTool } = await import("../../modules/agent/tool-executor"));
+    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
+    ({ runWithTenant } = await import("../../lib/tenant-context"));
+    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
+    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
+  });
+  afterAll(async () => {
+    await db.$disconnect();
+  });
+  // Spend rows go only with their tenant, so every test gets its own.
+  beforeEach(async () => {
     seed = await seedTenant(db, "pcore");
     other = await seedTenant(db, "pcore-o");
     runId = await seedRun(db, seed, "RUNNING", "RUNNING");
@@ -67,28 +78,14 @@ d("paid-call execution core on a real database", () => {
     await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     stepId = (await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "a", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
     otherStepId = (await db.runStep.create({ data: { runId: otherRunId, stepIndex: 0, name: "o", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } })).id;
-    ({ executeTool } = await import("../../modules/agent/tool-executor"));
-    ({ runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls"));
-    ({ runWithTenant } = await import("../../lib/tenant-context"));
-    ({ createPaidSpend } = await import("../../modules/approval/paid-spend"));
-    ({ computeActionHash } = await import("../../modules/approval/exact-action"));
-  });
-  afterAll(async () => {
-    await dropTenants(db, [seed.tenantId, other.tenantId]);
-    await db.$disconnect();
-  });
-  beforeEach(async () => {
     vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
     handler.mockReset();
     handler.mockResolvedValue({ ok: true });
     for (const k of Object.keys(LIMITS)) delete LIMITS[k];
     LIMITS.paid_core = 3;
     LIMITS.paid_core_b = 100;
-    await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId, other.tenantId] }, action: { startsWith: "tool.spend" } } });
-    await db.approval.deleteMany({ where: { runId: { in: [runId, otherRunId] } } });
-    await db.run.updateMany({ where: { id: { in: [runId, otherRunId] } }, data: { status: "RUNNING" } });
   });
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+  afterEach(async () => { vi.useRealTimers(); vi.unstubAllEnvs(); await dropTenants(db, [seed.tenantId, other.tenantId]); });
 
   const spendFor = (limitUsd = 100) =>
     createPaidSpend({ limitMicros: Math.round(limitUsd * 1e6), seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => {} });
@@ -261,12 +258,21 @@ d("paid-call execution core on a real database", () => {
       const id1 = await grantFor(tool, { n: 1 });
       expect((await call(tool, { n: 1 }, { replayApproved: true, replayApprovalId: id1 })).status).toBe("COMPLETED");
       const row = (await spendRows())[0];
-      const age = (ms: number) => db.$executeRaw`UPDATE activity_log SET created_at = (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${ms / 1000}) WHERE id = ${row.id}`;
-      await age(59_000);
-      const id2 = await grantFor(tool, { n: 2 });
-      expect((await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 })).paidRefused).toBe(true);
-      await age(61_000);
-      expect((await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id2 })).status).toBe("COMPLETED");
+      // The row itself cannot be aged. Tenants of their own get the very row the platform wrote, only older.
+      for (const [seconds, counts] of [[59, true], [61, false]] as const) {
+        const t = await seedTenant(db, "pcore-w");
+        try {
+          const run = await seedRun(db, t, "RUNNING", "RUNNING");
+          await db.$executeRaw`INSERT INTO activity_log (id, tenant_id, actor, action, resource, resource_id, details, created_at)
+            SELECT ${randomUUID()}, ${t.tenantId}, actor, action, resource, ${run}, details, (clock_timestamp() AT TIME ZONE 'UTC') - make_interval(secs => ${seconds})
+            FROM activity_log WHERE id = ${row.id}`;
+          const id = await grantFor(tool, { n: 2 }, { forRun: run, forSeed: t });
+          const step = await db.runStep.create({ data: { runId: run, stepIndex: 0, name: "w", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
+          const out = await call(tool, { n: 2 }, { replayApproved: true, replayApprovalId: id, runId: run, runStepId: step.id }, t);
+          if (counts) expect(out.paidRefused).toBe(true);
+          else expect(out.status).toBe("COMPLETED");
+        } finally { await dropTenants(db, [t.tenantId]); }
+      }
     });
     it("the application clock does not decide: with the app clock 10 minutes ahead the fresh rows still count", async () => {
       LIMITS.paid_core = 1;
