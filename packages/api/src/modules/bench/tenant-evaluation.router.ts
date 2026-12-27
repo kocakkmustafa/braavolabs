@@ -7,6 +7,7 @@
  * The service is loaded on first use: the public bench routes do not need the
  * agent loop behind it.
  */
+import { paidOnce } from "../../middleware/paid-once";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -56,7 +57,7 @@ tenantEvaluationRouter.use(requirePermission("settings:ai-config"), (_req, res, 
   next();
 });
 
-tenantEvaluationRouter.post("/", limiter, async (req, res, next) => {
+tenantEvaluationRouter.post("/", paidOnce("bench.evaluation", { idsOnly: true }), limiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = parse(bodySchema, req.body);

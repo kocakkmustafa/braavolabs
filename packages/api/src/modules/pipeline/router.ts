@@ -1,3 +1,4 @@
+import { paidOnce } from "../../middleware/paid-once";
 import { memberCompany } from "../../lib/company-scope";
 import { changeWorkSession, joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { carryPlanConsent, startConsent } from "../../services/run-consent";
@@ -119,7 +120,7 @@ const nlPipelineSchema = z.object({
   name: z.string().min(1).max(120).optional(),
 });
 
-pipelineRouter.post("/from-natural-language", naturalLanguageBuilderLimiter, async (req, res, next) => {
+pipelineRouter.post("/from-natural-language", paidOnce("pipeline.from-natural-language"), naturalLanguageBuilderLimiter, async (req, res, next) => {
   try {
     const { companyId, description, name } = nlPipelineSchema.parse(req.body);
 
@@ -705,9 +706,9 @@ pipelineRouter.post("/:id/cost-quote", costQuoteLimiter, async (req, res, next) 
   } catch (err) { next(err); }
 });
 
-pipelineRouter.post("/:id/run", runTriggerLimiter, startPipeline(false));
+pipelineRouter.post("/:id/run", paidOnce("pipeline.run"), runTriggerLimiter, startPipeline(false));
 pipelineRouter.post("/:id/paired-review", runTriggerLimiter, startPipeline(true));
-pipelineRouter.post("/:id/run-on-computer", runTriggerLimiter, startPipeline(false, true)); // KOD-02: run/computer-target.md
+pipelineRouter.post("/:id/run-on-computer", paidOnce("pipeline.run"), runTriggerLimiter, startPipeline(false, true)); // KOD-02: run/computer-target.md
 
 // GET /api/v1/pipelines/:id/cost-estimate — approximate USD cost to run this
 // pipeline once, using the tenant's configured AI provider/model.

@@ -15,6 +15,7 @@
  *   /phone-installations        EK1-06: the lasting key of a phone (phone-installations.ts)
  */
 
+import { paidOnce, pressIdOf } from "../../middleware/paid-once";
 import { requireMediaAccess } from "./media-access";
 import { mediaGenerateOperation, requireVerifiedCaller } from "./caller-identity";
 import { callerGrantsRouter } from "./caller-grants";
@@ -182,7 +183,7 @@ mediaRouter.post("/preview", async (req, res, next) => {
 // ─── POST /generate ─────────────────────────────────────────────────────────
 
 // EK1-06: model access only for a verified calling installation (caller-identity.md).
-mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), async (req, res, next) => {
+mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), paidOnce(mediaGenerateOperation), async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     if ((req.body as { kind?: unknown } | null | undefined)?.kind === "video") {
@@ -309,7 +310,9 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
       ledgerRecorded: generationId !== null,
       estimate,
       result,
-      storageNote: "TTS ses içeriği yalnız bu yanıtta döner, sunucuda saklanmaz.",
+      storageNote: pressIdOf(req) === undefined
+        ? "TTS ses içeriği yalnız bu yanıtta döner, sunucuda saklanmaz."
+        : "TTS ses içeriği bu yanıtta döner; yanıt yolda kaybolursa yeniden verilebilsin diye en çok 15 dakika şifreli tutulur.",
     });
   } catch (err) { next(err); }
 });
