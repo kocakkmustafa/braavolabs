@@ -93,15 +93,18 @@ export async function pendingTelegram(botId: string, pairing: AuthorityTransacti
  * Writes the single consent of one waiting message; the update id, or null for
  * every refusal. Repeating the same confirmation before the consent is consumed
  * returns the same consent, so a start refused as busy can be tried again.
+ * `place` (jobs.ts): throws NotTried, and nothing is stored, when this process cannot start a job now: the next yes may be to a new plan.
  */
 export async function confirmTelegramJob(
-  botId: string, pairing: AuthorityTransaction, actor: Scope, body: unknown,
+  botId: string, pairing: AuthorityTransaction, actor: Scope, body: unknown, place?: { take(): void },
 ): Promise<string | null> {
   const parsed = confirmSchema.safeParse(body);
   if (!parsed.success || currentTenantId() !== actor.tenantId) return null;
   return tenantTx(async tx => {
     await limitLockWaits(tx);
-    return giveConsent(tx, botId, pairing, actor, parsed.data);
+    const given = await giveConsent(tx, botId, pairing, actor, parsed.data);
+    if (given) place?.take();
+    return given;
   });
 }
 

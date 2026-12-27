@@ -13,14 +13,14 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import type { Scope } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
 import { startJob } from "../jobs/router";
-import { confirmTelegramJob, pendingTelegram } from "./confirm";
+import { confirmSchema, confirmTelegramJob, pendingTelegram } from "./confirm";
 import { choiceSchema, telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { botIdSchema, telegramJobStore } from "./job-store";
-import { createTelegramJob, StartRefused, type TelegramJobAuthority } from "./jobs";
+import { createTelegramJob, startPlace, StartRefused, type TelegramJobAuthority } from "./jobs";
 import { issueLinkCode, readLink, unlink } from "./links";
 import { linkStands, startWithLivePhone } from "./phone-session";
-import { consentWithStart, declineTelegramJob, openTelegramJob, untried, waitingYes } from "./waiting";
+import { consentWithStart, declineTelegramJob, endUntried, keepsQuestionHeader, openTelegramJob, untried, waitingYes } from "./waiting";
 import { telegramWebhook, type ChatRoute } from "./webhook";
 
 // AJS-10 c, mounted at /api/v1/telegram/v1. 404 for everything while
@@ -146,14 +146,25 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
       }
       return given === false ? null : { status: 409, body: { status: "START_UNCONFIRMED" } };
     }
-    const updateId = await confirmTelegramJob(botId, pairing, actor, req.body);
-    if (!updateId) return null;
-    // The consent is already stored, so from here the answer is about the job
-    // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist.
-    const created = await untried(botId, actor, updateId, false, () => createTelegramJob(telegramJobStore({
-      botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
-    }), updateId));
-    if (created === "open") return stillOpen;
+    const parsed = confirmSchema.safeParse(req.body);
+    if (!parsed.success) return null;
+    const { updateId } = parsed.data;
+    const place = startPlace();
+    const created = await untried(botId, actor, updateId, false, async () => {
+      if (!await confirmTelegramJob(botId, pairing, actor, parsed.data, place)) return null;
+      // The consent is already stored, so from here the answer is about the job
+      // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist.
+      return createTelegramJob(telegramJobStore({
+        botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
+      }), updateId, true);
+    }).finally(() => place.free());
+    if (created === null) return null;
+    if (created === "open") {
+      if (req.get(keepsQuestionHeader) === "1") return stillOpen;
+      // This phone takes the card away and tells the person to ask again. The first question ends here, or two would stand.
+      return await endUntried(botId, actor, updateId)
+        ? { status: 422, body: { status: "NOT_STARTED" } } : { status: 409, body: { status: "START_UNCONFIRMED" } };
+    }
     if (created === true) return { status: 201, body: { status: "STARTED" } };
     const event = await tenantTx(tx => tx.telegramUpdate.findFirst({
       where: { tenantId: actor.tenantId, botId, updateId }, select: { outcome: true } }));

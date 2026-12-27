@@ -1,9 +1,12 @@
 import { tenantTx } from "../../lib/db";
-import { currentOwner, toolScope } from "../../lib/run-loop-store";
+import { currentOwners, toolScope } from "../../lib/run-loop-store";
 import { notifyUser } from "../../services/push";
 
 // Claim before I/O. Push has no provider idempotency key, so never retry
-// an ambiguous send. A stale owner is never replaced by a tenant broadcast.
+// an ambiguous send. It goes to those who owned the company at the pause and
+// still do; a stale owner is never replaced by a tenant broadcast.
+const stillOwners = (stored: string | null, now: string[]) => (stored ?? "").split(",").filter((id) => now.includes(id));
+
 export async function deliverToolNotice(tenantId: string, runId: string) {
   return toolScope(tenantId, async () => {
     const owner = await tenantTx(async (tx) => {
@@ -29,7 +32,7 @@ export async function deliverToolNotice(tenantId: string, runId: string) {
         },
         data: { claimed: true },
       });
-      if (claim.count === 1 && row.owner === (await currentOwner(tx, tenantId, row.companyId))) return row;
+      if (claim.count === 1) return row;
     });
     if (!owner?.owner) return;
     // Keep the run, company binding and membership stable through dispatch.
@@ -40,13 +43,15 @@ export async function deliverToolNotice(tenantId: string, runId: string) {
       JOIN companies c ON c.id=p.company_id WHERE r.id=${runId}
       AND r.status='PAUSED' AND c.tenant_id=${tenantId} AND c.id=${owner.companyId}
       AND c.status='ACTIVE' FOR SHARE OF r,p,c`;
-      if (!rows.length || !owner.owner || owner.owner !== (await currentOwner(tx, tenantId, owner.companyId))) return;
+      if (!rows.length) return;
+      const people = stillOwners(owner.owner, await currentOwners(tx, tenantId, owner.companyId));
       if (!(await tx.runToolCompletion.findFirst({ where: { tenantId, runId, eventId: owner.eventId, resumed: false } }))) return;
-      await notifyUser(owner.owner, "risk", {
+      const sent = await Promise.allSettled(people.map((id) => notifyUser(id, "risk", {
         title: "Run paused",
         body: "A tool was called repeatedly. Review the run before resuming.",
         data: { kind: "run", id: runId },
-      });
+      })));
+      for (const one of sent) if (one.status === "rejected") throw one.reason;
     });
   });
 }

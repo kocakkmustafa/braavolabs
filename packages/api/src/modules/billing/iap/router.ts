@@ -1323,6 +1323,7 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         lastVerifiedAt: new Date(),
         // After a plan change in the App Store the next read has to ask for the new product.
         productId: note.productId,
+        planTier: catalogTier,
       },
     });
   } catch (error) {

@@ -927,6 +927,9 @@ describe("IAP delivery HTTP matrix with reliability flag enabled", () => {
     const result = await post("/apple/notify", { signedPayload: "valid-manual-review-jws" });
 
     expect(result).toEqual({ status: 200, body: { ok: true, disposition: "processed" } });
+    // The product and its plan are written together, as in /verify: the personal data export shows both.
+    const { getIapProduct } = await import("../catalog");
+    expect(update.mock.lastCall![0].data).toMatchObject({ productId: note.productId, planTier: getIapProduct(note.productId)!.internalPlan });
     expect(routeMocks.verifyAppleReceipt).toHaveBeenCalledWith(
       note.originalTransactionId,
       note.productId,

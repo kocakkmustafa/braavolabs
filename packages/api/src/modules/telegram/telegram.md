@@ -50,8 +50,10 @@ no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
    session are held. Repeating the same confirmation before the consent is consumed
    returns the same consent, so a start that never ran can be asked for again.
    201 `STARTED`; 422 `NOT_STARTED`: refused, and no run exists; 409 `START_UNCONFIRMED`: a run may exist.
-   With `"open": true` beside `NOT_STARTED` nothing is spent and the same yes can be given again: this process was already
-   creating as many jobs as it may (`MAX_STARTING`).
+   With `"open": true` beside `NOT_STARTED` nothing is spent and the yes can be given again: this process was already
+   creating as many jobs as it may (`MAX_STARTING`). Only a phone that sends `X-Braavo-Keeps-Question: 1` gets this answer: it
+   leaves the card. A phone without the header takes the card away and tells the person to ask again, so for it the question
+   ends (`start_refused`) and the answer is a plain `NOT_STARTED`.
 4. `createTelegramJob` consumes the update and the consent once, checks the phone session
    again, calls `startJob` (the code of `POST /jobs/start`: same plan check, company check,
    quota and budget) and writes `outcome` in the same transaction.

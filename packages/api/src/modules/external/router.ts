@@ -390,6 +390,10 @@ externalRouter.post("/:id/control", requirePermission("integration:credentials-m
       }
     }
     if (conn.platform === "N8N") throw new AppError(403, "A fresh run approval is required");
+    // A confirmation is good for one request. If a switch went off since the review, it is never sent the direct way: it may have been sent already.
+    if (req.body?.reviewId !== undefined) {
+      throw new AppError(409, "This confirmation can no longer be used. Look at the automation before you try again.", undefined, "CONTROL_REFUSED");
+    }
     if (usesWebhook(conn.platform) && !["OWNER", "ADMIN"].includes(req.auth!.role)) {
       throw new AppError(403, "Administrator required");
     }

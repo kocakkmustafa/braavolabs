@@ -202,7 +202,7 @@ export async function askPhoneControl(req: Request): Promise<string | null> {
     });
   } catch (err) {
     logger.warn({ approvalId: controlId, err: err instanceof Error ? err.name : "error" }, "phone control not opened");
-    await closeGrantAnchor(actor, anchor, true).catch(() => logger.warn({ runId: anchor }, "phone control anchor not closed"));
+    await closeGrantAnchor(actor, anchor, true);
     return null;
   }
 }
@@ -326,7 +326,7 @@ export async function settlePhoneControl(actor: Actor, action: ExactAction, verd
         review: reviewFor(row, userId) ?? undefined, from });
       if (enqueue) await queueApprovedRun(row.runId, row.id, tenantId, from);
     } finally {
-      await closeGrantAnchor(actor, action.runId).catch(() => logger.warn({ runId: action.runId }, "phone control anchor not closed"));
+      await closeGrantAnchor(actor, action.runId);
     }
   })();
   const entry: Promise<void> = work.catch(() => undefined).finally(() => settling.delete(entry));
