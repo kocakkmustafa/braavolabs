@@ -223,7 +223,10 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   if (await currentRevokeRevision(tx, a) !== row.revokeEpoch) return false;
   const now = await grantClockIn(tx);
   // SH-RIGHTS2: a permission falls with the key of the device it was given on.
-  return row.expiresAt > now && await keyStands(tx, a, { channel: row.surface, client: row.clientId, enrolledBy: now });
+  if (row.expiresAt <= now) return false;
+  // The key of that time: a device that was set up again has another one. The answer can be gone with its run; then any live key of the device.
+  const answer = await tx.approval.findFirst({ where: { id: key, tenantId: a.tenantId }, select: { decidedAt: true } });
+  return keyStands(tx, a, { channel: row.surface, client: row.clientId, enrolledBy: answer?.decidedAt ?? now });
 }
 
 // Ends every permission this user saved so far, not only the named one: a

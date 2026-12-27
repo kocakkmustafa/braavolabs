@@ -78,6 +78,8 @@ export interface ToolExecResult {
   replayRefused?: true;
   /** The grant clock failed before the claim. Keep the unspent approval available for retry. */
   grantClockUnavailable?: true;
+  /** The yes of a replayed call fell and the run could not wait for a new one at that moment: nothing ran, the next replay asks. */
+  notAsked?: true;
   /** Permanently unavailable on replay. The grant was never touched. */
   replayUnavailable?: true;
   /**
@@ -1464,7 +1466,7 @@ export async function executeTool(
 
       // The run waits from the same moment on, so the next step-group iteration in the runner sees a non-RUNNING status and exits
       // cleanly. Without this the BullMQ job kept iterating and the run completed normally while the card sat orphaned (ISS-022).
-      if (!approval) return gateTransitionFailed(start, context);
+      if (!approval) return { ...await gateTransitionFailed(start, context), ...(fallen.length ? { notAsked: true as const } : {}) };
 
       await prisma.activityLog.create({
         data: {

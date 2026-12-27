@@ -51,7 +51,7 @@ import {
   toolNameOfApproval,
   type PausedApprovalView,
 } from "./approval-resume";
-import { runApprovedPausedCalls } from "./approved-calls";
+import { followAskedAgain, runApprovedPausedCalls } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
@@ -306,7 +306,8 @@ async function claimPausedStepRow(
   }
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
-  const messages = readCheckpointMessages(row.transcript);
+  let messages = readCheckpointMessages(row.transcript);
+  if (messages && takenOver) ({ approvalIds: marker.approvalIds, messages } = await followAskedAgain({ runId, tenantId, approvalIds: marker.approvalIds, messages }));
   if (!messages) {
     if (process.env.RUN_TOOL_LOOP === "true") throw new ResumeClaimError(false);
     const closed = await prisma.runStep.updateMany({

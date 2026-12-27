@@ -120,12 +120,13 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
   const { tenantTx } = await import("../../lib/db");
   const { memberCompany } = await import("../../lib/company-scope");
   const { claimControlIn } = await import("../../lib/task-effects");
-  const { deciderStands } = await import("../approval/decider-right");
+  const { closeFallen, deciderStands } = await import("../approval/decider-right");
   const { grantClockIn } = await import("../approval/grant-clock");
   const { lockApproval, lockRun } = await import("../run/lock");
   const { tenantId, userId } = actor;
   const meta = (row.metadata ?? {}) as Record<string, unknown>;
   const { action, targetId } = meta as Record<string, string>;
+  let fell = false;
   const effect = await tenantTx(async tx => {
     await lockApproval(tx, row.id, tenantId);
     await lockRun(tx, row.runId, tenantId);
@@ -136,6 +137,7 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
     // A yes falls with the right to give it, for every platform: nothing is sent, and the agent may ask again.
     const decided = await tx.approval.findFirst({ where, select: { decidedBy: true, decidedAt: true, decidedChannel: true, decidedClientId: true } });
     if (decided && !await deciderStands(tx, decided, { tenantId, runId: row.runId })) {
+      fell = true;
       throw new Error("Control no longer available: the person who approved it may no longer approve");
     }
     const claim = await tx.approval.updateMany({
@@ -166,6 +168,10 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
     if (!held) throw new Error("Control no longer available");
     if (held.expiresAt ? held.expiresAt <= await grantClockIn(tx) : review) throw new Error("Approval expired");
     return claimed;
+  }).catch(async err => {
+    // The refusal took its transaction back. The yes is over for good all the same; the agent hears why and asks again.
+    if (fell) await tenantTx(tx => closeFallen(tx, { tenantId, runId: row.runId }, [row.id])).catch(() => {});
+    throw err;
   });
   return { permit: review ? issuePermit(conn, review) : undefined, effect };
 }

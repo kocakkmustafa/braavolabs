@@ -10,6 +10,7 @@
 import type { Prisma, UserRole } from "@prisma/client";
 import { accountClosureEnabled, activeClosures, type LedgerReader } from "../../lib/account-closure-ledger";
 import { roleCan } from "../../lib/rbac";
+import { runWithTenant } from "../../lib/tenant-context";
 
 /** The mark of the new card (`metadata.askedAgain`); the clients say it in words. */
 export const RIGHT_LOST = "approver_right_lost";
@@ -36,8 +37,14 @@ export interface RightReader extends LedgerReader {
   executorCredential: Finds;
 }
 
-/** True while the person who decided `row` may still decide for this run. Nobody named (a deleted account) or an unknown channel: false. */
-export async function deciderStands(db: RightReader, row: Decided, { tenantId, runId }: { tenantId: string; runId: string }): Promise<boolean> {
+/**
+ * True while the person who decided `row` may still decide for this run. Nobody named (a deleted account) or an unknown channel: false.
+ * Read in the workspace of the run: the worker names none, and the database shows the keys of devices only to their own workspace.
+ */
+export const deciderStands = (db: RightReader, row: Decided, run: { tenantId: string; runId: string }): Promise<boolean> =>
+  runWithTenant(run.tenantId, () => stands(db, row, run));
+
+async function stands(db: RightReader, row: Decided, { tenantId, runId }: { tenantId: string; runId: string }): Promise<boolean> {
   const { decidedBy: userId, decidedAt, decidedChannel: channel, decidedClientId: client } = row;
   if (!userId) return false;
   const person = await db.user.findFirst({
@@ -83,6 +90,10 @@ export async function closeFallen(tx: Pick<Prisma.TransactionClient, "approval" 
   }
 }
 
-/** What the metadata of the new card gets. */
-export const askedAgainMark = (fallen: readonly string[] | undefined): { askedAgain?: string } =>
-  fallen?.length ? { askedAgain: RIGHT_LOST } : {};
+/** What the metadata of the new card gets: why, and instead of which ones. */
+export const askedAgainMark = (fallen: readonly string[] | undefined): { askedAgain?: string; insteadOf?: string[] } =>
+  fallen?.length ? { askedAgain: RIGHT_LOST, insteadOf: [...fallen] } : {};
+
+/** Is this an approval whose yes fell? The question went on as another card. */
+export const yesFell = (a: { status: unknown; metadata?: unknown }): boolean =>
+  a.status === "EXPIRED" && !!a.metadata && typeof a.metadata === "object" && (a.metadata as { closedBy?: unknown }).closedBy === CLOSED_RIGHT_LOST;

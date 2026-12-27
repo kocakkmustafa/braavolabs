@@ -32,7 +32,8 @@ Switch: `OUTSIDE_APPROVAL_ASKS`, default OFF. OFF: every address below answers 4
 - The states are `waiting`, `approved`, `refused`, `expired`, `withdrawn`, with the time of the decision. Nothing about who decided, and no reason a person wrote.
 - The answer is signed with the same credential, so the program can check it.
 - Asking for it again gives the same answer and has no effect.
-- The program can withdraw its own open ask. A decided ask stays as it was decided.
+- A yes counts when the program is told of it. If the person who gave it may no longer give it by then (removed, role lowered, the key of their device withdrawn), the program is not told `approved`: the same question goes to the people again, with the end it had, and the state is `waiting`, or `expired` when that end has passed. An `approved` the program was told stays.
+- The program can withdraw its own open ask. A decided ask stays as it was decided, but for the yes described above.
 
 ### What it does not promise
 - An `approved` is the state of that ask. The program has to use it once: keep the request id with the step, and do not carry out a step whose request id it has already used.

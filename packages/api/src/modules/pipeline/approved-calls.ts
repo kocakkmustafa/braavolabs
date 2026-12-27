@@ -24,7 +24,7 @@ import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
 import { approvalIdFromPauseError, approvalPauseText } from "../agent/approval-pause";
-import { deciderStands } from "../approval/decider-right";
+import { deciderStands, yesFell } from "../approval/decider-right";
 import { outsideActionSaved } from "../run/run-owner";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import type { PaidSpend } from "../approval/paid-spend";
@@ -120,6 +120,31 @@ function pausedToolMessageIndex(messages: readonly ChatMessage[], approvalId: st
   });
 }
 
+/**
+ * A worker that stopped after it had asked again left the step with the ids of the yeses that fell. The cards that were opened
+ * instead count: their ids, and the checkpoint that names them.
+ */
+export async function followAskedAgain(
+  { runId, tenantId, approvalIds, messages }: { runId: string; tenantId: string; approvalIds: readonly string[]; messages: ChatMessage[] },
+): Promise<{ approvalIds: string[]; messages: ChatMessage[] }> {
+  const run = { pipeline: { company: { tenantId } } };
+  const ids: string[] = [], now = [...messages];
+  for (const id of approvalIds) {
+    let at = id;
+    for (let i = 0; i < 20; i++) { // each round is a person who answered and lost the right
+      const row = await prisma.approval.findFirst({ where: { id: at, runId, run }, select: { status: true, metadata: true } });
+      if (!row || !yesFell(row)) break;
+      const next = await prisma.approval.findFirst({ where: { runId, run, metadata: { path: ["insteadOf"], array_contains: [at] } }, select: { id: true } });
+      if (!next) break;
+      at = next.id;
+    }
+    const idx = at === id ? -1 : pausedToolMessageIndex(now, id);
+    if (idx >= 0) now[idx] = { ...now[idx], content: JSON.stringify({ error: approvalPauseText(at) }) };
+    ids.push(at);
+  }
+  return { approvalIds: [...new Set(ids)], messages: now };
+}
+
 export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): Promise<{ messages: ChatMessage[]; outcomes: ReplayOutcome[]; askedAgain: AskedAgain[] }> {
   const { runId, runStepId, tenantId, companyId } = args;
   const runScope = { pipeline: { company: { tenantId } } };
@@ -191,6 +216,10 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     const meta = asRecord(row.metadata);
     const toolName = typeof meta.toolName === "string" ? meta.toolName : undefined;
     // Only a decided-APPROVED tool-call SPEND approval is replayable; everything else stays as the pause text says.
+    if (row.status === "PENDING" && meta.askedAgain) {
+      askedAgain.push({ from: approvalId, to: approvalId }); // still open (followAskedAgain): the step waits for it
+      continue;
+    }
     if (row.status !== "APPROVED") {
       outcomes.push({ approvalId, toolName, state: "NOT_RUN", error: `approval is ${row.status}` });
       continue;
@@ -324,7 +353,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         messages[idx] = { ...message, ...(res.refused ? { refused: res.refused } : {}) };
         const waited = !res.paidRefused && (res.refused === "later" || (!!res.notStarted && !res.refused));
         if (res.outcomeUnknown || (res.status === "FAILED" && toolName.startsWith("mcp_") && isMcpRecovery(res.error))) await finish("UNKNOWN", res.error ?? "the outcome of the paid call is unknown", undefined, idx, res.toolCallId, false, true);
-        else if (res.grantClockUnavailable) await finish("NOT_RUN", res.error, undefined, idx, undefined, true);
+        else if (res.grantClockUnavailable || res.notAsked) await finish("NOT_RUN", res.error, undefined, idx, undefined, true);
         else if (res.replayUnavailable) await finish("NOT_RUN", res.error ?? "tool unavailable", undefined, idx);
         else if (res.replayRefused) await finish("NOT_RUN", "the approval can no longer be used (expired, already used or changed)", undefined, idx);
         else if (res.paidRefused) await finish("NOT_RUN", res.error ?? "the paid call was refused", undefined, idx, undefined, !res.paidRefusedPermanent); // permanent (no budget share): final, no replayable marker (r3 M3) // refused BEFORE the grant was spent: not run, approval intact (r2 N3)
@@ -344,7 +373,9 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;
-        await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
+        // An approval nobody spent: the call never started, and it still waits for the next pass.
+        if (await stillUnused()) await finish("NOT_RUN", "it could not be started after an internal error", undefined, idx, undefined, true);
+        else await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {
       // Also the interrupt of a cancelled run (by name: agent/claude is not loaded here): it is no internal error.

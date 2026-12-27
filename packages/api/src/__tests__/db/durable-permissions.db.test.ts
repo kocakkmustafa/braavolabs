@@ -8,7 +8,7 @@
  *   3. an "always" permission stays listed and verified after its run (and
  *      decision) is deleted, and a policy change ends it
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -228,13 +228,13 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
         await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: "MEMBER" } });
       }
       const runId = await seedRun(db, seed, "RUNNING");
-      const decide = async (id: string, duration = "always") => {
+      const decide = async (id: string, duration = "always", surface: "desktop" | "phone" = "desktop") => {
         const target = { tenantId: seed.tenantId, userId: id, companyId: seed.companyId, agentId, runId, planVersion: 1 };
         const scope = { ...target, authorizationRevision: await transact(tx => policy.observePermissionRole(tx, target)),
           policyRevision: (await epoch())!, role: "ADMIN", toolName: "browser.read", origin: "https://example.org",
           mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
-        const selection = { duration, surface: "desktop", actionHash: "v1:" + "3".repeat(64), expiresAt: Date.now() + 600_000 };
-        const signed = await signedWith(db, { tenantId: seed.tenantId, userId: id }, "desktop");
+        const selection = { duration, surface, actionHash: "v1:" + "3".repeat(64), expiresAt: Date.now() + 600_000 };
+        const signed = await signedWith(db, { tenantId: seed.tenantId, userId: id }, surface);
         // The database clock, like the decide route.
         const [{ now }] = await db.$queryRaw<[{ now: Date }]>`SELECT clock_timestamp() AS now`;
         const row = await db.approval.create({ data: { ...buildApprovalStamp(policy.permissionAction(scope, selection)), runId,
@@ -282,6 +282,16 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
       expect([await works(saved), await works(theirs)]).toEqual([false, true]);
       const again = await save(a); // answered on a computer that is still connected
       expect(await works(again)).toBe(true);
+
+      // A phone set up again under the same name has another key: the permission of the first one stays over.
+      const phone = await decide(a, "task", "phone");
+      expect([await phone.claim(), await works(phone)]).toEqual([true, true]);
+      const { decidedClientId } = await db.approval.findUniqueOrThrow({ where: { id: phone.id } });
+      const old = await db.deviceCredential.findFirstOrThrow({ where: { tenantId: seed.tenantId, deviceId: decidedClientId! } });
+      await db.deviceCredential.updateMany({ where: { tenantId: seed.tenantId, deviceId: decidedClientId! }, data: { revokedAt: new Date() } });
+      await db.deviceCredential.create({ data: { ...old, publicKey: "04" + randomBytes(64).toString("hex"), challengeHash: randomBytes(32).toString("hex"),
+        keyId: randomUUID(), revokedAt: null, authorizedAt: new Date(), enrolledAt: new Date(), validUntil: new Date(Date.now() + 60_000) } });
+      expect(await works(phone)).toBe(false);
     });
 
     it("refuses a permission decided before the revoke and claimed after it", async () => {

@@ -162,6 +162,41 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect(await status(stopped.request)).toBe("refused");
   });
 
+  it("a yes whose person may no longer give it before the program had it is asked again; one the program had stays", async () => {
+    const asker = randomUUID();
+    await db.user.create({ data: { id: asker, tenantId: a.tenantId, name: "Person", email: `${asker}@example.test`, role: "ADMIN" } });
+    await db.companyMember.create({ data: { tenantId: a.tenantId, companyId: a.companyId, userId: asker, role: "MEMBER" } });
+    const who = `${a.tenantId} ${asker} ADMIN`, text = "Send invoice 1042?";
+    const had = await asked(), read = await asked(), again = await asked(), over = await asked();
+    for (const x of [had, read, again, over]) expect((await decide(x.card.id, "APPROVED", {}, who)).status).toBe(200);
+    expect(await status(had.request)).toBe("approved"); // the program has it: it may have acted on it
+    await db.approval.update({ where: { id: over.card.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+    await db.user.update({ where: { id: asker }, data: { role: "MEMBER" } });
+    push.mockClear();
+
+    expect(await status(had.request)).toBe("approved");
+    expect(await status(over.request)).toBe("expired"); // the end the ask had still holds
+    // Both ways to read the answer, and many at once: one new card each.
+    const first = await Promise.all(Array.from({ length: 4 }, () => status(read.request)));
+    expect(first).toEqual(Array(4).fill("waiting"));
+    expect((await flow({ op: "ask", request: again.request, text })).body).toMatchObject({ status: "waiting", decidedAt: null });
+    expect(push).toHaveBeenCalledTimes(2);
+    for (const x of [read, again]) {
+      expect(await db.approval.findUniqueOrThrow({ where: { id: x.card.id } })).toMatchObject({ status: "EXPIRED", consumedAt: null, metadata: { closedBy: "system:right_lost" } });
+      const cards = await db.approval.findMany({ where: { tenantId: a.tenantId, status: "PENDING", metadata: { path: ["outsideAsk", "request"], equals: x.request } } });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ description: x.card.description, expiresAt: x.card.expiresAt, metadata: { askedAgain: "approver_right_lost" } });
+    }
+    // The right that comes back does not bring the old yes back; a new one of somebody who may counts.
+    await db.user.update({ where: { id: asker }, data: { role: "ADMIN" } });
+    expect(await status(read.request)).toBe("waiting");
+    const card = await db.approval.findFirstOrThrow({ where: { tenantId: a.tenantId, status: "PENDING", metadata: { path: ["outsideAsk", "request"], equals: read.request } } });
+    const said = await decide(card.id, "APPROVED");
+    expect(said.status, said.text).toBe(200);
+    expect(await status(read.request)).toBe("approved");
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   it("refuses everything that is not signed by this connection's own credential, in one voice", async () => {
     const before = await asks();
     const ask = { op: "ask", request: "r", text: "t" };
@@ -402,7 +437,7 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
   it("a yes that was first stays a yes: the hard stop that waited for it changes nothing", async () => {
     const { request, card } = await asked(); let stop!: ReturnType<typeof person>;
     await db.$transaction(async tx => { // the yes, not committed yet when the stop looks at the run
-      await tx.approval.updateMany({ where: { runId: card.runId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await tx.approval.updateMany({ where: { runId: card.runId }, data: { status: "APPROVED", decidedAt: new Date(), decidedBy: owner } });
       await tx.run.update({ where: { id: card.runId }, data: { status: "COMPLETED", state: "COMPLETED" } });
       stop = person("POST", `/api/governance/hard-stop/${card.runId}`, {});
       await vi.waitFor(async () => { // it waits for a lock of this transaction

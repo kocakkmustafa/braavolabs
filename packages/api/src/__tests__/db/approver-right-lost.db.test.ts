@@ -130,9 +130,10 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
         ...ids.map((id, i): Msg => ({ role: "tool", toolCallId: `c${i}`, content: JSON.stringify({ error: approvalPauseText(id) }) }))];
       await db.runStep.update({ where: { id: step.id }, data: { transcript: { messages } as never } });
       const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
-      const replay = (approvalIds = ids, from = messages) => inTenant(() => runApprovedPausedCalls({ runId, runStepId: step.id, tenantId: seed.tenantId,
-        companyId: seed.companyId, autonomy: "SUPERVISED", messages: from as never, approvalIds, allowedToolNames: [], extraTools: ctx.extraTools }));
-      return { runId, stepId: step.id, ids, people, ctx, replay };
+      const bare = (approvalIds = ids, from = messages) => runApprovedPausedCalls({ runId, runStepId: step.id, tenantId: seed.tenantId,
+        companyId: seed.companyId, autonomy: "SUPERVISED", messages: from as never, approvalIds, allowedToolNames: [], extraTools: ctx.extraTools });
+      const replay = Object.assign((...a: Parameters<typeof bare>) => inTenant(() => bare(...a)), { bare });
+      return { runId, stepId: step.id, ids, people, ctx, replay, messages };
     }
 
     it("runs with a yes whose giver still has the right (web, phone and computer)", async () => {
@@ -197,6 +198,77 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
       expect(acted).not.toHaveBeenCalled();
       await expectAskedAgain(p.runId, p.ids[0]!);
     });
+
+  it("a yes signed with a phone or a computer is good for a worker that names no workspace", async () => {
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    for (const kind of ["phone", "computer"] as const) {
+      acted.mockClear();
+      const p = await paused(kind);
+      const r = await runWithoutTenant("test:worker", () => p.replay.bare());
+      expect(r.outcomes[0]!.state).toBe("RAN");
+      expect(acted).toHaveBeenCalledTimes(1);
+      vi.stubEnv("STEP_APPROVAL_GATE", "true");
+      const { requireStepApproval } = await import("../../modules/pipeline/step-approval");
+      const runId = await seedRun(db, seed, "RUNNING");
+      const gate = () => runWithoutTenant("test:worker", () => requireStepApproval({ tenantId: seed.tenantId, runId, stepIndex: 0, stepName: "act", agentRole: "doer", config: { needsApproval: true } }));
+      const id = ((await gate()) as { approvalId: string }).approvalId;
+      await db.approval.update({ where: { id }, data: await yesColumns(await person(), kind) });
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      expect(await gate()).toMatchObject({ proceed: true, gated: true });
+    }
+  });
+
+  it("two calls of one turn that both lost their yes are both asked again, also when the first answer takes long", async () => {
+    const p = await paused(null, 2);
+    for (const who of p.people) await lose(who, "removed");
+    const r1 = await p.replay();
+    const [first] = r1.askedAgain;
+    expect(r1.askedAgain).toHaveLength(1);
+    const left = p.ids.find((id) => id !== first!.from)!;
+    // The answer to the first question comes after the thirty minutes of the second yes.
+    await db.approval.update({ where: { id: left }, data: { decidedAt: new Date(Date.now() - 31 * 60_000) } });
+    await db.approval.update({ where: { id: first!.to }, data: await yesColumns(await person(), null) });
+    await db.run.update({ where: { id: p.runId }, data: { status: "RUNNING" } });
+    const r2 = await p.replay([first!.to, left], r1.messages as Msg[]);
+    expect(acted).toHaveBeenCalledTimes(1);
+    expect(r2.askedAgain).toEqual([{ from: left, to: expect.any(String) }]);
+    await expectAskedAgain(p.runId, left);
+    await db.approval.update({ where: { id: r2.askedAgain[0]!.to }, data: await yesColumns(await person(), null) });
+    await db.run.update({ where: { id: p.runId }, data: { status: "RUNNING" } });
+    await p.replay([first!.to, r2.askedAgain[0]!.to], r2.messages as Msg[]);
+    expect(acted).toHaveBeenCalledTimes(2);
+  });
+
+  it("a worker that died after it asked again: the new question is found from the old one", async () => {
+    const p = await paused(null);
+    await lose(p.people[0]!, "removed");
+    const { askedAgain: [asked] } = await p.replay(); // nothing of this reached the step
+    await db.run.update({ where: { id: p.runId }, data: { status: "RUNNING" } });
+    const { followAskedAgain } = await import("../../modules/pipeline/approved-calls");
+    const resume = async () => {
+      const from = await inTenant(() => followAskedAgain({ runId: p.runId, tenantId: seed.tenantId, approvalIds: p.ids, messages: p.messages as never }));
+      expect(from.approvalIds).toEqual([asked!.to]);
+      return p.replay(from.approvalIds, from.messages as Msg[]);
+    };
+    expect((await resume()).askedAgain).toEqual([{ from: asked!.to, to: asked!.to }]); // still open: the step waits for it
+    await db.approval.update({ where: { id: asked!.to }, data: await yesColumns(await person(), null) });
+    const r = await resume();
+    expect(r.outcomes).toMatchObject([{ approvalId: asked!.to, state: "RAN" }]);
+    expect(acted).toHaveBeenCalledTimes(1);
+    expect((await resume()).outcomes[0]!.state).toBe("RAN"); // told as it was
+    expect(acted).toHaveBeenCalledTimes(1);
+  });
+
+  it("a run that is paused before it can ask: the call did not run and is still waiting", async () => {
+    const p = await paused(null);
+    await lose(p.people[0]!, "removed");
+    const { executeTool } = await import("../../modules/agent/tool-executor");
+    await db.run.update({ where: { id: p.runId }, data: { status: "PAUSED" } });
+    const r = await inTenant(() => executeTool(tool.name, { q: "a0" }, { ...p.ctx, replayApproved: true, replayApprovalId: p.ids[0] } as never));
+    expect(r).toMatchObject({ status: "FAILED", notAsked: true });
+    expect(await db.approval.findUniqueOrThrow({ where: { id: p.ids[0]! } })).toMatchObject({ status: "APPROVED", consumedAt: null });
+    expect(acted).not.toHaveBeenCalled();
+  });
   });
 
   it.each(LOSSES)("a paid call, %s: nothing is reserved", async (loss) => {
@@ -277,7 +349,10 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
       const spent = inTenant(() => spendControl(row as never, { tenantId: seed.tenantId, userId: who }, seed.companyId, conn as never));
       if (lost) await expect(spent).rejects.toThrow(/no longer/i);
       else await expect(spent).resolves.toBeTruthy();
-      expect((await db.approval.findUniqueOrThrow({ where: { id: row.id } })).consumedAt === null).toBe(lost);
+      const after = await db.approval.findUniqueOrThrow({ where: { id: row.id } });
+      expect(after.consumedAt === null).toBe(lost);
+      // A deleted account leaves no name on the row, so nothing can use it.
+      if (lost && loss !== "account") expect(after).toMatchObject({ status: "EXPIRED", metadata: { closedBy: "system:right_lost", connectionId: connId } });
     }
   });
   async function controlMeta(conn: { id: string }, action: string, targetId: string) {

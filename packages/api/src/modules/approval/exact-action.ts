@@ -299,6 +299,9 @@ export async function consumeGrant(
     const verdict = evaluateGrant(row, expected, now, { useWindow: opts.useWindow });
     if (!verdict.ok) {
       lastReason = verdict.reason;
+      // Its time ran out while another call of the turn was asked again. A replay names this row: if its yes had fallen
+      // before, it is asked again as well, not dropped.
+      if (byId && (lastReason === "expired" || lastReason === "expired_use_window") && !await deciderStands(client, row, expected)) lapsed.push(row.id);
       continue;
     }
     if (!await deciderStands(client, row, expected)) {

@@ -50,6 +50,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { ROLE_RANK, type AppRole } from "../../lib/rbac";
 import { AppError } from "../../middleware/error";
+import { yesFell } from "../approval/decider-right";
 import { isPermissionQuestion } from "../approval/open-gate";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "../run/list-cursor";
 import { runHasNothingToCheck } from "../run/machine-check";
@@ -362,7 +363,7 @@ export async function capturePlaybook(
     // trigger "manual" is written only by the manual start paths; an owner can be assigned later, so both are required.
     if (!run.ownerUserId || run.trigger !== "manual") throw cannotCapture("not_by_person");
     // A site permission question says nothing about the run (open-gate.ts).
-    if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a))) {
+    if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a) && !yesFell(a))) {
       throw cannotCapture("approval_open");
     }
     if (!run.deliveryApprovedAt || !run.deliveryApprovedById) {
