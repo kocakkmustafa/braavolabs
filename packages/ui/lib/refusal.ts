@@ -73,6 +73,9 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   SPEND_OUTCOME_UNKNOWN: { key: "outcomeUnknown", detail: true },
 };
 
+/** Sentences that say of themselves that money may have been spent. */
+const SAYS_COST: ReadonlySet<string> = new Set(["budgetUsed", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare"]);
+
 /** A job stops at its money, or at its time, steps, tokens or retries: only the first is "raise the budget". */
 const sentenceOf = ({ code, params }: ErrorReason): Sentence | undefined =>
   code === "JOB_BUDGET_EXHAUSTED" && params.limit !== "usd" ? SENTENCES.JOB_LIMIT_USED : Object.hasOwn(SENTENCES, code) ? SENTENCES[code] : undefined;
@@ -106,8 +109,8 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
     values[field] = typeof value === "string" ? value : money.includes(field) ? formatCurrency(value, "USD", locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value, locale);
   }
   const plain = t(`surface.refusal.${key}`, values);
-  // Something was sent or paid before the stop. "unreadable" says that itself.
-  const said = reason.params.mayHaveCost && key !== "unreadable" ? `${plain}${plain.endsWith("。") ? "" : " "}${t("surface.refusal.paidBefore")}` : plain;
+  // Something was sent or paid before this refusal.
+  const said = reason.params.mayHaveCost && !SAYS_COST.has(key) ? `${plain}${plain.endsWith("。") ? "" : " "}${t("surface.refusal.paidBefore")}` : plain;
   return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
 }
 

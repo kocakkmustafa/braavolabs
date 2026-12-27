@@ -19,7 +19,8 @@ import { runJobBudgetCheck } from "../governance/engine";
 import { installRefusal } from "../marketplace/connector-spend-store";
 import { TeamModelDenied } from "../../services/team-model-policy";
 import { markRefusal, markThrown, readRefusalMarks } from "./refusal-mark";
-import { CONNECTOR_CAP_GONE, errorReasonField, refusalReason, withRiskReason, withStepReasons } from "./refusal-reason";
+import { runCascade } from "../../lib/cascade";
+import { CONNECTOR_CAP_GONE, errorReasonField, refusalReason, thrownReason, triedBefore, withRiskReason, withStepReasons } from "./refusal-reason";
 
 const at = { tenantId: "tenant-1", resource: "run", resourceId: "run-1" } as const;
 const STOPPED = "Global stop is engaged (company)";
@@ -51,7 +52,7 @@ describe("a job budget that is used up after the work", () => {
     db.run.mockResolvedValue(run);
     const verdict = await runJobBudgetCheck("run-1", "tenant-1", 0.6);
     const marks = await readRefusalMarks(at, [verdict.reason]);
-    expect(errorReasonField(verdict.reason, marks, { paid: true })).toEqual({ errorReason: { code: "JOB_BUDGET_EXHAUSTED", params: { limit: "usd" } } });
+    expect(errorReasonField(verdict.reason, marks, { paid: true })).toEqual({ errorReason: { code: "JOB_BUDGET_EXHAUSTED", params: { limit: "usd", mayHaveCost: 1 } } });
   });
 
   it("both runners hand the code of their last check to the event", () => {
@@ -78,6 +79,31 @@ describe("a stop after an earlier try", () => {
 
   it("a step that has cost something says so without a record", () => {
     expect(withStepReasons({ id: "s", error: STOPPED, costUsd: "0.02" })).toMatchObject({ errorReason: { params: { mayHaveCost: 1 } } });
+  });
+});
+
+describe("a chain of models", () => {
+  const model = (tier: "local" | "cheap" | "frontier", cost: number) => ({ id: tier, tier, costPer1kIn: cost, costPer1kOut: cost, capabilities: ["chat"] });
+  const ask = (answers: Array<number | Error>) => runCascade({ taskType: "chat", requiredCapabilities: ["chat"] }, [model("local", 0), model("cheap", 1), model("frontier", 2)], async () => {
+    const next = answers.shift()!;
+    if (next instanceof Error) throw next;
+    return { answer: "a", confidence: next, costUsd: 0.01 };
+  }).then(() => null, (err: unknown) => err);
+
+  it("a Stop at the second model says that the first may have cost money, and changes no field a decision reads", async () => {
+    const err = await ask([0, new ScopeStopError(STOPPED)]) as ScopeStopError;
+    expect(err.afterSend).toBe(false);
+    expect(thrownReason(err)).toEqual({ code: "SCOPE_STOPPED", params: { scope: "company", mayHaveCost: 1 } });
+    expect(thrownReason(await ask([new ScopeStopError(STOPPED)]))).toEqual({ code: "SCOPE_STOPPED", params: { scope: "company" } });
+  });
+
+  it("a later link that is refused before the send is not said alone, also after a reload", async () => {
+    // The loop of the agent marks it only after it has gone on to another link.
+    expect(readFileSync(resolve(__dirname, "../agent/claude.ts"), "utf8")).toMatch(/throw linkTried \? triedBefore\(err\) : err;[\s\S]*linkTried = true;\s*const switched = await switchToNextProvider/);
+    const text = "Provider spend blocked: unbounded";
+    const said = { code: refusalReason(text)!.code, params: { mayHaveCost: 1 } };
+    expect(await markThrown({ ...at, stepId: "s1" }, triedBefore(new Error(text)))).toEqual(said);
+    expect(errorReasonField(text, await readRefusalMarks(at, [text]))).toEqual({ errorReason: said });
   });
 });
 

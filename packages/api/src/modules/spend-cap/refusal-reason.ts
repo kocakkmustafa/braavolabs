@@ -7,7 +7,7 @@
 //  - SPEND_OUTCOME_UNKNOWN: a call that may have left, or whose cost is not settled. Also every reason that is used both before
 //    and after a send ("unavailable", "conflict", "duplicate"): what the text does not prove is not claimed.
 //  - JOB_BUDGET_OVER_AFTER_WORK, RUN_BUDGET_EXHAUSTED_AFTER_ACTION, STOPPED_AFTER_WORK: something ran before and may have cost money.
-//    `mayHaveCost: 1` beside any other stop says the same. A client must not invite to repeat such work.
+//    `mayHaveCost: 1` beside any other code says the same. A client must not invite to repeat such work.
 // Some texts are used for two reasons and stay as they are: what tells them apart is on the error (`thrownReason`) or in a record
 // beside the text (refusal-mark.ts).
 // A new refusal text needs a line here; refusal-reason.test.ts reads the sources and is red without it.
@@ -186,16 +186,23 @@ export function refusalReason(text: unknown): RefusalReason | null {
   return null;
 }
 
-/** A stop before which something was sent or paid: the client says that too. Every other reason stays as it is. */
+/** Their own sentence says that money may have been spent. */
+const SAYS_COST: ReadonlySet<string> = new Set(["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "SPEND_OUTCOME_UNKNOWN", "RUN_COST_SHARE"]);
+/** A refusal before which something was sent or paid: the client says that too, whatever the reason. */
 export const paidBefore = <T extends RefusalReason | null | undefined>(reason: T, paid: boolean): T =>
-  reason && paid && STOPS.has(reason.code) ? { ...reason, params: { ...reason.params, mayHaveCost: 1 } } : reason;
+  reason && paid && !SAYS_COST.has(reason.code) ? { ...reason, params: { ...reason.params, mayHaveCost: 1 } } : reason;
+
+/** Marks a refusal that ended a chain of calls after one of them had been tried. For the words only: no decision reads it. */
+export function triedBefore<E>(err: E): E {
+  if (err && typeof err === "object" && Object.isExtensible(err)) (err as { mayHaveCost?: boolean }).mayHaveCost = true;
+  return err;
+}
 
 /** The code of a thrown refusal. The error knows more than its text: a stop after an earlier try, rules that could not be read. */
 export function thrownReason(err: unknown): RefusalReason | null {
   const reason = refusalReason(err instanceof Error ? err.message : err);
-  const { afterSend, rulesUnreadable } = (err && typeof err === "object" ? err : {}) as { afterSend?: unknown; rulesUnreadable?: unknown };
-  if (reason?.code === "TEAM_MODEL_DENIED" && rulesUnreadable === true) return say("TEAM_RULES_UNREADABLE");
-  return paidBefore(reason, afterSend === true);
+  const { afterSend, mayHaveCost, rulesUnreadable } = (err && typeof err === "object" ? err : {}) as { afterSend?: unknown; mayHaveCost?: unknown; rulesUnreadable?: unknown };
+  return paidBefore(reason?.code === "TEAM_MODEL_DENIED" && rulesUnreadable === true ? say("TEAM_RULES_UNREADABLE") : reason, afterSend === true || mayHaveCost === true);
 }
 
 const OF_A_JOB: ReadonlySet<string> = new Set(["JOB_BUDGET_EXHAUSTED", "BUDGET_INVALID", "JOB_SCOPE_MISMATCH"]);
@@ -207,8 +214,8 @@ export const afterWork = (reason: RefusalReason | null): RefusalReason | null =>
 export type RefusalMark = Readonly<{ text: string; stepId?: string; reason: RefusalReason }>;
 type At = { stepId?: string; paid?: boolean };
 
-/** Texts that are used for more than one reason: only for these a record is looked up. */
-const TWO_REASONS: ReadonlySet<string> = new Set([...STOPS, ...OF_A_JOB, "TEAM_MODEL_DENIED", "CONNECTOR_CAP_REACHED"]);
+/** Texts that are used for more than one reason, or that end a chain of models: only for these a record is looked up. */
+const TWO_REASONS: ReadonlySet<string> = new Set([...STOPS, ...OF_A_JOB, "TEAM_MODEL_DENIED", "CONNECTOR_CAP_REACHED", "CALL_NOT_SENT", "OWN_KEY_NEEDED", "MEMBER_KEY_NEEDED"]);
 export const mayHaveMark = (text: unknown): boolean => TWO_REASONS.has(refusalReason(text)?.code ?? "");
 
 /** The code of a stored text, with what a record or a cost beside it adds. */

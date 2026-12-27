@@ -1331,9 +1331,10 @@ export async function executeTool(
             } else if (reserved.kind === "refused") {
               // refused inside the transaction: nothing written, the grant is intact. Temporary ("not run"), never "ran and failed".
               logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused inside the reservation transaction");
+              const refusal = `Tool "${toolName}": ${reserved.error}`;
               if (connectorGone && context.runId) await markRefusal({ tenantId: context.tenantId, resource: "run", resourceId: context.runId,
-                ...(context.runStepId ? { stepId: context.runStepId } : {}) }, reserved.error, { code: CONNECTOR_CAP_GONE, params: {} });
-              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
+                ...(context.runStepId ? { stepId: context.runStepId } : {}) }, refusal, { code: CONNECTOR_CAP_GONE, params: {} });
+              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: refusal, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");

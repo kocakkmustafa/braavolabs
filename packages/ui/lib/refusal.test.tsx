@@ -69,11 +69,18 @@ describe("a refusal in words", () => {
   });
   it("a stop after an earlier try says that too, once, and not that nothing ran", () => {
     const t = say("en"), paid = messages("en").surface.refusal.paidBefore as string;
-    for (const code of ["SCOPE_STOPPED", "AGENT_LOCKED", "STOPPED_BY_SUPPORT"]) {
+    for (const code of ["SCOPE_STOPPED", "AGENT_LOCKED", "STOPPED_BY_SUPPORT", "CALL_NOT_SENT", "OWN_KEY_NEEDED", "MONTH_LIMIT_REACHED"]) {
       expect(refusalSentence({ code, params: { agent: "Ada", mayHaveCost: 1 } }, t, "en")).toContain(paid);
       expect(refusalSentence({ code, params: { agent: "Ada" } }, t, "en")).not.toContain(paid);
     }
     expect(refusalSentence({ code: "STOP_UNREADABLE", params: { mayHaveCost: 1 } }, t, "en")!.match(/may have cost money/g)).toHaveLength(1);
+  });
+  it("a lost cost limit and a used-up run do not say that nothing was spent, nor simply to start again", () => {
+    for (const code of ["cost-limit-not-enforced", "RUN_LOOP_LIMIT"]) {
+      const said = refusalSentence({ code, params: {} }, say("en"), "en")!;
+      expect(said, code).toContain("may have cost money");
+      expect(said, code).not.toMatch(/nothing|\. Start |To go on, start/);
+    }
   });
   it("no sentence calls a refused paid call waiting", () => {
     expect(messages("en").surface.refusal.costWaiting).toContain("was refused");

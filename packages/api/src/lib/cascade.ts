@@ -14,6 +14,7 @@
  */
 
 import { ModelSpec, RouteRequest, routeTask, escalate } from "./routing";
+import { triedBefore } from "../modules/spend-cap/refusal-reason";
 
 export interface CascadeRunResult {
   answer: string;
@@ -81,7 +82,8 @@ export async function runCascade(
       r = await run(current, req);
     } catch (err) {
       // The first answer is paid for: a refused escalation must not lose it.
-      if (!attempts.length || !opts.refused?.(err)) throw err;
+      if (!attempts.length) throw err;
+      if (!opts.refused?.(err)) throw triedBefore(err);
       stoppedReason = "budget-cap";
       break;
     }
