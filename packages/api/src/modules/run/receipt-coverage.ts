@@ -60,7 +60,7 @@ export function classifyCoverage(
       continue;
     }
     if (!NO_PRICE.has(entry.action)) return null;
-    // One row per answered turn (own endpoints: per turn attempt), so a retried step counts twice.
+    // One row per answered turn and per failed send that may have been charged (own endpoints: per turn attempt), so a retried step counts twice.
     unpricedCalls++;
     const d = entry.details as Record<string, unknown> | null;
     if (count(d?.inputTokens) && count(d?.outputTokens)) {

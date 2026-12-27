@@ -180,6 +180,14 @@ describe("tenant-key ProviderAuthority", () => {
     }
   });
 
+  it("treats a sent request refused with 'no tools with this model' as no charge", async () => {
+    const authority = tenantKeyProviderAuthority();
+    const a = (await authority.approved(fakeTx().tx, attempt({ callId: "c-tools" }), period))!;
+    await expect(authority.withDialer(async (_p, _pl, token) => { markWire(token); throw Object.assign(new Error("no tools"), { name: "ToolsUnsupportedError" }); })
+      .sendBounded({ ...attempt({ callId: "c-tools" }), maximum: a.maximum!, expiresAt: a.expiresAt } as Permit, [])).rejects.toThrow();
+    expect(await authority.noCharge!(attempt({ callId: "c-tools" }))).toBe(true);
+  });
+
   it("proves no charge only when nothing reached the provider, and then closes the key", async () => {
     const authority = tenantKeyProviderAuthority();
     const dial = vi.fn(async () => reply());

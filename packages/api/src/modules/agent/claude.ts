@@ -1329,7 +1329,7 @@ export function withCostSoFar<E>(err: E, costUsd: number): E {
 }
 
 function recordUnknownCost(gov: { tenantId: string; runId: string; runStepId?: string },
-    call: { provider: string; model: string; inputTokens: number | null; outputTokens: number | null }) {
+    call: { provider: string; model: string; inputTokens: number | null; outputTokens: number | null; answered?: false; stepContinues?: true }) {
   return runWithTenant(gov.tenantId, () => tenantTx(tx => tx.activityLog.create({ data: {
     tenantId: gov.tenantId, actor: "system", resource: "run", resourceId: gov.runId, action: "model.cost.unknown",
     details: { runStepId: gov.runStepId, ...call },
@@ -1640,22 +1640,21 @@ async function runProviderAgentLoopInner(
           }
           unpriced = true;
           // One wire request, no transport retries (the cap flag refuses any other cloud send).
-          // A failed member key ends the step: no provider failover and no handoff to a company key.
-          if (memberKey) {
-            const token = mintSingleSend();
-            return await dial(token).catch(async (err) => {
-              if (err instanceof SpendBlocked) throw err;
-              // The request may have reached the provider: the member may have paid for it.
-              if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model, inputTokens: null, outputTokens: null })
-                // The log is then the only trace of the possible charge. Ids only: neither error may carry provider data here.
-                .catch(() => logger.error({ tenantId: gov.tenantId, runId: gov.runId, runStepId: gov.runStepId, provider: sendConfig.provider },
-                  "Member key: a failed send of unknown cost could not be recorded"));
-              // The sentence names only the model; the step ends with it, as every refusal of a model does.
-              if (isRetiredRefusal(err)) throw err;
-              throw new SpendBlocked("unavailable");
-            });
-          }
-          return await dial(mintSingleSend());
+          const token = mintSingleSend();
+          return await dial(token).catch(async (err) => {
+            if (err instanceof SpendBlocked) throw err;
+            // The request may have reached the provider: the owner of the key may have paid for it.
+            if (!noChargeFailure(err, token)) await recordUnknownCost(gov, { provider: sendConfig.provider, model: sendConfig.model,
+              inputTokens: null, outputTokens: null, answered: false, ...(memberKey ? {} : { stepContinues: true }) })
+              // The log is then the only trace of the possible charge. Ids only: neither error may carry provider data here.
+              .catch(() => logger.error({ tenantId: gov.tenantId, runId: gov.runId, runStepId: gov.runStepId, provider: sendConfig.provider },
+                "A failed send of unknown cost could not be recorded"));
+            // The company's key: the next link or a handoff goes on, as for every failed turn. A failed member key ends the
+            // step: no provider failover and no handoff to a company key. The sentence names only the model; the step ends
+            // with it, as every refusal of a model does.
+            if (!memberKey || isRetiredRefusal(err)) throw err;
+            throw new SpendBlocked("unavailable");
+          });
         } else {
           const pa = govContext.providerAuthority;
           const authority = pa && "withDialer" in pa

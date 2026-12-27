@@ -28,6 +28,7 @@ const db = vi.hoisted(() => ({
   activityLog: { create: vi.fn() },
   pushSession: { deleteMany: vi.fn() },
   device: { deleteMany: vi.fn() },
+  $queryRaw: async () => [],
 }));
 const redisMock = vi.hoisted(() => ({
   get: vi.fn(), del: vi.fn(), set: vi.fn(), call: vi.fn(), scan: vi.fn(), pipeline: vi.fn(),

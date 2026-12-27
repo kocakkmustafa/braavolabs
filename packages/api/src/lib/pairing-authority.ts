@@ -4,7 +4,7 @@ import { ownerPurpose, type DelegationAuthority, type DelegationStore, type Inte
 import { fingerprint } from "../modules/device-pairing/delegation-contract";
 import type { EnrollmentAuthority } from "../modules/device-pairing/delegated-enrollment";
 import type { Challenge } from "../modules/device-pairing/service";
-import { requirePairingActor, auditPairing, deviceCredentialStore, type AuthorityTransaction } from "./device-credential-store";
+import { requirePairingActor, auditPairing, deviceCredentialStore, NothingDone, undone, type ActorTransaction, type AuthorityTransaction } from "./device-credential-store";
 import { currentTenantId } from "./tenant-context";
 
 function challenge(row: PairingChallenge | null): Challenge | null {
@@ -30,14 +30,19 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
   const owns = (s: typeof account) => s.tenantId === actor.tenantId && s.userId === actor.userId;
   const same = (s: Scope) => owns(s) && s.sessionId === actor.sessionId;
 
-  const scoped: AuthorityTransaction = action => transaction(async tx => {
+  const scoped: ActorTransaction = (action, first) => transaction(async tx => {
     if (currentTenantId() !== actor.tenantId ||
         !await tx.user.findFirst({ where: { id: actor.userId, tenantId: actor.tenantId }, select: { id: true } })) {
       throw new Error("Invalid authority scope");
     }
+    await first?.(tx);
     await requirePairingActor(tx, actor);
     return action(tx);
   });
+  /** A step that changes something: its log row before the person is locked, taken back when `action` throws NothingDone. */
+  const logged = <T>(event: Parameters<typeof auditPairing>[3], challengeHash: string, nothing: T,
+    action: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> =>
+    undone(() => scoped(action, tx => auditPairing(tx, actor, challengeHash, event)), nothing);
 
   async function live(side: "phone" | "owner") {
     const now = new Date();
@@ -78,10 +83,9 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
     },
     async begin(row) {
       if (!owns(row.challenge) || row.phoneSession !== actor.sessionId) return false;
-      return scoped(async tx => {
+      return logged("begin", row.challenge.challengeHash, false, async tx => {
         const result = await tx.pairingIntent.createMany({ data: [identity(row)], skipDuplicates: true });
-        if (result.count !== 1) return false;
-        await auditPairing(tx, actor, row.challenge.challengeHash, "begin");
+        if (result.count !== 1) throw new NothingDone();
         return true;
       });
     },
@@ -93,25 +97,25 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
     },
     async prove(row) {
       if (!owns(row.challenge) || row.phoneSession !== actor.sessionId) return false;
-      return scoped(async tx => {
+      return logged("prove", row.challenge.challengeHash, false, async tx => {
         const result = await tx.pairingIntent.updateMany({
           where: { ...identity(row), provenAt: null }, data: { provenAt: new Date() },
         });
-        if (result.count !== 1) return false;
-        await auditPairing(tx, actor, row.challenge.challengeHash, "prove");
+        if (result.count !== 1) throw new NothingDone();
         return true;
       });
     },
     async review(owner, challengeHash) {
       if (!same(owner)) return null;
-      return scoped(async tx => {
+      const first = await logged<Reviewed | null>("review", challengeHash, null, async tx => {
         const result = await tx.pairingIntent.updateMany({
           where: { ...actor, challengeHash, provenAt: { not: null }, reviewedAt: null },
           data: { reviewedAt: new Date() },
         });
-        if (result.count === 1) await auditPairing(tx, actor, challengeHash, "review");
+        if (result.count !== 1) throw new NothingDone();
         return reviewed(tx, { challengeHash });
       });
+      return first ?? scoped(tx => reviewed(tx, { challengeHash }));
     },
     async reviewed(owner, id) {
       return same(owner) ? scoped(tx => reviewed(tx, { id })) : null;
@@ -119,12 +123,12 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
     async decideOnce(row, receipt, decision, grant) {
       if (!same(row.challenge) || !same(receipt) || receipt.purposeHash !== ownerPurpose(row, decision) ||
           (decision === "APPROVE") !== !!grant) return false;
-      return scoped(async tx => {
+      return logged(decision === "APPROVE" ? "approve" : "deny", row.challenge.challengeHash, false, async tx => {
         const stored = await reviewed(tx, { id: row.intentId });
-        if (!stored || ownerPurpose(stored, decision) !== receipt.purposeHash) return false;
+        if (!stored || ownerPurpose(stored, decision) !== receipt.purposeHash) throw new NothingDone();
         const fact = await tx.pairingReceipt.findFirst({ where: { ...actor, id: receipt.receiptId,
           purposeHash: receipt.purposeHash, verifiedAt: new Date(receipt.verifiedAt), consumedAt: null } });
-        if (!fact) return false;
+        if (!fact) throw new NothingDone();
         // Immutable facts. The trigger locks both sessions, receipt and QR,
         // checks DB time, consumes the receipt and inserts the exact grant.
         const result = await tx.pairingIntent.updateMany({
@@ -132,11 +136,10 @@ export function pairingAuthority(verified: Scope, transaction: AuthorityTransact
           data: { decision, receiptId: fact.id, authorizedAt: grant && new Date(grant.authorizedAt),
             validUntil: grant && new Date(grant.validUntil) },
         });
-        if (!result.count) return false;
+        if (!result.count) throw new NothingDone();
         if (!await tx.pairingReceipt.findFirst({ where: { ...actor, id: fact.id, consumedAt: { not: null } } })) {
           throw new Error("Missing receipt consumption");
         }
-        await auditPairing(tx, actor, stored.challenge.challengeHash, decision === "APPROVE" ? "approve" : "deny");
         return true;
       });
     },

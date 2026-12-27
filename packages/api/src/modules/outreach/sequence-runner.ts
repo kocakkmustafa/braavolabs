@@ -6,6 +6,7 @@
  * delay. What is asked before a mail leaves: sequences.md.
  */
 
+import { randomUUID } from "node:crypto";
 import { Queue, Worker, type Job } from "bullmq";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
@@ -59,14 +60,20 @@ const SENDING_MS = 10 * 60 * 1000;
 /** An add on a lost Redis connection waits for minutes; the caller is told after this. */
 const ADD_TIMEOUT_MS = 10_000;
 
+/** The enrollment of a job id from scheduleStep: `<enrollment>-<step>-<hour>`, with `-<uuid>` behind it for `again`. */
+export const enrollmentOfJob = (jobId: string): string =>
+  // The UUID first and as a whole: it has hyphens of its own, and its last parts can be digits only.
+  jobId.replace(/-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, "").replace(/-\d+-\d+$/, "");
+
 /**
  * Queue one step. A repeated job cannot send twice (the step is claimed in the database), so a failed one may be
- * tried again. The id holds the hour it is due: the same step is not queued twice for the same time.
+ * tried again. The id holds the hour it is due: the same step is not queued twice for the same time. `again`: the job of
+ * this hour is known to be gone; the queue keeps the ids of finished jobs and would drop the same one without a word.
  */
-export async function scheduleStep(data: Required<SequenceJobData>, delayMs: number): Promise<void> {
+export async function scheduleStep(data: Required<SequenceJobData>, delayMs: number, again = false): Promise<void> {
   const added = outreachQueue.add("process-step", data, {
     delay: delayMs,
-    jobId: `${data.enrollmentId}-${data.step}-${Math.floor((Date.now() + delayMs) / HOUR_MS)}`,
+    jobId: `${data.enrollmentId}-${data.step}-${Math.floor((Date.now() + delayMs) / HOUR_MS)}${again ? `-${randomUUID()}` : ""}`,
     attempts: 5,
     backoff: { type: "exponential", delay: 5 * 60_000 },
     removeOnComplete: 100,
