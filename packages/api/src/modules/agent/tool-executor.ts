@@ -1453,8 +1453,10 @@ export async function executeTool(
           await closeFallen(tx, place, fallen);
           if (again) {
             const { insteadOf } = (again.metadata ?? {}) as { insteadOf?: string[] };
+            // It was opened for a call of its own, not for a yes that fell: it goes on standing for every earlier yes of this action.
+            const ownCall = insteadOf ? {} : { ownCall: true };
             await tx.approval.updateMany({ where: { id: again.id, tenantId: context.tenantId, status: "PENDING" },
-              data: { metadata: { ...again.metadata as Prisma.JsonObject, ...askedAgainMark([...new Set([...insteadOf ?? [], ...fallen])]) } } });
+              data: { metadata: { ...again.metadata as Prisma.JsonObject, ...ownCall, ...askedAgainMark([...new Set([...insteadOf ?? [], ...fallen])]) } } });
             return { id: again.id, created: false as const };
           }
           const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });

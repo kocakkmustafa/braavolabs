@@ -159,10 +159,11 @@ async function askedAgain(row: { id: string; runId: string; actionHash: string |
   const where = { runId: row.runId, tenantId, actionHash: row.actionHash, id: { not: row.id }, createdAt: { gt: row.decidedAt } };
   if (await prisma.approval.count({ where }) === 0) return false;
   const newer = await prisma.approval.findMany({ where, select: { metadata: true } });
-  // A card that was opened instead of another one (its yes fell) is the question of that call, not of this one.
+  // A card that was opened instead of another one (its yes fell) is the question of that call, not of this one. One that was
+  // there before and only took that question on (`ownCall`, tool-executor.ts) counts as before.
   return newer.some(({ metadata }) => {
-    const { insteadOf } = asRecord(metadata);
-    return !Array.isArray(insteadOf) || insteadOf.includes(row.id);
+    const { insteadOf, ownCall } = asRecord(metadata);
+    return !Array.isArray(insteadOf) || ownCall === true || insteadOf.includes(row.id);
   });
 }
 

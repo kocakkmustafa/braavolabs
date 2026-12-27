@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
-import { askedAgainMark, closeFallen, deciderStands } from "../approval/decider-right";
+import { askedAgainMark, closeFallen, deciderStands, yesFell } from "../approval/decider-right";
 import { computeActionHash, generateNonce, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { approvalsWait, waitingColumns } from "../approval/wait-switch";
@@ -81,8 +81,7 @@ async function findAsk(tx: Tx, f: Flow, request: string): Promise<{ row: AskRow;
 
 function stateOf(row: AskRow, request: string, now: Date): AskState {
   const closedBy = (row.metadata as { closedBy?: unknown } | null)?.closedBy;
-  // The sweep has not closed it yet. One without a time of its own (APPROVALS_WAIT) waits until a person decides.
-  const over = row.status === "PENDING" && (row.expiresAt ? row.expiresAt <= now : !row.openEnded);
+  const over = row.status === "PENDING" && ended(row, now); // the sweep has not closed it yet
   const status = row.status === "APPROVED" ? "approved"
     : over || row.status === "EXPIRED" || closedBy === "system:expiry" ? "expired"
       : row.status === "PENDING" ? "waiting"
@@ -125,6 +124,9 @@ async function waitingRun(tx: Tx, f: Flow, ask: StoredAsk, now: Date): Promise<{
   });
 }
 
+/** Past the end the program set. One without a time of its own (APPROVALS_WAIT) waits until a person decides. */
+const ended = (row: AskRow, now: Date): boolean => (row.expiresAt ? row.expiresAt <= now : !row.openEnded);
+
 async function handOut(tx: Tx, row: AskRow, own: { tenantId: string; runId: string }, now: Date): Promise<void> {
   const { count } = await tx.approval.updateMany({ where: { id: row.id, ...own, status: "APPROVED", consumedAt: null }, data: { consumedAt: now } });
   if (count !== 1) throw new AppError(409, "The ask changed, try again");
@@ -133,26 +135,28 @@ async function handOut(tx: Tx, row: AskRow, own: { tenantId: string; runId: stri
 /**
  * The state the program gets. An approved ask is used when the program is told: from then on it stays approved, the
  * program may have acted on it. Until then the yes falls with the right of the person who gave it (approval/decider-right.ts)
- * and the same question is a new card, with the end the first one had.
+ * and the same question is a new card, with the end the first one had. While a Stop holds the company the fallen yes is
+ * closed at once and nothing is asked: the first call after the Stop asks.
  */
 async function tell(tx: Tx, f: Flow, request: string, known: { row: AskRow; ask: StoredAsk }, now: Date, mayAskNow: boolean): Promise<Asked> {
   const as = (row: AskRow, created: Asked["created"] = null): Asked => ({ state: stateOf(row, request, now), created });
-  if (known.row.status !== "APPROVED" || known.row.consumedAt) return as(known.row);
+  const settled = (row: AskRow) => !yesFell(row) && (row.status !== "APPROVED" || row.consumedAt !== null);
+  if (settled(known.row)) return as(known.row);
   await lockApproval(tx, known.row.id, f.tenantId);
   // Read again behind the lock: another call may have told it, or asked again.
   const { row, ask } = await findAsk(tx, f, request) ?? known;
   if (row.id !== known.row.id) return tell(tx, f, request, { row, ask }, now, mayAskNow); // another card by now: its own lock
-  if (row.status !== "APPROVED" || row.consumedAt) return as(row);
+  if (settled(row)) return as(row);
   const own = { tenantId: f.tenantId, runId: row.runId };
-  if (await deciderStands(tx, row, own)) {
-    await handOut(tx, row, own, now);
-    return as(row);
+  if (!yesFell(row)) {
+    if (await deciderStands(tx, row, own)) {
+      await handOut(tx, row, own, now);
+      return as(row);
+    }
+    await closeFallen(tx, own, [row.id]); // for good, also when nothing can be asked now: the right may come back, this yes does not
   }
-  const over = row.expiresAt ? row.expiresAt <= now : !row.openEnded;
-  // While a Stop holds the company nothing is asked: the next call after it asks.
-  if (!over && !mayAskNow) return { state: { ...stateOf(row, request, now), status: "waiting", decidedAt: null }, created: null };
-  await closeFallen(tx, own, [row.id]);
-  if (over) return as({ ...row, status: "EXPIRED" });
+  if (ended(row, now)) return as({ ...row, status: "EXPIRED" });
+  if (!mayAskNow) return { state: { ...stateOf(row, request, now), status: "waiting", decidedAt: null }, created: null };
   // The request finds its run by this key: the old run gives it up, the new one takes it.
   await tx.run.updateMany({ where: { id: row.runId, tenantId: f.tenantId }, data: { idempotencyKey: `${runKey(f, request)}:${row.id}` } });
   const run = await waitingRun(tx, f, ask, now);
@@ -248,12 +252,12 @@ export async function withdraw(f: Flow, request: string): Promise<AskState> {
     const now = await grantClockIn(tx);
     // A yes nobody was told of: the program hears of it here, unless the person may not give it any more. Then the ask is taken back.
     const unread = row.status === "APPROVED" && !row.consumedAt, own = { tenantId: f.tenantId, runId: row.runId };
-    const fell = unread && !await deciderStands(tx, row, own);
+    const fell = (yesFell(row) && !ended(row, now)) || (unread && !await deciderStands(tx, row, own));
     if (unread && !fell) await handOut(tx, row, own, now);
     if (!fell && stateOf(row, request, now).status !== "waiting") return stateOf(row, request, now);
     const metadata = { ...(row.metadata as Prisma.JsonObject), closedBy: WITHDRAWN };
     const closed = await tx.approval.updateMany({
-      where: { id: row.id, tenantId: f.tenantId, status: fell ? "APPROVED" : "PENDING", consumedAt: null }, data: { status: "REJECTED", decidedAt: now, metadata },
+      where: { id: row.id, tenantId: f.tenantId, status: row.status, consumedAt: null }, data: { status: "REJECTED", decidedAt: now, metadata },
     });
     if (closed.count !== 1) throw new AppError(409, "The ask changed, try again");
     // One a person paused ends too, nothing is left that it waits for. One that is over stays as it is.

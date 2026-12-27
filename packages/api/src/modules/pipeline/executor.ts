@@ -308,6 +308,7 @@ async function claimPausedStepRow(
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   let messages = readCheckpointMessages(row.transcript);
+  const parkedWith = marker.approvalIds;
   if (messages) ({ approvalIds: marker.approvalIds, messages } = await followAskedAgain({ runId, tenantId, approvalIds: marker.approvalIds, messages }));
   if (!messages) {
     if (process.env.RUN_TOOL_LOOP === "true") throw new ResumeClaimError(false);
@@ -333,10 +334,14 @@ async function claimPausedStepRow(
   }
   let claimedAt = takeoverAt ?? new Date();
   if (!takenOver) {
+    // Asked again since it was parked: the claim names the new cards, so the messages it leaves behind have to name them too.
+    // A worker that takes over from this one would not find its call in them otherwise.
+    const followed = marker.approvalIds.some((id) => !parkedWith.includes(id));
     claimedAt = new Date();
     const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
       where: { id: row!.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: claimedAt, ...(claimsHold(delivery) ? { rerunClaim: claimedAt } : {}), reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: claimedAt, ...(claimsHold(delivery) ? { rerunClaim: claimedAt } : {}), reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue,
+        ...(followed ? { transcript: { ...row!.transcript as Prisma.JsonObject, messages } as unknown as Prisma.InputJsonValue } : {}) },
     }));
     if (claimed.count !== 1) return { kind: "lost" };
   }
