@@ -81,13 +81,15 @@ export default function KaputPanel({ load, full, t, locale, onRetry }: { load: K
   const budget = k.budgetUsd ?? null;
   const ratio = budget !== null && total !== null ? total / budget : null;
   const runError = k.runError ? safeText(k.runError, RUN_ERROR_MAX) : null;
+  // The reason in words when the server names one; the technical text stays below it.
+  const known = k.runErrorReason ? saidRefusal("run", k.runError ?? "", k.runErrorReason, t as Say, locale).said : null;
 
   return (
     <div style={{ display: "grid", gap: 10, minWidth: 0 }} data-testid="job-kaput">
       {runError && (
         <div role="status" data-testid="job-kaput-error" style={{ padding: 12, borderRadius: 10, border: "1px solid var(--color-error)", background: "var(--color-surface-container)", display: "grid", gap: 6, ...wrap }}>
           <strong style={{ color: "var(--color-error)" }}>{t("app.jobs.kaput.runErrorTitle")}</strong>
-          <span>{t("app.jobs.kaput.runErrorPlain")}</span>
+          <span>{known ? safeText(known, RUN_ERROR_MAX) : t("app.jobs.kaput.runErrorPlain")}</span>
           {full && <pre dir="ltr" style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, ...mono, color: "var(--color-on-surface-variant)", ...wrap }} data-testid="job-kaput-error-raw">{runError}</pre>}
         </div>
       )}

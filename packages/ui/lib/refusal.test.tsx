@@ -105,3 +105,15 @@ describe("a refused request", () => {
     expect(failure({ status: 500 })).toBe("Action failed");
   });
 });
+
+describe("the panel of a failed job", () => {
+  it("says the reason of the run, its step and its tool; the technical text stays in the full view", async () => {
+    const { default: KaputPanel } = await import("../components/job/KaputPanel");
+    const { parseKaput } = await import("./ux-kaput/facts");
+    const kaput = parseKaput({ error: "Monthly spend limit reached", errorReason: { code: "MONTH_LIMIT_REACHED", params: {} }, steps: [{ id: "a", status: "FAILED", error: "Provider spend blocked: price-unknown", errorReason: { code: "SPEND_PRICE_UNKNOWN", params: {} },
+      toolCalls: [{ id: "t", toolName: "x", status: "FAILED", error: "ECONNRESET", errorReason: null }] }] });
+    const Panel = KaputPanel as React.ComponentType<any>;
+    const html = renderToStaticMarkup(<Panel load={{ status: "ready", kaput }} full t={say("en")} locale="en" onRetry={() => undefined} />);
+    for (const text of ["The monthly spend limit leaves no room", "Monthly spend limit reached", "The price of this model is not known", "An error was reported", "ECONNRESET"]) expect(html).toContain(text);
+  });
+});

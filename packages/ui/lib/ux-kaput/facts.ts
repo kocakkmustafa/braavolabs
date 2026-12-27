@@ -27,7 +27,7 @@ export interface KaputPipelineDef { name: string; order: number | null }
 /** Hat/koşu zamanları (ISO): hat kaydının koşudan sonra güncellenip güncellenmediğini sınamak için (`pipeline.updatedAt`, koşunun ilk adım satırı createdAt; adım yoksa startedAt ?? createdAt). `updatedAt` tanım dışı yazımlarla (lastRunAt) da ilerler: "güncellendi" ≠ "tanım değişti". */
 export interface KaputTimes { pipelineUpdatedAt: string | null; runStartedAt: string | null }
 /** `handoffCount` null = okunamadı/yok (uydurulmaz). */
-export interface Kaput { steps: KaputStep[]; totalCostUsd: number | null; toolCallCount: number; handoffCount: number | null; runError?: string | null; budgetUsd?: number | null; pipelineType?: string | null; pipelineDefs?: KaputPipelineDef[] | null; times?: KaputTimes | null; activity?: import("../ux-kaput/activity").KaputActivity | null }
+export interface Kaput { steps: KaputStep[]; totalCostUsd: number | null; toolCallCount: number; handoffCount: number | null; runError?: string | null; runErrorReason?: unknown; budgetUsd?: number | null; pipelineType?: string | null; pipelineDefs?: KaputPipelineDef[] | null; times?: KaputTimes | null; activity?: import("../ux-kaput/activity").KaputActivity | null }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
@@ -97,7 +97,7 @@ export function parseKaput(raw: unknown): Kaput {
       ...(c.errorReason !== undefined ? { errorReason: c.errorReason } : {}),
     })),
   }));
-  return { steps, totalCostUsd: nonNeg(raw.costUsd), toolCallCount: steps.reduce((n, s) => n + s.toolCalls.length, 0), handoffCount: null, runError: str(raw.error), budgetUsd: positive(toNumber(raw.budgetUsd)), ...parsePipeline(raw.pipeline), times: { pipelineUpdatedAt: isObj(raw.pipeline) ? isoTime(raw.pipeline.updatedAt) : null, runStartedAt: firstStepAt(steps) ?? isoTime(raw.startedAt) ?? isoTime(raw.createdAt) } };
+  return { steps, totalCostUsd: nonNeg(raw.costUsd), toolCallCount: steps.reduce((n, s) => n + s.toolCalls.length, 0), handoffCount: null, runError: str(raw.error), ...(raw.errorReason !== undefined ? { runErrorReason: raw.errorReason } : {}), budgetUsd: positive(toNumber(raw.budgetUsd)), ...parsePipeline(raw.pipeline), times: { pipelineUpdatedAt: isObj(raw.pipeline) ? isoTime(raw.pipeline.updatedAt) : null, runStartedAt: firstStepAt(steps) ?? isoTime(raw.startedAt) ?? isoTime(raw.createdAt) } };
 }
 
 /** Koşunun referans zamanı: ilk adım satırının createdAt'i (run.startedAt resume/rerun'da yeniden yazılır, güvenilmez; adım yoksa geri düşülür). */
