@@ -120,7 +120,10 @@ export function checkDispatch(d: Dispatch) {
     if (
       await tx.runToolCompletion.findFirst({
         // A stop of the run before it ended does not bind a rerun: a person asked for this one, and it has a limit of its own.
-        where: { tenantId, runId, OR: [...(d.rerun ? [] : [{ reason: "repeated_tool", resumed: false }]), { stepId, sequence: null }, { eventId: d.eventId }] },
+        // A delegation that a dead worker left open is taken up again on the same manager row (pipeline/hierarchical.ts); any other
+        // tool cut off there has an outcome nobody knows.
+        where: { tenantId, runId, OR: [...(d.rerun ? [] : [{ reason: "repeated_tool", resumed: false }]),
+          { stepId, sequence: null, NOT: { tool: "delegate", attempt: { lt: d.claimStartedAt } } }, { eventId: d.eventId }] },
       })
     )
       throw new Error("Unresolved or duplicate tool dispatch");

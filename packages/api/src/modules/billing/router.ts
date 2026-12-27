@@ -280,6 +280,8 @@ authedRouter.get("/subscription", async (req, res, next) => {
             cancelAtPeriodEnd: subscription.cancel_at_period_end,
           }
         : null,
+      // Additive: there is a subscription on record and Stripe did not answer about it, which is not "none".
+      ...(tenant.stripeSubscriptionId && !subscription ? { subscriptionUnread: true } : {}),
     });
   } catch (err) { next(err); }
 });

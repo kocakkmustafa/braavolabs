@@ -325,13 +325,13 @@ export async function verifyGoogleReceipt(
     aliases.push(googlePurchaseIdentity(token));
     const previousToken = sub.linkedPurchaseToken;
     if (previousToken === undefined) {
-      if (directed) observations.push({tokenDigest:googlePurchaseIdentity(token),state:"root",predecessorDigest:null});
+      observations.push({tokenDigest:googlePurchaseIdentity(token),state:"root",predecessorDigest:null});
       break;
     }
     if (typeof previousToken !== "string" || !previousToken || previousToken.length > 40_000 || seen.has(previousToken)) {
       throw new AppError(400, "Google purchase replacement chain is invalid");
     }
-    if (directed) observations.push({tokenDigest:googlePurchaseIdentity(token),state:"edge",predecessorDigest:googlePurchaseIdentity(previousToken)});
+    observations.push({tokenDigest:googlePurchaseIdentity(token),state:"edge",predecessorDigest:googlePurchaseIdentity(previousToken)});
     if (depth === MAX_GOOGLE_REPLACEMENT_HOPS - 1) {
       throw new AppError(400, "Google purchase replacement chain exceeds the supported depth");
     }
@@ -343,7 +343,8 @@ export async function verifyGoogleReceipt(
   }
   const canonicalRootIdentity = aliases.at(-1)!;
   return {
-    ...(directed ? {googleLineageObservations:observations,googleLineageComplete:lineageComplete} : {}),
+    googleLineageObservations: observations,
+    ...(directed ? {googleLineageComplete:lineageComplete} : {}),
     originalTransactionId: canonicalRootIdentity,
     googleProductId: currentAuthority.productId,
     googleLatestSuccessfulOrderId: currentAuthority.latestSuccessfulOrderId,
