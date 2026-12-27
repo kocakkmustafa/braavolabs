@@ -3967,6 +3967,8 @@
       "paidBefore": "Was davor lief, kann Geld gekostet haben.",
       "connectorGone": "Dieser Konnektor wurde ausgeschaltet oder hat keine Ausgabengrenze mehr, deshalb wurde diese Aktion nicht ausgeführt. Prüfen Sie ihn in den Marktplatz-Einstellungen.",
       "handoff": "Ihre Entscheidung wurde gespeichert, aber die Übernahme wurde nicht abgeschlossen. Sehen Sie sich den Stand des Laufs an, bevor Sie ihn erneut starten.",
+      "stoppedAnswer": "Antwort eines früheren Modells",
+      "stoppedAnswerNote": "Die Arbeit wurde gestoppt, bevor ein weiteres Modell geantwortet hatte. Dies ist nur die Antwort eines Modells, das vorher gefragt wurde. Sie kann unvollständig oder falsch sein und Geld gekostet haben.",
       "general": "Die Meldung des Servers:"
     }
   },

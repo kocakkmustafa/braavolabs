@@ -3967,6 +3967,8 @@
       "paidBefore": "To, co wykonano wcześniej, mogło kosztować.",
       "connectorGone": "Ten konektor został wyłączony lub nie ma już pułapu wydatków, dlatego tej akcji nie wykonano. Sprawdź go w ustawieniach marketplace.",
       "handoff": "Twoja decyzja została zapisana, ale przejęcie nie zostało ukończone. Sprawdź stan uruchomienia, zanim uruchomisz je ponownie.",
+      "stoppedAnswer": "Odpowiedź wcześniejszego modelu",
+      "stoppedAnswerNote": "Pracę zatrzymano, zanim odpowiedział kolejny model. To tylko odpowiedź modelu zapytanego wcześniej. Może być niepełna lub błędna i mogła kosztować.",
       "general": "Komunikat serwera:"
     }
   },

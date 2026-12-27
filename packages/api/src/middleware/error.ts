@@ -5,6 +5,7 @@ import { logger } from "../lib/logger";
 import { isRetiredRefusal } from "../lib/retired-models";
 import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
+import { stoppedAnswerField } from "../modules/pipeline/stopped-answer";
 import { spendRefusalStatus, thrownReason } from "../modules/spend-cap/refusal-reason";
 import { isSpendBlocked, SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScope, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
@@ -90,7 +91,7 @@ export function errorHandler(
 
   // ONY-05: a call outside a run while the global Stop is on.
   if (err instanceof ScopeStopError) {
-    res.status(409).json({ error: err.message, code: "SCOPE_STOPPED", ...(errorReason ? { errorReason } : {}) });
+    res.status(409).json({ error: err.message, code: "SCOPE_STOPPED", ...(errorReason ? { errorReason } : {}), ...stoppedAnswerField(err) });
     return;
   }
 

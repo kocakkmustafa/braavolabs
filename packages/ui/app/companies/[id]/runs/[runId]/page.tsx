@@ -23,7 +23,7 @@ import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
-import { RefusalText } from "../../../../../components/RefusalText";
+import { RefusalText, StoppedAnswerText } from "../../../../../components/RefusalText";
 
 interface RunStep {
   id: string;
@@ -566,6 +566,9 @@ export default function RunDetailPage() {
                           expand_more
                         </span>
                       </button>
+
+                      {/* Outside the header button: it can be long, and it was paid for */}
+                      <StoppedAnswerText step={step} live={isLive} t={t} />
 
                       {/* Expanded detail */}
                       {isExpanded && (

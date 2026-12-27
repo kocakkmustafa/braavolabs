@@ -3967,6 +3967,8 @@
       "paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
       "connectorGone": "Este conector se ha desactivado o ya no tiene tope de gasto, por eso no se ha ejecutado esta acción. Revísalo en los ajustes del marketplace.",
       "handoff": "Tu decisión se ha guardado, pero el relevo no se ha completado. Mira el estado de la ejecución antes de volver a iniciarla.",
+      "stoppedAnswer": "Respuesta de un modelo anterior",
+      "stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",
       "general": "Mensaje del servidor:"
     }
   },

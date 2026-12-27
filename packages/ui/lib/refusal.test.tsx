@@ -7,7 +7,7 @@ import { createTranslator } from "next-intl";
 import { locales } from "../i18n/locales";
 import { useLocalizedFailure } from "./localized-error";
 import { readReason, refusalSentence, saidRefusal, type Say } from "./refusal";
-import { RefusalText } from "../components/RefusalText";
+import { RefusalText, StoppedAnswerText } from "../components/RefusalText";
 
 const messages = (locale: string) => JSON.parse(readFileSync(resolve(__dirname, `../messages/${locale}.json`), "utf8"));
 const say = (locale: string) => createTranslator({ locale, messages: messages(locale), onError: error => { throw error; } }) as unknown as Say;
@@ -164,6 +164,30 @@ describe("a refused request", () => {
     expect(failure({ status: 401, code: "TEAM_MODEL_DENIED" })).toBe(messages("en").surface.error.session);
     expect(failure({ status: 409, code: "SCOPE_STOPPED" })).toBe(messages("en").surface.error.stopped);
     expect(failure({ status: 500 })).toBe("Action failed");
+  });
+});
+
+describe("the answer a Stop left behind", () => {
+  const output = { stoppedAnswer: { text: "It is <b>42</b>.", provider: "CEREBRAS", model: "gpt-oss-120b" } };
+  const show = (step: { status: string; output?: unknown }, live = false, locale = "en") => renderToStaticMarkup(<StoppedAnswerText step={step} live={live} t={say(locale)} />);
+
+  it.each(locales)("%s shows it as the answer of an earlier model that may have cost money", locale => {
+    const html = show({ status: "PENDING", output }, false, locale), own = messages(locale).surface.refusal;
+    for (const text of [own.stoppedAnswer, "gpt-oss-120b", own.stoppedAnswerNote, "It is &lt;b&gt;42&lt;/b&gt;."]) expect(html).toContain(text.replace(/'/g, "&#x27;"));
+    expect(html).toContain('dir="auto"');
+  });
+  it("only where the step has no result: not while the run goes on, nor of a step that ended well", () => {
+    expect(show({ status: "FAILED", output }, true)).toContain("42");
+    expect(show({ status: "PENDING", output }, true)).toBe("");
+    for (const status of ["COMPLETED", "RUNNING", "ROLLED_BACK"]) expect(show({ status, output })).toBe("");
+  });
+  it("an older server and odd data show nothing", () => {
+    for (const odd of [undefined, null, "x", [], {}, { stoppedAnswer: null }, { stoppedAnswer: { text: 5 } }, { stoppedAnswer: { text: " " } }, { text: "x" }]) expect(show({ status: "FAILED", output: odd })).toBe("");
+    expect(show({ status: "FAILED", output: { stoppedAnswer: { text: "42" } } })).toContain("42");
+  });
+  it("the page of a run shows it, outside the button of the step", () => {
+    const page = readFileSync(resolve(__dirname, "../app/companies/[id]/runs/[runId]/page.tsx"), "utf8");
+    expect(page).toMatch(/<\/button>\s*\{\/\*[^\n]*\*\/\}\s*<StoppedAnswerText step=\{step\} live=\{isLive\} t=\{t\} \/>/);
   });
 });
 
