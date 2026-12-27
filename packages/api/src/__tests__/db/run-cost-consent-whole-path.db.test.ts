@@ -11,6 +11,7 @@
  *   C6  a handover to an address the limit does not cover is refused before the claim, at a retry or resume and by the worker
  *   C7  a digest is quoted at its own ceiling, and raising it later does not move an approved run
  *   C8  a provider added while a job works is not used by its next step
+ *   C9  a run is never seen as refused without the record that says why
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -195,7 +196,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
     const refused = async (runId: string) => {
       await enqueue(a, runId);
       const run = await ended(runId);
-      expect(run).toMatchObject({ status: "FAILED", steps: [] });
+      expect(run, run.error ?? "no reason").toMatchObject({ status: "FAILED", steps: [] });
       expect(run.error).toContain("approved cost limit can no longer be guaranteed");
       expect(await db.activityLog.findFirstOrThrow({ where: { tenantId: a.tenantId, resourceId: runId, action: "run.failed" } }))
         .toMatchObject({ details: { reason: "cost-limit-not-enforced" } });
@@ -215,16 +216,21 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
     expect(wire.calls).toBe(0);
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     const added = await db.userAIConfig.create({ data: { tenantId: a.tenantId, provider: "CUSTOM", model: "x", baseUrl: "https://example.invalid", isDefault: false } });
-    await refused(risk);
-    await db.userAIConfig.delete({ where: { id: added.id } });
+    try {
+      await refused(risk);
+    } finally {
+      await db.userAIConfig.delete({ where: { id: added.id } });
+    }
     vi.stubEnv("PROVIDER_SPEND_CAP", "false");
     for (const runId of [promisesNothing, noRecord]) {
       await enqueue(a, runId);
-      expect((await ended(runId)).status).toBe("COMPLETED");
+      const run = await ended(runId);
+      expect(run.status, run.error ?? "").toBe("COMPLETED");
     }
     vi.stubEnv("RUN_COST_CONSENT", "false");
     await enqueue(a, flagOff);
-    expect((await ended(flagOff)).status).toBe("COMPLETED");
+    const off = await ended(flagOff);
+    expect(off.status, off.error ?? "").toBe("COMPLETED");
   }, LONG);
 
   it("C5 a consent belongs to its person, tenant and run", async () => {
@@ -336,10 +342,31 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-02 the whole path of a cost 
     wire.during = async () => {
       added ??= await db.userAIConfig.create({ data: { tenantId: a.tenantId, provider: "CUSTOM", model: "x", baseUrl: "https://example.invalid", isDefault: false } });
     };
-    const run = await start();
-    await db.userAIConfig.delete({ where: { id: added!.id } });
+    const run = await start().finally(() => added && db.userAIConfig.delete({ where: { id: added.id } }));
     expect(run.status).toBe("FAILED");
     expect(run.error).toContain("cost-limit-not-enforced");
     expect(wire.calls).toBe(1);
+  }, LONG);
+
+  it("C9 the end of a refused run and the record of its reason are one write", async () => {
+    const runId = await waiting("verified");
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    await db.$transaction(async tx => {
+      // Every record names the tenant: while its row is held here, the record cannot be written. The run itself can.
+      await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${a.tenantId} FOR UPDATE`;
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      await enqueue(a, runId);
+      for (const end = Date.now() + 30_000; ;) {
+        const [{ held }] = await db.$queryRaw<{ held: boolean }[]>`
+          SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))) AS held`;
+        if (held) break;
+        if (Date.now() > end) throw new Error("the worker never came to its record");
+        await new Promise(done => setTimeout(done, 20));
+      }
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("PENDING");
+    }, { timeout: 60_000 });
+    expect(await ended(runId)).toMatchObject({ status: "FAILED", steps: [] });
+    expect(await db.activityLog.findMany({ where: { tenantId: a.tenantId, resourceId: runId, action: "run.failed" } }))
+      .toMatchObject([{ details: { reason: "cost-limit-not-enforced" } }]);
   }, LONG);
 });

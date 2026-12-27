@@ -77,12 +77,18 @@ export async function signedAndNotSent(tx: Tx, tenantId: string, runId: string):
     AND: [{ details: { path: ["resume"], equals: "open" } }, { details: { path: ["channel"], equals: "phone" } }] } }) > 0;
 }
 
-/** A run that is refused before its first step: one guarded write of its end (`count` 0: it was not there any more). */
-export function refuseWithCards(tenantId: string, runId: string, write: Prisma.RunUpdateManyArgs): Promise<{ count: number }> {
+/**
+ * A run that is refused before its first step: one guarded write of its end (`count` 0: it was not there any more). The record of
+ * the reason stands or falls with it: nobody sees the end without it, and a worker that stops in between leaves both for the retry.
+ */
+export function refuseWithCards(tenantId: string, runId: string, reason: string, write: Prisma.RunUpdateManyArgs): Promise<{ count: number }> {
   return tenantTx(async (tx) => {
     await lockOpenCards(tx, tenantId, runId);
     const { count } = await tx.run.updateMany(write);
-    if (count) await closeCardsOf(tx, tenantId, runId, "FAILED");
+    if (count) {
+      await closeCardsOf(tx, tenantId, runId, "FAILED");
+      await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId, details: { reason } } });
+    }
     return { count };
   });
 }
