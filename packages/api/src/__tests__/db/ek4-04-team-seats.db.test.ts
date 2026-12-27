@@ -855,7 +855,12 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" })).body.outcome).toBe("granted");
     expect(await start(seed, c)).toBe("may start");
     expect((await call(a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
-    expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
+    // Two plans at once are never sold, seats or not.
+    expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+    expect(stripe.checkout).toEqual([]);
+    const free = await team();
+    expect((await call(free.a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
+    expect((await call(free.owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
     expect(stripe.checkout).toEqual([3]);
     expect([await rows(seed.tenantId), apple.requests.length]).toEqual([0, 0]);
   });

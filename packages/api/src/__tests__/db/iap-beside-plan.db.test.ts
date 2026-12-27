@@ -20,7 +20,7 @@ const stripe = vi.hoisted(() => ({ answer: { state: "none" } as Answer, checkout
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(), 
   askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); return stripe.answer; },
-  createCustomer: async () => "cus_new",
+  createCustomer: async () => `cus_${randomUUID()}`,
   createCheckoutSession: async () => { stripe.checkouts += 1; return "https://checkout.example.invalid"; },
 }));
 vi.mock("../../modules/billing/iap/jws", async (original) => ({
