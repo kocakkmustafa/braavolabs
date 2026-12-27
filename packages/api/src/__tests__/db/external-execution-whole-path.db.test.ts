@@ -20,7 +20,7 @@ vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolvedVal
 
 const d = hasTestDb ? describe : describe.skip;
 type Platform = "MAKE" | "N8N";
-type Live = { id: string; workflow?: string; status: string; retrySuccessId?: string };
+type Live = { id: string; workflow?: string; status: string; retrySuccessId?: string; retryOf?: string };
 const FAILED = { N8N: "error", MAKE: "ERROR" };
 const WORKING = { N8N: "running", MAKE: "RUNNING" };
 const DONE = { N8N: "success", MAKE: "SUCCESS" };
@@ -44,6 +44,8 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
   /** Status of the answer to retry, replay and stop. */
   let reply = 200;
   let readFails = false;
+  /** n8n takes the retry and shows the new execution, whatever it answers. */
+  let repeats = false;
   const credential = randomUUID();
 
   beforeAll(async () => {
@@ -66,19 +68,25 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
     app.use(express.json());
     app.use("/approvals", approvalRouter);
     const one = (req: express.Request) => live.find(e => e.id === req.params.id);
-    // n8n: running ones only when asked for.
-    app.get("/api/v1/executions", (req, res) => void res.json({ data: live.filter(e => (e.status === "running") === (req.query.status === "running")).map(e => ({ id: e.id, workflowId: e.workflow, status: e.status })) }));
+    // The answers have the form of a real n8n 3.6.8 (2026-12-27): running ones only when asked for, no workflow name in an
+    // execution, a retry answered with the new execution, a stop with "canceled".
+    const row = (e: Live) => ({ id: e.id, finished: e.status === "success", mode: "webhook", retryOf: e.retryOf ?? null, retrySuccessId: e.retrySuccessId ?? null, status: e.status,
+      startedAt: "2026-12-23T10:00:00.000Z", stoppedAt: e.status === "running" ? null : "2026-12-23T10:00:01.000Z", workflowId: e.workflow, waitTill: null });
+    app.get("/api/v1/workflows", (_req, res) => void res.json({ data: [{ id: "wf1", name: "Orders", active: true, isArchived: false }], nextCursor: null }));
+    app.get("/api/v1/executions", (req, res) => void res.json({ data: live.filter(e => (e.status === "running") === (req.query.status === "running")).map(row), nextCursor: null }));
     app.get("/api/v1/executions/:id", (req, res) => {
       calls.push(`read/${req.params.id}`);
       if (readFails) return void res.status(503).json({});
       const e = one(req);
-      if (!e) return void res.status(404).json({});
-      res.json({ id: e.id, workflowId: e.workflow, status: e.status, retrySuccessId: e.retrySuccessId ?? null });
+      if (!e) return void res.status(404).json({ message: "Not Found" });
+      res.json(row(e));
     });
     app.post("/api/v1/executions/:id/:verb", (req, res) => {
       calls.push(`${req.params.verb}/${req.params.id}`);
       bodies.push(req.body);
-      res.status(reply).json({});
+      if (repeats) live.push({ id: "103", workflow: "wf1", status: "running", retryOf: req.params.id });
+      res.status(reply).json(reply !== 200 ? { message: "made-up refusal" } : req.params.verb === "retry" ? { id: "103", mode: "retry", retryOf: req.params.id, status: "success" }
+        : { mode: "webhook", finished: false, status: "canceled", startedAt: "2026-12-23T10:00:00.000Z", stoppedAt: "2026-12-23T10:00:05.000Z" });
     });
     app.get("/api/v2/scenarios/:scenario/logs", (_req, res) => void res.json({ scenarioLogs: [
       { id: "edit1", type: "modify", timestamp: "2026-12-23T10:00:00Z" },
@@ -106,6 +114,7 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
     live = [];
     reply = 200;
     readFails = false;
+    repeats = false;
     for (const on of ["MAKE_RUN_AUTHORITY", "N8N_RUN_AUTHORITY", "EXTERNAL_RETRY_STOP"]) vi.stubEnv(on, "true");
     for (const off of ["JOB_STATE_DUAL_WRITE", "EXACT_ACTION_APPROVAL", "RUN_TASK_EFFECTS"]) vi.stubEnv(off, "");
   });
@@ -173,6 +182,7 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
       expect(await mirror(connectionId, e1)).toMatchObject({ status: "FAILED", workflowId: workflow });
       expect(await mirror(connectionId, e2)).toMatchObject({ status: "RUNNING", workflowId: workflow });
       expect(await mirror(connectionId, "edit1")).toBeNull();
+      if (platform === "N8N") expect([await mirror(connectionId, e1), await mirror(connectionId, e2)].map(r => r!.workflowName)).toEqual(["Orders", "Orders"]);
 
       const retry = await ask(run, connectionId, "RETRY", e1);
       expect(retry.status, retry.error).toBe("PENDING_APPROVAL");
@@ -200,6 +210,16 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
       const again = await ask(second, connectionId, "RETRY", e1);
       expect(await approve(again.approvalId!)).toBe(200);
       expect(await said(second.runId)).toEqual([expect.stringMatching(/^External control RETRY was not run: Control already requested/)]);
+      expect(calls.filter(c => c === sent.RETRY)).toHaveLength(1);
+    }, 60_000);
+
+    if (platform === "N8N") it("a retry whose answer is lost is told as done when n8n shows the new execution", async () => {
+      const { connectionId, run } = await start();
+      reply = 504;
+      repeats = true;
+      const retry = await ask(run, connectionId, "RETRY", e1);
+      expect(await approve(retry.approvalId!)).toBe(200);
+      expect(await said(run.runId)).toEqual(["External control RETRY executed: Execution retried"]);
       expect(calls.filter(c => c === sent.RETRY)).toHaveLength(1);
     }, 60_000);
 

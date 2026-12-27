@@ -52,7 +52,14 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
   run of the workspace. Two limits: the record of an agent's retry goes when its run or pipeline is deleted, and a platform
   connected twice has a record per connection. Then only the live check stands between, and Make reports no earlier retry.
   Only a clear refusal, or a request that never reached the platform, frees it.
-- The two requests together may take up to 24 seconds; the desktop app waits 40.
+- The two requests together may take up to 24 seconds, for an n8n retry with its two looks at the list up to 34; the
+  desktop app waits 40.
+- n8n answers a retry only when the repeated run has ended. When our time limit or a proxy ends the wait, the list of
+  executions is read: a new execution that names this one in `retryOf` counts as retried. Without one the outcome is unknown.
+- An n8n execution carries no workflow name. With `EXTERNAL_RETRY_STOP` or `N8N_RUN_AUTHORITY` ON the poll takes the names from the list of
+  workflows (kept in memory for up to an hour); archived workflows are not offered, and a waiting execution has no finish time.
+- The n8n key needs the rights `execution:list`, `execution:read`, `execution:retry`, `execution:stop`, `workflow:list`,
+  `workflow:activate` and `workflow:deactivate`. Without `workflow:list` executions have no name and no workflow can be chosen.
 - n8n leaves running executions out of its plain list, so with the switch ON the poll also asks for `status=running`.
   An n8n that does not know this filter shows no running execution, and nothing can be stopped there.
 - An execution stored as running that ends after 50 newer ones were listed is not read again: it keeps showing
@@ -126,7 +133,7 @@ Read from the public pages only; no Make account was used.
 - Whether `isActive` can still show the old state directly after the call. If it does, the result is "unknown", never "executed".
 
 - The states an execution shows after a stop, and full example answers of the execution calls.
-- Whether every n8n version accepts `status=running`; it was not tried against a real n8n.
+- Whether every n8n version accepts `status=running`. n8n 3.6.8 does (a local test instance, 2026-12-27); older ones were not tried.
 - n8n: what `retry` does without `loadWorkflow` is not documented, so it is always sent.
 
 ## Turning it on and back
