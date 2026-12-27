@@ -296,6 +296,9 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     const report = { version: "client-usage-report.v1", callId: hold.callId, route: "tenant-key", provider: "DEEPSEEK", model: MODEL,
       inputTokens: 1, outputTokens: 1, reportedAt: new Date().toISOString(), scope: { companyId: w.companyId } };
     expect((await w.call("POST", "/spend/usage-reports", report)).status).toBe(409);
+    // It decides whether the hourly tick sweeps while the cap is off (hold-settlement.ts).
+    const { anyOpenHold } = await import("../../lib/hold-settlement");
+    expect(await anyOpenHold()).toBe(true);
     const day = 86_400_000;
     expect(await sweepSessionHolds(w.tenantId, { now: Date.now() + day + 60_000, graceMs: day })).toBe(1);
     expect(await w.holds()).toMatchObject([{ state: "settled", actual: hold.maximum }]);

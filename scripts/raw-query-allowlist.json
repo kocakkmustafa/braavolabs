@@ -1,5 +1,11 @@
 [
   {
+    "file": "packages/api/src/lib/uncovered-cost.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "SH-MONEY read only, inside the caller's tenant transaction (spend store, budget check, digest limit). One statement, so one snapshot, compares each run and step with its own settled holds; Prisma cannot sum a difference per row. The tenant is bound twice: through the company of the run and on the holds. Bound values only."
+  },
+  {
     "file": "packages/api/src/lib/hosted-usage.ts",
     "kind": "executeRaw",
     "count": 2,

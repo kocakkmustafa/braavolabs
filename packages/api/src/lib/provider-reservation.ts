@@ -139,16 +139,28 @@ async function settledPrefix(
   });
   const byId = new Map(rows.map(r => [r.callId, r]));
   // One settled call for each turn, and before it only what earlier claims gave back. The turn that comes next has nothing else.
+  // A turn without any row was not governed: a governed send reserves first and rows are never deleted. That is how a step looks
+  // that waited while the cap was switched on (or off and on). It is passed over only when the saved checkpoint is beyond it; its
+  // cost is in the run and step cost, and it is not sent again.
   let known = 0;
+  let ungoverned = -1;
   for (let turn = 0; turn <= turns; turn++) {
     let again = 0;
     while (givenBack(byId.get(attemptId(tenantId, runId, stepId, turn, again)), claim)) again++;
     known += again;
     if (turn === turns) break;
-    if (byId.get(attemptId(tenantId, runId, stepId, turn, again))?.state !== "settled") return false;
+    const row = byId.get(attemptId(tenantId, runId, stepId, turn, again));
+    if (!row && again === 0) { ungoverned = turn; continue; }
+    if (row?.state !== "settled") return false;
     known++;
   }
   if (known !== rows.length) return false;
+  if (ungoverned >= 0) {
+    const step = await tx.runStep.findFirst({ where: { id: stepId, runId, run: { pipeline: { company: { tenantId } } } }, select: { transcript: true } });
+    const saved = (step?.transcript as { turn?: unknown } | null)?.turn;
+    // A call of unknown price has no row either, and what it cost is on no other record.
+    if (typeof saved !== "number" || ungoverned >= saved || await unpricedEnded(tx, tenantId, runId, stepId)) return false;
+  }
   for (const row of rows) {
     if ((row.state === "settled") !== (row.actual !== null) || row.companyId !== companyId ||
         row.projectId !== projectId || row.agentId !== agentId ||

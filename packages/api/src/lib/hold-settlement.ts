@@ -168,7 +168,7 @@ export function runHoldSettlement(opts: { now?: number; graceMs?: number } = {})
 }
 
 /**
- * Whether any tenant still has an open hold on a customer's key. Includes one flagged for review
+ * Whether any tenant still has an open hold on a customer's key, of a run or of a session of any kind. Includes one flagged for review
  * (`model.hold.identity-mismatch`), which the sweep never closes: it keeps the hourly tick alive, which only costs reads.
  */
 export function anyOpenHold(): Promise<boolean> {
@@ -183,7 +183,7 @@ export function anyOpenHold(): Promise<boolean> {
         const open = await runWithTenant(tenantId, () => tenantTx(async tx =>
           await tx.spendHold.findFirst({
             where: { tenantId, state: "open", OR: CUSTOMER_PAYERS.map(p => ({ keySource: p, payer: p })) }, select: { callId: true },
-          }) ?? await tx.spendSessionHold.findFirst({ where: { tenantId, sessionKind: "code", state: "open" }, select: { callId: true } }))).catch((err) => {
+          }) ?? await tx.spendSessionHold.findFirst({ where: { tenantId, state: "open" }, select: { callId: true } }))).catch((err) => {
             logger.error({ err, tenantId }, "hold settlement: look failed, sweeping"); // the sweep handles each tenant's fault alone
             return true;
           });

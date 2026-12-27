@@ -355,7 +355,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
 });
 
 describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
-  it.each(["missing", "open", "wrong-id", "cancelled"])("rejects a settled last checkpoint with a %s predecessor", async mode => {
+  it.each(["open", "wrong-id", "cancelled"])("rejects a settled last checkpoint with a %s predecessor", async mode => {
     const f = await setup();
     try {
       const { resumedTurnBase } = await import("../../lib/provider-reservation");
@@ -363,7 +363,6 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       const a = f.admissions[0];
       const { runId, stepId, claimAt, projectId, companyId, agentId, model, keySource, payer } = a;
       for (const turn of [0, 1]) {
-        if (!turn && mode === "missing") continue;
         const callId = !turn && mode === "wrong-id" ? randomUUID() :
           createHash("sha256").update(JSON.stringify(["provider.v1", tenantId, runId, stepId, turn])).digest("hex");
         await f.db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId, stepId,
