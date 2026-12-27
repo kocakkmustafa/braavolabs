@@ -6,11 +6,12 @@ export interface CompareOptions { companyId: string; maxCandidates: 3; selection
 export interface CompareRequest { companyId: string; query: string; selections: CompareSelection[] }
 export interface CompareResult {
   perModel: { provider: string; model: string; answer: string; reasoningEffort?: ReasoningEffort }[];
-  failed: { provider: string; model: string; error: string }[];
+  failed: { provider: string; model: string; error: string; errorReason?: unknown }[];
   finalAnswer: string;
   synthesisStatus: string;
   synthesizer: { provider?: string; model?: string } | null;
   synthesizerError?: string;
+  synthesizerErrorReason?: unknown;
 }
 export interface CompareSession {
   id: string; companyId: string; status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";

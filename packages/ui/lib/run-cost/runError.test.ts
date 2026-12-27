@@ -54,7 +54,7 @@ describe("the error of a run in words", () => {
   it("both run pages and the panel of a failed job use it", () => {
     for (const file of ["components/runs/RunDetailLegacy.tsx", "app/companies/[id]/runs/[runId]/page.tsx", "components/job/KaputPanel.tsx"]) {
       const source = readFileSync(resolve(__dirname, "../..", file), "utf8");
-      expect(source).toContain("stepNoteText(");
+      expect(source).toMatch(/<RefusalText kind="note"|saidRefusal\("note"/);
       expect(source).not.toContain("#fecaca"); // unreadable on the light page
     }
   });

@@ -44,6 +44,7 @@ export default function ComparePanel({ companyId }: { companyId: string }) {
     setStored(next);
   };
   const token = () => current() ? useAppStore.getState().token : null;
+  const failure = (errorReason: unknown) => describeFailure({ errorReason }, t("failed"));
   const message = (error: unknown) => describeFailure(error, t("requestFailed"));
 
   async function loadOptions() {
@@ -202,7 +203,7 @@ export default function ComparePanel({ companyId }: { companyId: string }) {
       {view.busy && <p role="status">{t("running")}</p>}
     </form>
     {view.result && <div className="space-y-4">
-      {view.result.failed.map(row => <p key={selectionKey(row)} role="alert">{row.provider} / {row.model}: {t("failed")}</p>)}
+      {view.result.failed.map(row => <p key={selectionKey(row)} role="alert">{row.provider} / {row.model}: {failure(row.errorReason)}</p>)}
       {view.result.perModel.map(row => <article key={selectionKey(row)} className="bv-glass p-4">
         <h3>{row.provider} / {row.model}</h3>
         <p className="text-sm bv-text-muted">{t("requestedEffort")}: {row.reasoningEffort ? t(row.reasoningEffort) : t("providerDefault")}</p>
@@ -212,7 +213,7 @@ export default function ComparePanel({ companyId }: { companyId: string }) {
         <h3>{t("finalAnswer")}</h3>
         <p className="text-sm bv-text-muted">{t("synthesisOutcome")}: {view.result.synthesisStatus}
           {view.result.synthesizer?.provider && ` — ${view.result.synthesizer.provider} / ${view.result.synthesizer.model ?? ""}`}</p>
-        {view.result.synthesizerError && <p role="alert">{t("failed")}</p>}
+        {view.result.synthesizerError && <p role="alert">{failure(view.result.synthesizerErrorReason)}</p>}
         <p className="whitespace-pre-wrap mt-2">{view.result.finalAnswer}</p>
       </article>
     </div>}

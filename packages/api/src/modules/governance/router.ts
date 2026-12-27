@@ -12,6 +12,7 @@ import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { transitionRun } from "../run/transition";
 import { AppError } from "../../middleware/error";
+import { withRiskReason } from "../spend-cap/refusal-reason";
 import { getGovernanceConfig, getRiskSummary } from "./engine";
 import { DEFAULT_GOVERNANCE_CONFIG, RISK_STOP_DESCRIPTIONS } from "@ai-company-os/core";
 import { z } from "zod";
@@ -36,7 +37,7 @@ governanceRouter.get("/config", async (_req, res) => {
 governanceRouter.get("/risks", async (req, res, next) => {
   try {
     const summary = await getRiskSummary(req.auth!);
-    res.json(summary);
+    res.json({ ...summary, recent: summary.recent.map(withRiskReason) });
   } catch (err) { next(err); }
 });
 
@@ -47,7 +48,7 @@ governanceRouter.get("/stops", async (req, res, next) => {
     const limit = Math.min(Number(req.query.limit) || 50, 100);
 
     const { logs: stops } = await memberActivity(req.auth!, { kind: "governance", limit });
-    res.json(stops);
+    res.json(stops.map(withRiskReason));
   } catch (err) { next(err); }
 });
 

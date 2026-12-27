@@ -37,7 +37,7 @@ import { askTakenBack, lineInWords, wholeQuestion } from "../../lib/approvalRead
 import RunPlace from "../RunPlace";
 import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
-import { runErrorText, stepNoteText } from "../../lib/run-cost/runError";
+import { RefusalText } from "../RefusalText";
 
 interface RunDetail {
   id: string;
@@ -47,6 +47,7 @@ interface RunDetail {
   costUsd?: number;
   budgetUsd?: number;
   error?: string | null;
+  errorReason?: unknown;
   /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
   costConsent?: unknown;
   /** AJS-09: what a paused run waits for; absent = nothing the server knows. */
@@ -59,11 +60,13 @@ interface RunDetail {
     name?: string;
     status: string;
     reasoning?: string;
+    noteReason?: unknown;
+    error?: string | null;
     costUsd?: number | string | null;
     startedAt?: string;
     completedAt?: string;
     durationMs?: number;
-    toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null }>;
+    toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null; errorReason?: unknown }>;
   }>;
   approvals?: Array<{ id: string; status: string; type?: string; description?: string; metadata?: unknown }>;
 }
@@ -265,7 +268,7 @@ export default function RunDetailPage() {
                   className="bv-mono"
                   style={{ margin: 0, whiteSpace: "pre-wrap", color: "var(--color-on-surface-variant)", fontSize: 12 }}
                 >
-                  {runErrorText(run.error, t)}
+                  <RefusalText kind="run" text={run.error} reason={run.errorReason} t={t} />
                 </pre>
 
                 {/* Action row: AI explain (D2) + fix-in-editor */}
@@ -564,9 +567,11 @@ interface StepNodeProps {
     name?: string;
     status: string;
     reasoning?: string;
+    noteReason?: unknown;
+    error?: string | null;
     costUsd?: number | string | null;
     durationMs?: number;
-    toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null }>;
+    toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null; errorReason?: unknown }>;
   };
   idx: number;
   isLast: boolean;
@@ -686,7 +691,7 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
               marginBottom: s.toolCalls && s.toolCalls.length > 0 ? 10 : 0,
             }}
           >
-            {stepNoteText(s.reasoning, t)}
+            <RefusalText kind="note" text={s.reasoning} reason={s.noteReason} stepError={s.error} t={t} />
           </p>
         )}
 
@@ -781,7 +786,7 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
                     )}
                     {tc.error && (
                       <span style={{ color: "#FF4D4D", fontSize: 11, marginInlineStart: 6 }}>
-                        {tc.error}
+                        <RefusalText kind="tool" text={tc.error} reason={tc.errorReason} t={t} />
                       </span>
                     )}
                   </li>

@@ -99,6 +99,6 @@ describe("global Stop outside a run", () => {
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
     errorHandler(new ScopeStopError("Global stop is engaged (tenant)"), { headers: {} } as never, res as never, vi.fn());
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json).toHaveBeenCalledWith({ error: "Global stop is engaged (tenant)", code: "SCOPE_STOPPED" });
+    expect(res.json).toHaveBeenCalledWith({ error: "Global stop is engaged (tenant)", code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { scope: "tenant" } } });
   });
 });

@@ -48,6 +48,8 @@ interface FetchOptions extends RequestInit {
 export class ApiRequestError extends Error {
   /** The server has written this answer down under the id of the press. */
   replayed = false;
+  /** The refusal behind this answer, unread: see lib/refusal.ts. */
+  errorReason?: unknown;
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
     /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown,
@@ -190,6 +192,7 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined,
     body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
   error.replayed = (res.headers?.get("Idempotency-Replayed") ?? null) !== null;
+  error.errorReason = body?.errorReason;
   throw error;
 }
 

@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import * as refusal from "./refusal";
 
 export function screenHarness(file: string, surface: "web" | "mobile", screen: "queue" | "dashboard" = "queue") {
   const h: any = { states: [], refs: [], effects: [], memos: [], calls: [], feedback: [], alerts: [], mounted: true,
@@ -59,6 +60,7 @@ export function screenHarness(file: string, surface: "web" | "mobile", screen: "
     const requireLocal = (name: string): any => {
       if (name === "react") return hooks;
       if (/\/(localized-error|useDisplayFormats|useStateLabel|i18n\/locales)$/.test(name)) return load(resolve(dirname(path), name + ".ts"));
+      if (name.endsWith("/refusal")) return refusal;
       if (name === "react/jsx-runtime") return { jsx: element, jsxs: element, Fragment: "Fragment" };
       if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => t };
       if (name === "react-native") return new Proxy({ Alert: { alert: (...args: any[]) => h.alerts.push(args) }, useWindowDimensions: () => ({ fontScale: 1 }) }, { get: (obj: any, k: any) => k in obj ? obj[k] : String(k) });

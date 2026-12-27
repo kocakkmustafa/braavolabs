@@ -10,6 +10,7 @@ import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useAppStore } from "../../lib/store";
 import { canSendAgain, confirmDraft, descriptionProblem, mayBeSaved, requestDraft, toAgentRows, type AgentRow, type ComposeDeps, type ComposerState } from "../../lib/ux-agents/agents";
+import { BecauseText } from "../RefusalText";
 import { btn, btnPrimary, dimmed, flat, glass, glassError, muted } from "../start/styles";
 
 type Company = { id: string; name: string };
@@ -121,7 +122,7 @@ export default function AgentsPage() {
 
           {state.phase === "error" && (
             <div role="alert" data-testid="agents-error" style={{ ...glassError, display: "grid", gap: 8 }}>
-              {state.stage === "confirm" && mayBeSaved(state.kind) ? <span data-testid="agents-maybe-saved">{at("maybeSaved")}</span> : <span>{at(`error.${state.kind}`)}</span>}
+              {state.stage === "confirm" && mayBeSaved(state.kind) ? <span data-testid="agents-maybe-saved">{at("maybeSaved")}</span> : <span><BecauseText reason={state.kind === "generic" ? state.reason : null} otherwise={at(`error.${state.kind}`)} t={t} /></span>}
               {state.stage === "confirm" && result && canSendAgain(state.kind) && <div><button type="button" style={btn} onClick={() => void create()}>{at("retry")}</button></div>}
               {state.stage === "confirm" && result && mayBeSaved(state.kind) && <div><button type="button" data-testid="agents-refresh" style={btn} onClick={() => { setRefreshed(true); loadRows(); }}>{at("refreshList")}</button></div>}
               {refreshed && result && rows?.some((a) => a.name === result.draft.name && a.role === result.draft.role) && <div role="status" data-testid="agents-already" style={muted}><strong>{result.draft.name}</strong> {at("created")}</div>}
