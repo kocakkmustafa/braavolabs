@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import {
   assertPublicUrl,
+  controlFailure,
   externalFetch,
   providerId,
   ProviderStatusError,
   retryStopEnabled,
+  runAuthorityEnabled,
   type ControlResult,
   type ExternalAdapter,
   type ExternalConnConfig,
@@ -34,11 +37,89 @@ async function n8nUrl(baseUrl: string, path: string): Promise<URL> {
 }
 
 /** GET/POST against the n8n API with the shared header + a 12s timeout. */
-async function n8nFetch(url: URL, apiKey: string, init?: RequestInit): Promise<Response> {
+async function n8nFetch(url: URL, apiKey: string, init?: RequestInit, timeoutMs?: number): Promise<Response> {
   return externalFetch(url, {
     ...init,
     headers: { "X-N8N-API-KEY": apiKey, Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
-  });
+  }, timeoutMs);
+}
+
+/** The n8n controls are in use here: names, finish times and archived workflows then follow what a real n8n answers. */
+const controlsInUse = () => retryStopEnabled() || runAuthorityEnabled("N8N");
+
+/** One page of workflows after the other. n8n names the next page itself. Ten pages are 1000 workflows; more are not listed. */
+async function* workflowPages(cfg: ExternalConnConfig, timeoutMs?: number): AsyncGenerator<any[]> {
+  const u = await n8nUrl(cfg.baseUrl, "api/v1/workflows");
+  u.searchParams.set("limit", "100");
+  for (let page = 0; page < 10; page++) {
+    const res = await n8nFetch(u, cfg.apiKey, undefined, timeoutMs);
+    if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
+    const body = (await res.json()) as { data?: any[]; nextCursor?: unknown };
+    if (Array.isArray(body.data)) yield body.data;
+    if (typeof body.nextCursor !== "string" || !body.nextCursor) return;
+    u.searchParams.set("cursor", body.nextCursor);
+  }
+}
+
+// An execution of n8n carries only the id of its workflow. The names are kept in memory per address and key: asked for
+// when an id is new, again after an hour, and after ten minutes when an id was not found (null) or nobody answered.
+const NAMES_KEPT_MS = 3_600_000, NAMES_AGAIN_MS = 600_000, NAMES_TIME_MS = 12_000, NAMES_CONNECTIONS = 500, NAMES_EACH = 1_000;
+const knownNames = new Map<string, { at: number; whole: boolean; names: Map<string, string | null> }>();
+async function workflowNames(cfg: ExternalConnConfig, ids: string[]): Promise<Map<string, string | null>> {
+  if (!ids.length) return new Map();
+  const key = createHash("sha256").update(`${cfg.baseUrl}\n${cfg.apiKey}`).digest("hex");
+  let known = knownNames.get(key);
+  const kept = known && ids.every(id => known!.names.has(id)) ? (!known.whole || ids.some(id => known!.names.get(id) === null) ? NAMES_AGAIN_MS : NAMES_KEPT_MS) : 0;
+  if (!known || Date.now() - known.at >= kept) {
+    const listed = new Map<string, string>(), until = Date.now() + NAMES_TIME_MS;
+    let whole = false;
+    try {
+      for await (const page of workflowPages(cfg, 5_000)) {
+        for (const w of page) {
+          const id = providerId(w?.id);
+          if (id && typeof w.name === "string" && w.name && listed.size < NAMES_EACH) listed.set(id, w.name.slice(0, 200));
+        }
+        whole = Date.now() <= until && listed.size < NAMES_EACH;
+        if (!whole) break;
+      }
+    } catch { whole = false; /* no right to list, or no answer */ }
+    // A list that was not read to its end takes no known name away.
+    const names = new Map<string, string | null>(whole || (known?.names.size ?? 0) > NAMES_EACH ? listed : [...(known?.names ?? []), ...listed]);
+    for (const id of ids) if (!names.has(id)) names.set(id, known?.names.get(id) ?? null);
+    known = { at: Date.now(), whole, names };
+  }
+  // The one used last stands last; the first one goes when there are too many.
+  knownNames.delete(key);
+  if (knownNames.size >= NAMES_CONNECTIONS) knownNames.delete(knownNames.keys().next().value!);
+  knownNames.set(key, known);
+  return known.names;
+}
+
+/**
+ * What n8n shows now: the highest execution id, and the highest one that repeats this execution (0: none). Running ones
+ * are read first, so one that ends in between is in the second list. Null when n8n does not say.
+ */
+async function newestIds(cfg: ExternalConnConfig, targetId: string): Promise<{ any: number; repeat: number } | null> {
+  const newest = { any: 0, repeat: 0 };
+  try {
+    for (const status of ["running", ""]) {
+      const u = await n8nUrl(cfg.baseUrl, "api/v1/executions");
+      u.searchParams.set("limit", "50");
+      u.searchParams.set("includeData", "false");
+      if (status) u.searchParams.set("status", status);
+      const res = await n8nFetch(u, cfg.apiKey, undefined, 2_500);
+      const data = res.ok ? ((await res.json()) as { data?: any[] }).data : null;
+      if (!Array.isArray(data)) return null;
+      for (const e of data) {
+        const id = Number(e?.id) || 0;
+        newest.any = Math.max(newest.any, id);
+        if (e?.retryOf != null && String(e.retryOf) === targetId) newest.repeat = Math.max(newest.repeat, id);
+      }
+    }
+    return newest;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -80,13 +161,17 @@ export const n8nAdapter: ExternalAdapter = {
       if (Array.isArray(running)) list.push(...running.filter(e => e?.id != null && !seen.has(String(e.id))));
     }
 
+    const real = controlsInUse();
+    const nameless = real ? list.filter(e => !(e.workflowData?.name ?? e.workflowName)).map(e => providerId(e.workflowId)) : [];
+    const names = await workflowNames(cfg, [...new Set(nameless.filter((id): id is string => id != null))]);
     const executions: NormalizedExecution[] = list.map((e) => ({
       externalId: String(e.id),
       workflowId: providerId(e.workflowId),
-      workflowName: e.workflowData?.name ?? e.workflowName ?? undefined,
+      workflowName: e.workflowData?.name ?? e.workflowName ?? names.get(String(e.workflowId)) ?? undefined,
       status: mapStatus(e),
       startedAt: e.startedAt ?? undefined,
-      finishedAt: e.stoppedAt ?? e.finishedAt ?? undefined,
+      // n8n gives a waiting execution the time at which it began to wait as its stop time.
+      finishedAt: real && mapStatus(e) === "RUNNING" ? undefined : e.stoppedAt ?? e.finishedAt ?? undefined,
       raw: { id: e.id, finished: e.finished, mode: e.mode, status: e.status, retryOf: e.retryOf, workflowId: e.workflowId == null ? undefined : String(e.workflowId) },
     }));
 
@@ -98,19 +183,10 @@ export const n8nAdapter: ExternalAdapter = {
   },
 
   async discoverWorkflows(cfg: ExternalConnConfig): Promise<ExternalWorkflowSummary[]> {
-    const u = await n8nUrl(cfg.baseUrl, "api/v1/workflows");
-    u.searchParams.set("limit", "100");
     const list: any[] = [];
-    // n8n names the next page itself. Ten pages are 1000 workflows; more are not listed.
-    for (let page = 0; page < 10; page++) {
-      const res = await n8nFetch(u, cfg.apiKey);
-      if (!res.ok) throw new Error(`n8n API returned ${res.status}`);
-      const body = (await res.json()) as { data?: any[]; nextCursor?: unknown };
-      if (Array.isArray(body.data)) list.push(...body.data);
-      if (typeof body.nextCursor !== "string" || !body.nextCursor) break;
-      u.searchParams.set("cursor", body.nextCursor);
-    }
-    return list.map((w) => ({ id: String(w.id), name: w.name ?? `workflow ${w.id}`, active: !!w.active }));
+    for await (const page of workflowPages(cfg)) list.push(...page);
+    // n8n lists archived workflows too; it refuses to activate one, so there is nothing to control.
+    return list.filter(w => !(controlsInUse() && w.isArchived === true)).map((w) => ({ id: String(w.id), name: w.name ?? `workflow ${w.id}`, active: !!w.active }));
   },
 
   async setActive(cfg: ExternalConnConfig, targetId: string, active: boolean): Promise<ControlResult> {
@@ -134,9 +210,18 @@ export const n8nAdapter: ExternalAdapter = {
   async retryExecution(cfg: ExternalConnConfig, targetId: string): Promise<ControlResult> {
     if (!retryStopEnabled()) throw new Error("Retry is not enabled");
     const u = await n8nUrl(cfg.baseUrl, `api/v1/executions/${encodeURIComponent(targetId)}/retry`);
-    // The workflow as it was when it failed, not a version that somebody has saved since.
-    const res = await n8nFetch(u, cfg.apiKey, { method: "POST", body: JSON.stringify({ loadWorkflow: false }) });
-    if (!res.ok) throw new ProviderStatusError(`n8n retry returned ${res.status}`, res.status);
+    const before = await newestIds(cfg, targetId);
+    try {
+      // The workflow as it was when it failed, not a version that somebody has saved since.
+      const res = await n8nFetch(u, cfg.apiKey, { method: "POST", body: JSON.stringify({ loadWorkflow: false }) });
+      if (!res.ok) throw new ProviderStatusError(`n8n retry returned ${res.status}`, res.status);
+    } catch (err) {
+      // n8n answers only when the repeated run has ended, often after our time limit. It counts when n8n shows a repeat
+      // newer than everything it had before; without one the outcome stays unknown.
+      const after = before && controlFailure(err) === "UNKNOWN" ? await newestIds(cfg, targetId) : null;
+      if (!before || !after || after.repeat <= before.any) throw err;
+      return { ok: true, detail: "Execution retried (n8n shows a new execution of it)", raw: { executionId: targetId } };
+    }
     return { ok: true, detail: "Execution retried", raw: { executionId: targetId } };
   },
 
