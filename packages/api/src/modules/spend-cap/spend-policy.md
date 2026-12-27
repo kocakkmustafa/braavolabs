@@ -103,8 +103,8 @@ when `PROVIDER_SPEND_CAP=true`.
   (presence only, key material never selected). Returns the worst case as the
   hold maximum, `keySource = payer = tenant`, a 120 s permit, and an outside
   ledger that counts spend recorded outside holds (legacy run/step cost, paid
-  tools) with the same filters the spend store's coverage check uses, so
-  earlier spend is never treated as free. Project budget is read from
+  tools), each run and step compared with its own settled holds
+  (`lib/uncovered-cost.ts`), so earlier spend is never treated as free. Project budget is read from
   `Pipeline.config.monthlyBudgetUsd` with the company-budget validator.
 - **Single send.** With `PROVIDER_SPEND_CAP=true`, `chatCompletion` refuses
   every cloud request that does not carry a single-use token from
@@ -581,8 +581,10 @@ budgets.
 5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
-   to the next link or downgrade to prompt tools; a step mixing priced and
-   unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
+   to the next link or downgrade to prompt tools; a step with an
+   answered turn of unknown price breaks the settled-prefix check on resume (turns
+   sent while the cap was off do not: the saved checkpoint stands beyond them,
+   unless the cap had given a reservation of that same turn back); CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
    Deepseek-reasoner output may exceed max tokens (overrun halt).
@@ -595,10 +597,20 @@ budgets.
    and company budgets are checked. When the run that started the session has a
    task, project or agent budget of its own, the call is refused (`run-budget`),
    because that budget is measured per run and cannot see it.
-10. **Period read cost**: the outside ledger reads all period run ids and
-   sums holds per 5,000-id chunk on every metered turn; a very large tenant
-   (≈100k runs/month) pays ≈80 aggregate queries per turn. Correct and fail
-   closed on timeout; a materialized period total would remove it.
+10. **Period read cost**: every metered turn compares the month's run and step
+   costs with their own settled holds, one statement for each scope
+   (`lib/uncovered-cost.ts`). A materialized period total would remove it.
+11. **Cap switched on over work that waits**: a step can have turns from before
+   the cap and settled ones after it. If its worker dies between a settlement
+   and the write of the step cost, that one call hides in the older cost of the
+   same step; in a run with a manager also in the manager's older cost, which
+   stands on the run (there one call of each worker at work). A turn that is out at the moment of the restart is sent again, as
+   without the cap: let the workers drain first. A manager's own cost stands on
+   its run, not on a step, so the month of the manager's agent does not show what
+   it spent before the cap; run, project, company and tenant do. RUN_LOOP_BUDGET
+   does not count turns and delegations from before it. A paid tool counts for
+   the monthly scopes through the step cost it was added to; its spend row itself
+   counts for the run and the job only. Under the cap none is sent.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
 

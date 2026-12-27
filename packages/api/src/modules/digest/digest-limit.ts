@@ -15,6 +15,7 @@
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
+import { uncoveredCost } from "../../lib/uncovered-cost";
 import { validateBudgetInput } from "../company/budget";
 import { isHierarchicalPipeline } from "../run/retry";
 import { proposalPrefix } from "../run/anchor-run";
@@ -97,32 +98,22 @@ export function monthStart(now: Date): Date {
 type Scope = { tenantId: string; companyId: string; pipelineId: string };
 
 /**
- * Money already used against one monthly scope: the largest of settled holds
- * this month and the recorded run and step cost of runs created this month
- * (they overlap, never added; legacy cost is never treated as free), plus
- * every open hold's worst case.
+ * Money already used against one monthly scope: settled holds of this month,
+ * what the recorded run and step costs of runs created this month show beyond
+ * their own holds (lib/uncovered-cost.ts; legacy cost is never treated as
+ * free), and every open hold's worst case.
  */
-async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project", start: Date): Promise<bigint | false> {
+async function used(tx: Tx, scope: Scope, level: "tenant" | "company" | "project", start: Date): Promise<bigint> {
   const { tenantId, companyId, pipelineId } = scope;
   const holdWhere = { tenantId, ...(level === "company" ? { companyId } : level === "project" ? { projectId: pipelineId } : {}) };
   const open = await tx.spendHold.aggregate({ where: { ...holdWhere, state: "open" }, _sum: { maximum: true } });
   const settled = await tx.spendHold.aggregate({
     where: { ...holdWhere, state: "settled", closedAt: { gte: start } }, _sum: { actual: true },
   });
-  // Same population as the provider authority's legacy ledger: runs created
-  // this month, filtered through the pipeline's company (Run.tenantId may be null).
-  const runFilter = {
-    createdAt: { gte: start },
-    pipeline: { company: { tenantId }, ...(level === "company" ? { companyId } : {}) },
-    ...(level === "project" ? { pipelineId } : {}),
-  };
-  const runs = decimalMicros((await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } }))._sum.costUsd);
-  const steps = decimalMicros((await tx.runStep.aggregate({ where: { run: runFilter }, _sum: { costUsd: true } }))._sum.costUsd);
-  if (runs === false || steps === false) return false;
-  // Posted spend is the largest of the settled holds and the recorded run and
-  // step costs (they overlap, never added); open holds' worst case comes on top.
-  const posted = [settled._sum.actual ?? 0n, runs ?? 0n, steps ?? 0n].reduce((a, b) => (b > a ? b : a), 0n);
-  return posted + (open._sum.maximum ?? 0n);
+  // Runs created this month, filtered through the pipeline's company (Run.tenantId may be null).
+  const uncovered = await uncoveredCost(tx, tenantId,
+    level === "company" ? { companyId } : level === "project" ? { projectId: pipelineId } : {}, start);
+  return (settled._sum.actual ?? 0n) + uncovered + (open._sum.maximum ?? 0n);
 }
 
 /** Digest pipelines of the company (a malformed marker counts: a refused digest is not a free slot). `false` = too many pipelines to read. */
@@ -215,7 +206,6 @@ export async function digestAdmission(tx: Tx, scope: Scope, now: Date = new Date
     const limit = limits[level];
     if (limit === null) continue;
     const spent = await used(tx, scope, level, start);
-    if (spent === false) return { kind: "skip", reason: "digest_budget_unreadable", details: { cause: "cost_malformed", level } };
     const left = limit - spent;
     // 0 means paid calls OFF for that scope; a digest has nothing to run on.
     if (left <= 0n) return { kind: "skip", reason: "digest_budget_exhausted", details: { level } };

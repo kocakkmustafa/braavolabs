@@ -19,6 +19,7 @@ import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { mayWork } from "../modules/run/rerun-stand";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
+import { uncoveredCost } from "./uncovered-cost";
 import { clientUsage, type ClientUsage } from "./usage-report-store";
 
 type Tx = Prisma.TransactionClient;
@@ -33,8 +34,6 @@ export interface DialingAuthority extends ProviderAuthority {
 /** A permit must be used promptly; a stale approval is re-taken, not sent. */
 export const PERMIT_TTL_MS = 120_000;
 const JOURNAL_LIMIT = 10_000;
-/** Run ids read per page for period coverage (also the bind-parameter chunk). */
-const RUN_PAGE = 5_000;
 /** Company rows read for a tenant-wide budget check; more counts as "budget set". */
 const COMPANY_READ_CAP = 1_000;
 
@@ -77,12 +76,12 @@ function projectLimit(config: unknown): bigint | null {
 
 /**
  * Spend already recorded outside spend holds (legacy run and step costs,
- * paid tools) for each scope, measured with the same filters spend-store's
- * coverage check uses, so pre-governance spend counts against a budget
- * instead of being treated as free. Never negative, never an estimate.
+ * paid tools) for each scope, so pre-governance spend counts against a budget
+ * instead of being treated as free (lib/uncovered-cost.ts; never less than
+ * spend-store's coverage check asks for). Never negative, never an estimate.
  * Known-cost usage reports from executors holding the customer's key
  * (usage_reports, MAL-01 b) are added per scope: that spend never passed a
- * spend hold, so it is not inside `covered`.
+ * spend hold.
  */
 async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string; projectId: string; agentId: string; runId: string },
     start: Date, projectBudget: bigint | null, client: ClientUsage): Promise<NonNullable<Admission["outside"]>> {
@@ -94,45 +93,12 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
   const recorded = sumRecordedSpend(tools, { tenantId, runId });
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw new Error("Incomplete tool ledger");
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
-  // Runs created this period: their settled holds are already inside run/step costs.
-  // Read in pages (no fixed ceiling): the id list also feeds the chunked hold sums below.
-  const periodRunIds: string[] = [];
-  for (let cursor: string | undefined; ;) {
-    const page = await tx.run.findMany({
-      where: { pipeline: { company: { tenantId } }, createdAt: { gte: start } }, select: { id: true },
-      orderBy: { id: "asc" }, take: RUN_PAGE, ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-    });
-    for (const r of page) periodRunIds.push(r.id);
-    if (page.length < RUN_PAGE) break;
-    cursor = page[page.length - 1].id;
-  }
-  const chunks: string[][] = [];
-  for (let i = 0; i < periodRunIds.length; i += RUN_PAGE) chunks.push(periodRunIds.slice(i, i + RUN_PAGE));
   const result: Record<string, { limit: bigint | null; spent: bigint; open: bigint }> = {};
   for (const scope of ["tenant", "company", "project", "agent", "run", "job"] as const) {
     const lifetime = scope === "run" || scope === "job";
-    // Same population as the run/step sums below: lifetime for run/job, runs created
-    // this period otherwise. A late settlement of an older run is added by the
+    // Lifetime for run and job, runs created this period otherwise. A late settlement of an older run is added by the
     // spend store's own posted sum, never subtracted from this period's legacy cost.
-    let covered = 0n;
-    for (const ids of lifetime ? [null] : chunks) {
-      const posted = await tx.spendHold.aggregate({
-        where: { tenantId, ...filters[scope], state: "settled", ...(ids ? { runId: { in: ids } } : {}) },
-        _sum: { actual: true },
-      });
-      covered += posted._sum.actual ?? 0n;
-    }
-    const runFilter = {
-      pipeline: { company: { tenantId }, ...(scope === "company" ? { companyId } : {}) },
-      ...(scope === "project" ? { pipelineId: projectId } : {}),
-      ...(lifetime ? { id: runId } : { createdAt: { gte: start } }),
-    };
-    const runs = scope === "agent" ? 0n
-      : toMicros((await tx.run.aggregate({ where: runFilter, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
-    const steps = toMicros((await tx.runStep.aggregate({
-      where: { run: runFilter, ...(scope === "agent" ? { agentId } : {}) }, _sum: { costUsd: true },
-    }))._sum.costUsd) ?? 0n;
-    const legacy = max(runs, steps) - covered;
+    const legacy = await uncoveredCost(tx, tenantId, filters[scope], lifetime ? null : start);
     const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n) + client[scope === "job" ? "run" : scope];
     result[scope] = { limit: scope === "project" ? projectBudget : null, spent, open: 0n };
   }
