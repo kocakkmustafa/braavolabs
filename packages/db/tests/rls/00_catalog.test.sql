@@ -4,7 +4,7 @@
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
-SELECT plan(51);
+SELECT plan(58);
 
 SELECT has_function('public', 'current_tenant_id', ARRAY[]::text[], 'current_tenant_id() exists');
 
@@ -517,5 +517,7 @@ SELECT is(
      FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'refuse_spend_change'),
   'false:search_path=pg_catalog:true',
   'the refusal of a changed spend record is an invoker function with a pinned path, closed to PUBLIC');
+SELECT throws_ok('TRUNCATE ' || t || ' CASCADE', '42501', 'spend records are append-only', t || ' cannot be emptied, nor through a table it hangs on')
+  FROM unnest(ARRAY['activity_log', 'spend_holds', 'spend_session_holds', 'usage_reports', 'run_model_costs', 'tenant_connector_spend', 'tenants']) AS t;
 SELECT * FROM finish();
 ROLLBACK;
