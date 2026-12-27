@@ -3912,6 +3912,7 @@
       "signIn": "Se connecter",
       "forbidden": "Vous n'avez pas la permission de consulter ceci. Contactez l'assistance si cette restriction semble incorrecte.",
       "network": "Le serveur est injoignable. Vérifiez la connexion et réessayez.",
+      "planUnchecked": "Nous n’avons pas pu vérifier si cet espace paie déjà une formule ; rien n’a donc été vendu. Réessayez plus tard ou écrivez au support.",
       "rateLimit": "Trop de requêtes. Attendez avant de réessayer.",
       "timeout": "La requête a dépassé son délai. Son résultat peut être incertain ; vérifiez l'état actuel avant de réessayer une action.",
       "stopped": "L'arrêt global est activé, l'action n'a donc pas été effectuée. Un administrateur peut lever l'arrêt ; réessayez ensuite.",

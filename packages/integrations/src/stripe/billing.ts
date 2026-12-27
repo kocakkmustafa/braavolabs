@@ -107,6 +107,62 @@ export async function getSubscription(
   }
 }
 
+/** The statuses in which a subscription takes money or still can: an unpaid or paused one goes on once it is paid or resumed. */
+const RUNNING: readonly string[] = ["active", "trialing", "past_due", "incomplete", "unpaid", "paused"];
+export const isRunningSubscription = (subscription: Pick<Stripe.Subscription, "status">): boolean => RUNNING.includes(subscription.status);
+
+export type SubscriptionAnswer =
+  | { state: "found"; subscription: Stripe.Subscription }
+  /** Proven: this customer has no subscription here that takes money. `customerGone`: it is of the test mode, no checkout works with it. */
+  | { state: "none"; customerGone?: true }
+  /** Stripe does not know the ids we have. That can also mean that our key belongs to another account or mode. */
+  | { state: "unknown" }
+  /** No answer; asking again can help. */
+  | { state: "unread" };
+
+const isMissing = (err: unknown) => (err as { code?: unknown } | null)?.code === "resource_missing";
+/** Stripe's own words for an id of its test mode, asked for with a live key: no real money ever ran through it. */
+const isTestObject = (err: unknown) =>
+  /exists in test mode, but a live mode key was used/i.test(String((err as { message?: unknown } | null)?.message ?? ""));
+
+/**
+ * What a workspace pays at Stripe, told apart from "we do not know". An id Stripe no longer has is no proof by itself: a
+ * wrong key sees nothing of the real subscriptions either. So the customer is asked too: an account that knows the customer
+ * and lists nothing that runs is the right one. Throws only when our own outbound rules refuse the request.
+ */
+export async function askSubscription(
+  config: StripeConfig,
+  ids: { subscriptionId: string | null; customerId: string | null },
+): Promise<SubscriptionAnswer> {
+  const stripe = getStripe(config);
+  let ended: Stripe.Subscription | null = null;
+  let test = false;
+  if (ids.subscriptionId) {
+    try {
+      const subscription = await stripe.subscriptions.retrieve(ids.subscriptionId);
+      if (isRunningSubscription(subscription) || !ids.customerId) return { state: "found", subscription };
+      ended = subscription;
+    } catch (err) {
+      if (isStripeEgressRefusal(err)) throw err;
+      if (!isMissing(err)) return { state: "unread" };
+      test = isTestObject(err);
+    }
+  }
+  if (!ids.customerId) return { state: ids.subscriptionId && !test ? "unknown" : "none" };
+  try {
+    // Stripe leaves the cancelled ones out by itself.
+    for await (const subscription of stripe.subscriptions.list({ customer: ids.customerId, limit: 100 })) {
+      if (isRunningSubscription(subscription)) return { state: "found", subscription };
+    }
+    return ended ? { state: "found", subscription: ended } : { state: "none" };
+  } catch (err) {
+    if (isStripeEgressRefusal(err)) throw err;
+    if (!isMissing(err)) return { state: "unread" };
+    if (ended) return { state: "found", subscription: ended };
+    return isTestObject(err) && (test || !ids.subscriptionId) ? { state: "none", customerGone: true } : { state: "unknown" };
+  }
+}
+
 export interface InvoiceChange {
   /** "subscription_update" = a change in the middle of a period: other seats, another plan or another period. */
   reason: string | null;

@@ -31,7 +31,8 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
     await new Promise(go => setTimeout(go, 100));
   },
   getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
-  createCustomer: async () => "cus_checkout",
+  askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
+  createCustomer: async () => `cus_${randomUUID()}`,
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
 vi.mock("../../modules/billing/iap/jws", async (original) => ({
@@ -318,6 +319,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
       expect((await call(owner, "POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(409);
       expect(stripe.checkout).toEqual([]);
+      stripe.subscription!.status = "canceled";
       await stripeEvent("customer.subscription.deleted", 10, stripe.subscription!);
       expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
       expect(stripe.checkout).toEqual([2]);
@@ -808,13 +810,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       await plan({ legacyPlan });
       expect(await sale()).toEqual([false, 200]);
     }
+    // An id Stripe proves to be of nothing that runs stands in nobody's way.
     await plan({ plan: "FREE", stripeSubscriptionId: `sub_${randomUUID()}` });
-    expect(await sale()).toEqual([true, 409]);
+    expect(await sale()).toEqual([true, 200]);
     await plan({ stripeSubscriptionId: null });
     const mobile = await db.mobileSubscription.create({ data: { tenantId, provider: "google", productId: "p", originalTransactionId: googleId(), status: "active",
       planTier: "INDIVIDUAL", startedAt: new Date(), expiresAt: new Date(Date.now() + DAY) } });
     expect(await sale()).toEqual([true, 409]);
     await db.mobileSubscription.update({ where: { id: mobile.id }, data: { expiresAt: new Date(Date.now() - DAY) } });
+    // It may just have renewed; cancelled, it is over.
+    expect(await sale()).toEqual([false, 409]);
+    await db.mobileSubscription.update({ where: { id: mobile.id }, data: { autoRenew: false } });
     expect(await sale()).toEqual([false, 200]);
     await db.mobileSubscription.update({ where: { id: mobile.id }, data: { status: "in_grace_period" } });
     expect(await sale()).toEqual([true, 409]);
@@ -866,7 +872,14 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" })).body.outcome).toBe("granted");
     expect(await start(seed, c)).toBe("may start");
     expect((await call(a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
-    expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
+    // Two plans at once are never sold, seats or not.
+    expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+    expect(stripe.checkout).toEqual([]);
+    const free = await team();
+    stripe.subscription = null;
+    await db.tenant.update({ where: { id: free.seed.tenantId }, data: { plan: "FREE" } });
+    expect((await call(free.a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
+    expect((await call(free.owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
     expect(stripe.checkout).toEqual([3]);
     expect([await rows(seed.tenantId), apple.requests.length]).toEqual([0, 0]);
   });
