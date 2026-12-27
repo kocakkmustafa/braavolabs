@@ -37,6 +37,7 @@ const ON = ["MCP_AUTHORITY_READ", "MCP_RUN_AUTHORITY", "EXACT_ACTION_APPROVAL"];
 const OFF = ["ORDERED_RULES_READ", "MCP_TOOL_PREFERENCES", "APPROVALS_WAIT", "PROVIDER_SPEND_CAP", "MCP_SPEND_PARITY", "RUN_BUDGET_SOURCE",
   "WORK_SESSIONS", "STEP_APPROVAL_GATE", "RUN_COST_CONSENT", "TRIGGER_ORIGIN_GATE"];
 const LONG = 180_000;
+const DONE = "## Reasoning\nDid it.";
 const NOTE = "NOT available to you in this step";
 type Message = { role: string; content?: unknown };
 type Loop = { userMessage: string; resumeMessages?: Message[]; extraTools?: Map<string, ToolDefinition>; govContext: Record<string, unknown> };
@@ -145,7 +146,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
       const tools = [...loop.extraTools?.keys() ?? []];
       const prompt = loop.resumeMessages ? loop.resumeMessages.map(m => m.content).join("\n") : loop.userMessage;
       seen.set(runId, [...seen.get(runId) ?? [], { tools, prompt }]);
-      const done = { finalContent: "## Reasoning\nDid it.", turns: [] as unknown[], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
+      const done = { finalContent: DONE, turns: [] as unknown[], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 };
       if (loop.resumeMessages || tools.length === 0) return done;
       await beforeCall();
       const [name] = tools;
@@ -217,10 +218,10 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   };
   const byWebhook = async () => {
     const body = JSON.stringify({ order: randomUUID() });
-    const timestamp = String(Math.floor(Date.now() / 1000));
+    const timestamp = String(Date.now());
     const answer = await http(`${base}/hooks/${companySlug}/order.created`, { method: "POST", body, headers: { "Content-Type": "application/json",
       "x-webhook-signature": createHmac("sha256", key).update(`${timestamp}.${body}`).digest("hex"), "x-webhook-timestamp": timestamp } });
-    expect(answer.status).toBeLessThan(300);
+    expect(answer.status, await answer.text()).toBeLessThan(300);
     return (await db.run.findFirstOrThrow({ where: { pipelineId: pipes.webhook }, orderBy: { createdAt: "desc" } })).id;
   };
   /** A run that waits for the worker; `marked`: begun under the switch. */
@@ -230,7 +231,11 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
       trigger: "manual", status: "PENDING", input: {}, ownerUserId: userId } });
     return id;
   });
-  const enqueue = async (runId: string) => (await import("../../modules/pipeline/runner")).enqueueRun(runId);
+  const enqueue = async (runId: string) => {
+    const { enqueueRun } = await import("../../modules/pipeline/runner");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    await runWithTenant(seed.tenantId, () => enqueueRun(runId));
+  };
   const runOf = (id: string) => db.run.findUniqueOrThrow({ where: { id } });
   const stepOf = (runId: string) => db.runStep.findFirstOrThrow({ where: { runId }, orderBy: { createdAt: "desc" } });
   const ended = (runId: string) => waitFor(async () => {
@@ -246,12 +251,13 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   const lines = (runId: string) => db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "run.connector_withheld", resource: "run", resourceId: runId } });
   /** The run did its step without the tool, and it is said to the agent, in the step and in the activity of the run. */
   async function saidWhy(runId: string, reason: string, words: RegExp) {
-    expect((await ended(runId)).status).toBe("COMPLETED");
+    const { status } = await ended(runId);
+    expect(status, (await stepOf(runId))?.reasoning ?? "no step").toBe("COMPLETED");
     const [first] = seen.get(runId)!;
     expect(first.tools).toEqual([]);
     expect(first.prompt).toContain(`${NOTE}: ${read}`);
     const { reasoning } = await stepOf(runId);
-    expect(reasoning).toMatch(/^Did it\./);
+    expect(reasoning.startsWith(DONE + " ")).toBe(true);
     expect(reasoning).toMatch(words);
     const rows = await lines(runId);
     expect(rows).toHaveLength(1);
@@ -268,7 +274,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     expect(seen.get(id)!.map(s => s.tools)).toEqual([[read], [read]]);
     expect(seen.get(id)!.map(s => s.prompt).join()).not.toContain(NOTE);
     expect(await lines(id)).toEqual([]);
-    expect((await stepOf(id)).reasoning).toBe("Did it.");
+    expect((await stepOf(id)).reasoning).toBe(DONE);
   }, LONG);
 
   it("started by hand with the issuer away", async () => {
@@ -281,7 +287,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     const { runWithTenant } = await import("../../lib/tenant-context");
     const job = async () => {
       const { runId } = await runWithTenant(seed.tenantId, () => createPlannedRun({ tenantId: seed.tenantId, workspaceId: seed.companyId, ownerUserId: userId,
-        agentRole: "research", planHash: "p", idempotencyKey: randomUUID(), budget: { maxCostUsd: 1 } as never,
+        agentRole: "research", planHash: "p", idempotencyKey: randomUUID(), budget: { maxUsd: 1, warnRatio: 0.8 },
         card: { title: "Job", goal: "g", steps: [{ title: "read", risk: "low", needsApproval: false }] } as never }));
       await enqueue(runId);
       return runId;
@@ -336,6 +342,21 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     expect(await lines(id)).toEqual([]);
   }, LONG);
 
+  it.each(["true", "false"])("who started the run cannot be read (switch %s): no connector tool is given, and it is said", async (on) => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", on);
+    const mark = vi.spyOn(await import("../../modules/marketplace/withheld-tools"), "starterMark").mockRejectedValue(new Error("down"));
+    try {
+      const id = await byHand(pipes.manual);
+      expect((await ended(id)).status).toBe("COMPLETED");
+      expect(mark).toHaveBeenCalled();
+      expect(seen.get(id)).toEqual([{ tools: [], prompt: expect.stringContaining(`${NOTE}: ${read}`) }]);
+      expect((await stepOf(id)).reasoning).toMatch(/read \(h2k-\w+\)\. Why could not be read\.$/);
+      expect(calls).toEqual([]);
+    } finally {
+      mark.mockRestore();
+    }
+  }, LONG);
+
   it("handed to somebody else after the start", async () => {
     await issue();
     const colleague = randomUUID();
@@ -372,7 +393,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     const id = await byHand(pipes.manual);
     expect((await ended(id)).status).toBe("COMPLETED");
     expect(calls).toEqual([]);
-    expect((await stepOf(id)).reasoning).toMatch(/^Did it\. The permission for these connector tools was not valid any more while the step was working, and a call to them was not sent: read \(h2k-/);
+    expect((await stepOf(id)).reasoning).toMatch(/^## Reasoning\nDid it\. The permission for these connector tools was not valid any more while the step was working, and a call to them was not sent: read \(h2k-/);
   }, LONG);
 
   it.each(["false", "true"])("the permission ends while the card waits (APPROVALS_WAIT %s): no yes is taken, a no is", async (wait) => {
