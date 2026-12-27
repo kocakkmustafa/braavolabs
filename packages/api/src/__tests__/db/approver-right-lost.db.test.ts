@@ -306,7 +306,7 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
     await again();
     const meta = open.metadata as Record<string, unknown>;
     const earlier = async (who: string) => db.approval.create({ data: { ...buildApprovalStamp({ tenantId: seed.tenantId, runId, type: "SPEND", toolName: paid.name, input: meta.input, amountUsd: 0.01 }),
-      runId, type: "SPEND", description: "paid", metadata: meta as never, ...await yesColumns(who, null), decidedAt: new Date(open.createdAt.getTime() - 1000) } });
+      runId, type: "SPEND", description: "paid", metadata: meta as never, ...await yesColumns(who, null), createdAt: new Date(open.createdAt.getTime() - 2000), decidedAt: new Date(open.createdAt.getTime() - 1000) } });
     const gone = await person(), stays = await earlier(await person()), falls = await earlier(gone);
     expect([stays.actionHash, falls.actionHash]).toEqual([open.actionHash, open.actionHash]);
     await lose(gone, "removed");
