@@ -18,7 +18,7 @@ import { proposalsOf, Turns, turnsLeft } from "./computer-turns";
 import { endedBy, scoped } from "./execution-assignment";
 import { assignmentConsent, executionGrantsRequired } from "./execution-gate";
 import { executionGrantEnabled } from "./execution-grant";
-import { closeGrantAnchor } from "./execution-grant-request";
+import { takeBackQuestions } from "./execution-grant-request";
 import { abandonedResultHash } from "./executor-contract";
 import { mayRunUseComputer } from "../team-seats/gate";
 import { readDispatch, withoutSeat } from "./executor-dispatch";
@@ -184,7 +184,7 @@ export async function writeRequest(asker: Asker, ask: Request, ordinal: number, 
     return { runId: run.id, stepId: step.id, attempt: now, click: ask.action === "click", number };
   });
   // Their questions still stand on the phone, which shows one after the other: they would hold up the next.
-  for (const runId of over) await closeAnchors({ tenantId, userId, runId }).catch(() => undefined);
+  for (const runId of over) await closeAnchors({ tenantId, userId, runId });
   return written;
 }
 
@@ -362,21 +362,20 @@ async function released(t: Target, status: AnswerStatus): Promise<AnswerStatus> 
   return "unknown";
 }
 
-/** The phone questions of this action are over with it: their runs hold nothing any more. */
-export async function closeAnchors(t: Pick<Target, "tenantId" | "userId" | "runId">) {
+/** The phone questions of this action are over with it: they are taken back, and their runs hold nothing any more. Never throws. */
+export async function closeAnchors({ tenantId, userId, runId }: Pick<Target, "tenantId" | "userId" | "runId">): Promise<void> {
   const transaction = pairingAuthority();
   if (!transaction) return;
-  const ids = await scoped(t.tenantId, tx => tx.executionAssignment.findMany({ where: { tenantId: t.tenantId, userId: t.userId, runId: t.runId },
-    select: { id: true } }));
-  const asked = await runWithTenant(t.tenantId, () => transaction(async tx => {
-    const rows = await tx.pairedApproval.findMany({ where: { tenantId: t.tenantId, recipientUserId: t.userId,
-      localTaskId: { in: ids.map(a => a.id) } }, select: { approvalId: true, runId: true } });
-    // A question still open on the phone is taken back: its yes could do nothing.
-    await tx.pairedApproval.updateMany({ where: { tenantId: t.tenantId, recipientUserId: t.userId, revokedAt: null,
-      approvalId: { in: rows.map(r => r.approvalId) }, approval: { tenantId: t.tenantId, consumedAt: null } }, data: { revokedAt: new Date() } });
-    return rows;
-  })).catch(() => []);
-  for (const row of asked) await closeGrantAnchor(t, row.runId).catch(() => undefined);
+  const read = async () => {
+    const ids = await scoped(tenantId, tx => tx.executionAssignment.findMany({ where: { tenantId, userId, runId }, select: { id: true } }));
+    return runWithTenant(tenantId, () => transaction(tx => tx.pairedApproval.findMany({ where: { tenantId, recipientUserId: userId,
+      localTaskId: { in: ids.map(a => a.id) } }, select: { runId: true } })));
+  };
+  const asked = await read().catch(read).catch(err => {
+    logger.warn({ runId, err: err instanceof Error ? err.name : "error" }, "computer action: its phone questions stay open until their deadline");
+    return [];
+  });
+  await takeBackQuestions(transaction, { tenantId, userId }, asked.map(row => row.runId));
 }
 
 /**

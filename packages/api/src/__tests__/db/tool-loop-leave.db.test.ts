@@ -129,4 +129,31 @@ describe.skipIf(!hasTestDb)("GOZ-03 leaving a run paused by the repeated tool gu
     expect(await post(runId, "resume")).toMatchObject({ status: 409, body: { code: "RUN_NOT_READY" } });
     expect(enqueue).not.toHaveBeenCalled();
   });
+
+  it("a step beside it that is still at work holds Retry too, and nothing of the pause or the attempts is used up", async () => {
+    const runId = await paused();
+    await step(runId, 2);
+    expect(await post(runId, "retry")).toMatchObject({ status: 409, body: { code: "RUN_NOT_READY" } });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(await db.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: "PAUSED", retryCount: 0 });
+    expect(await db.runToolCompletion.count({ where: { runId, reason: "repeated_tool", resumed: false } })).toBe(1);
+  });
+
+  it.each([["resume", "PAUSED"], ["retry", "PAUSED"], ["retry", "FAILED"]] as const)("the queue refuses after %s of a %s run: the pause holds again", async (what, from) => {
+    const runId = await paused();
+    if (from === "FAILED") await db.run.update({ where: { id: runId }, data: { status: "FAILED", state: "FAILED", completedAt: new Date() } });
+    enqueue.mockRejectedValueOnce(new Error("queue down"));
+    expect((await post(runId, what)).status).toBeGreaterThanOrEqual(500);
+    expect(await db.run.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ status: from, retryCount: 0 });
+    expect(await db.runToolCompletion.count({ where: { runId, reason: "repeated_tool", resumed: false } })).toBe(1);
+    expect(await post(runId, what)).toMatchObject({ status: 200 });
+    expect(await works(runId)).toBe(true);
+  });
+
+  it("Retry of a run that a person stopped hard says so, not that it is being retried", async () => {
+    const runId = await seedRun(db, seed, "FAILED", "FAILED");
+    await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.hard_stop", resource: "run", resourceId: runId } });
+    expect(await post(runId, "retry")).toMatchObject({ status: 409, body: { code: "run_not_retryable" } });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
 });

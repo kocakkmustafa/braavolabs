@@ -183,14 +183,14 @@ export async function releaseAssignedWork(actor: Actor, assignmentId: string, qu
   if (done) return reread(done);
   for (const g of grants) {
     // A revoked or rejected grant can never be consumed: close its anchor.
-    if (g.revokedAt || g.approval.status === "REJECTED") await closeGrantAnchor(actor, g.runId).catch(() => undefined);
+    if (g.revokedAt || g.approval.status === "REJECTED") await closeGrantAnchor(actor, g.runId);
     if (g.revokedAt || g.approval.status !== "APPROVED" || g.approval.consumedAt || !binds(g)) continue;
     const horizon = await runWithTenant(actor.tenantId, () => consumeExecutionGrant(transaction, {
       owner: actor, approvalId: g.approvalId, effectId: work.effectId, computerId, connectionId }));
     if (horizon) {
       // The approval anchor run is needed WAITING_APPROVAL only up to this
       // commit; close it so it no longer holds the pipeline's scheduled ticks.
-      await closeGrantAnchor(actor, g.runId).catch(() => undefined);
+      await closeGrantAnchor(actor, g.runId);
       return serve(g.approvalId, horizon);
     }
   }

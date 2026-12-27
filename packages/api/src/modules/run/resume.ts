@@ -37,7 +37,7 @@ export async function resumeToRunning(
   runId: string,
   tenantId: string,
   opts: { rejectIfAlreadyRunning: boolean; explicit?: boolean },
-): Promise<{ from: JobState; cleared?: { completedAt: Date | null } }> {
+): Promise<{ from: JobState; cleared?: { completedAt: Date | null }; pause?: string[] }> {
   const illegal = { status: 409, message: "Run cannot be resumed from its current state" };
   const first = await transitionRun(tx, runId, "RESUMING", { tenantId, legacyUnchecked: true });
   assertTransitioned(first, illegal);
@@ -49,36 +49,44 @@ export async function resumeToRunning(
     throw new AlreadyRunningError();
   }
   if (first.ok) await askForBudget(tx, { tenantId, runId }, first.from);
-  await leaveToolPause(tx, runId, tenantId, async (db) => {
-    if (!opts.explicit || !first.ok || first.from !== "PAUSED") return false;
-    // A step beside the paused one may still be at work. A call that a dead worker never finished belongs to a step that is not
-    // running any more, so it holds nothing. With the switch off this is a paused run like any other.
-    return process.env.RUN_TOOL_LOOP !== "true" ||
-      !await db.runStep.count({ where: { runId, status: "RUNNING", run: { pipeline: { company: { tenantId } } } } });
-  });
+  const left = await leaveToolPause(tx, runId, tenantId, async (db) =>
+    !!opts.explicit && first.ok && first.from === "PAUSED" && noStepAtWork(db, runId, tenantId));
+  const pause = left.length ? { pause: left } : {};
   if (isJobStateDualWriteEnabled()) {
     // A failed run that another provider takes over is going again: the end of its last try goes, as in /retry.
     // Read here, under the row lock of the write above: what the route read before may be older than that end.
     const cleared = first.ok && first.from === "FAILED" ? await endOfLastTry(tx, runId, tenantId) : undefined;
     assertTransitioned(await transitionRun(tx, runId, "RUNNING", { tenantId, ...(cleared ? { extra: { completedAt: null } } : {}) }), illegal);
-    if (cleared && first.ok) return { from: first.from, cleared };
+    if (cleared && first.ok) return { from: first.from, cleared, ...pause };
   }
-  return { from: first.ok ? first.from : "PAUSED" };
+  return { from: first.ok ? first.from : "PAUSED", ...pause };
+}
+
+/**
+ * A step beside the paused one may still be at work. A call that a dead worker never finished belongs to a step that is not
+ * running any more, so it holds nothing. With the switch off this is a paused run like any other.
+ */
+export async function noStepAtWork(db: import("@prisma/client").Prisma.TransactionClient, runId: string, tenantId: string): Promise<boolean> {
+  return process.env.RUN_TOOL_LOOP !== "true" ||
+    !await db.runStep.count({ where: { runId, status: "RUNNING", run: { pipeline: { company: { tenantId } } } } });
 }
 
 /**
  * GOZ-03: the pause of the repeated tool guard ends when a person starts the run again, whatever the switch says now: left open it
  * would refuse the first tool of the run, now or once the switch is on again. Inside the transaction that moved the run.
+ * Returns the pauses it ended, for the undo when the run could not be queued.
  */
 export async function leaveToolPause(
   tx: unknown, runId: string, tenantId: string, allowed: (db: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean> = async () => true,
-): Promise<void> {
-  if (!("runToolCompletion" in (tx as object))) return;
+): Promise<string[]> {
+  if (!("runToolCompletion" in (tx as object))) return [];
   const db = tx as import("@prisma/client").Prisma.TransactionClient;
   const where = { tenantId, runId, reason: "repeated_tool", resumed: false };
-  if (!await db.runToolCompletion.findFirst({ where })) return;
+  const events = (await db.runToolCompletion.findMany({ where, select: { eventId: true } })).map((row) => row.eventId);
+  if (!events.length) return [];
   if (!await allowed(db)) throw new AppError(409, "Wait for tool checkpoints and resume explicitly", undefined, RUN_NOT_READY);
-  await db.runToolCompletion.updateMany({ where, data: { resumed: true } });
+  await db.runToolCompletion.updateMany({ where: { ...where, eventId: { in: events } }, data: { resumed: true } });
+  return events;
 }
 
 /**
@@ -112,7 +120,7 @@ export function revertTarget(from: JobState): JobState {
  * failed or re-paused in the meantime is never touched (both flag modes).
  * `from` is the state this request's own transition started from; if the run was
  * already RUNNING/RESUMING then, nothing of ours is undone. Returns whether the
- * run was actually put back (callers reopen the ledger only then).
+ * run was actually put back (callers reopen the ledger only then). `pause`: the tool pauses this request ended; they hold again.
  */
 export async function revertRunAfterEnqueueFailure(
   client: RunTransitionClient,
@@ -120,6 +128,7 @@ export async function revertRunAfterEnqueueFailure(
   tenantId: string,
   from: JobState,
   extra?: TransitionOptions["extra"],
+  pause: string[] = [],
 ): Promise<boolean> {
   if (from === "RUNNING" || from === "RESUMING") return false;
   const o = await transitionRun(client, runId, revertTarget(from), {
@@ -128,5 +137,11 @@ export async function revertRunAfterEnqueueFailure(
     onlyIfStatus: ["RUNNING"],
     ...(extra ? { extra } : {}),
   }).catch(() => null);
-  return !!o && o.ok && !o.noop;
+  const reverted = !!o && o.ok && !o.noop;
+  if (reverted && pause.length) {
+    await (client as import("@prisma/client").Prisma.TransactionClient).runToolCompletion.updateMany({
+      where: { tenantId, runId, reason: "repeated_tool", eventId: { in: pause } }, data: { resumed: false },
+    });
+  }
+  return reverted;
 }

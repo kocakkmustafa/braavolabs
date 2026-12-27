@@ -37,11 +37,16 @@ vi.mock("../../../services/ai-client", async original => ({ ...await original<ty
   chatCompletion: (...a: unknown[]) => answers(...a) }));
 const told = vi.hoisted(() => vi.fn());
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined), notifyUser: told }));
-const spent = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined, then: undefined as (() => Promise<void>) | undefined }));
+const spent = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined, then: undefined as (() => Promise<void>) | undefined,
+  asking: undefined as (() => Promise<void>) | undefined }));
 // What happens between the phone's yes and the moment it is spent, and what between the moment a yes is spent and the moment the work would be handed out.
 vi.mock("../execution-grant", async original => {
   const real = await original<typeof import("../execution-grant")>();
-  return { ...real, consumeExecutionGrant: async (...a: Parameters<typeof real.consumeExecutionGrant>) => {
+  return { ...real,
+    // The question passed every check and is not stored yet.
+    requestExecutionGrant: async (...a: Parameters<typeof real.requestExecutionGrant>) => { await spent.asking?.(); return real.requestExecutionGrant(...a); },
+    sendToPhone: async (...a: Parameters<typeof real.sendToPhone>) => { await spent.asking?.(); return real.sendToPhone(...a); },
+    consumeExecutionGrant: async (...a: Parameters<typeof real.consumeExecutionGrant>) => {
     await spent.before?.();
     const horizon = await real.consumeExecutionGrant(...a);
     if (horizon) await spent.then?.();
@@ -255,7 +260,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     vi.stubEnv("COMPUTER_ACTIONS", "true");
     vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
     vi.stubEnv("TEAM_SEATS", "false");
-    Object.assign(spent, { before: undefined, then: undefined });
+    Object.assign(spent, { before: undefined, then: undefined, asking: undefined });
     // Whatever a failed case left behind must not keep the next one out.
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
   }, 60_000);
@@ -574,6 +579,29 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, settledAt: { not: null }, assignment: { runId: { in: (await proposals(runId)).map(x => x.id) } } } })).toBe(0);
     expect((await proposals(runId)).map(x => x.status)).toEqual(["CANCELLED"]);
   }, 180_000);
+
+  it.each(["type", "click"] as const)("the action ended while its question (%s) was on its way: the question is taken back at once", async kind => {
+    await computer();
+    let runId = "";
+    let over!: () => void;
+    const ended = new Promise<void>(resolve => { over = resolve; });
+    let asked = 0;
+    spent.asking = async () => {
+      if (asked++) return;
+      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED", state: "CANCELLED", completedAt: new Date() } });
+      await ended; // the action is closed, and what stood on the phone by then was taken back
+    };
+    const agent = await agentAsks([actions[kind]]);
+    runId = agent.runId;
+    await agent.ended.catch(() => undefined);
+    const before = await db.pairedApproval.count({ where: { tenantId: seed.tenantId } });
+    over();
+    await until(async () => await db.pairedApproval.count({ where: { tenantId: seed.tenantId } }) === before + 1);
+    const open = () => db.pairedApproval.count({ where: { tenantId: seed.tenantId, revokedAt: null, approval: { status: "PENDING" } } });
+    const anchors = () => db.run.count({ where: { tenantId: seed.tenantId, id: { startsWith: "pex_" }, completedAt: null } });
+    await vi.waitFor(async () => expect([await open(), await anchors()]).toEqual([0, 0]), { timeout: 8_000, interval: 200 });
+    expect(agent.results.map(r => r.status)).toEqual(["stopped"]);
+  }, 120_000);
 
   it("a text changed after the signature is never done", async () => {
     const did = await computer();

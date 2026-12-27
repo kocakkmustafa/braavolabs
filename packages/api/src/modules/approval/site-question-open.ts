@@ -178,7 +178,7 @@ export async function askPhoneSite(req: Request): Promise<string | null> {
   const granted = await requestPhonePermission(transaction, { owner: { ...actor, sessionId }, approvalId: decisionId, authority, choice, phone: key,
     attest: async () => ({ runId: anchor, companyId, pipelineId, ...host, localActionId: randomUUID() }) }, { quiet: true });
   if (!granted) {
-    await closeGrantAnchor(actor, anchor, true).catch(() => undefined);
+    await closeGrantAnchor(actor, anchor, true);
     return null;
   }
   // Kept, so that a copy that was lost after the signature is repeated when the computer asks for the answer.

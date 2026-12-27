@@ -91,6 +91,13 @@ d("an outgoing call is placed and counted once", () => {
     await expect(dial((await agent(null)).id)).rejects.toMatchObject({ statusCode: 502, code: "CALL_UNCONFIRMED", message: expect.stringMatching(/may have been placed/i) });
   });
 
+  it("V5b the provider could not be reached: no call was placed, and it does not use up the hour", async () => {
+    const { id } = await agent(1);
+    place.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }));
+    await expect(dial(id)).rejects.toMatchObject({ statusCode: 503, message: expect.stringMatching(/no call was placed/i) });
+    await expect(dial(id)).resolves.toMatchObject({ status: "ringing" });
+  });
+
   it("V6 the global Stop refuses a call that a person starts by hand", async () => {
     const { engageScopeStop, releaseScopeStop } = await import("../../modules/governance/scope-stop");
     const { id } = await agent(null);

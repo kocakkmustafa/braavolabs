@@ -11,7 +11,7 @@ import { scopeSchema } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
 import { scoped } from "./execution-assignment";
 import { executionGrantEnabled, liveApprovalFor, sendToPhone } from "./execution-grant";
-import { anchorPrefix, closeExpiredAnchors, closeGrantAnchor, verifiedOwner } from "./execution-grant-request";
+import { anchorPrefix, closeExpiredAnchors, closeGrantAnchor, overMeanwhile, takeBackQuestions, verifiedOwner } from "./execution-grant-request";
 import { uuidSchema } from "./executor-contract";
 import { assignmentRefused } from "./executor-dispatch";
 import { lookSchema } from "./look-input";
@@ -112,7 +112,16 @@ export async function requestClick(req: Request, assignmentId: string): Promise<
       }, sent => sent);
     if (!sent) {
       const issued = await transaction(tx => tx.pairedApproval.count({ where: { tenantId: actor.tenantId, runId } })).catch(() => 1);
-      await closeGrantAnchor(actor, runId, issued === 0).catch(() => undefined);
+      await closeGrantAnchor(actor, runId, issued === 0);
+      return null;
+    }
+    if (await overMeanwhile(async () => !await assignmentRefused(actor, assignmentId) && await scoped(actor.tenantId, async tx => {
+      const proposal = await liveProposal(tx, actor, a.runId);
+      return !!proposal && proposal !== "other" && await tx.executionAssignment.count({ where: { id: assignmentId, tenantId: actor.tenantId,
+        userId: actor.userId, ended: false } }) === 1 && await tx.runStep.count({ where: { id: a.stepId, runId: a.runId, status: "RUNNING",
+        startedAt: a.attempt, run: { tenantId: actor.tenantId, ownerUserId: actor.userId } } }) === 1;
+    }))) {
+      await takeBackQuestions(transaction, actor, [runId]);
       return null;
     }
     await scoped(actor.tenantId, tx => tx.activityLog.create({ data: { tenantId: actor.tenantId, actor: "system",

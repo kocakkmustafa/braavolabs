@@ -38,6 +38,7 @@ describe.skipIf(!hasTestDb)("BRA-232 ordered tool completions", () => {
           return user.id;
         };
         const userId = await owner();
+        let second = "";
         if (changed === "agent" || changed === "worker" || changed === "manager") {
           const { runProviderAgentLoop } = await import("../../modules/agent/claude");
           const handler = vi.fn(async () => ({ ok: true }));
@@ -109,7 +110,7 @@ describe.skipIf(!hasTestDb)("BRA-232 ordered tool completions", () => {
           ).rejects.toThrow("rollback");
           expect(await db.runToolCompletion.count({ where: { ...where, sequence: null } })).toBe(1);
           expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("RUNNING");
-          if (changed === "multiple") await owner();
+          if (changed === "multiple") second = await owner();
           expect(await finish(calls[4])).toBe("pause");
           expect(await finish(calls[4])).toBe("pause");
           await expect(finishTool(calls[4], "failure")).rejects.toThrow("Conflicting");
@@ -119,8 +120,9 @@ describe.skipIf(!hasTestDb)("BRA-232 ordered tool completions", () => {
             await owner();
           }
           await Promise.all([deliverToolNotice(tenantId, runId), deliverToolNotice(tenantId, runId)]);
-          expect(send).toHaveBeenCalledTimes(changed ? 0 : 1);
-          if (!changed) expect(send.mock.calls[0][0]).toBe(userId);
+          // Every owner of the company is told, each once; somebody who became an owner after the pause is not.
+          const told = changed === true ? [] : [userId, ...(second ? [second] : [])];
+          expect(send.mock.calls.map((c) => c[0]).sort()).toEqual(told.sort());
           const resume = (explicit = true) =>
             tenantTx((tx) => resumeToRunning(tx, runId, tenantId, { rejectIfAlreadyRunning: true, explicit }));
           await expect(resume()).rejects.toThrow("Wait for tool");
