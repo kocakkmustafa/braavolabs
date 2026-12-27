@@ -3,6 +3,7 @@
 // stamped on the card and from the person who started the run, never from the
 // caller. Read-only; a card that passes is still checked by the run path before
 // anything is sent (tool-authority.ts pinRunTool).
+import type { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { memberCompany } from "../../lib/company-scope";
 import { id } from "../marketplace/authority-target";
@@ -40,6 +41,16 @@ export function cardScope(metadata: unknown) {
   }
 }
 
+/** The person who started the run, while it is still theirs. */
+async function starterOf(tx: Prisma.TransactionClient, tenantId: string, runId: string, companyId: string): Promise<string | null> {
+  const run = await tx.run.findFirst({
+    where: { id: runId, tenantId, pipeline: { companyId, company: { tenantId } } },
+    select: { ownerUserId: true, mcpActor: { select: { tenantId: true, userId: true } } },
+  });
+  const accountId = run?.mcpActor?.userId;
+  return accountId && run.mcpActor?.tenantId === tenantId && accountId === run.ownerUserId ? accountId : null;
+}
+
 async function evaluate(tenantId: string, card: Card): Promise<OrderedCard> {
   const scope = cardScope(card.metadata);
   const toolName = String(meta(card.metadata).toolName ?? "");
@@ -47,12 +58,8 @@ async function evaluate(tenantId: string, card: Card): Promise<OrderedCard> {
   if (!scope) return changed;
   return orderedRead(async tx => {
     const { authorizationRevision: asked, ...target } = scope;
-    const run = await tx.run.findFirst({
-      where: { id: card.runId, tenantId, pipeline: { companyId: scope.companyId, company: { tenantId } } },
-      select: { ownerUserId: true, mcpActor: { select: { tenantId: true, userId: true } } },
-    });
-    const accountId = run?.mcpActor?.userId;
-    if (!accountId || run.mcpActor?.tenantId !== tenantId || accountId !== run.ownerUserId) return changed;
+    const accountId = await starterOf(tx, tenantId, card.runId, scope.companyId);
+    if (!accountId) return changed;
     try {
       const { restriction, verdict } = await orderedPartsIn(tx, { ...target, tenantId, accountId });
       if (verdict.authorizationRevision !== asked) return changed;
@@ -85,9 +92,35 @@ export async function readOrderedCard(actor: { tenantId: string; userId: string 
   });
 }
 
+/**
+ * Is the permission this connector card was asked under still the one that holds? It lives for minutes, and a renewed one is
+ * another one, so a card that waited longer can never run (recheckRunTool): a yes to it would do nothing. True for other cards.
+ */
+export async function permissionStands(tx: Prisma.TransactionClient, tenantId: string, card: Card): Promise<boolean> {
+  const scope = cardScope(card.metadata);
+  if (scope === undefined) return true;
+  if (!scope || process.env.MCP_RUN_AUTHORITY !== "true") return false;
+  const { authorizationRevision: asked, ...target } = scope;
+  const accountId = await starterOf(tx, tenantId, card.runId, scope.companyId);
+  if (!accountId) return false;
+  try {
+    const { orderedRestrictionSource } = await import("../marketplace/tool-authority");
+    const { snapshot } = await orderedRestrictionSource(tx, { ...target, tenantId, accountId });
+    return snapshot.effective === "require-approval" && snapshot.authorizationRevision === asked;
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 404) return false;
+    throw error;
+  }
+}
+
 /** Before an approval is written. Cards of other kinds pass; a connector card passes only when the rules let it ask now. */
 export async function requireOrderedCard(tenantId: string, card: Card): Promise<void> {
-  if (!orderedRulesOn() || cardScope(card.metadata) === undefined) return;
+  if ((!orderedRulesOn() && process.env.MCP_RUN_AUTHORITY !== "true") || cardScope(card.metadata) === undefined) return;
+  if (!orderedRulesOn()) {
+    const { tenantTx } = await import("../../lib/db");
+    if (await tenantTx(tx => permissionStands(tx, tenantId, card), { isolationLevel: "RepeatableRead" })) return;
+    throw new AppError(403, "The permission this call was asked under is over; it was not approved. Reject it instead.", undefined, ORDERED_RULES_REFUSED);
+  }
   const { effect } = await evaluate(tenantId, card).catch(error => {
     if (overtaken(error)) throw new AppError(503, "The workspace rules are being changed; nothing was approved. Try again.", undefined, ORDERED_RULES_BUSY);
     throw error;
