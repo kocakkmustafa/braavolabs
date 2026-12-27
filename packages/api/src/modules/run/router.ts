@@ -49,8 +49,8 @@ import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
-import { transitionRun, isJobStateDualWriteEnabled, currentJobState } from "./transition";
-import { askForBudget, leaveToolPause, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
+import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";
+import { askForBudget, leaveToolPause, noStepAtWork, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -622,7 +622,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       await enqueueRun(run.id);
       await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
-      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared)).catch(() => undefined);
+      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared, started.pause)).catch(() => undefined);
       throw err;
     }
 
@@ -642,7 +642,9 @@ runRouter.post("/:id/resume", async (req, res, next) => {
 // skipped. Dark with JOB_STATE_DUAL_WRITE off (409 retry_disabled): the
 // heartbeat and `retry_count` are only maintained with the flag on.
 const retryCodes = (status: number, code: string, details?: unknown) => new AppError(status, code, details, code);
-class RetryConflict extends Error {}
+class RetryConflict extends Error {
+  constructor(readonly found: TransitionOutcome) { super(); }
+}
 class RetryBudgetRace extends Error {}
 
 /**
@@ -718,22 +720,23 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const tenantScope = { pipeline: { company: { tenantId } } };
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
     // What the undo puts back: as this transaction found the run, not as it was read above.
-    let found: { from: JobState; completedAt: Date | null } = { from: cur, completedAt: run.completedAt };
+    const found: { from: JobState; completedAt: Date | null; pause?: string[] } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
         await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
         if (!first.ok) {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");
-          throw new RetryConflict(); // fresh read no longer FAILED/PAUSED, or lost race: someone else won
+          throw new RetryConflict(first); // fresh read no longer FAILED/PAUSED, stopped hard, or lost race
         }
         await askForBudget(tx, { tenantId, runId: run.id }, first.from);
-        await leaveToolPause(tx, run.id, tenantId);
+        // As in /resume: beside a paused step another one may still be at work.
+        found.pause = await leaveToolPause(tx, run.id, tenantId, async (db) => first.from !== "PAUSED" || noStepAtWork(db, run.id, tenantId));
         assertTransitioned(await transitionRun(tx, run.id, "RUNNING", { tenantId, dualWrite: true }), {
           status: 409,
           message: "Run cannot be resumed from its current state",
         });
-        found = { from: first.from, ...await endOfLastTry(tx, run.id, tenantId) };
+        Object.assign(found, { from: first.from, ...await endOfLastTry(tx, run.id, tenantId) });
         // Retry accounting + a fresh heartbeat (the old one is stale) in the winner's tx.
         // Koşullu artış: kota kararı CAS öncesi okumaya dayanır; araya başka retry girdiyse
         // sayaç limitin altında kalmazsa artmaz → tx rollback, limit asla aşılmaz.
@@ -760,7 +763,14 @@ runRouter.post("/:id/retry", async (req, res, next) => {
         });
       });
     } catch (err) {
-      if (err instanceof RetryConflict) throw retryCodes(409, "already_retrying");
+      if (err instanceof RetryConflict) {
+        // Only a run that works, or that another request holds just now, is being retried. One that a person stopped is not.
+        const lost = !err.found.ok && err.found.reason === "lost_race";
+        const now = lost ? await prisma.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { status: true, state: true } }) : null;
+        const state = now ? currentJobState(now.status, now.state) : "from" in err.found ? err.found.from : null;
+        const works = state === "RUNNING" || state === "RESUMING" || (lost && (state === "FAILED" || state === "PAUSED"));
+        throw retryCodes(409, works ? "already_retrying" : "run_not_retryable");
+      }
       if (err instanceof RetryBudgetRace) throw retryCodes(409, "retry_budget_exhausted", { reason: "retry limit reached concurrently", stopped: ["retries"] });
       throw err;
     }
@@ -773,7 +783,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     } catch (err) {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
-        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt });
+        const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt }, found.pause);
         if (!reverted) return;
         await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);

@@ -113,6 +113,15 @@ export async function currentOwner(tx: Prisma.TransactionClient, tenantId: strin
   return owners.length === 1 ? owners[0].id : null;
 }
 
+/** Everybody who owns the company now: a paused run is told to each of them. */
+export async function currentOwners(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
+  const owners = await tx.$queryRaw<{ id: string }[]>`
+    SELECT u.id FROM company_members m JOIN users u ON u.id=m.user_id AND u.tenant_id=m.tenant_id
+    WHERE m.company_id=${companyId} AND m.tenant_id=${tenantId} AND m.role='OWNER'
+    ORDER BY u.id FOR SHARE OF m,u`;
+  return owners.map((owner) => owner.id);
+}
+
 export function checkDispatch(d: Dispatch) {
   return tenantTx(async (tx) => {
     const { tenantId, runId, runStepId: stepId } = d;
@@ -157,7 +166,7 @@ export function finishTool(d: Dispatch, outcome: "success" | "failure", transact
       if (receipt.reason && !receipt.resumed) return "pause" as const;
       return works ? "duplicate" as const : "drain" as const;
     }
-    const owner = await currentOwner(tx, tenantId, d.companyId);
+    const owners = await currentOwners(tx, tenantId, d.companyId);
 
     const last = await tx.runToolCompletion.findFirst({ where: { ...scope, sequence: { not: null } }, orderBy: { sequence: "desc" } });
     const sequence = Number(last?.sequence ?? 0n) + 1;
@@ -188,7 +197,7 @@ export function finishTool(d: Dispatch, outcome: "success" | "failure", transact
         // The run of a rerun is over and cannot wait for anyone: the step ends, the person who asked reads why, and nothing stays
         // open that would hold up the next rerun or a retry of the run.
         ...(pause ? d.rerun ? { reason: "repeated_tool", owner: "", claimed: true, resumed: true }
-          : { reason: "repeated_tool", owner: owner ?? "", claimed: !owner } : {}),
+          : { reason: "repeated_tool", owner: owners.join(","), claimed: !owners.length } : {}),
       },
     });
     if (pause && !d.rerun && !(await transitionRun(tx, runId, "PAUSED", { tenantId, onlyIfStatus: ["RUNNING"] })).ok)

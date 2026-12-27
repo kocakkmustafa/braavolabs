@@ -70,6 +70,7 @@ vi.mock("../../../lib/db", () => {
   return {
     prisma: {
       run: {
+        findFirst: txRun.findFirst, // read again after a lost race
         findUnique: async ({ include }: { include: { steps: { select: Record<string, boolean> } } }) => ({
           ...store.row,
           steps: store.steps.map((step) => Object.fromEntries(Object.keys(include.steps.select).map((key) => [key, step[key]]))),
@@ -296,6 +297,16 @@ describe("POST /runs/:id/retry", () => {
     expect(enqueueRunMock).not.toHaveBeenCalled();
     expect(activityLogCreate).not.toHaveBeenCalled();
   });
+
+  it.each([["CANCELLED", "run_not_retryable"], ["COMPLETED", "run_not_retryable"], ["PAUSED", "already_retrying"]])(
+    "race: the run became %s between read and write → 409 %s, no enqueue", async (status, code) => {
+      store.beforeWrite = () => { store.row.status = status; store.row.state = status; };
+      const { nextErr } = await invoke(retry);
+      expect(nextErr?.statusCode).toBe(409);
+      expect(nextErr?.message).toBe(code);
+      expect(enqueueRunMock).not.toHaveBeenCalled();
+      expect(activityLogCreate).not.toHaveBeenCalled();
+    });
 
   it("another tenant's run → 404, nothing written", async () => {
     store.tenant = "none";
