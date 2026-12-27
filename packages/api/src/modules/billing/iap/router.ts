@@ -1223,7 +1223,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       // BRA-327 (additive): "in_grace_period" while the store retries payment, with the end of that extension.
       ...presentEntitlement(projection.winner, projection.effectiveTier !== null),
       // Additive, each only when it says something: what else a phone has to know before it sells a plan.
-      ...(beside?.unrecordedPlan ? { unrecordedPlan: true } : {}),
+      ...(beside?.unrecordedPlan || beside?.storePlanRuns ? { unrecordedPlan: true } : {}),
       ...(beside?.storePlanPaused ? { storePlanPaused: beside.storePlanPaused } : {}),
       ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
       ...(beside?.storeHoldEndsAt ? { storeHoldEndsAt: beside.storeHoldEndsAt } : {}),

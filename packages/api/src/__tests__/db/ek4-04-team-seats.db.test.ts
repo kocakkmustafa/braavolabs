@@ -793,13 +793,17 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       await plan({ legacyPlan });
       expect(await sale()).toEqual([false, 200]);
     }
+    // An id Stripe proves to be of nothing that runs stands in nobody's way.
     await plan({ plan: "FREE", stripeSubscriptionId: `sub_${randomUUID()}` });
-    expect(await sale()).toEqual([true, 409]);
+    expect(await sale()).toEqual([true, 200]);
     await plan({ stripeSubscriptionId: null });
     const mobile = await db.mobileSubscription.create({ data: { tenantId, provider: "google", productId: "p", originalTransactionId: googleId(), status: "active",
       planTier: "INDIVIDUAL", startedAt: new Date(), expiresAt: new Date(Date.now() + DAY) } });
     expect(await sale()).toEqual([true, 409]);
     await db.mobileSubscription.update({ where: { id: mobile.id }, data: { expiresAt: new Date(Date.now() - DAY) } });
+    // It may just have renewed; cancelled, it is over.
+    expect(await sale()).toEqual([false, 409]);
+    await db.mobileSubscription.update({ where: { id: mobile.id }, data: { autoRenew: false } });
     expect(await sale()).toEqual([false, 200]);
     await db.mobileSubscription.update({ where: { id: mobile.id }, data: { status: "in_grace_period" } });
     expect(await sale()).toEqual([true, 409]);
