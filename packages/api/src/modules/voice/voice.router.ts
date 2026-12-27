@@ -1,3 +1,4 @@
+import { paidOnce } from "../../middleware/paid-once";
 import { memberCompany } from "../../lib/company-scope";
 /**
  * Voice agent router.
@@ -155,7 +156,7 @@ const outboundSchema = z.object({
   calleeNumber: z.string().regex(phoneRegex, "calleeNumber must be E.164"),
   prompt: z.string().min(1).max(2000),
 });
-voiceRouter.post("/agents/:id/dial", async (req, res, next) => {
+voiceRouter.post("/agents/:id/dial", paidOnce("voice.dial", { idsOnly: true }), async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     assertOutboundFeatureEnabled("voice");

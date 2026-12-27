@@ -1,8 +1,9 @@
 /**
  * What a phone is told before it sells a plan, and what is kept of a Google purchase while GOOGLE_PURCHASE_LINEAGE is
- * off. Real routes and PostgreSQL (owner and aicos_app); Google is a fake behind `fetch`, no provider is called.
+ * off. Real routes and PostgreSQL (owner and aicos_app); Google and Apple are fakes behind `fetch` (Apple's certificate
+ * chain is tested in jws*.test.ts), no provider is called.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
@@ -13,9 +14,18 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harnes
 bindEnvToTestDb();
 const DAY = 86_400_000;
 const PRODUCT = "com.braavolabs.individual.monthly";
-const stripe = vi.hoisted(() => ({ subscription: null as null | Record<string, unknown> }));
+const BUNDLE = "com.example.plan";
+type Answer = { state: "found"; subscription: Record<string, unknown> } | { state: "none"; customerGone?: true } | { state: "unknown" | "unread" };
+const stripe = vi.hoisted(() => ({ answer: { state: "none" } as Answer, checkouts: 0, asked: [] as object[] }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
-  ...await original<typeof import("@ai-company-os/integrations")>(), getSubscription: async () => stripe.subscription,
+  ...await original<typeof import("@ai-company-os/integrations")>(), 
+  askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); return stripe.answer; },
+  createCustomer: async () => `cus_${randomUUID()}`,
+  createCheckoutSession: async () => { stripe.checkouts += 1; return "https://checkout.example.invalid"; },
+}));
+vi.mock("../../modules/billing/iap/jws", async (original) => ({
+  ...await original<typeof import("../../modules/billing/iap/jws")>(),
+  verifyAppleJws: async (jws: string) => JSON.parse(Buffer.from(jws.split(".")[1]!, "base64url").toString()),
 }));
 vi.mock("google-auth-library", () => ({
   JWT: class { transporter = { interceptors: { request: { add: () => undefined } } }; async getAccessToken() { return { token: randomUUID() }; } },
@@ -27,6 +37,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
   const tenants: string[] = [];
   /** Google: purchase -> the purchase it replaced. A forgotten one answers 410. */
   const google = { linked: new Map<string, string | null>(), forgotten: new Set<string>() };
+  /** Apple: purchase -> what it says about it. Without an entry it does not answer. */
+  const apple = new Map<string, { status: number; autoRenew: boolean; environment?: string; bundleId?: string; productId?: string }>();
+  const signed = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
+  function appleServer(url: string): Response {
+    const id = decodeURIComponent(url.split("/subscriptions/")[1] ?? "");
+    const said = apple.get(id);
+    if (!said) return new Response("{}", { status: 500 });
+    const { status, autoRenew, environment = "Production", bundleId = BUNDLE, productId = PRODUCT } = said;
+    if ((environment === "Sandbox") !== url.includes("sandbox")) return new Response("{}", { status: 404 });
+    return Response.json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: id, status,
+      signedTransactionInfo: signed({ originalTransactionId: id, bundleId, productId, environment, originalPurchaseDate: Date.now() - 90 * DAY, expiresDate: Date.now() - 3 * DAY }),
+      signedRenewalInfo: signed({ originalTransactionId: id, autoRenewStatus: autoRenew ? 1 : 0 }) }] }] });
+  }
   let server: Server;
   let base = "";
   let env: typeof import("../../config/env").env;
@@ -39,8 +62,15 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     vi.stubEnv("STRIPE_WEBHOOK_SECRET", randomUUID());
     vi.stubEnv("GOOGLE_PLAY_PACKAGE_NAME", "com.example.plan");
     vi.stubEnv("GOOGLE_PLAY_SERVICE_ACCOUNT_JSON", Buffer.from(JSON.stringify({ client_email: "x@example.invalid", private_key: randomUUID() })).toString("base64"));
+    vi.stubEnv("APPLE_ISSUER_ID", randomUUID());
+    vi.stubEnv("APPLE_KEY_ID", "K1");
+    vi.stubEnv("APPLE_BUNDLE_ID", BUNDLE);
+    vi.stubEnv("APPLE_PRIVATE_KEY", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+    vi.stubEnv("STRIPE_CREATOR_PRICE_ID", `price_${randomUUID()}`);
+    vi.stubEnv("STRIPE_PRO_PRICE_ID", `price_${randomUUID()}`);
     const real = globalThis.fetch;
     vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith("https://api.storekit")) return appleServer(String(url));
       if (!String(url).includes("androidpublisher")) return real(url, init);
       const token = decodeURIComponent(String(url).split("/tokens/")[1] ?? "").replace(/:acknowledge$/, "");
       if (init?.method === "POST") return new Response("{}");
@@ -65,7 +95,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { stripe.subscription = null; env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
+  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -76,7 +106,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     await db.$disconnect();
   });
 
-  async function workspace(tenant: { plan?: "FREE" | "MANUAL_REVIEW"; legacyPlan?: "BUSINESS"; stripeSubscriptionId?: string } = {}) {
+  async function workspace(tenant: { plan?: "FREE" | "MANUAL_REVIEW"; legacyPlan?: "BUSINESS"; stripeSubscriptionId?: string; stripeCustomerId?: string } = {}) {
     const tenantId = randomUUID();
     tenants.push(tenantId);
     await db.tenant.create({ data: { id: tenantId, name: "plan", slug: tenantId, plan: "FREE", ...tenant } });
@@ -169,15 +199,114 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       await db.entitlementEvent.create({ data: { tenantId: w.tenantId, source: "apple", streamId: streamOf("apple", randomUUID()), sourceEventId: randomUUID(),
         type: "purchase", planTier: "BUSINESS", sourceTimestamp: new Date(Date.now() - 40 * DAY), expiresAt: new Date(Date.now() + days * DAY), autoRenew: false } });
       expect(await w.said()).toMatchObject({ effectiveTier: null, hasManualReview: waits });
+      expect((await w.call("POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(waits ? 409 : 200);
     }
   });
 
   it("says when Stripe did not answer about a subscription on record", async () => {
     const w = await workspace({ stripeSubscriptionId: `sub_${randomUUID()}` });
+    stripe.answer = { state: "unread" };
     expect((await w.call("GET", "/billing/subscription")).body).toMatchObject({ subscription: null, subscriptionUnread: true });
-    stripe.subscription = { id: "sub_x", status: "canceled", current_period_end: 1, cancel_at_period_end: false };
+    expect((await w.call("GET", "/billing/subscription")).body).not.toHaveProperty("subscriptionUnknown");
+    stripe.answer = { state: "found", subscription: { id: "sub_x", status: "canceled", current_period_end: 1, cancel_at_period_end: false } };
     expect((await w.call("GET", "/billing/subscription")).body).not.toHaveProperty("subscriptionUnread");
+    stripe.answer = { state: "unread" };
     expect((await (await workspace()).call("GET", "/billing/subscription")).body).not.toHaveProperty("subscriptionUnread");
+    // Paid on the web a moment ago, the notice is late: the customer is asked about, so the phone sells nothing beside it.
+    const late = await workspace({ stripeCustomerId: `cus_${randomUUID()}` });
+    expect((await late.call("GET", "/billing/subscription")).body).toMatchObject({ subscription: null, subscriptionUnread: true });
+    stripe.answer = { state: "found", subscription: { id: "sub_y", status: "active", current_period_end: 1, cancel_at_period_end: false } };
+    expect((await late.call("GET", "/billing/subscription")).body).toMatchObject({ subscription: { status: "active" } });
+  });
+
+  it("a subscription Stripe no longer has is none; one it cannot place needs a person", async () => {
+    const w = await workspace({ stripeSubscriptionId: `sub_${randomUUID()}`, stripeCustomerId: `cus_${randomUUID()}` });
+    const read = async () => (await w.call("GET", "/billing/subscription")).body;
+    expect(await read()).toMatchObject({ subscription: null });
+    expect(await read()).not.toHaveProperty("subscriptionUnread");
+    stripe.answer = { state: "unknown" };
+    // An older phone reads the first word, a newer one the second.
+    expect(await read()).toMatchObject({ subscription: null, subscriptionUnread: true, subscriptionUnknown: true });
+  });
+
+  it.each([
+    ["the purchase was cancelled", { status: 2, autoRenew: false }, true],
+    ["it was cancelled while the payment failed", { status: 3, autoRenew: false }, true],
+    ["it was refunded", { status: 5, autoRenew: true }, true],
+    ["it still collects the payment", { status: 3, autoRenew: true }, false],
+    ["it renewed", { status: 1, autoRenew: true }, false],
+    ["it runs until its end", { status: 1, autoRenew: false }, false],
+    ["it is in grace", { status: 4, autoRenew: false }, false],
+    ["nothing (no answer)", null, false],
+    ["something about another app", { status: 2, autoRenew: false, bundleId: "com.example.other" }, false],
+    ["something about another product", { status: 2, autoRenew: false, productId: "com.example.other" }, false],
+    ["something about a test purchase", { status: 2, autoRenew: false, environment: "Sandbox" }, false],
+  ])("a cancel we were never told of: Apple says %s", async (_what, answer, free) => {
+    for (const status of ["active", "expired"]) {
+      const w = await workspace();
+      const row = await w.bought(status, 3);
+      await w.review(row.id);
+      if (answer) apple.set(row.originalTransactionId, answer);
+      expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, ...(free ? { manualReviewEnded: true } : { paymentRetry: "apple" }) });
+      const { body } = await w.call("GET", "/billing/iap/entitlement");
+      // Until the store has to have given up, at the latest.
+      if (free) expect(body).not.toHaveProperty("storeHoldEndsAt");
+      else expect(body.storeHoldEndsAt).toBe(new Date(row.expiresAt.getTime() + 60 * DAY).toISOString());
+      expect(await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).toMatchObject(free ? { status: 200 } : { status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+      // Only read: what the store says is written by its own notices and the sweeper.
+      expect(await db.mobileSubscription.findUnique({ where: { id: row.id } })).toMatchObject({ status, autoRenew: true });
+    }
+  });
+
+  it("the web sells no second plan beside one that pays, or may pay, somewhere else, seats on or off", async () => {
+    const refused = { status: 409, body: { code: "PLAN_ALREADY_PAID" } };
+    for (const seats of ["", "true"]) {
+      vi.stubEnv("TEAM_SEATS", seats);
+      stripe.checkouts = 0;
+      const running = await workspace();
+      const row = await running.bought("active", -5);
+      for (const plan of ["INDIVIDUAL", "TEAM"]) expect(await running.call("POST", "/billing/checkout", { plan })).toMatchObject(refused);
+      await db.entitlementEvent.create({ data: { tenantId: running.tenantId, source: "apple", streamId: streamOf("apple", row.originalTransactionId), sourceEventId: randomUUID(),
+        type: "purchase", planTier: "INDIVIDUAL", sourceTimestamp: new Date(Date.now() - DAY), expiresAt: row.expiresAt, autoRenew: true } });
+      expect(await running.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(refused);
+      for (const [status, ended] of [["expired", 3], ["paused", 10]] as const) {
+        const w = await workspace();
+        await w.bought(status, ended, { provider: "google" });
+        expect(await w.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(refused);
+      }
+      // Nobody knows where to end these: the answer sends to support instead.
+      const unplaced = { status: 409, body: { code: "PLAN_NOT_CHECKED" } };
+      const old = await workspace({ plan: "MANUAL_REVIEW", legacyPlan: "BUSINESS" });
+      expect(await old.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(unplaced);
+      const review = await workspace();
+      await review.review(randomUUID());
+      expect(await review.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(unplaced);
+      expect([stripe.asked, stripe.checkouts]).toEqual([[], 0]);
+
+      // Stripe is asked last, by the customer too: a subscription whose notice never came is found.
+      const ids = { stripeSubscriptionId: `sub_${randomUUID()}`, stripeCustomerId: `cus_${randomUUID()}` };
+      const web = await workspace(ids);
+      const buy = () => web.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" });
+      const found = (status: string): Answer => ({ state: "found", subscription: { id: "sub_x", status } });
+      for (const status of ["active", "past_due", "unpaid", "paused"]) { stripe.answer = found(status); expect(await buy()).toMatchObject(refused); }
+      expect(stripe.asked[0]).toEqual({ subscriptionId: ids.stripeSubscriptionId, customerId: ids.stripeCustomerId });
+      for (const state of ["unread", "unknown"] as const) {
+        stripe.answer = { state };
+        expect(await buy()).toMatchObject({ status: 503, body: { code: "PLAN_NOT_CHECKED" } });
+      }
+      expect(stripe.checkouts).toBe(0);
+      for (const answer of [found("canceled"), { state: "none" } as const]) { stripe.answer = answer; expect((await buy()).status).toBe(200); }
+      expect(await (await workspace()).call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 200 });
+      expect(stripe.checkouts).toBe(3);
+      // A customer of Stripe's test mode cannot pay: a new one is made.
+      const testMode = await workspace({ stripeCustomerId: `cus_${randomUUID()}` });
+      const before = (await db.tenant.findUniqueOrThrow({ where: { id: testMode.tenantId } })).stripeCustomerId;
+      stripe.answer = { state: "none", customerGone: true };
+      expect((await testMode.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(200);
+      expect((await db.tenant.findUniqueOrThrow({ where: { id: testMode.tenantId } })).stripeCustomerId).not.toBe(before);
+      stripe.answer = { state: "none" };
+      stripe.asked = [];
+    }
   });
 
   it("a Google chain recorded while the lineage switch was off keeps its plan when it is on", async () => {

@@ -26,7 +26,7 @@ async function call(method: "get" | "post", path: string, body: unknown = {}) {
   const params = path.includes(":id") ? { id: ID } : {};
   for (const h of layer.stack) {
     let advanced = false;
-    await h.handle({ path, body, params, auth }, res, (e?: unknown) => { advanced = true; error = e; });
+    await h.handle({ path, body, params, auth, query: {} }, res, (e?: unknown) => { advanced = true; error = e; });
     if (error || !advanced) break;
   }
   return { res, error };

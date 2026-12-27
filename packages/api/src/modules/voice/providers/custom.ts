@@ -14,7 +14,7 @@ import { decrypt } from "../../../lib/encryption";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
 import { assertSafeExternalUrl, safeExternalFetch, SsrfError } from "../../../lib/ssrf";
-import { callUnconfirmed } from "../call-outcome";
+import { beforeCall, CALL_REQUEST_MS, callUnconfirmed } from "../call-outcome";
 import type { VoiceProviderAdapter } from "../voice.service";
 
 interface CustomCreds {
@@ -56,7 +56,7 @@ async function getCreds(voiceAgentId: string): Promise<CustomCreds> {
 
 export const customAdapter: VoiceProviderAdapter = {
   async placeOutboundCall(input) {
-    const creds = await getCreds(input.voiceAgent.id);
+    const creds = await beforeCall(() => getCreds(input.voiceAgent.id));
     let res: Response;
     let leaving = false;
     try {
@@ -76,7 +76,7 @@ export const customAdapter: VoiceProviderAdapter = {
             disclosure: input.disclosure,
             prompt: `Begin the call by saying exactly: "${input.disclosure}"\n\n${input.prompt}`,
           }),
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(CALL_REQUEST_MS),
         },
         { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "voice" },
           // Asked for once the address is accepted, right before the request goes out.

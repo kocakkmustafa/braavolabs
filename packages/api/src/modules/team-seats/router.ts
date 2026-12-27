@@ -124,14 +124,19 @@ const quantitySchema = z.object({
 /** Two managers at one moment would both see the old number, and the last one would win: read and update are one step. */
 async function changeQuantityOnce(who: { tenantId: string; userId: string }, wish: z.infer<typeof quantitySchema>) {
   const key = `team-seats:quantity:${who.tenantId}`;
-  if (await redis.set(key, "1", "EX", 120, "NX") === null) {
-    throw new AppError(409, "The number of bought seats is being changed right now. Load it again.", undefined, "SEATS_STALE");
-  }
-  // If the release fails the claim ends by itself.
-  try { return await changeQuantity(who, wish); } finally { await redis.del(key).catch(() => undefined); }
+  const mine = randomUUID();
+  const taken = () => new AppError(409, "The number of bought seats is being changed right now. Load it again.", undefined, "SEATS_STALE");
+  if (await redis.set(key, mine, "EX", 120, "NX") === null) throw taken();
+  // Reading took longer than the claim lasts: the next manager may be changing the number, so this one sends nothing.
+  const stillMine = async () => { if (await redis.eval(KEEP_CLAIM, 1, key, mine, 300) !== 1) throw taken(); };
+  // Only the own claim: that of the next manager stays. If the release fails the claim ends by itself.
+  try { return await changeQuantity(who, wish, stillMine); } finally { await redis.eval(END_CLAIM, 1, key, mine).catch(() => undefined); }
 }
 
-async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: string }, { quantity, expectedQuantity }: z.infer<typeof quantitySchema>) {
+const KEEP_CLAIM = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end return redis.call('expire', KEYS[1], ARGV[2])`;
+const END_CLAIM = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end return redis.call('del', KEYS[1])`;
+
+async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: string }, { quantity, expectedQuantity }: z.infer<typeof quantitySchema>, stillMine: () => Promise<void>) {
   const config = stripeConfig();
   const state = await readSeats(tenantId);
   const streams = state.streams.filter(s => s.source === "stripe");
@@ -157,6 +162,7 @@ async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: 
     const log = (action: string) => prisma.activityLog.create({ data: {
       tenantId, actor: userId, action, resource: "tenant", resourceId: tenantId, details: { from: item.quantity, to: quantity },
     } });
+    await stillMine();
     await log("billing.seat_quantity_requested");
     await updateSubscriptionSeats(config, streamId, item.id, quantity, quantity > item.quantity);
     await log("billing.seat_quantity_changed");

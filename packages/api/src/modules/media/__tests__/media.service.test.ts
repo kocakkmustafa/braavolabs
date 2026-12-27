@@ -32,6 +32,7 @@ vi.mock("../../../lib/encryption", () => ({
   decryptForTenant: (...a: unknown[]) => decryptForTenantMock(...a),
 }));
 
+import { isDeniedBeforeSend } from "../../../lib/egress-rules";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
 import {
@@ -92,6 +93,17 @@ describe("getTenantMediaKey", () => {
     await expect(getTenantMediaKey(TENANT, "FAL")).rejects.toMatchObject({
       message: expect.stringMatching(/BYOK-only/i),
     });
+  });
+
+  it.each([
+    ["cannot be decrypted", () => decryptForTenantMock.mockImplementationOnce(() => { throw new Error("bad tag"); })],
+    ["cannot be read", () => mediaProviderKeyFindUnique.mockRejectedValueOnce(new Error("connection lost"))],
+  ])("a key that %s: marked as not sent, so it is recorded without a cost", async (_case, broken) => {
+    broken();
+    const err = await getTenantMediaKey(TENANT, "FAL").catch((e: unknown) => e) as AppError;
+    expect(err).toBeInstanceOf(AppError);
+    expect(isDeniedBeforeSend(err)).toBe(true);
+    expect(err.message).toMatch(/Nothing was sent/);
   });
 
   it("key row exists → decrypts with the composite (tenantId, provider) lookup and returns the plaintext key", async () => {

@@ -2066,6 +2066,7 @@
         "timeout": "Żądanie przekroczyło limit czasu.",
         "network": "Nie można połączyć się z serwerem. Sprawdź połączenie i spróbuj ponownie.",
         "noProvider": "Nie skonfigurowano dostawcy AI. Dodaj go w Ustawieniach i spróbuj ponownie.",
+        "paidBefore": "To żądanie zostało już raz wysłane i mogło zostać opłacone, ale jego wynik nie jest już dostępny. Najpierw sprawdź, czy wynik istnieje: ponowne uruchomienie może znów kosztować.",
         "badDraft": "Szkic nie został przyjęty. Opisz agenta inaczej i przygotuj nowy szkic.",
         "badResponse": "Odpowiedź serwera jest niezrozumiała. Nic nie pokazano jako zapisane.",
         "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
@@ -3911,12 +3912,14 @@
       "signIn": "Zaloguj się",
       "forbidden": "Nie masz uprawnień do tego widoku. Jeśli dostęp wydaje się nieprawidłowy, skontaktuj się z pomocą.",
       "network": "Nie można połączyć się z serwerem. Sprawdź połączenie i spróbuj ponownie.",
+      "planUnchecked": "Nie udało się sprawdzić, czy ten obszar opłaca już plan, więc nic nie zostało sprzedane. Spróbuj ponownie później lub napisz do pomocy.",
       "rateLimit": "Zbyt wiele żądań. Odczekaj przed ponowieniem.",
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
       "seat": "Nie masz miejsca w zespole. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
       "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony.",
+      "paidBefore": "To żądanie zostało już raz wysłane i mogło zostać opłacone, ale jego wynik nie jest już dostępny. Najpierw sprawdź, czy wynik istnieje: ponowne uruchomienie może znów kosztować.",
       "modelEnded": "Ten model nie jest już oferowany. Wybierz inny."
     },
     "forecast": {

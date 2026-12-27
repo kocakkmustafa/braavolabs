@@ -314,7 +314,7 @@ export function mountScreen(
   vi.stubGlobal("fetch", async (url: string, init: any) => {
     const call = {
       method: init.method ?? "GET",
-      path: url.replace(transport.API_BASE, ""),
+      path: url.replace(transport.API_BASE, "").replace(/\?once=[0-9a-f-]{36}$/, ""), // the id of one press: paid-once.test.ts
       body: init.body ? JSON.parse(init.body) : undefined,
     };
     h.calls.push(call);

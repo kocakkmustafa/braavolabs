@@ -30,16 +30,16 @@ import {
   createCheckoutSession,
   createCustomerPortalSession,
   getSubscription,
-  isStripeEgressRefusal,
   constructWebhookEvent,
   getInvoiceChange,
 } from "@ai-company-os/integrations";
 import type { StripeConfig } from "@ai-company-os/integrations";
 import { runWithTenant } from "../../lib/tenant-context";
 import { teamSeatsEnabled } from "../team-seats/settings";
-import { openMemberCount, readSeats, renewalsSince, TAKEN_BACK, teamPeriodPaidBack } from "../team-seats/store";
+import { openMemberCount, renewalsSince, TAKEN_BACK, teamPeriodPaidBack } from "../team-seats/store";
 import { isSeatChange, paysOnlyPast, stripePeriodStart, recordStripeSeats } from "../team-seats/stripe-seats";
 import { seatsRouter } from "../team-seats/router";
+import { refuseSecondPlan, stripeAnswer } from "./second-plan";
 
 // A crashed handler must become retryable. A claim only excludes overlapping
 // deliveries within this window, not a handler that runs longer than it.
@@ -255,19 +255,11 @@ authedRouter.get("/subscription", async (req, res, next) => {
     });
     if (!tenant) throw new AppError(404, "Tenant not found");
 
-    let subscription = null;
-    if (tenant.stripeSubscriptionId) {
-      try {
-        const config = getStripeConfig();
-        subscription = await getSubscription(config, tenant.stripeSubscriptionId);
-      } catch (err) {
-        // The outbound rules refused the read: "no subscription" would be false.
-        if (isStripeEgressRefusal(err)) {
-          throw new AppError(503, "Subscription status is unavailable: outbound destination rules refused the request to Stripe.", undefined, "STRIPE_EGRESS_DENIED");
-        }
-        // Stripe not configured or subscription not found
-      }
-    }
+    // Our own outbound rules refusing the read throws: "no subscription" would be false.
+    // A customer without a subscription on record may have paid just now, and the notice is still on its way.
+    const answer = !tenant.stripeSubscriptionId && !tenant.stripeCustomerId ? null
+      : env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET ? await stripeAnswer(getStripeConfig(), tenant) : { state: "unread" as const };
+    const subscription = answer?.state === "found" ? answer.subscription : null;
 
     res.json({
       plan: await getEffectivePlan(req.auth!.tenantId, tenant.plan),
@@ -280,8 +272,10 @@ authedRouter.get("/subscription", async (req, res, next) => {
             cancelAtPeriodEnd: subscription.cancel_at_period_end,
           }
         : null,
-      // Additive: there is a subscription on record and Stripe did not answer about it, which is not "none".
-      ...(tenant.stripeSubscriptionId && !subscription ? { subscriptionUnread: true } : {}),
+      // Additive: there may be a subscription and Stripe did not answer about it, which is not "none".
+      ...(answer?.state === "unread" || answer?.state === "unknown" ? { subscriptionUnread: true } : {}),
+      // Additive: Stripe answered and does not know the subscription; asking again does not help, a person has to look.
+      ...(answer?.state === "unknown" ? { subscriptionUnknown: true } : {}),
     });
   } catch (err) { next(err); }
 });
@@ -312,10 +306,8 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
     });
     if (!tenant) throw new AppError(404, "Tenant not found");
 
-    // EK4-04: a second subscription beside a running one would be paid twice.
-    if (teamSeatsEnabled() && (await readSeats(tenant.id)).pays) {
-      throw new AppError(409, "This workspace already pays for a plan. Change or end that plan where it was bought.", undefined, "PLAN_ALREADY_PAID");
-    }
+    // A second subscription beside one that runs, here or in a store, would be paid twice.
+    const { customerGone } = await refuseSecondPlan(config, tenant.id, tenant);
 
     // The current schema has no inactive-membership marker, so tenant users
     // are the canonical local active-seat proxy for this migration. Never
@@ -327,7 +319,7 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
       : 1;
 
     // Create Stripe customer if needed
-    let customerId = tenant.stripeCustomerId;
+    let customerId = customerGone ? null : tenant.stripeCustomerId;
     if (!customerId) {
       customerId = await createCustomer(
         config,
