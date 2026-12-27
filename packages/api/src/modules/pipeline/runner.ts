@@ -333,13 +333,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // (a webhook or the scheduler never passes POST /pipelines/:id/run). Fail closed, before any step.
   const playbookRefusal = await playbookRunGate(run, tenantId);
   if (playbookRefusal) {
-    const failed = await refuseWithCards(tenantId, runId, {
+    const failed = await refuseWithCards(tenantId, runId, playbookRefusal, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error: `Playbook replay refused (${playbookRefusal}).`, completedAt: new Date() },
     });
     if (failed.count) {
-      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
-        details: { reason: playbookRefusal } } });
       await publishRunEvent(runId, { type: "RUN_FAILED", error: `Playbook replay refused (${playbookRefusal}).`, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason: playbookRefusal }, "Pipeline runner: playbook replay refused");
@@ -350,13 +348,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   const costRefusal = runCostConsentEnabled() ? await costConsentRefusal(tenantId, runId) : null;
   if (costRefusal) {
     const error = `${costRefusal}: The approved cost limit can no longer be guaranteed, so nothing more was spent. Start the run again to see the current limit.`;
-    const failed = await refuseWithCards(tenantId, runId, {
+    const failed = await refuseWithCards(tenantId, runId, costRefusal, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
-      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
-        details: { reason: costRefusal } } });
       await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason: costRefusal }, "Pipeline runner: approved cost limit not enforced, refused");
@@ -368,13 +364,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   const digestRefusal = await admitDigestRun(run, tenantId);
   if (digestRefusal) {
     const { error, reason } = digestRefusal;
-    const failed = await refuseWithCards(tenantId, runId, {
+    const failed = await refuseWithCards(tenantId, runId, reason, {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
-      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
-        details: { reason } } });
       await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId, reason }, "Pipeline runner: digest run refused");
@@ -384,13 +378,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // KOD-02: a run started for one computer never starts work on the server: its pipeline was changed since the launch.
   if (targetRunRefused(run)) {
     const error = "This run was started for a computer, and its workflow is no longer a computer task. Nothing was run.";
-    const failed = await refuseWithCards(tenantId, runId, {
+    const failed = await refuseWithCards(tenantId, runId, "computer_task_changed", {
       where: { id: runId, status: { in: ["PENDING", "RUNNING"] }, ...ownerWhere(runId), pipeline: { company: { tenantId } } },
       data: { status: "FAILED", ...(run.state ? { state: "FAILED" as const } : {}), error, completedAt: new Date() },
     });
     if (failed.count) {
-      await prisma.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId,
-        details: { reason: "computer_task_changed" } } });
       await publishRunEvent(runId, { type: "RUN_FAILED", error, costUsd: Number(run.costUsd ?? 0) });
     }
     logger.warn({ runId }, "Pipeline runner: run for a computer refused");

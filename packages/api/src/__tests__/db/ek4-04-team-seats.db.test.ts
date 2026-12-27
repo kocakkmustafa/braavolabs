@@ -25,7 +25,10 @@ const stripe = vi.hoisted(() => ({
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
-  updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => { stripe.updates.push({ itemId, quantity, more }); },
+  updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => {
+    stripe.updates.push({ itemId, quantity, more });
+    await new Promise(go => setTimeout(go, 100));
+  },
   getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
@@ -38,14 +41,15 @@ vi.mock("../../modules/billing/iap/jws", async (original) => ({
 /** The part of the App Store Server API this path uses. */
 const apple = {
   chain: "", boughtDaysAgo: 1, environment: "Production", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
+  product: "com.braavolabs.team.monthly", graceEnds: 0,
   claims: new Map<string, string>(), requests: [] as string[],
   /** Holds the next claim until go(). */
   slow: null as Promise<void> | null, go: () => {}, waiting: 0,
 };
 const jws = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
 const appleTx = () => ({
-  originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: "com.braavolabs.team.monthly",
-  purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - apple.boughtDaysAgo * DAY, expiresDate: Date.now() + 20 * DAY,
+  originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: apple.product,
+  purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - apple.boughtDaysAgo * DAY, expiresDate: Date.now() + (apple.graceEnds ? -1 : 20) * DAY,
   environment: apple.environment, inAppOwnershipType: apple.ownership,
   // No management = an ordinary purchase without a seat number.
   ...(apple.management ? { quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management } } : {}),
@@ -58,8 +62,8 @@ async function held(init?: RequestInit) {
 function appleServer(url: string, init?: RequestInit): Response {
   const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
   if (url.includes("/inApps/v1/subscriptions/")) {
-    return json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: apple.chain, status: 1,
-      signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) }] }] });
+    return json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: apple.chain, status: apple.graceEnds ? 4 : 1,
+      signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1, ...(apple.graceEnds ? { gracePeriodExpiresDate: apple.graceEnds } : {}) }) }] }] });
   }
   if (apple.down) return json({ errorCode: 5000001 }, 500);
   const [, claimId] = url.match(/\/seats\/([^/]+)$/) ?? [];
@@ -153,7 +157,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
     vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "");
     Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
-    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, claims: new Map(), requests: [], slow: null, waiting: 0 });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, product: "com.braavolabs.team.monthly", graceEnds: 0, claims: new Map(), requests: [], slow: null, waiting: 0 });
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -252,6 +256,16 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await seats(owner)).capacity).toBe(4);
     expect((await change(owner, 1, ["assign", a])).body).toMatchObject({ result: "applied", revision: 2 });
     expect(await Promise.all([owner, a, b, c].map(p => start(seed, p)))).toEqual(Array(4).fill("may start"));
+  });
+
+  it("two managers buy seats at once: one number goes to Stripe, the other manager loads again", async () => {
+    const { seed, owner } = await team();
+    await link(seed);
+    await stripeSays(seed, 2, 400);
+    const both = await Promise.all([5, 7].map(quantity => call(owner, "POST", "/billing/seats/quantity", { quantity, expectedQuantity: 2 })));
+    expect(both.map(r => r.status).sort()).toEqual([202, 409]);
+    expect(both.find(r => r.status === 409)!.body.code).toBe("SEATS_STALE");
+    expect(stripe.updates).toHaveLength(1);
   });
 
   it("two managers change the same seats at once: exactly one wins", async () => {
@@ -780,5 +794,20 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
     expect(stripe.checkout).toEqual([3]);
     expect([await rows(seed.tenantId), apple.requests.length]).toEqual([0, 0]);
+  });
+
+  it("switched off: Restore in grace names the end of the grace, and a plan changed in the App Store is the one read next", async () => {
+    vi.stubEnv("TEAM_SEATS", "");
+    const { seed, owner } = await team();
+    apple.product = "com.braavolabs.individual.monthly";
+    apple.graceEnds = Date.now() + 5 * DAY;
+    const restored = await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: apple.product });
+    expect(restored.body).toMatchObject({ outcome: "granted", providerStatus: "in_grace_period", expiresAt: new Date(apple.graceEnds).toISOString() });
+
+    apple.graceEnds = 0;
+    apple.product = "com.braavolabs.team.monthly";
+    expect((await call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationType: "DID_CHANGE_RENEWAL_PREF", subtype: "UPGRADE", notificationUUID: randomUUID(), signedDate: Date.now(),
+      data: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", signedTransactionInfo: jws(appleTx()), signedRenewalInfo: jws({ autoRenewStatus: 1 }) } }) })).status).toBe(200);
+    expect(await db.mobileSubscription.findFirst({ where: { tenantId: seed.tenantId }, select: { productId: true } })).toEqual({ productId: "com.braavolabs.team.monthly" });
   });
 });

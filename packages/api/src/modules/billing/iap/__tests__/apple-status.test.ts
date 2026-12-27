@@ -146,4 +146,16 @@ describe("Apple Server API: store environment", () => {
       expect(resolveEntitlement(combineStreams(state ? [state] : [], NOW), NOW)).toBe("INDIVIDUAL");
     }
   });
+
+  it("a customer with two subscription groups: the one that was asked for counts, wherever it stands in the answer", async () => {
+    const other = serverResponse(2, EXPIRED).data[0]!;
+    other.lastTransactions[0] = { ...other.lastTransactions[0]!, originalTransactionId: "other-chain",
+      signedTransactionInfo: jws({ originalTransactionId: "other-chain", productId: "com.braavolabs.other.monthly", originalPurchaseDate: 0, expiresDate: EXPIRED.getTime() }) };
+    const asked = serverResponse(1, FUTURE).data[0]!;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [other, asked] }), { status: 200 })));
+    for (const receipt of ["local-original-transaction", "a-later-renewal"]) {
+      await expect(verifyAppleReceipt(receipt, PRODUCT)).resolves.toMatchObject({ originalTransactionId: "local-original-transaction", status: "active" });
+    }
+    await expect(verifyAppleReceipt("other-chain", PRODUCT)).rejects.toMatchObject({ statusCode: 400 });
+  });
 });

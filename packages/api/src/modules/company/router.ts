@@ -370,6 +370,7 @@ companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
       description += `\n\nCustom pipeline steps: ${body.customPipelineSteps.join(", ")}`;
     }
 
+    await precheckAgentCapacity(req.auth!.tenantId); // before the model is paid: confirm would refuse the company anyway
     const session = await startBuildSession(req.auth!.tenantId, description);
 
     if (session.status === "error") {
@@ -405,6 +406,7 @@ companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, r
       .object({ answer: z.string().min(1) })
       .parse(req.body);
 
+    await precheckAgentCapacity(req.auth!.tenantId);
     const session = await continueBuildSession(req.params.sessionId as string, req.auth!.tenantId, answer);
 
     res.json({

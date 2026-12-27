@@ -33,7 +33,6 @@ export const generationRoutes: ReadonlyArray<readonly ["post" | "patch" | "put",
   ["post", "/memory/consolidate"],
   ["post", "/settings/ai-config/test"],
   ["post", "/bench/evaluations"],
-  ["post", "/bench/run"],
   ["post", "/onboarding/validate-key"],
   ["post", "/onboarding/forge/validate"],
   // starts, continues or steers a run
