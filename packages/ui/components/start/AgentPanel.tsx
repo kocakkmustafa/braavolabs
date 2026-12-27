@@ -5,6 +5,7 @@
  */
 import Link from "next/link";
 import { canSendAgain, descriptionProblem, mayBeSaved, type ComposerState } from "../../lib/ux-agents/agents";
+import { BecauseText } from "../RefusalText";
 import DraftPreview from "../agents/DraftPreview";
 import type { T } from "../plan/PlanParts";
 import { btn, btnPrimary, glass, glassError, muted } from "./styles";
@@ -21,7 +22,7 @@ export function AgentPanel({ state, t, agentsHref, onDraft, onCreate, onCancel }
     return (
       <div style={{ display: "grid", gap: 8 }}>
         <div role="alert" style={{ ...glassError, display: "grid", gap: 8 }}>
-          {unsure ? <span data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span> : <span>{t(`app.agents.error.${state.kind}`)}</span>}
+          {unsure ? <span data-testid="intent-agent-maybe-saved">{t("app.intent.agent.maybeSaved")}</span> : <span><BecauseText reason={state.kind === "generic" ? state.reason : null} otherwise={t(`app.agents.error.${state.kind}`)} t={t} /></span>}
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {unsure
               ? <Link href={agentsHref} style={{ ...btn, textDecoration: "none" }} data-testid="intent-agent-check">{t("app.agents.listTitle")}</Link>

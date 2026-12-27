@@ -29,8 +29,8 @@ describe("complete notification catalogue contracts", () => {
   const keys = Object.keys(copy.en) as NotificationCopyKey[];
   const parameters = { firstName: "<untrusted>{tenantName}", tenantName: "Research & Design", toolName: "tool.raw_id", stopType: "loop_stop", count: 2, target: "user@example.invalid", pattern: "do-not-translate", costUsd: 1.2345, budgetUsd: 10, percent: 80 };
   const placeholders = (value: string) => Array.from(value.matchAll(/\{(\w+)\}/g), match => match[1]).sort();
-  it.each(NOTIFICATION_LOCALES)("keeps all 69 keys and parameter names in %s", locale => {
-    expect(keys).toHaveLength(71);
+  it.each(NOTIFICATION_LOCALES)("keeps all 76 keys and parameter names in %s", locale => {
+    expect(keys).toHaveLength(76);
     expect(Object.keys(copy[locale]).sort()).toEqual([...keys].sort());
     for (const key of keys) {
       expect(copy[locale][key].trim().length).toBeGreaterThan(0);
@@ -51,6 +51,10 @@ describe("complete notification catalogue contracts", () => {
     expect(governanceReasonCopy({ stopType: "hard_stop" }, 0.8)).toEqual({ key: "riskReason.manual", parameters: {} });
     expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "project" } }, 0.8)).toEqual({ key: "riskReason.month", parameters: {} });
     expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "unreadable" } }, 0.8)).toEqual({ key: "riskReason.manual", parameters: {} });
+    for (const [reason, key] of [["Monthly spend could not be read; run stopped (fail-closed)", "unreadable"], ["Stop state could not be read", "unreadable"], ["Job budget is invalid; run stopped (fail-closed)", "unreadable"],
+      ["Global stop is engaged (company)", "globalStop"], ['Agent "Ada" is locked', "agentLock"], ["This work was stopped by support", "supportStop"], ["Job budget exhausted (usd: 2 of 1)", "jobBudget"], ["Job budget exhausted (time: 9 of 8; usd: 2 of 1)", "jobBudget"], ["Job budget exhausted (time: 9 of 8)", "manual"], ["Run was manually stopped by governance policy", "manual"]]) {
+      expect(governanceReasonCopy({ stopType: "hard_stop", reason }, 0.8)).toEqual({ key: `riskReason.${key}`, parameters: {} });
+    }
     expect(governanceReasonCopy({ stopType: "cost_anomaly_stop", details: {} }, 0.8)).toBeUndefined();
     expect(governanceReasonCopy({ stopType: "external_unrecognized" }, 0.8)).toBeUndefined();
   });

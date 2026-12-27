@@ -23,7 +23,7 @@ import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { useTranslations } from "next-intl";
-import { runErrorText, stepErrorText, stepNoteText } from "../../../../../lib/run-cost/runError";
+import { RefusalText } from "../../../../../components/RefusalText";
 
 interface RunStep {
   id: string;
@@ -35,6 +35,9 @@ interface RunStep {
   output: any;
   costUsd: number;
   error: string | null;
+  /** What the server knows about `error`, `reasoning`: see lib/refusal.ts. */
+  errorReason?: unknown;
+  noteReason?: unknown;
   startedAt: string | null;
   completedAt: string | null;
   toolCalls: Array<{
@@ -45,6 +48,7 @@ interface RunStep {
     status: string;
     durationMs: number;
     error: string | null;
+    errorReason?: unknown;
   }>;
 }
 
@@ -54,6 +58,7 @@ interface RunDetail {
   /** Run-level error reason. Populated by the runner when any step fails
    * (since the 2026-04-28 fix); previously always null on FAILED runs. */
   error: string | null;
+  errorReason?: unknown;
   costUsd: number;
   /** MAL-02: the recorded approval of a cost limit; null or absent = none. */
   costConsent?: unknown;
@@ -363,7 +368,7 @@ export default function RunDetailPage() {
               {t("app.runDetail.runFailed")}
             </p>
             <p className="text-sm whitespace-pre-wrap break-words" style={{ color: "var(--color-on-surface)" }}>
-              {runErrorText(run.error, t)}
+              <RefusalText kind="run" text={run.error} reason={run.errorReason} t={t} />
             </p>
             {run.error.toLowerCase().includes("api") && run.error.toLowerCase().includes("key") && (
               <a href="/settings#ai_provider" className="inline-block mt-3 bv-micro underline" style={{ color: "var(--color-error)" }}>
@@ -529,7 +534,7 @@ export default function RunDetailPage() {
                               className="text-sm"
                               style={{ color: "var(--color-on-surface)", lineHeight: 1.55 }}
                             >
-                              {stepNoteText(step.reasoning, t)}
+                              <RefusalText kind="note" text={step.reasoning} reason={step.noteReason} stepError={step.error} t={t} />
                               {isRunning && (
                                 <span
                                   className="inline-block animate-blink"
@@ -583,7 +588,7 @@ export default function RunDetailPage() {
                                   lineHeight: 1.6,
                                 }}
                               >
-                                {stepNoteText(step.reasoning, t)}
+                                <RefusalText kind="note" text={step.reasoning} reason={step.noteReason} stepError={step.error} t={t} />
                               </p>
                             </div>
                           )}
@@ -600,7 +605,7 @@ export default function RunDetailPage() {
                                   border: "1px solid rgba(255,77,77,0.20)",
                                 }}
                               >
-                                {stepErrorText(step.error, t)}
+                                <RefusalText kind="step" text={step.error} reason={step.errorReason} t={t} />
                               </p>
                             </div>
                           )}
@@ -660,7 +665,7 @@ export default function RunDetailPage() {
                                       </details>
                                     )}
                                     {tc.error && (
-                                      <p className="mt-1 bv-caption" style={{ color: "var(--bv-status-failed)" }}>{tc.error}</p>
+                                      <p className="mt-1 bv-caption" style={{ color: "var(--bv-status-failed)" }}><RefusalText kind="tool" text={tc.error} reason={tc.errorReason} t={t} /></p>
                                     )}
                                   </div>
                                 ))}

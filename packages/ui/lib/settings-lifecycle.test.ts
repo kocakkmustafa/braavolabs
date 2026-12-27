@@ -9,6 +9,7 @@ import { ApiRequestError } from "./api";
 import * as modelLists from "./model-lists";
 import ts from "typescript";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as refusal from "./refusal";
 
 function deferred() {
   let resolve!: (value: any) => void;
@@ -88,6 +89,7 @@ function settingsHarness() {
       runInNewContext("(function(require,module,exports){" + compiled + "\n})", { Intl, Date, Error, URL, URLSearchParams })(requireLocal, localModule, localModule.exports);
       return localModule.exports;
     }
+    if (name.endsWith("/refusal")) return refusal;
     if (name === "react/jsx-runtime") return { jsx: element, jsxs: element };
     if (name === "next/navigation") return { useRouter: () => ({ replace: (path: string) => h.feedback.push(["replace", path]) }) };
     if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => (key: string) => key };

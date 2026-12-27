@@ -34,6 +34,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
+import { readReason, refusalSentence, type Say } from "../../lib/refusal";
 import { outsideAsk, lineInWords } from "../../lib/approvalReading";
 import { bidiIsolate, formatCurrency, formatNumber } from "../../i18n/locales";
 import { api } from "../../lib/api";
@@ -81,6 +82,8 @@ interface RiskEvent {
   type?: string;
   message?: string;
   reason?: string;
+  /** The stop as a code and values: see lib/refusal.ts. */
+  errorReason?: unknown;
   createdAt?: string;
   // Backend may flag freshly-arrived events; falls back to "<60s old"
   // so the flash animation only fires on actually-new entries.
@@ -823,12 +826,14 @@ function RiskPanel({ risks, loaded }: { risks: RiskEvent[]; loaded: boolean }) {
           {list.map((r) => {
             const rawSeverity = String(r.severity ?? "").toLowerCase();
             const sev = ["high", "medium", "low"].includes(rawSeverity) ? rawSeverity : "unknown";
+            const known = readReason(r.errorReason);
+            const reason = (known && refusalSentence(known, t as Say, relativeLocale)) || r.reason;
             return (
               <li key={r.id} className={`bv-risk-item ${r.fresh ? "bv-risk-flash" : ""}`}>
                 <div role="img" className={`bv-risk-sev ${sev === "unknown" ? "" : `bv-risk-sev-${sev}`}`} aria-label={t(`surface.severity.${sev}`)} />
                 <div>
                   <div className="bv-risk-title">{r.message ?? r.type ??uiText("m3c3e08c03c30")}</div>
-                  {r.reason && <div className="bv-risk-detail">{r.reason}</div>}
+                  {reason && <div className="bv-risk-detail">{reason}</div>}
                 </div>
                 <div className="bv-risk-when">{r.createdAt ? timeAgo(r.createdAt, relativeLocale) :uiText("me5c88f2a2ff0")}</div>
               </li>

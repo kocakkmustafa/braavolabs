@@ -22,6 +22,7 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { prisma } from "../../lib/db";
 import { assertSeat } from "../team-seats/gate";
 import { AppError } from "../../middleware/error";
+import { errorReasonField } from "../spend-cap/refusal-reason";
 import { isSpendBlocked, SPEND_BLOCKED_PREFIX } from "../spend-cap/spend-stop";
 import { startCompare, startResearch } from "./research.service";
 import { RESEARCH_LIMITS } from "./research-limits";
@@ -360,7 +361,7 @@ researchRouter.get("/:id", async (req, res, next) => {
       },
     });
     if (!session) throw new AppError(404, "Research session not found");
-    res.json(session);
+    res.json({ ...session, ...errorReasonField(session.error) });
   } catch (err) { next(err); }
 });
 

@@ -77,9 +77,13 @@ export interface RunCompletedEvent extends RunEventBase {
   durationMs?: number;
 }
 
+/** Beside `error`: code and values when the text is a refusal of ours, null when it is not. publishRunEvent adds it. */
+export interface EventErrorReason { code: string; params: Record<string, string | number> }
+
 export interface RunFailedEvent extends RunEventBase {
   type: "RUN_FAILED";
   error: string;
+  errorReason?: EventErrorReason | null;
   costUsd?: number;
 }
 
@@ -110,6 +114,7 @@ export interface StepFailedEvent extends RunEventBase {
   type: "STEP_FAILED";
   stepId: string;
   error: string;
+  errorReason?: EventErrorReason | null;
   /** Only when a customer limit refused the step (MAL-04). Any other failure carries no code. */
   code?: "SPEND_STOPPED";
   /** With `code`: the limit that refused it. */
@@ -131,6 +136,7 @@ export interface ToolCallEndEvent extends RunEventBase {
   status: "COMPLETED" | "FAILED";
   durationMs?: number;
   error?: string;
+  errorReason?: EventErrorReason | null;
 }
 
 export interface CostUpdateEvent extends RunEventBase {

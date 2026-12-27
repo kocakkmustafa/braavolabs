@@ -75,7 +75,7 @@ describe("B-06 outbound gates", () => {
     expect(json).toHaveBeenCalledWith({
       error: "Voice agent calls are temporarily unavailable.",
       details: undefined,
-      code: "VOICE_AGENT_DISABLED",
+      code: "VOICE_AGENT_DISABLED", errorReason: { code: "VOICE_AGENT_DISABLED", params: {} },
     });
   });
 
