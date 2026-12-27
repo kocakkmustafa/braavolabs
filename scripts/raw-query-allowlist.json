@@ -138,6 +138,12 @@
     "reason": "AJS-10 take in the caller's tenant transaction. Lock the unconsumed private CREATE_JOB update and its unrevoked consent FOR UPDATE and the live link FOR SHARE through commit, then consume both once. Bound tenant, bot and update only."
   },
   {
+    "file": "packages/api/src/modules/telegram/waiting.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "OTO-02 untried in its tenant transaction. Looks with FOR UPDATE SKIP LOCKED whether another process is starting this message. Bound tenant, bot and update only."
+  },
+  {
     "file": "packages/api/src/modules/approval/scoped-policy.ts",
     "kind": "queryRaw",
     "count": 4,

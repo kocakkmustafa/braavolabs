@@ -49,7 +49,9 @@ no answer at all, whatever it sends. Replies are fixed sentences in 14 languages
    The single consent is written while the owner's membership, user row and live phone
    session are held. Repeating the same confirmation before the consent is consumed
    returns the same consent, so a start that never ran can be asked for again.
-   201 `STARTED`; 422 `NOT_STARTED`: refused, and no run exists; 409 `START_UNCONFIRMED`: a run may exist, or nothing was tried yet.
+   201 `STARTED`; 422 `NOT_STARTED`: refused, and no run exists; 409 `START_UNCONFIRMED`: a run may exist.
+   With `"open": true` beside `NOT_STARTED` nothing is spent and the same yes can be given again: this process was already
+   creating as many jobs as it may (`MAX_STARTING`).
 4. `createTelegramJob` consumes the update and the consent once, checks the phone session
    again, calls `startJob` (the code of `POST /jobs/start`: same plan check, company check,
    quota and budget) and writes `outcome` in the same transaction.

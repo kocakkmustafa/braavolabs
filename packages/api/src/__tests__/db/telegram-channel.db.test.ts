@@ -404,7 +404,7 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     const busy = await confirm(2);
     release();
     expect((await Promise.all(running)).map(a => a.status)).toEqual([201, 201]);
-    expect(busy.status).toBe(409);
+    expect(busy).toEqual({ status: 422, body: { status: "NOT_STARTED", open: true } });
     expect(await outcome(seeds[2], ids[2])).toBeNull();
     expect((await confirm(2)).status).toBe(201);
     expect(start).toHaveBeenCalledTimes(3);
@@ -565,6 +565,50 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
       expect((await yes(s, { planHash: other })).status).toBe(201);
       expect(await consents(s)).toMatchObject([{ planHash: other }]);
     });
+
+    it("while this process makes its most jobs a yes is told as not tried, but not when a run may exist", async () => {
+      const [a, b, idle, made] = [await old(), await old(), await old(), await old()];
+      const { telegramRunKey } = await import("../../modules/telegram/jobs");
+      const pipeline = await db.pipeline.create({ data: { companyId: made.companyId, name: "P" } });
+      await db.run.create({ data: { tenantId: made.tenantId, pipelineId: pipeline.id, idempotencyKey: telegramRunKey(BOT, made.updateId) } });
+      const shown = (await opened(a)).shown;
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      start.mockImplementation(async () => { await held; return 201; });
+      const running = [call(a, "/confirm", confirmation(a, a.updateId, { shown })), yes(b)];
+      try {
+        await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+        const unknown = { status: 409, body: { status: "START_UNCONFIRMED" } };
+        expect(await yes(idle)).toEqual({ status: 422, body: { status: "NOT_STARTED", open: true } });
+        // The same yes a second time while its first one is starting, a run an earlier yes made, and a question of somebody else.
+        expect(await call(a, "/confirm", confirmation(a, a.updateId, { shown }))).toEqual(unknown);
+        expect(await yes(made)).toEqual(unknown);
+        expect(await call(idle, "/confirm", confirmation(idle, b.updateId, { shown }))).toEqual(unknown);
+      } finally { release(); }
+      expect((await Promise.all(running)).map(r => r.status)).toEqual([201, 201]);
+      expect(await consents(idle)).toEqual([]);
+      expect((await yes(idle)).status).toBe(201);
+      expect(start).toHaveBeenCalledTimes(3);
+    }, 30_000);
+
+    it("the same yes again is not told as open while its first one still checks the person", async () => {
+      const [a, b] = [await old(), await old()];
+      const { shown } = await opened(a);
+      let release!: () => void;
+      const held = new Promise<void>(r => { release = r; });
+      start.mockImplementation(async () => { await held; return 201; });
+      let running: ReturnType<typeof call>[] = [];
+      const holder = db.$transaction(async tx => {
+        // Its first yes waits here, before it has locked the message.
+        await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${a.userId} FOR UPDATE`;
+        running = [yes(b), call(a, "/confirm", confirmation(a, a.updateId, { shown }))];
+        const { startsNow } = await import("../../modules/telegram/jobs");
+        await vi.waitFor(() => expect([startsNow(a.tenantId, a.updateId), startsNow(b.tenantId, b.updateId)]).toEqual([true, true]), { timeout: 4_000 });
+        expect(await call(a, "/confirm", confirmation(a, a.updateId, { shown }))).toEqual({ status: 409, body: { status: "START_UNCONFIRMED" } });
+      }, { timeout: 20_000 });
+      try { await holder; } finally { release(); }
+      expect((await Promise.all(running)).map(r => r.status)).toEqual([201, 201]);
+    }, 30_000);
 
     it("a start that may have happened is told as unknown and is not asked again", async () => {
       const s = await old();
