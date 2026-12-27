@@ -290,11 +290,12 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
     const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
     const { createPaidSpend } = await import("../../modules/approval/paid-spend");
     const { buildApprovalStamp } = await import("../../modules/approval/exact-action");
-    const paid = { ...tool, name: "paid_x", meta: { ...tool.meta, moneyTouching: true, estimateCostUsd: () => 0.01 } };
+    // The name of a paid tool, because only those have a limit per minute; the handler is the one above.
+    const paid = { ...tool, name: "text_to_speech", meta: { ...tool.meta, moneyTouching: true, estimateCostUsd: () => 0.01 } };
     const runId = await seedRun(db, seed, "RUNNING");
     await db.run.update({ where: { id: runId }, data: { budgetUsd: 1 } });
     const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "act", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
-    const spend = createPaidSpend({ loopLimitMicros: 1e6, limitMicros: 1e6, seedMicros: 0, loopLlmMicros: () => 0 });
+    const spend = createPaidSpend({ loopLimitMicros: 1e6, limitMicros: 1e6, seedMicros: 0, loopLlmMicros: () => 0, onCharge: () => undefined });
     const extraTools = new Map([[paid.name, paid as never]]);
     const ctx = { runId, runStepId: step.id, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "SUPERVISED" as const, stopOnApproval: true, sequential: true, spend, extraTools };
     const call = (more = {}) => inTenant(() => executeTool(paid.name, { q: "same" }, { ...ctx, ...more } as never));
