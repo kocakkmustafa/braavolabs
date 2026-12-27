@@ -634,8 +634,9 @@ export async function executeTool(
         policy: { version: 1, tenantId: context.tenantId, agentId: runPin.agentId, rules: [] },
       } };
     } catch {
+      const { PERMISSION_OVER } = await import("../marketplace/withheld-tools");
       return {
-        output: null, status: "FAILED", durationMs: Date.now() - start, error: "MCP authority unavailable",
+        output: null, status: "FAILED", durationMs: Date.now() - start, error: PERMISSION_OVER,
         ...(context.replayApproved ? { replayRefused: true as const } : {}),
       };
     }

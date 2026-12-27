@@ -157,6 +157,7 @@
         "plan_changed": "Der Plan hat sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
         "connection_changed": "Die Verbindung oder ihre Rechte haben sich seit der Frage geändert. Jetzt ist nur noch ein Nein möglich.",
         "asks_off": "Anfragen von fremden Programmen sind ausgeschaltet. Jetzt ist nur noch ein Nein möglich.",
+        "permission_over": "Die Erlaubnis für diesen Konnektor ist abgelaufen. Jetzt ist nur noch ein Nein möglich.",
         "not_yours": "Ja sagen kann hier nur die Person, die gefragt wurde. Ein Nein ist möglich.",
         "other_device": "Erlauben geht nur auf dem Computer oder Telefon, auf dem gefragt wurde. Ein Nein ist immer möglich.",
         "onlyNo": "Jetzt ist nur noch ein Nein möglich.",

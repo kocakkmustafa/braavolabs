@@ -24,6 +24,7 @@ import { canonicalize, computeActionHash, GRANT_USE_WINDOW_MS } from "./exact-ac
 import { grantClockIn } from "./grant-clock";
 import { APPROVAL_LIST_SELECT, askedAgainOf } from "./list-select";
 import { computerOwner, isPermissionQuestion } from "./open-gate";
+import { permissionStands } from "./ordered-card";
 import { presentApprovals } from "./present";
 import { cardNow, stepAgentsNow } from "./step-card";
 import { approvalsWait } from "./wait-switch";
@@ -36,7 +37,7 @@ const OLD_LIMIT_MS = 24 * 60 * 60_000;
 
 /** Why only a no is possible now. The clients have their own words for each. */
 export type Blocked = "run_over" | "workspace_gone" | "connection_gone" | "connection_changed" | "not_yours" |
-  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device" | "owner_gone";
+  "step_gone" | "plan_changed" | "takeover_gone" | "asks_off" | "other_device" | "owner_gone" | "permission_over";
 
 const refused = (code: string, message: string) => new AppError(409, message, undefined, code);
 export const changedNow = () => refused("APPROVAL_CHANGED", "This changed since it was opened; read it again");
@@ -114,6 +115,8 @@ async function stateNow(tx: Tx, actor: Actor, row: WaitingRow): Promise<{ digest
   if (!blocked && owner !== undefined && owner !== userId) blocked = "not_yours";
   const step = blocked ? null : await cardNow(tx, tenantId, row);
   if (step?.planChanged) blocked = "plan_changed";
+  // The card stays and takes a no: the run waits for it and goes on without the call.
+  if (!blocked && !await permissionStands(tx, tenantId, row)) blocked = "permission_over";
   // The person as they are now: a changed role or a new membership is another person to this window.
   const person = await tx.user.findFirst({ where: { id: userId, tenantId }, select: { role: true } });
   const member = await tx.companyMember.findFirst({ where: { tenantId, companyId, userId }, select: { id: true, role: true } });

@@ -5,6 +5,31 @@ API_KEY bearer credentials at https://api.githubcopilot.com/mcp/ with get_me
 in scope. Real provider response compatibility and a controlled operator
 deployment are unverified. A login, OAuth receipt or tools/list cannot enable it.
 
+## Which runs get a connector tool
+
+With MCP_RUN_AUTHORITY on, a step gets a connector tool only under a live binding of the person who started the run. What a step
+goes without is said to the agent, in the reasoning of the step and in the activity of the run (`run.connector_withheld`,
+modules/marketplace/withheld-tools.ts). All of these limits are deliberate:
+
+| Run | Connector tools | Reason given |
+|---|---|---|
+| Started by a person after the switch (pipeline, planned job, Telegram), a live binding | given, each call is asked for | none |
+| The same without a live binding, or a rule forbids the tool | none | `no_permission` |
+| The binding ends while the step works, or while its card waits | the call is not sent; the card takes only a no | said in the step |
+| Started by a schedule or a webhook | none; the members of the company also get a notice, once per pipeline in seven days | `no_person` |
+| Begun before the switch, or handed to somebody else | none | `begun_before`, `starter_changed` |
+| Begun under the switch, which is off again | none; start a new run | `switched_off` |
+| One step run again after its run ended | none | `repeated_step` |
+| Connector signed in with an account (OAuth) | none | `signed_in_connector` |
+| Manager run (HIERARCHICAL) | none, with the switch or without it | nothing is said, nothing changes |
+
+Before the switch goes on, list what it touches (ids and counts, read only):
+`node packages/api/dist/scripts/connector-run-inventory.js --execute`.
+
+With the switch on, installing, testing or refreshing a connector that sends a credential works only for the address above.
+
+## Operator
+
 After database migration an administrator can provision the separate NOLOGIN
 principal with packages/db/scripts/mcp-issuer-role.sql (psql, which includes
 mcp-issuer-grants.sql). When the role already exists, run only

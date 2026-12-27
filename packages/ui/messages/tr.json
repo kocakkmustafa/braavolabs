@@ -157,6 +157,7 @@
         "plan_changed": "Bu sorulduktan sonra plan değişti. Artık yalnız hayır denebilir.",
         "connection_changed": "Bu sorulduktan sonra bağlantı ya da yetkileri değişti. Artık yalnız hayır denebilir.",
         "asks_off": "Dış programlardan gelen istekler kapalı. Artık yalnız hayır denebilir.",
+        "permission_over": "Bu bağlayıcının izni sona erdi. Artık yalnız hayır denebilir.",
         "not_yours": "Buna yalnız sorulan kişi evet diyebilir. Hayır denebilir.",
         "other_device": "Buna yalnız sorulduğu bilgisayarda ya da telefonda izin verilebilir. Hayır her zaman denebilir.",
         "onlyNo": "Artık yalnız hayır denebilir.",

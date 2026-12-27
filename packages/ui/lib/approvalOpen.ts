@@ -30,7 +30,7 @@ export function parseOpened(raw: unknown, id: string): OpenedApproval {
 
 /** What it asked about is gone: the server closes the card, at once or a little later. */
 const CLOSED = ["run_over", "workspace_gone", "connection_gone", "step_gone", "takeover_gone"];
-const STAYS = ["plan_changed", "connection_changed", "asks_off", "not_yours", "other_device"];
+const STAYS = ["plan_changed", "connection_changed", "asks_off", "not_yours", "other_device", "permission_over"];
 const WORDS = "app.approvals.waiting.";
 
 /** Cards of which that was said. It never comes back, so until the server took the card away it stays with only a no. */

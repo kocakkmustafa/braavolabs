@@ -272,7 +272,7 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
     expect(tool).toBeTruthy();
     await db.run.update({ where: { id: t.runId }, data: { status: "WAITING_APPROVAL" } });
     // the run's authority is only valid while the run is RUNNING: refused, and never handed the other step's card
-    expect(await t.call(over)).toMatchObject({ status: "FAILED", error: "MCP authority unavailable" });
+    expect(await t.call(over)).toMatchObject({ status: "FAILED", error: expect.stringContaining("permission to use this connector tool is over") });
     expect((await t.cards()).map(c => c.id)).toEqual([first.approvalId]);
     expect(wire).not.toHaveBeenCalled();
   });

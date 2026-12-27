@@ -157,6 +157,7 @@
         "plan_changed": "The plan has changed since this was asked. Only a no is possible now.",
         "connection_changed": "The connection or its rights have changed since this was asked. Only a no is possible now.",
         "asks_off": "Requests from outside programs are switched off. Only a no is possible now.",
+        "permission_over": "The permission for this connector is over. Only a no is possible now.",
         "not_yours": "Only the person this was asked for can say yes. A no is possible.",
         "other_device": "This can be allowed only on the computer or phone where it was asked. A no is always possible.",
         "onlyNo": "Only a no is possible now.",

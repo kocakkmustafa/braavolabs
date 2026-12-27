@@ -482,7 +482,7 @@ export async function executeStep(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      mcpActor: { select: { runId: true } },
+      mcpActor: { select: { runId: true, userId: true } },
       pipeline: {
         include: {
           company: {
@@ -801,6 +801,8 @@ export async function executeStep(
     claim: { id: runStep.id, startedAt: claimStartedAt }, priorUsd: priorCostUsd });
   costTail = createStepCostTail({ runStepId: runStep.id, tenantId: run.pipeline.company.tenantId, floorUsd: () => priorCostUsd + replayUsd() + liveUsd, claimStartedAt, modelCosts });
 
+  /** The connector tools of the agent this step goes without (MCP_RUN_AUTHORITY), in words. */
+  let withheld: import("../marketplace/withheld-tools").WithheldNote | null = null;
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
     stepId: runStep.id,
@@ -878,7 +880,7 @@ export async function executeStep(
     }
 
     // Build the step-specific prompt
-    const stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext, isMemberInput(run, input));
+    let stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext, isMemberInput(run, input));
 
     // D-005 (E5/T7): resolve THIS tenant's installed connector tools and splice
     // them REQUEST-SCOPED into the agent loop. They are never written to the
@@ -900,9 +902,14 @@ export async function executeStep(
         : [];
       if (connectorTools.length > 0 && (run.mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
         const { bindRunTools } = await import("../marketplace/tool-authority");
+        const listed = connectorTools;
         connectorTools = await bindRunTools({
           tenantId: stepTenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id, claimMs: claimStartedAt.getTime(),
         }, agent.id, connectorTools);
+        // What the step goes without is said to the agent, in the step and in the activity of the run.
+        withheld = await (await import("../marketplace/withheld-tools")).tellWithheld({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
+          pipelineId: run.pipelineId, run, stepId: runStep.id, stepIndex, resumed: resumed !== null }, listed, connectorTools);
+        if (withheld) stepPrompt = `${stepPrompt}\n\n${withheld.agent}`;
       }
       if (gate.signed) connectorTools = await keepSignedConnectors(connectorTools, stepTenantId, gate.signed.connectors);
       if (connectorTools.length > 0) {
@@ -1061,6 +1068,9 @@ export async function executeStep(
     // takeover leg.
     const remaining = available - replayPaid.micros;
     if (remaining <= 0) throw new Error("Run budget exhausted after paid replay");
+    const { withNote, permissionOverText } = await import("../marketplace/withheld-tools");
+    // An empty list means that the step starts from its prompt, which has the note already.
+    const goesOnWith = (messages: ChatMessage[]) => withheld && messages.length > 0 ? withNote(messages, withheld.agent) : messages;
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
@@ -1082,12 +1092,12 @@ export async function executeStep(
         tenantId: run.pipeline.company.tenantId,
         ...(extraTools ? { extraTools } : {}),
         ...(takeover
-          ? { aiConfigOverride: takeover.aiConfig, resumeMessages: takeover.resumeMessages,
+          ? { aiConfigOverride: takeover.aiConfig, resumeMessages: goesOnWith(takeover.resumeMessages),
               // MAL-01: resolveTakeoverConfig only returns the tenant's own BYOK link or the tenant's keyless
               // local endpoint (never a system or trial key), so the takeover leg is metered as the customer's key.
               overrideSource: "byok-default" as const }
           : {}),
-        ...(resumed ? { resumeMessages: resumed.resumeMessages } : {}),
+        ...(resumed ? { resumeMessages: goesOnWith(resumed.resumeMessages) } : {}),
         ...(gate.signed ? { signedModels: gate.signed.models } : {}),
         govContext: {
           tenantId: run.pipeline.company.tenantId,
@@ -1142,6 +1152,8 @@ export async function executeStep(
       if (process.env.RUN_TASK_EFFECTS === "true" && notDone.some((o) => o.mayRunLater)) throw new ActionRefusedError(text);
       reasoning = `${reasoning} ${text}`.trim();
     }
+    const without = [withheld?.person, permissionOverText(result.turns)].filter(Boolean).join(" ");
+    if (without) reasoning = `${reasoning} ${without}`.trim();
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
@@ -1396,7 +1408,7 @@ export async function executeStep(
     await flushExitCost();
     if (!await finishOwned({
       status: startedAgain ? "ROLLED_BACK" : "FAILED",
-      reasoning: `Step failed: ${errorMsg}`,
+      reasoning: `Step failed: ${errorMsg}${withheld ? ` ${withheld.person}` : ""}`,
       error: errorMsg,
       completedAt: new Date(),
     })) return lostClaim();
