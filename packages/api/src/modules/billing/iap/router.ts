@@ -36,6 +36,7 @@ import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
 import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { restoreOwnedApple } from "./restore-owned";
+import { besidePlan } from "./beside-plan";
 import { AppleNotificationScopeError } from "./apple-scope";
 import { appleSourceIpLabel, isAppleSourceIp, type AppleSourceIpMode } from "./apple-source-ip";
 import { APPLE_CERT_RETRY_WINDOW_MS, APPLE_SIGNED_PAYLOAD_MAX_CHARS, appleSignedInput, countAppleNotifyRejection } from "./limits";
@@ -43,7 +44,7 @@ import { JwsCertificateValidityError } from "./jws";
 import { appleScopeRefusedCounter } from "../../../lib/telemetry";
 import { knownGoogleAncestorResolver } from "./google-known-ancestry";
 import { stampStoreEnvironment } from "./store-environment-write";
-import { assertGoogleLineage, persistGoogleLineage, googleLineageStore } from "./google-lineage";
+import { assertGoogleLineage, lineageAtFirstSight, persistGoogleLineage, googleLineageStore } from "./google-lineage";
 import {
   acknowledgeGoogleReceipt,
   verifyGoogleReceipt,
@@ -352,6 +353,7 @@ async function claimGooglePurchaseOwnership(
           mobileSubscriptionId: proposedSubscriptionId,
           provider: "google",
           canonicalRootIdentity: rootIdentity,
+          ...lineageAtFirstSight(verified.googleLineageObservations, tokenDigest, readCompletedAt),
         })),
         skipDuplicates: true,
       });
@@ -511,6 +513,7 @@ async function updateGoogleOwnedSubscription(
           mobileSubscriptionId: rootOwner.mobileSubscriptionId!,
           provider: "google",
           canonicalRootIdentity: rootIdentity,
+          ...lineageAtFirstSight(verified.googleLineageObservations, tokenDigest, readCompletedAt),
         })),
         skipDuplicates: true,
       });
@@ -810,7 +813,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       const projection = await getEntitlementProjection(tenantId);
       res.json({ outcome: "manual_review", reasonCode: "GOOGLE_LINEAGE_UNKNOWN", receiptTier: null,
         effectiveTier: projection.effectiveTier, providerStatus: publicProviderStatus(verified.status),
-        reviewCaseId: review.caseId });
+        expiresAt: grantExpiry(verified), reviewCaseId: review.caseId });
       return;
     }
     if ("staleReplacedToken" in subscription && subscription.staleReplacedToken) {
@@ -1207,6 +1210,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       getEntitlementProjection(tenantId),
       hasPendingManualReviewCases(tenantId),
     ]);
+    const beside = projection.effectiveTier === null ? await besidePlan(tenantId) : null;
 
     res.json({
       hasActiveMobileSubscription: projection.effectiveTier !== null,
@@ -1218,6 +1222,10 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       hasManualReview: projection.hasManualReview || hasPendingManualReview,
       // BRA-327 (additive): "in_grace_period" while the store retries payment, with the end of that extension.
       ...presentEntitlement(projection.winner, projection.effectiveTier !== null),
+      // Additive, each only when it says something: what else a phone has to know before it sells a plan.
+      ...(beside?.unrecordedPlan ? { unrecordedPlan: true } : {}),
+      ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
+      ...(hasPendingManualReview && !projection.hasManualReview && beside?.reviewsEnded ? { manualReviewEnded: true } : {}),
     });
   } catch (err) {
     next(err);

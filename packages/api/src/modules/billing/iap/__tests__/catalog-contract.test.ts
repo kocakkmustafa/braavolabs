@@ -86,6 +86,10 @@ vi.mock("../apple", () => ({
   verifyAppleReceipt: mocks.verifyAppleReceipt,
   parseAppleNotification: mocks.parseAppleNotification,
 }));
+// Read from the database (iap-beside-plan.db.test.ts); here nothing stands beside the plan.
+vi.mock("../beside-plan", () => ({
+  besidePlan: async () => ({ unrecordedPlan: false, paymentRetry: null, reviewsEnded: false }),
+}));
 vi.mock("../google", () => ({
   verifyGoogleReceipt: mocks.verifyGoogleReceipt,
   acknowledgeGoogleReceipt: mocks.acknowledgeGoogleReceipt,

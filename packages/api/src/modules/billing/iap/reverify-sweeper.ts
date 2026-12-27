@@ -60,6 +60,7 @@
  * Output: only buckets (0 | 1-4 | 5-19 | 20-99 | 100+); no tenant, id or exact count is ever logged.
  * No schema change: candidate selection uses existing columns (the (status, last_verified_at) index is BRA-297b).
  */
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { env } from "../../../config/env";
 import { prisma } from "../../../lib/db";
@@ -67,6 +68,8 @@ import { logger } from "../../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../../lib/tenant-context";
 import { recordEntitlementEvent, reprojectEntitlement } from "../entitlement-ledger.service";
 import { mapAppleReverify, type EntitlementEventInput } from "../entitlement-mapping";
+import { observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
+import { teamSeatsEnabled } from "../../team-seats/settings";
 import { getIapProduct, type IapSaleClass } from "./catalog";
 import { verifyAppleReceipt, type VerifiedReceipt, type VerifyAppleReceiptOptions } from "./apple";
 
@@ -386,6 +389,18 @@ async function appendReverifyEvent(
   return "existing";
 }
 
+/** EK4-04: like a store message, an acting check of a Team purchase counts its seats again. False = could not be counted. */
+async function countSeats(tenantId: string, verified: VerifiedReceipt, product: ReturnType<typeof getIapProduct>): Promise<boolean> {
+  if (!teamSeatsEnabled() || product?.publicTier !== "TEAM") return true;
+  try {
+    if (await observeAppleSeats({ tenantId, verified, eventId: `reverify:${randomUUID()}` })) await syncAppleSeats(tenantId);
+    return true;
+  } catch (err) {
+    logger.warn(safeError(err), "IAP reverify: seats not counted, asked again later");
+    return false;
+  }
+}
+
 /** One row: Apple read → decision → writes. Throws only provider/persistence errors (caller counts them). */
 async function reverifyOne(
   row: ReverifyRow,
@@ -432,7 +447,7 @@ async function reverifyOne(
     return decision.action === "close" ? "closed" : decision.action === "update" ? "updated" : "unchanged";
   }
 
-  return runWithTenant(row.tenantId, async (): Promise<Outcome> => {
+  return runWithTenant(row.tenantId, async (): Promise<Outcome | { providerError: ProviderFailure }> => {
     // The value we read; a null is compared as `equals: null` (Prisma's null filter form).
     const readVerifiedAt = (row.lastVerifiedAt ?? { equals: null }) as Date;
     // Fresh tenant-scoped read: if /verify (or anything else) moved the row since it was listed, leave it.
@@ -451,6 +466,8 @@ async function reverifyOne(
     }
 
     if (decision.action === "noop") {
+      // Before the row is marked as looked at, so a failed count is asked again with the next claim of this row.
+      if (!await countSeats(row.tenantId, verified, product)) return { providerError: "transient" };
       await prisma.mobileSubscription.updateMany({
         where: { id: row.id, tenantId: row.tenantId, lastVerifiedAt: readVerifiedAt },
         data: { lastVerifiedAt: new Date() },
@@ -467,6 +484,7 @@ async function reverifyOne(
     const appended = await appendReverifyEvent(row.tenantId, event, (latest) => withTier(mapAppleReverify(verified, tier, observedAt, latest)));
     // A3: a fresher ledger event means our answer is already outdated: leave the row too, so ledger and row never disagree
     if (appended === "fresher") return "changed";
+    const counted = await countSeats(row.tenantId, verified, product);
     const mirrored = await prisma.mobileSubscription.updateMany({
       // autoRenew too (R5): a flip between our fresh read and this write must not be overwritten
       // lastVerifiedAt too (BRA-297b): a /verify write that left status, end and autoRenew as they were still moves it
@@ -476,7 +494,8 @@ async function reverifyOne(
         status: verified.status,
         expiresAt: verified.expiresAt,
         autoRenew: verified.autoRenew,
-        lastVerifiedAt: new Date(),
+        // The plan never waits for the seats. Not counted = not marked as looked at, so the stale check comes back to it.
+        ...(counted ? { lastVerifiedAt: new Date() } : {}),
       },
     });
     if (mirrored.count !== 1) return "changed"; // someone moved the row first; the ledger already holds the truth

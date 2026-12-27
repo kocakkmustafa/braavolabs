@@ -131,20 +131,27 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   const last = await lastRevision(tx, tenantId);
   const kept = (last ? last.assigned : [...buyers(streams), ...members.map(m => m.id)]).filter(id => open.has(id));
   const assigned = [...new Set([...purchasers, ...kept])];
-  const known = (streamId: string) => rows.some(r => r.streamId === streamId);
   const paying = payingStreams(tenantId, rows, now);
-  // Workspaces that were free before the plans changed stand at MANUAL_REVIEW too; only legacyPlan tells them apart.
-  const free = tenant.plan === "FREE" || (tenant.plan === "MANUAL_REVIEW" && (tenant.legacyPlan ?? "FREE") === "FREE");
-  const unrecorded = (rows.length === 0 && !free)
-    || (tenant.stripeSubscriptionId !== null && !paying.includes(tenant.stripeSubscriptionId))
-    // In grace the paid period is already over.
-    || mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now)) && !known(m.streamId)
-      && !refusesTestTeam(tenantId, m.storeEnvironment));
+  const unrecorded = (tenant.stripeSubscriptionId !== null && !paying.includes(tenant.stripeSubscriptionId))
+    || unnamedPlan(tenantId, tenant, rows, mobile, now);
   return {
     revision: last?.revision ?? 0, members, assigned, capacity, purchasers, streams,
     pays: unrecorded ? "unrecorded" : paying.length ? "recorded" : null,
     match: matchSeatEntitlement({ tenantId, rows, persistedPlan: tenant.plan, capacity, assigned, now, seatPriceUsd: seatPriceUsd() }),
   };
+}
+
+/** A plan from before our records, or a running store purchase the ledger has no row of. */
+export function unnamedPlan(
+  tenantId: string, tenant: { plan: string; legacyPlan: string | null }, rows: readonly { streamId: string }[],
+  mobile: readonly { streamId: string; status: string; expiresAt: Date; storeEnvironment: string | null }[], now: Date,
+): boolean {
+  // Workspaces that were free before the plans changed stand at MANUAL_REVIEW too; only legacyPlan tells them apart.
+  const free = tenant.plan === "FREE" || (tenant.plan === "MANUAL_REVIEW" && (tenant.legacyPlan ?? "FREE") === "FREE");
+  return (rows.length === 0 && !free)
+    // In grace the paid period is already over.
+    || mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now))
+      && !rows.some(r => r.streamId === m.streamId) && !refusesTestTeam(tenantId, m.storeEnvironment));
 }
 
 /** Apple keeps the first seat of a group purchase for the buyer. Once the buyer has left, nobody can use that seat. */
