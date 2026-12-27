@@ -43,6 +43,8 @@ vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn().mockResolved
 
 import { executeTool } from "../tool-executor";
 import { getTool } from "../registry";
+import { AppError } from "../../../middleware/error";
+import { callNotRecorded, callUnconfirmed } from "../../voice/call-outcome";
 
 const ctx = { runId: "run-1", runStepId: "step-1", companyId: "company-1", tenantId: "tenant-1" };
 const callInput = { voiceAgentId: "va-1", calleeNumber: "+14155550101", prompt: "Confirm the appointment." };
@@ -91,6 +93,21 @@ describe("make_outbound_call — B-06 gate", () => {
     expect(res.status).toBe("PENDING_APPROVAL");
     expect(approvalCreate).toHaveBeenCalledOnce();
   });
+});
+
+describe("a call that may have been placed", () => {
+  it.each([["unconfirmed", callUnconfirmed(), true], ["not recorded", callNotRecorded(), true], ["refused", new AppError(502, "refused"), undefined]] as const)(
+    "%s: the outcome is told as unknown only when a phone may have rung",
+    async (_name, failure, unknown) => {
+      const extraTools = new Map([["dial", {
+        name: "dial", description: "", inputSchema: { type: "object" as const, properties: {} },
+        meta: { requiresApproval: false, riskLevel: "low" as const, moneyTouching: false }, handler: async () => { throw failure; },
+      }]]);
+      const res = await executeTool("dial", {}, { ...ctx, autonomy: "AUTONOMOUS", extraTools } as never);
+      expect(res).toMatchObject({ status: "FAILED", error: failure.message });
+      expect(res.outcomeUnknown).toBe(unknown);
+    },
+  );
 });
 
 describe("email_send_sequence — B-06 gate", () => {

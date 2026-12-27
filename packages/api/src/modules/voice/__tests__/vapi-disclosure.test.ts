@@ -67,3 +67,23 @@ describe("provider adapters speak the AI disclosure first", () => {
     expect(body.prompt.endsWith("Task")).toBe(true);
   });
 });
+
+describe.each([["vapi", vapiAdapter], ["custom", customAdapter]])("%s: what is known about the call after an answer", (_name, adapter) => {
+  const dial = () => adapter.placeOutboundCall({ voiceAgent, calleeNumber: "+14155550101", prompt: "Task", disclosure: "AI call." });
+
+  it.each([
+    ["500", () => new Response("{}", { status: 500 })],
+    ["504", () => new Response("{}", { status: 504 })],
+    ["200 without a call id", () => new Response("{}", { status: 200 })],
+  ])("%s: it may have been placed", async (_case, answer) => {
+    fetchMock.mockResolvedValue(answer());
+    await expect(dial()).rejects.toMatchObject({ code: "CALL_UNCONFIRMED" });
+  });
+
+  it("400: it was refused, a plain failure", async () => {
+    fetchMock.mockResolvedValue(new Response("{}", { status: 400 }));
+    const err = await dial().catch((e: unknown) => e) as { statusCode: number; code?: string };
+    expect(err.statusCode).toBe(502);
+    expect(err.code).toBeUndefined();
+  });
+});

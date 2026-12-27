@@ -978,8 +978,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       receiptTier,
       effectiveTier: effectiveTierFromPlan(projectedPlan),
       providerStatus,
-      // EK4-04: in grace the paid period is over, and the phone takes a past date for an unreadable answer.
-      expiresAt: teamSeatsEnabled() ? grantExpiry(verified) : verified.expiresAt,
+      // In grace the paid period is over, and the phone takes a past date for an unreadable answer.
+      expiresAt: grantExpiry(verified),
     });
   } catch (err) {
     if (err instanceof AppError && err.message === GOOGLE_OBSERVATION_STALE) {
@@ -1311,8 +1311,8 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
         expiresAt: verified.expiresAt,
         autoRenew: verified.autoRenew,
         lastVerifiedAt: new Date(),
-        // EK4-04: after a plan change in the App Store the next read has to ask for the new product.
-        ...(teamSeatsEnabled() ? { productId: note.productId } : {}),
+        // After a plan change in the App Store the next read has to ask for the new product.
+        productId: note.productId,
       },
     });
   } catch (error) {

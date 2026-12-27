@@ -101,6 +101,12 @@ voiceRouter.patch("/agents/:id", async (req, res, next) => {
     });
     if (!existing) throw new AppError(404, "Voice agent not found");
     const partial = upsertSchema.partial().parse(req.body);
+    if (partial.agentId) {
+      const agent = await prisma.agent.findFirst({
+        where: { id: partial.agentId, companyId: existing.companyId, company: { tenantId: req.auth!.tenantId } }, select: { id: true },
+      });
+      if (!agent) throw new AppError(400, "agentId does not belong to this company");
+    }
     const updated = await prisma.voiceAgent.update({
       where: { id: existing.id },
       data: {

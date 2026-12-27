@@ -16,7 +16,7 @@
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
-import { carryDeniedBeforeSend } from "../../lib/egress-rules";
+import { carryDeniedBeforeSend, deniedBeforeSend } from "../../lib/egress-rules";
 import { decryptForTenant } from "../../lib/encryption";
 import type { MediaProvider, MediaGenerationKind, MediaGenerationStatus, Prisma } from "@prisma/client";
 import { IMAGE_PRICES, PRICING_CAPTURED_AT, type TtsProvider } from "../../lib/mediaPricing";
@@ -44,10 +44,10 @@ export async function getTenantMediaKey(tenantId: string, provider: MediaProvide
     where: { tenantId_provider: { tenantId, provider } },
   });
   if (!row) {
-    throw new AppError(
+    throw deniedBeforeSend(new AppError(
       402,
       `No ${provider} API key configured — media generation is BYOK-only (add your key under /media/keys)`,
-    );
+    ));
   }
   return decryptForTenant(row.encryptedApiKey, tenantId);
 }
@@ -139,7 +139,7 @@ export async function generateImage(
     throw new AppError(400, "Invalid image model");
   }
   if (process.env.PROVIDER_SPEND_CAP === "true") {
-    throw new AppError(409, "Provider spend blocked: no enforceable maximum");
+    throw deniedBeforeSend(new AppError(409, "Provider spend blocked: no enforceable maximum"));
   }
   const apiKey = await getTenantMediaKey(tenantId, "FAL");
 
@@ -322,7 +322,7 @@ async function synthesizeElevenLabsTts(apiKey: string, params: SynthesizeTtsPara
 
 export async function synthesizeTts(tenantId: string, params: SynthesizeTtsParams): Promise<SynthesizeTtsResult> {
   if (process.env.PROVIDER_SPEND_CAP === "true") {
-    throw new AppError(409, "Provider spend blocked: no enforceable maximum");
+    throw deniedBeforeSend(new AppError(409, "Provider spend blocked: no enforceable maximum"));
   }
   const apiKey = await getTenantMediaKey(tenantId, params.provider);
 

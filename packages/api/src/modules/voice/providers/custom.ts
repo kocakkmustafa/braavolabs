@@ -9,11 +9,12 @@
 
 import crypto from "node:crypto";
 import { prisma } from "../../../lib/db";
-import { carryDeniedBeforeSend } from "../../../lib/egress-rules";
+import { carryDeniedBeforeSend, isDeniedBeforeSend } from "../../../lib/egress-rules";
 import { decrypt } from "../../../lib/encryption";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
 import { assertSafeExternalUrl, safeExternalFetch, SsrfError } from "../../../lib/ssrf";
+import { callUnconfirmed } from "../call-outcome";
 import type { VoiceProviderAdapter } from "../voice.service";
 
 interface CustomCreds {
@@ -57,6 +58,7 @@ export const customAdapter: VoiceProviderAdapter = {
   async placeOutboundCall(input) {
     const creds = await getCreds(input.voiceAgent.id);
     let res: Response;
+    let leaving = false;
     try {
       res = await safeExternalFetch(
         creds.endpointUrl + "/calls/outbound",
@@ -76,20 +78,25 @@ export const customAdapter: VoiceProviderAdapter = {
           }),
           signal: AbortSignal.timeout(15_000),
         },
-        { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "voice" } },
+        { requireHttps: true, maxResponseBytes: 1024 * 1024, tenantEgress: { purpose: "voice" },
+          // Asked for once the address is accepted, right before the request goes out.
+          prepareRequest: () => { leaving = true; return {}; } },
       );
     } catch (err) {
+      // Refused after it left: the answer was a redirect elsewhere or too large. The endpoint has the call.
+      if (err instanceof SsrfError && leaving && !isDeniedBeforeSend(err)) throw callUnconfirmed();
       if (err instanceof SsrfError) throw carryDeniedBeforeSend(err, new AppError(400, `Voice endpoint rejected: ${err.message}`));
       throw err;
     }
     if (!res.ok) {
       const body = await res.text().catch(() => "");
       logger.error({ status: res.status, body: body.slice(0, 300) }, "Custom voice outbound failed");
+      if (res.status >= 500 || res.status === 408) throw callUnconfirmed();
       throw new AppError(502, `Custom voice outbound failed: ${res.status}`);
     }
     const json = (await res.json()) as { id?: string; callId?: string };
     const id = json.id ?? json.callId;
-    if (!id) throw new AppError(502, "Custom voice endpoint did not return a call id");
+    if (!id) throw callUnconfirmed();
     return { providerCallId: id };
   },
 
