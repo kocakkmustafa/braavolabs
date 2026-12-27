@@ -157,6 +157,7 @@
         "plan_changed": "Rencananya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
         "connection_changed": "Koneksi atau izinnya berubah sejak ini ditanyakan. Sekarang hanya bisa menjawab tidak.",
         "asks_off": "Permintaan dari program luar dimatikan. Sekarang hanya bisa menjawab tidak.",
+        "permission_over": "Izin untuk konektor ini sudah berakhir. Sekarang hanya bisa menjawab tidak.",
         "not_yours": "Hanya orang yang ditanya yang dapat menjawab ya. Menjawab tidak tetap bisa.",
         "other_device": "Ini hanya dapat diizinkan di komputer atau ponsel tempat pertanyaannya muncul. Menjawab tidak selalu bisa.",
         "onlyNo": "Sekarang hanya bisa menjawab tidak.",

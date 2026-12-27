@@ -32,6 +32,13 @@ describe("switches that only work together", () => {
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", RUN_TOOL_LOOP: "true" })).toHaveLength(1);
   });
 
+  it("names both switches when connector permissions stand without the exact approval", () => {
+    const notes = switchOrderNotes({ MCP_RUN_AUTHORITY: "true" });
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/^MCP_RUN_AUTHORITY is on and EXACT_ACTION_APPROVAL is off: /);
+    expect(switchOrderNotes({ MCP_RUN_AUTHORITY: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
+  });
+
   it.each(["", "TRUE", "1", "false", undefined])("counts only the literal true as on: %s", (value) => {
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: value })).toEqual([]);
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", PROVIDER_SPEND_CAP: value })).toHaveLength(1);

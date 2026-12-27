@@ -8,6 +8,9 @@
  */
 import type { ChatMessage } from "../../services/ai-client";
 
+/** MCP_RUN_AUTHORITY: the run has no right to the tool any more. Never reached the action, so nothing about it is unknown. */
+export const NOT_GIVEN = "the tool is not available to this run any more, so it was not started";
+
 /** What a paused step row carries in `output`. */
 export interface ApprovalPauseMarker {
   approvalPause: { approvalIds: string[]; at: string };
@@ -165,7 +168,7 @@ export function buildApprovalResumeGuidance(approvals: readonly PausedApprovalVi
                 return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;
               }
               if (a.execution.askAgain) return `- ${who}: APPROVED, but the run was waiting, so the action was NOT started, and its approval is used. If it is still needed and was not asked for again since, call it again with exactly the same input; a person is asked again.`;
-              return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}${a.execution.notSent ? "" : "; its outcome may be unknown"}. Do NOT call it again without asking the user.`;
+              return `- ${who}: APPROVED, but the platform could NOT run it${a.execution.error ? ` (${a.execution.error})` : ""}${a.execution.notSent || a.execution.error === NOT_GIVEN ? "" : "; its outcome may be unknown"}. Do NOT call it again without asking the user.`;
             case "UNKNOWN":
               // r2 (R1): sent, outcome not known: never "call again" (that is what the default branch below says)
               return `- ${who}: APPROVED and its approval was already used: the action MAY HAVE RUN, but its result was not recorded; the outcome is unknown. Do NOT call it again without asking the user.`;

@@ -633,9 +633,10 @@ export async function executeTool(
         authorizationRevision: runPin.authorizationRevision, baseline: "require-approval", runnable: [toolName],
         policy: { version: 1, tenantId: context.tenantId, agentId: runPin.agentId, rules: [] },
       } };
-    } catch {
+    } catch (err) {
+      const { refusalText } = await import("../marketplace/withheld-tools");
       return {
-        output: null, status: "FAILED", durationMs: Date.now() - start, error: "MCP authority unavailable",
+        output: null, status: "FAILED", durationMs: Date.now() - start, error: await refusalText(err, context.runId, context.tenantId),
         ...(context.replayApproved ? { replayRefused: true as const } : {}),
       };
     }
