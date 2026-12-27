@@ -277,6 +277,26 @@ suite("BRA-209: one manager dispatch per run attempt", () => {
       }]);
     });
 
+    it.each(["answer", "failure"] as const)("a cut delegation nobody took up again: what is left of it after a %s", async (kind) => {
+      const { runId, claim } = await start();
+      const elsewhere = await seedRun(db, seed, "RUNNING");
+      const cut = { agentId: managerId, name: "delegate:worker", reasoning: "Interrupted", stepIndex: 1, status: "PENDING" as const,
+        input: { agentId: managerId, task: "go" }, transcript: { messages }, costUsd: 0.2 };
+      const [left, foreign] = [await db.runStep.create({ data: { ...cut, runId } }), await db.runStep.create({ data: { ...cut, runId: elsewhere } })];
+      const done = await db.runStep.create({ data: { runId, agentId: managerId, name: "delegate:worker", reasoning: "again", stepIndex: 2, status: "COMPLETED", input: {} } });
+      expect(await close(runId, claim, kind === "answer" ? { kind, text: "done" } : { kind, error: "synthetic failure" })).toBe(true);
+      const after = await rows(runId);
+      const row = after.find((r) => r.id === left.id)!;
+      if (kind === "answer") {
+        // Its status and cost stay, and a delegation given again is not touched.
+        expect(row).toMatchObject({ status: "PENDING", reasoning: expect.stringContaining("nothing waits for it"), transcript: null, costUsd: left.costUsd });
+      } else {
+        expect(row).toEqual(left); // a retry goes on from it
+      }
+      expect(after.find((r) => r.id === done.id)).toEqual(done);
+      expect(await rows(elsewhere)).toEqual([foreign]);
+    });
+
     it("an invalid Int write leaves neither a terminal run nor a partially updated dispatch", async () => {
       const { runId, claim } = await start();
       const before = await rows(runId);

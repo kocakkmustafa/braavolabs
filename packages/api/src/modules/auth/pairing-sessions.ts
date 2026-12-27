@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Request } from "express";
-import { type AuthorityTransaction, NothingEnded, undone } from "../../lib/device-credential-store";
+import { type AuthorityTransaction, NothingDone, undone } from "../../lib/device-credential-store";
 import type { Prisma } from "@prisma/client";
 import { redis } from "../../lib/redis";
 import { currentTenantId, runWithTenant, currentTenantContext } from "../../lib/tenant-context";
@@ -68,7 +68,7 @@ export async function retirePairingSessions(userId: string): Promise<void> {
     // The log row before the person, taken back when no session was open.
     await audit(tx, account, "retired");
     await lock(tx, account);
-    if (!await retire(tx, account)) throw new NothingEnded();
+    if (!await retire(tx, account)) throw new NothingDone();
   }), undefined);
 }
 
@@ -79,6 +79,8 @@ export async function resetWithRetirement(account: Account, update: (tx?: Tx) =>
   // commits retirement in the ordinary reset transaction.
   if (!transaction || databaseRetirement) return update();
   return transaction(async tx => {
+    // This executor writes the password itself, so it may hold the workspace too: before the person, as closing an account does.
+    await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${account.tenantId} FOR KEY SHARE`;
     await lock(tx, account);
     const count = await update(tx);
     if (count === 1 && await retire(tx, account)) await audit(tx, account, "retired");
@@ -126,17 +128,18 @@ export async function startPairingSession(subject: Account, side: Side, password
   const transaction = authority();
   if ((side !== "phone" && side !== "owner") || !await allowed(account, password)) return null;
   const secret = randomBytes(32).toString("hex");
-  return transaction(async tx => {
+  return undone(() => transaction(async tx => {
+    // The log row before the person, taken back when the password was wrong.
+    await audit(tx, account, "authenticated");
     const hash = await authenticate(tx, account, password);
-    if (!hash) return null;
+    if (!hash) throw new NothingDone();
     const authenticatedAt = new Date();
     await tx.pairingSession.create({ data: {
       ...account, id: session(account, side, secret, hash).sessionId, side, authenticatedAt,
       expiresAt: new Date(authenticatedAt.getTime() + 300_000),
     } });
-    await audit(tx, account, "authenticated");
     return secret;
-  });
+  }), null);
 }
 
 async function resolve(account: Account, side: Side, secret: string) {
@@ -174,21 +177,21 @@ export async function confirmPairingDecision(subject: Account, secret: string, b
   if (!row || fingerprint(row.publicKey) !== parsed.data.fingerprint) return false;
   const purposeHash = ownerPurpose(row, decision);
   if (!await allowed(account, password)) return false;
-  return authority()(async tx => {
+  return undone(() => authority()(async tx => {
+    await audit(tx, account, "reauthenticated"); // first, as above
     const hash = await authenticate(tx, account, password);
-    if (!hash || session(account, "owner", secret, hash).sessionId !== actor.sessionId) return false;
+    if (!hash || session(account, "owner", secret, hash).sessionId !== actor.sessionId) throw new NothingDone();
 
     const verifiedAt = new Date();
     if (verifiedAt.getTime() >= row.challenge.expiresAtMs || verifiedAt.getTime() < row.reviewedAt ||
         await tx.pairingSession.count({ where: { ...account, OR: [{ id: actor.sessionId, side: "owner" }, { id: row.phoneSession, side: "phone" }], revokedAt: null,
           authenticatedAt: { lte: verifiedAt }, expiresAt: { gt: verifiedAt } } }) !== 2 ||
         !await tx.pairingIntent.findFirst({ where: { ...actor, id: intentId, decision: null,
-          reviewedAt: new Date(row.reviewedAt) }, select: { id: true } })) return false;
+          reviewedAt: new Date(row.reviewedAt) }, select: { id: true } })) throw new NothingDone();
     const receipt = await tx.pairingReceipt.createMany({ data: [
       { ...actor, id: randomUUID(), purposeHash, verifiedAt },
     ], skipDuplicates: true });
-    if (receipt.count !== 1) return false;
-    await audit(tx, account, "reauthenticated");
+    if (receipt.count !== 1) throw new NothingDone();
     return true;
-  });
+  }), false);
 }

@@ -42,7 +42,12 @@ vi.mock("../../modules/integration/checker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../modules/integration/checker")>();
   return { ...actual, getActiveIntegration: (...a: Parameters<typeof actual.getActiveIntegration>) => { if (integrationRead.fail) throw new Error("integration read failed"); return actual.getActiveIntegration(...a); } };
 });
-vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
+const journal = vi.hoisted(() => ({ before: null as null | (() => Promise<unknown>) }));
+vi.mock("../../lib/run-loop-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/run-loop-store")>();
+  return { ...actual, beginTool: async (...a: Parameters<typeof actual.beginTool>) => { await journal.before?.(); return actual.beginTool(...a); } };
+});
+vi.mock("../../services/push",() => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 
 const d = hasTestDb ? describe : describe.skip;
 const MARK = ["leak", "marker", "77c1"].join("-");
@@ -295,6 +300,28 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       const sent = await run3({ kind: "http", code: 400 })();
       expect(await marks(sent.r.runId)).toBe(1);
     });
+    for (const breaks of [false, true]) {
+      it(`with RUN_TASK_EFFECTS and the journal: ${breaks ? "the journal cannot be written" : "the run is paused"} after the approval was used: nothing is sent, and mark and estimate are given back`, async () => {
+        vi.stubEnv("RUN_TASK_EFFECTS", "true");
+        const r = await newRun();
+        onTestFinished(() => { journal.before = null; vi.unstubAllEnvs(); });
+        const agent = await db.agent.create({ data: { companyId: seed.companyId, name: "a", role: "r", systemPrompt: "" } });
+        const claimStartedAt = new Date();
+        await db.runStep.update({ where: { id: r.stepId }, data: { agentId: agent.id, startedAt: claimStartedAt } });
+        const approvalId = await cardAndApprove("generate_image", r);
+        journal.before = async () => {
+          if (breaks) throw new Error("journal down");
+          await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "PAUSED" } });
+        };
+        const out = await replay(r, approvalId, "generate_image", { toolGuard: { agentId: agent.id, paused: false }, claimStartedAt }).catch((err: Error) => err);
+        if (breaks) expect(out).toBeInstanceOf(Error);
+        else expect((out as { outcomes: { state: string }[] }).outcomes[0].state).toBe("NOT_RUN");
+        expect(fetchCalls).toHaveLength(0);
+        expect((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+        expect(await db.taskEffect.count({ where: { tenantId: seed.tenantId, runId: r.runId } })).toBe(0);
+        expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(1);
+      });
+    }
     for (const kind of ["timeout", "network"] as const) {
       it(`${kind}: spend result unknown, the approval says "result unknown" (NOT ran-and-failed, NOT not-run-cleanly), estimate stays, the SAME approval never runs again`, async () => {
         const { r, approvalId, out } = await run3({ kind })();

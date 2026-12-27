@@ -9,8 +9,8 @@
  * Only the rerun route makes a stand, from the run it read before it admitted the rerun. No body, tool or model can name one. Without
  * a stand (a worker, or a rerun on a run that is not over) only RUNNING counts.
  *
- * The model ledger does not know a stand: its table takes a reservation only for a RUNNING run (guard_spend_hold), so under
- * PROVIDER_SPEND_CAP a rerun on a run that is over is refused before anything is sent.
+ * The model ledger (PROVIDER_SPEND_CAP) asks here too. Its table cannot know the stand: for a run that is over it takes a reservation
+ * only from an attempt whose row carries `rerun_claim` equal to its `started_at` (guard_spend_hold); the executor writes that mark.
  */
 export type RerunStand = Readonly<{ status: "FAILED" | "COMPLETED"; completedAt: Date | null }>;
 

@@ -17,6 +17,7 @@ import type { Call } from "../modules/spend-cap/reservation";
 import { cacheTokens, isMeteredRoute, routeOf, validBound, worstCaseMicros, settledMicros, type CacheTokens, type CallBound } from "../modules/spend-cap/route-policy";
 import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
+import { mayWork } from "../modules/run/rerun-stand";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
 import { clientUsage, type ClientUsage } from "./usage-report-store";
 
@@ -43,12 +44,14 @@ type Sent = { binding: string; model: string; outside: Admission["outside"];
 /**
  * Proven no charge: the request never reached the network layer (the
  * transport marks the token right before it sends), or the provider refused it
- * with a definite 4xx (408 excluded: a timeout may have been processed). The
- * same refusal rule the paid-tool path uses.
+ * with a definite 4xx (408 excluded: a timeout may have been processed), or with
+ * the 400 "no tools with this model", which has a name of its own. The same
+ * refusal rule the paid-tool path uses.
  */
 export function noChargeFailure(err: unknown, token: SingleSend): boolean {
   if (!reachedWire(token)) return true;
   const status = (err as { name?: unknown; status?: unknown } | null);
+  if (status?.name === "ToolsUnsupportedError") return true;
   return status?.name === "ProviderHttpError" && typeof status.status === "number" &&
     status.status >= 400 && status.status < 500 && status.status !== 408;
 }
@@ -219,10 +222,10 @@ export function tenantKeyProviderAuthority(options: { now?: () => number } = {})
       if (maximum === null) return null;
       const step = await tx.runStep.findFirst({
         where: { id: stepId, runId, status: "RUNNING",
-          run: { status: "RUNNING", pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-        select: { agentId: true, startedAt: true, run: { select: { pipelineId: true, ownerUserId: true, pipeline: { select: { config: true } } } } },
+          run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
+        select: { agentId: true, startedAt: true, run: { select: { status: true, completedAt: true, pipelineId: true, ownerUserId: true, pipeline: { select: { config: true } } } } },
       });
-      if (!step?.agentId || !step.startedAt) return null;
+      if (!step?.agentId || !step.startedAt || !mayWork(attempt.rerun, step.run)) return null;
       // The credential of exactly this route must exist, neither stands in for the other. The key itself is never read here.
       const owner = step.run.ownerUserId;
       const credential = route === "member-key" ? owner && await tx.memberProviderKey.findFirst({

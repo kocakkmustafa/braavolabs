@@ -1075,6 +1075,8 @@
       "askResume": "Reprendre cette automatisation ?",
       "askRetry": "Relancer cette exécution ?",
       "askStop": "Arrêter cette exécution ?",
+      "askTrigger": "Exécuter cette automatisation une fois ?",
+      "askTriggerWebhook": "Appeler ce webhook ?",
       "effectPause": "Elle ne lance plus rien d’elle-même jusqu’à ce que vous la repreniez.",
       "effectResume": "Elle fonctionne de nouveau d’elle-même, selon son planning ou son déclencheur.",
       "effectRetry": "L’exécution en échec est relancée. Des étapes déjà faites peuvent se produire une seconde fois. Vous ne pouvez la relancer d’ici qu’une seule fois.",
@@ -1714,6 +1716,7 @@
         "body": "Elle dépense de l'argent, est à haut risque ou est irréversible.",
         "phraseLabel": "Saisissez « {phrase} » pour activer Approuver",
         "phrase": "J'approuve l'envoi",
+        "phraseAction": "J'approuve cette action",
         "reasonLabel": "Motif (enregistré avec votre décision)"
       },
       "oneByOne": "Chaque approbation est décidée une par une.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Votre budget de tâche",
       "budgetNote": "ce n’est pas une limite garantie",
       "noLimit": "Aucune limite supérieure",
+      "limitOf": {
+        "tenant": "C’est la limite de tout l’espace de travail.",
+        "company": "C’est la limite de l’entreprise.",
+        "project": "C’est la limite du projet.",
+        "agent": "C’est la limite de l’agent.",
+        "run": "C’est la limite de cette exécution.",
+        "job": "C’est le budget de la tâche."
+      },
       "unboundedBody": "Aucun budget de tâche n’est défini : rien ne limite ce que cette exécution peut dépenser avec vos clés de fournisseur.",
       "reasonsHead": "Pourquoi ce n’est pas vérifié",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "La limite de coût que vous avez approuvée ne peut plus être garantie, donc rien de plus n’a été dépensé. Relancez l’exécution pour voir la limite actuelle.",
       "limitReached": "Cette exécution s’est arrêtée car une limite de dépenses a été atteinte.",
       "stepLimitReached": "Une limite de dépenses a été atteinte.",
+      "loopLimitReached": "La limite de ce que les agents peuvent faire en une seule exécution a été atteinte. Pour continuer, lancez la tâche dans une nouvelle exécution.",
       "expired": "Cette offre a expiré et rien n’a démarré. Fermez cette fenêtre et relancez pour en obtenir une nouvelle.",
       "noticeTitle": "Problème au démarrage de l’exécution",
       "malformed": "La limite de coût de cette exécution n’a pas pu être lue. Rien n’a démarré. Rechargez la page et réessayez.",

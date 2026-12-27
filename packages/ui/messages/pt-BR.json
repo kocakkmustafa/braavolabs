@@ -1075,6 +1075,8 @@
       "askResume": "Retomar esta automação?",
       "askRetry": "Repetir esta execução?",
       "askStop": "Parar esta execução?",
+      "askTrigger": "Executar esta automação uma vez?",
+      "askTriggerWebhook": "Chamar este webhook?",
       "effectPause": "Ela não inicia nada sozinha até você retomar.",
       "effectResume": "Ela volta a funcionar sozinha conforme a própria agenda ou o próprio gatilho.",
       "effectRetry": "A execução com falha roda de novo. Etapas que já aconteceram podem acontecer outra vez. Daqui você só pode repetir uma vez.",
@@ -1714,6 +1716,7 @@
         "body": "Gasta dinheiro, é de alto risco ou não pode ser desfeita.",
         "phraseLabel": "Digite “{phrase}” para ativar Aprovar",
         "phrase": "Aprovo o envio",
+        "phraseAction": "Aprovo esta ação",
         "reasonLabel": "Motivo (salvo com a sua decisão)"
       },
       "oneByOne": "Cada aprovação é decidida uma a uma.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Seu orçamento de tarefa",
       "budgetNote": "não é um limite garantido",
       "noLimit": "Sem limite superior",
+      "limitOf": {
+        "tenant": "É o limite de todo o espaço de trabalho.",
+        "company": "É o limite da empresa.",
+        "project": "É o limite do projeto.",
+        "agent": "É o limite do agente.",
+        "run": "É o limite desta execução.",
+        "job": "É o orçamento da tarefa."
+      },
       "unboundedBody": "Não há orçamento de tarefa definido, então nada limita o que esta execução pode gastar nas suas chaves de provedor.",
       "reasonsHead": "Por que não foi verificado",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "O limite de custo que você aprovou não pode mais ser garantido, por isso nada mais foi gasto. Inicie a execução de novo para ver o limite atual.",
       "limitReached": "Esta execução parou porque um limite de gastos foi atingido.",
       "stepLimitReached": "Um limite de gastos foi atingido.",
+      "loopLimitReached": "O limite do que os agentes podem fazer em uma única execução foi atingido. Para continuar, inicie o trabalho como uma nova execução.",
       "expired": "Esta oferta expirou e nada foi iniciado. Feche esta janela e inicie de novo para receber outra.",
       "noticeTitle": "Problema ao iniciar a execução",
       "malformed": "Não foi possível ler o limite de custo desta execução. Nada foi iniciado. Recarregue a página e tente de novo.",

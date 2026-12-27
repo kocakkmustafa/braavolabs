@@ -268,7 +268,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
         await expect(attempt()).rejects.toThrow(/loop requires spend authority/);
         vi.stubEnv("PROVIDER_SPEND_CAP", "true");
         vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "0");
-        await expect(attempt()).rejects.toThrow(/loop agentMessages/);
+        await expect(attempt()).rejects.toThrow(/the run's limit of messages between agents is reached\. Start the job as a new run/);
         expect((await f.read()).holds).toHaveLength(0);
         expect(observed).toEqual([]);
         vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "1");
@@ -394,6 +394,16 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       await expect(base()).resolves.toBe(0);
       const unpriced = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
         action: "model.cost.unknown", details: { runStepId: stepId } } });
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+      // A send that failed on the company's key is on record and does not end the step; one that ended it does.
+      const mark = (details: object) => f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: stepId, ...details } } });
+      await mark({ answered: false, stepContinues: true });
+      await expect(base()).resolves.toBe(0);
+      const answered = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+        action: "model.cost.unknown", details: { runStepId: stepId } } });
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+      await f.db.activityLog.delete({ where: { id: answered.id } });
+      await mark({ answered: false });
       await expect(base()).rejects.toThrow("unverified checkpoint");
       await f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: randomUUID() } } });
       await expect(base()).resolves.toBe(0);

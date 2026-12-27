@@ -3,6 +3,7 @@ import { resetWithRetirement, retirePairingSessions } from "./pairing-sessions";
  * Auth Service — register, login, JWT generation, password reset.
  */
 
+import type { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { comparePassword, hashPassword } from "./password-hash";
 import crypto from "crypto";
@@ -949,8 +950,8 @@ export async function resetPassword(token: string, newPassword: string): Promise
   };
   await endLogins();
 
-  const count = await resetWithRetirement({ userId: user.id, tenantId: user.tenantId }, async tx => {
-    const reset = await (tx ?? prisma).user.updateMany({
+  const write = async (tx: Prisma.TransactionClient) => {
+    const reset = await tx.user.updateMany({
       where: {
         id: user.id, tenantId: user.tenantId,
         resetTokenHash: tokenHash,
@@ -959,7 +960,13 @@ export async function resetPassword(token: string, newPassword: string): Promise
       data: { passwordHash, resetTokenHash: null, resetTokenExpiresAt: null, ...endSessionsData() },
     });
     return reset.count;
-  });
+  };
+  const count = await resetWithRetirement({ userId: user.id, tenantId: user.tenantId }, tx => tx ? write(tx) : tenantTx(async own => {
+    // Ending the pairing sessions (a database trigger) writes a log row, which holds the workspace. It is taken before the
+    // person, as closing an account does: neither waits for the other.
+    await own.$queryRaw`SELECT id FROM tenants WHERE id = ${user.tenantId} FOR KEY SHARE`;
+    return write(own);
+  }));
   if (count !== 1) throw deadResetLink();
   await endLogins().catch(error => logger.warn({ error }, "Logins could not be ended a second time after a password reset"));
 

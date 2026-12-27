@@ -25,13 +25,20 @@ describe("the title of a control", () => {
     for (const [action, key] of [["PAUSE", "askPause"], ["RESUME", "askResume"], ["RETRY", "askRetry"], ["STOP", "askStop"]]) {
       expect(approvalTitle(row({ description: `${action} MAKE · conn-1 · 7 · r1` }), t)).toBe(`app.connections.${key} · Make`);
     }
-    expect(approvalTitle(row({ description: "TRIGGER N8N webhook abc" }), t)).toBe("app.connections.triggerWebhook · n8n");
-    expect(approvalTitle(row({ description: 'TRIGGER ZAPIER automation "Weekly"' }), t)).toBe("app.connections.trigger · Zapier");
+    expect(approvalTitle(row({ description: "TRIGGER N8N webhook abc" }), t)).toBe("app.connections.askTriggerWebhook · n8n");
+    expect(approvalTitle(row({ description: 'TRIGGER ZAPIER automation "Weekly"' }), t)).toBe("app.connections.askTrigger · Zapier");
   });
   it("names the exact target, without the run", () => {
     expect(externalControl(row())).toMatchObject({ action: "PAUSE", platform: "n8n", target: "conn-1 · wf-7" });
     expect(externalControl(row({ description: "PAUSE N8N webhook abc" }))?.target).toBe("abc");
     expect(externalControl(row({ description: 'PAUSE MAKE automation "Weekly report"' }))?.target).toBe('"Weekly report"'); // a name somebody gave, not an id
+  });
+  it("a name that somebody gave is told apart by the ids behind it", () => {
+    const named = (connectionId: unknown) => row({ description: 'TRIGGER MAKE automation "My Make"', details: { dataTransferStructured: { kind: "external_control", connectionId, targetId: "9" } } });
+    expect(externalControl(named("c1"))?.target).toBe('"My Make" · c1 · 9');
+    expect(lineInWords(named("c1"), t)).not.toBe(lineInWords(named("c2"), t));
+    expect(externalControl(named(7))?.target).toBe('"My Make" · 9');
+    expect(sheet(named("c1")).split("c1 · 9").length - 1).toBe(1);
   });
   it("one line that stands alone tells two controls apart", () => {
     expect(lineInWords(row(), t)).toBe("app.connections.askPause · n8n · conn-1 · wf-7");
@@ -54,6 +61,13 @@ describe("the title of a control", () => {
       expect(html).toContain("conn-1 · wf-7");
     }
     expect(renderToStaticMarkup(<ApprovalReading approval={row({ type: "TOOL" })} t={t} />)).toBe("");
+  });
+  it("says the target once: the line of the data goes only where it is the same", () => {
+    const withTarget = (targetId: string) => sheet(row({ details: { dataTransferStructured: { kind: "external_control", connectionId: "conn-1", targetId } } }));
+    expect(withTarget("wf-7").split("conn-1 · wf-7").length - 1).toBe(1);
+    expect(withTarget("wf-7")).not.toContain("app.approvalCenter.field.data");
+    expect(withTarget("wf-8")).toContain("conn-1 · wf-8");
+    expect(sheet(row({ details: null }))).toContain("app.approvalCenter.field.data");
   });
   it("stands wherever an outside ask already had its own title", () => {
     for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx", "components/approvals/ApprovalCenter.tsx"]) {
@@ -94,5 +108,14 @@ describe("the sheet after an answer that was not sent", () => {
   });
   it("both places call it", () => {
     for (const file of ["components/approvals/ApprovalSheet.tsx", "components/inbox/JobsInbox.tsx"]) expect(readFileSync(resolve(__dirname, "..", file), "utf8")).toContain("focusIfLost(");
+  });
+});
+
+// Triggering starts one run now. In Italian and Arabic the word was the one for switching on, next to "active" on the same row.
+describe("the words for a trigger", () => {
+  it.each([["it", "Avvia", "Richiama webhook", "Trigger"], ["ar", "استدعاء", "استدعاء الويب هوك", "مُشغّل"]])("%s: do not read as switching on", (locale, trigger, webhook, step) => {
+    const { app: { connections }, uiCopy } = JSON.parse(readFileSync(resolve(__dirname, "../messages", `${locale}.json`), "utf8"));
+    expect([connections.trigger, connections.triggerWebhook, uiCopy.m8a14bed991c3]).toEqual([trigger, webhook, step]);
+    for (const other of [connections.activeTag, connections.resume, connections.pause]) expect(other).not.toBe(connections.trigger);
   });
 });

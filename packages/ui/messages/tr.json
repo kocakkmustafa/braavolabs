@@ -1075,6 +1075,8 @@
       "askResume": "Bu otomasyon sürdürülsün mü?",
       "askRetry": "Bu çalıştırma yinelensin mi?",
       "askStop": "Bu çalıştırma durdurulsun mu?",
+      "askTrigger": "Bu otomasyon bir kez çalıştırılsın mı?",
+      "askTriggerWebhook": "Bu webhook çağrılsın mı?",
       "effectPause": "Siz sürdürene kadar kendiliğinden yeni çalıştırma başlatmaz.",
       "effectResume": "Kendi zamanlamasına ya da tetikleyicisine göre yeniden kendiliğinden çalışır.",
       "effectRetry": "Başarısız çalıştırma yeniden yapılır. Daha önce gerçekleşen adımlar ikinci kez gerçekleşebilir. Buradan yalnızca bir kez yineleyebilirsiniz.",
@@ -1714,6 +1716,7 @@
         "body": "Para harcıyor, yüksek riskli ya da geri alınamaz.",
         "phraseLabel": "Onayla'yı açmak için “{phrase}” yaz",
         "phrase": "Gönderimi onaylıyorum",
+        "phraseAction": "Bu işlemi onaylıyorum",
         "reasonLabel": "Sebep (kararınla birlikte kaydedilir)"
       },
       "oneByOne": "Her onay tek tek karara bağlanır.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Görev bütçen",
       "budgetNote": "garantili bir sınır değil",
       "noLimit": "Üst sınır yok",
+      "limitOf": {
+        "tenant": "Bu, tüm çalışma alanının limiti.",
+        "company": "Bu, şirketin limiti.",
+        "project": "Bu, projenin limiti.",
+        "agent": "Bu, ajanın limiti.",
+        "run": "Bu limit bu çalıştırmaya ait.",
+        "job": "Bu, görevin bütçesi."
+      },
       "unboundedBody": "Görev bütçesi belirlenmemiş; bu çalıştırmanın sağlayıcı anahtarlarında ne kadar harcayacağını hiçbir şey sınırlamıyor.",
       "reasonsHead": "Neden doğrulanmadı",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "Onayladığın maliyet sınırı artık garanti edilemiyor; bu yüzden daha fazla harcama yapılmadı. Güncel sınırı görmek için çalıştırmayı yeniden başlat.",
       "limitReached": "Bu çalıştırma, bir harcama limitine ulaşıldığı için durdu.",
       "stepLimitReached": "Bir harcama limitine ulaşıldı.",
+      "loopLimitReached": "Ajanların tek bir çalıştırmada yapabileceklerinin sınırına ulaşıldı. Devam etmek için işi yeni bir çalıştırma olarak başlat.",
       "expired": "Bu teklifin süresi doldu ve hiçbir şey başlatılmadı. Yeni teklif almak için bu pencereyi kapatıp yeniden başlat.",
       "noticeTitle": "Çalıştırma başlatılırken sorun oluştu",
       "malformed": "Bu çalıştırmanın maliyet sınırı okunamadı. Hiçbir şey başlatılmadı. Sayfayı yenileyip tekrar dene.",

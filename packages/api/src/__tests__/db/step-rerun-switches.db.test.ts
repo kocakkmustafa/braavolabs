@@ -30,8 +30,15 @@ vi.mock("../../lib/ssrf", async original => ({
   },
 }));
 /** One moment each, used once: right before and right after a reservation, and before the loop reads its saved turns. */
-const at = vi.hoisted(() => ({ beforeReserve: undefined as Hook, reserved: undefined as Hook, chain: undefined as Hook }));
-const once = async (moment: keyof typeof at) => { const hook = at[moment]; at[moment] = undefined; await hook?.(); };
+const at = vi.hoisted(() => ({ beforeReserve: undefined as Hook, reserved: undefined as Hook, chain: undefined as Hook,
+  /** Each time the tool journal is asked whether a call may start; stays until the test takes it away. */ journal: undefined as Hook }));
+const once = async (moment: "beforeReserve" | "reserved" | "chain") => { const hook = at[moment]; at[moment] = undefined; await hook?.(); };
+vi.mock("../../lib/run-loop-store", async original => {
+  const real = await original<typeof import("../../lib/run-loop-store")>();
+  return { ...real,
+    checkDispatch: async (d: Parameters<typeof real.checkDispatch>[0]) => { await at.journal?.(); return real.checkDispatch(d); },
+    beginTool: async (d: Parameters<typeof real.beginTool>[0]) => { await at.journal?.(); return real.beginTool(d); } };
+});
 vi.mock("../../lib/spend-store", async original => {
   const real = await original<typeof import("../../lib/spend-store")>();
   return { ...real, spendStore: (...args: Parameters<typeof real.spendStore>) => {
@@ -84,7 +91,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
   });
   beforeEach(() => {
     wire.sent = []; wire.turns = []; wire.during = undefined;
-    at.beforeReserve = at.reserved = at.chain = undefined;
+    at.beforeReserve = at.reserved = at.chain = at.journal = undefined;
     act.mockReset().mockResolvedValue({ ok: true });
   });
   afterEach(() => { vi.unstubAllEnvs(); wire.refuse = false; });
@@ -340,18 +347,369 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       await runUntouched(s, before);
     }, 30_000);
 
-    // The spend ledger takes a reservation only for a run that is RUNNING (guard_spend_hold), so with the cap on a rerun is refused.
-    it.each([[CAP], [EFFECTS, LOOP, CAP]])("under the spend cap, and says so: nothing sent, held or done (%s)", async (...names) => {
+  });
+
+  describe("under the spend cap", () => {
+    /** Of two clicks one starts. The other lost the row or met the new attempt (409), or read the row only after it was taken (400: RUNNING). */
+    const oneStarted = (both: { status: number; body: Record<string, any> }[]) => {
+      const [started, refused] = [...both].sort((a, b) => a.status - b.status);
+      expect(started).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(`${refused.status} ${JSON.stringify(refused.body)}`)
+        .toMatch(/^409 .*(already being rerun|rerun meanwhile|later attempt|newer attempt)|^400 .*Only FAILED or ROLLED_BACK/);
+    };
+    const actuals = async (s: Setup) => (await db.spendHold.findMany({ where: { runId: s.runId }, orderBy: { createdAt: "asc" } })).map(h => [h.state, h.stepId, Number(h.actual)]);
+
+    it.each([[CAP], [EFFECTS, CAP], [EFFECTS, LOOP, CAP], [EFFECTS, LOOP, CAP, "RUN_COST_ATTRIBUTION", "GOVERNANCE_SCOPE_STOP"]])(
+      "a rerun works and settles one reservation for each turn (%s %s %s)", async (...names) => {
       on(...names);
+      for (const status of ["FAILED", "COMPLETED"] as const) {
+        act.mockClear();
+        wire.sent = [];
+        const s = await setup(status);
+        const before = await s.run();
+        wire.turns = [['{"to":"a"}']];
+        let marked: unknown;
+        wire.during = async () => { const [row] = await s.steps(); marked ??= [row.rerunClaim, row.startedAt]; };
+        expect((await s.rerun()).body).toMatchObject({ status: "COMPLETED" });
+        expect(act).toHaveBeenCalledTimes(1);
+        expect(wire.sent).toHaveLength(2);
+        const [attempt] = await s.steps();
+        expect(marked).toEqual([attempt.startedAt, attempt.startedAt]);
+        expect(attempt.rerunClaim).toBeNull();
+        const held = await actuals(s);
+        expect(held.map(([state, stepId]) => [state, stepId])).toEqual([["settled", attempt.id], ["settled", attempt.id]]);
+        expect(held.every(([, , actual]) => (actual as number) > 0)).toBe(true);
+        await runUntouched(s, before);
+        expect((await s.rerun()).status).toBe(409);
+        expect(await s.holds()).toHaveLength(2);
+      }
+    }, 60_000);
+
+    it("without the cap the attempt carries no mark", async () => {
       const s = await setup();
+      let mark: unknown = "not read";
+      wire.during = async () => { mark = (await s.steps())[0].rerunClaim; };
+      expect((await s.rerun()).body.status).toBe("COMPLETED");
+      expect(mark).toBeNull();
+    }, 30_000);
+
+    it.each([["the run", { run: 0.000001 }], ["the account", { tenant: 0.000001 }]])("a limit of %s that is used up still refuses it: nothing sent, held or done", async (_whose, limit) => {
+      on(CAP);
+      const s = await setup();
+      if ("run" in limit) await s.set({ budgetUsd: limit.run });
+      else await db.tenant.update({ where: { id: s.tenantId }, data: { monthlyBudgetUsd: limit.tenant } });
       const before = await s.run();
       wire.turns = [['{"to":"a"}']];
-      expect((await s.rerun()).body.status).toBe("FAILED");
+      expect((await s.rerun()).body.status).not.toBe("COMPLETED");
       expect(wire.sent).toHaveLength(0);
       expect(act).not.toHaveBeenCalled();
       expect(await s.holds()).toEqual([]);
       await runUntouched(s, before);
     }, 30_000);
+
+    it("a halted account refuses it", async () => {
+      on(CAP);
+      const s = await setup();
+      await db.spendFence.create({ data: { tenantId: s.tenantId, halted: true } });
+      expect((await s.rerun()).body.status).toBe("FAILED");
+      expect(wire.sent).toHaveLength(0);
+      expect(await s.holds()).toEqual([]);
+    }, 30_000);
+
+    describe("with RUN_LOOP_BUDGET as well", () => {
+      const TURNS = "RUN_LOOP_BUDGET";
+      const limits = (turns: number, messages = 20) => { vi.stubEnv("RUN_MAX_TURNS", String(turns)); vi.stubEnv("RUN_MAX_AGENT_MESSAGES", String(messages)); };
+      const receipts = async (s: Setup) => (await db.runLoopReceipt.findMany({ where: { runId: s.runId }, orderBy: { sequence: "asc" } })).map(r => Number(r.turns));
+      /** The run took `n` turns before it ended. */
+      const took = async (s: Setup, n: number, maxTurns: number, messages = 0) => {
+        const { status, state, completedAt } = await s.run();
+        await s.set({ status: "RUNNING", state: null, completedAt: null });
+        for (let i = 1; i <= n; i++) await db.runLoopReceipt.create({ data: { tenantId: s.tenantId, runId: s.runId, eventId: String(i).repeat(64), binding: "a".repeat(64),
+          kind: "turn", sequence: i, turns: i, agentMessages: 0, maxTurns, maxAgentMessages: messages || 20 } });
+        for (let i = 1; i <= messages; i++) await db.runLoopReceipt.create({ data: { tenantId: s.tenantId, runId: s.runId, eventId: "abcdef"[i].repeat(64), binding: "a".repeat(64),
+          kind: "agent_message", sequence: n + i, turns: n, agentMessages: i, maxTurns, maxAgentMessages: messages } });
+        await s.set({ status, state, completedAt });
+      };
+      const WORDS = "Provider spend blocked: the run's limit of AI turns is reached. Start the job as a new run to go on.";
+
+      it.each([["FAILED", [CAP, TURNS]], ["COMPLETED", [CAP, TURNS]], ["FAILED", [CAP, TURNS, EFFECTS, LOOP]], ["FAILED", [CAP, TURNS, EFFECTS, LOOP, "RUN_SINGLE_OWNER"]]] as const)(
+        "it acts once on a run that is %s, and its turns count on where the run ended (%s)", async (status, names) => {
+        on(...names); limits(20);
+        const s = await setup(status);
+        await took(s, 3, 20);
+        const before = await s.run();
+        wire.turns = [['{"to":"a"}']];
+        expect(await s.rerun()).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+        expect(act).toHaveBeenCalledTimes(1);
+        expect(await receipts(s)).toEqual([1, 2, 3, 4, 5]);
+        expect(await s.holds()).toEqual(["settled", "settled"]);
+        if (!names.includes("RUN_SINGLE_OWNER" as never)) await runUntouched(s, before);
+        expect((await s.run()).status).toBe(status);
+        expect((await s.rerun()).status).toBe(409);
+        expect(act).toHaveBeenCalledTimes(1);
+      }, 60_000);
+
+      it("a run that ended at its ceiling is not rerun step by step, nor by a retry; a new run is", async () => {
+        on(CAP, TURNS); limits(2);
+        const s = await setup();
+        await took(s, 2, 2);
+        const before = await s.run();
+        expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe(WORDS);
+        await runUntouched(s, before);
+        await s.set({ status: "RUNNING", state: null, completedAt: null });
+        expect(await s.work()).toMatchObject({ status: "FAILED", reasoning: expect.stringContaining(WORDS) });
+        expect(wire.sent).toHaveLength(0);
+        expect(await s.holds()).toEqual([]);
+        expect(await receipts(s)).toEqual([1, 2]);
+        const fresh = await setup("RUNNING");
+        expect(await fresh.work()).toMatchObject({ status: "COMPLETED" });
+      }, 60_000);
+
+      it("a run that used up its messages between agents is not rerun either; a ceiling of 0 does not touch a run without messages", async () => {
+        on(CAP, TURNS); limits(20, 2);
+        const s = await setup();
+        await took(s, 1, 20, 2);
+        const before = await s.run();
+        expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe(WORDS.replace("AI turns", "messages between agents"));
+        expect(wire.sent).toHaveLength(0);
+        expect(await s.holds()).toEqual([]);
+        await runUntouched(s, before);
+        limits(20, 0);
+        const plain = await setup();
+        expect((await plain.rerun()).body.status).toBe("COMPLETED");
+      }, 60_000);
+
+      it("the counter itself asks for the stand: a run started again, or ended again, takes no turn of the rerun", async () => {
+        on(CAP, TURNS); limits(20);
+        const { runLoopStore } = await import("../../lib/run-loop-store");
+        const { claimLoopEvent } = await import("../../modules/pipeline/loop-budget");
+        const { runWithTenant } = await import("../../lib/tenant-context");
+        const s = await setup();
+        const { completedAt } = await s.run();
+        const startedAt = new Date();
+        const row = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "RUNNING", reasoning: "seed", startedAt, rerunClaim: startedAt } });
+        const claim = (id: string) => runWithTenant(s.tenantId, () => claimLoopEvent(runLoopStore({ tenantId: s.tenantId, runId: s.runId, companyId: s.companyId,
+          runStepId: row.id, claimStartedAt: startedAt, rerun: { status: "FAILED", completedAt: completedAt! } }),
+        { tenantId: s.tenantId, runId: s.runId, kind: "turn", eventId: id.repeat(64), binding: "a".repeat(64) }));
+        await s.set({ status: "RUNNING", state: null, completedAt: null });
+        expect(await claim("1")).toMatchObject({ action: "stop", reason: "forbidden" });
+        await s.set({ status: "FAILED", completedAt: new Date("2026-12-02T10:00:00Z") });
+        expect(await claim("2")).toMatchObject({ action: "stop", reason: "forbidden" });
+        await s.set({ completedAt });
+        expect(await claim("3")).toMatchObject({ action: "allow" });
+        expect(await receipts(s)).toEqual([1]);
+      }, 30_000);
+
+      it("a ceiling reached between two turns ends it after the action, with the same words", async () => {
+        on(CAP, TURNS, EFFECTS, LOOP); limits(3);
+        const s = await setup();
+        await took(s, 2, 3);
+        wire.turns = [['{"to":"a"}'], ['{"to":"b"}']];
+        expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe(WORDS);
+        expect(act).toHaveBeenCalledTimes(1);
+        expect(wire.sent).toHaveLength(1);
+        expect(await s.holds()).toEqual(["settled"]);
+      }, 60_000);
+
+      it("ceilings that were changed since the run refuse it", async () => {
+        on(CAP, TURNS); limits(30);
+        const s = await setup();
+        await took(s, 2, 20);
+        expect((await s.rerun()).body.status).toBe("FAILED");
+        expect((await s.steps())[0].error).toBe("Provider spend blocked: loop unknown");
+        expect(wire.sent).toHaveLength(0);
+        expect(await receipts(s)).toEqual([1, 2]);
+      }, 30_000);
+
+      it("a used-up budget refuses it", async () => {
+        on(CAP, TURNS, EFFECTS, LOOP); limits(20);
+        const s = await setup();
+        await s.set({ budgetUsd: 0.5, costUsd: 0.5 });
+        expect(await s.rerun()).toMatchObject({ status: 409, body: { error: expect.stringContaining("Run budget exhausted") } });
+        await s.set({ budgetUsd: 0.000001, costUsd: null });
+        expect(await s.rerun()).toMatchObject({ status: 200, body: { status: "FAILED" } });
+        expect((await s.steps())[0].error).toMatch(/^Provider spend blocked: /);
+        expect(wire.sent).toHaveLength(0);
+        expect(await s.holds()).toEqual([]);
+      }, 30_000);
+
+      it.each([["cancelled", { status: "CANCELLED" }], ["paused", { status: "PAUSED" }], ["started again", { status: "RUNNING", completedAt: null }],
+        ["started again and stopped", { status: "FAILED", completedAt: new Date("2026-12-02T10:00:00Z") }]] as const)(
+        "a run that was %s before the turn is counted ends it: no receipt, nothing sent", async (_what, data) => {
+        on(CAP, TURNS); limits(20);
+        const s = await setup();
+        at.chain = () => s.set({ ...data, state: null });
+        expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+        expect(at.chain).toBeUndefined();
+        expect(wire.sent).toHaveLength(0);
+        expect(await receipts(s)).toEqual([]);
+        expect(await s.holds()).toEqual([]);
+      }, 30_000);
+
+      it("a stopped company between two turns ends it", async () => {
+        on(CAP, TURNS, EFFECTS, LOOP); limits(20);
+        const s = await setup();
+        wire.turns = [['{"to":"a"}'], ['{"to":"b"}']];
+        act.mockImplementation(async () => { await db.company.update({ where: { id: s.companyId }, data: { status: "PAUSED" } }); return { ok: true }; });
+        expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+        expect(act).toHaveBeenCalledTimes(1);
+        expect(wire.sent).toHaveLength(1);
+        expect(await receipts(s)).toEqual([1]);
+      }, 30_000);
+
+      it("two clicks at once: one attempt, one set of receipts", async () => {
+        on(CAP, TURNS, EFFECTS); limits(20);
+        const s = await setup();
+        wire.turns = [['{"to":"a"}']];
+        const both = await Promise.all([s.rerun(), s.rerun()]);
+        oneStarted(both);
+        expect(act).toHaveBeenCalledTimes(1);
+        expect(await receipts(s)).toEqual([1, 2]);
+      }, 30_000);
+    });
+
+    it.each([["started again", 0], ["started again, with run cost that no step explains,", 0.4], ["cancelled, with such cost,", 0.4]] as const)(
+      "its cost is counted once when the run was %s meanwhile", async (what, unexplained) => {
+      on(CAP, "JOB_STATE_DUAL_WRITE");
+      const s = await setup();
+      if (unexplained) await s.set({ costUsd: unexplained });
+      const rows = async () => Number((await db.runStep.aggregate({ where: { runId: s.runId }, _sum: { costUsd: true } }))._sum.costUsd ?? 0);
+      wire.turns = [['{"to":1}'], []];
+      let turn = 0;
+      wire.during = async () => {
+        if (++turn !== 2) return;
+        expect(await rows()).toBeGreaterThan(0);
+        if (what.startsWith("cancelled")) return void await s.set({ status: "CANCELLED", state: null });
+        expect((await s.post(`${s.runId}/retry`)).status).toBeLessThan(300);
+        // the new pass begins with what the rows say, or the run if that is more (startOfPassUsd)
+        await s.set({ costUsd: Math.max(unexplained, await rows()) });
+      };
+      expect((await s.rerun()).status).toBe(200);
+      expect(turn).toBe(2);
+      expect(await rows()).toBeGreaterThan(0);
+      expect(Number((await s.run()).costUsd)).toBeCloseTo(unexplained + await rows(), 6);
+    }, 60_000);
+
+    const changes: [string, Record<string, unknown>][] = [
+      ["cancelled", { status: "CANCELLED" }], ["started again", { status: "RUNNING", completedAt: null }],
+      ["started again and stopped", { status: "FAILED", completedAt: new Date("2026-12-02T10:00:00Z") }],
+    ];
+    it.each(changes.flatMap(([what, data]) => (["beforeReserve", "reserved"] as const).map(moment => ({ what, data, moment }))))(
+      "a run that was $what in the moment $moment ends it unsent", async ({ data, moment }) => {
+      on(CAP);
+      const s = await setup();
+      at[moment] = () => s.set({ ...data, state: null });
+      expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+      expect(wire.sent).toHaveLength(0);
+      expect(await s.holds()).toEqual(moment === "reserved" ? ["cancelled"] : []);
+    }, 30_000);
+
+    it("a rollback of the attempt while the model answers ends it: the turn is paid, no other one is asked", async () => {
+      on(CAP, EFFECTS);
+      const s = await setup();
+      wire.turns = [['{"to":"a"}'], ['{"to":"b"}']];
+      wire.during = async () => { wire.during = undefined; const [row] = await s.steps(); expect((await s.post(`steps/${row.id}/rollback`)).status).toBe(200); };
+      expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+      expect(act).not.toHaveBeenCalled();
+      expect(wire.sent).toHaveLength(1);
+      expect(await s.holds()).toEqual(["settled"]);
+    }, 30_000);
+
+    it("leaves the step to a run that a person started again meanwhile, also with the cap alone", async () => {
+      on(CAP, "JOB_STATE_DUAL_WRITE");
+      const s = await setup();
+      wire.during = async () => {
+        wire.during = undefined;
+        expect((await s.post(`${s.runId}/retry`)).status).toBeLessThan(300);
+        await s.set({ status: "RUNNING", state: null });
+      };
+      wire.turns = [['{"to":1}'], []];
+      expect((await s.rerun()).body.status).not.toBe("COMPLETED");
+      expect((await s.steps())[0].status).toBe("ROLLED_BACK");
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect(await s.holds()).not.toContain("open");
+    }, 30_000);
+
+    it("takes up a row that still waited from before, and reserves on it", async () => {
+      on(CAP, "EXACT_ACTION_APPROVAL");
+      const s = await setup("RUNNING");
+      wire.turns = [['!{"to":"b"}']];
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      await db.approval.updateMany({ where: { runId: s.runId }, data: { status: "REJECTED", decidedAt: new Date() } });
+      const failed = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed", error: "old", startedAt: new Date(), completedAt: new Date() } });
+      await s.set({ status: "FAILED", state: "FAILED", completedAt: new Date() });
+      expect(await s.holds()).toEqual(["settled"]);
+      expect(await s.post(`steps/${failed.id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      expect(await s.holds()).toEqual(["settled", "settled"]);
+      expect(await db.runStep.count({ where: { runId: s.runId, rerunClaim: { not: null } } })).toBe(0);
+    }, 60_000);
+
+    it("only the newest attempt runs again, and what it paid is in the run cost", async () => {
+      on(CAP);
+      const s = await setup();
+      const newer = await db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed", error: "old", startedAt: new Date(), completedAt: new Date() } });
+      expect(await s.rerun()).toMatchObject({ status: 409 });
+      expect(wire.sent).toHaveLength(0);
+      const before = Number((await s.run()).costUsd ?? 0);
+      expect(await s.post(`steps/${newer.id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      const paid = Number((await s.steps()).at(-1)!.costUsd);
+      expect(paid).toBeGreaterThan(0);
+      expect(Number((await s.run()).costUsd) - before).toBeCloseTo(paid, 6);
+    }, 60_000);
+
+    it("two clicks at once: one attempt, one set of reservations", async () => {
+      on(CAP, EFFECTS);
+      const s = await setup();
+      wire.turns = [['{"to":"a"}']];
+      const both = await Promise.all([s.rerun(), s.rerun()]);
+      oneStarted(both);
+      expect(act).toHaveBeenCalledTimes(1);
+      expect(await s.holds()).toEqual(["settled", "settled"]);
+    }, 30_000);
+  });
+
+  describe("an approved action whose run is paused in the moment before it starts", () => {
+    /** The step asked, a person approved, the run goes on; the pause lands when the loop journal is asked for the `n`th time. */
+    it.each([
+      ["before the approval is used", 1, [EFFECTS, LOOP]], ["before the approval is used", 1, [LOOP]],
+      ["after the approval is used", 2, [EFFECTS, LOOP]], ["after the approval is used", 2, [LOOP]],
+    ] as const)("%s: it is done once and never lost (%s, %s)", async (_when, n, names) => {
+      on(...names, "EXACT_ACTION_APPROVAL");
+      const s = await setup("RUNNING");
+      const yes = async () => {
+        const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId, status: "PENDING" } });
+        await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
+        await s.set({ status: "RUNNING", state: null });
+        return card.id;
+      };
+      wire.turns = [['!{"to":"b"}']];
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      const id = await yes();
+      let asked = 0;
+      at.journal = async () => { if (++asked === n) { at.journal = undefined; await s.set({ status: "PAUSED", state: null }); } };
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      expect(act).not.toHaveBeenCalled();
+      await s.set({ status: "RUNNING", state: null });
+      expect((await db.approval.findUniqueOrThrow({ where: { id } })).consumedAt !== null).toBe(n === 2);
+      if (n === 2) {
+        // The yes is used up. The model is told so, in one voice, and asks again; a person decides again.
+        const before = wire.sent.length;
+        wire.turns = [['!{"to":"b"}']];
+        expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+        const told = JSON.stringify(wire.sent[before]);
+        expect(told).toContain("a person is asked again");
+        expect(told).not.toMatch(/run by the platform and failed|Do NOT call it again|Do not repeat it/);
+        expect(act).not.toHaveBeenCalled();
+        expect(await yes()).not.toBe(id);
+      }
+      // The person's word stands: the platform does the action itself, the model need not ask again.
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect(act).toHaveBeenCalledTimes(1);
+      expect(await db.approval.count({ where: { runId: s.runId, consumedAt: null } })).toBe(0);
+    }, 60_000);
   });
 
   describe("a pause around the first reservation is a pause", () => {

@@ -1075,6 +1075,8 @@
       "askResume": "¿Reanudar esta automatización?",
       "askRetry": "¿Repetir esta ejecución?",
       "askStop": "¿Detener esta ejecución?",
+      "askTrigger": "¿Ejecutar esta automatización una vez?",
+      "askTriggerWebhook": "¿Llamar a este webhook?",
       "effectPause": "No iniciará nada por sí sola hasta que la reanudes.",
       "effectResume": "Vuelve a funcionar por sí sola según su horario o su activador.",
       "effectRetry": "La ejecución fallida se realiza de nuevo. Los pasos que ya ocurrieron pueden ocurrir otra vez. Desde aquí solo puedes repetirla una vez.",
@@ -1714,6 +1716,7 @@
         "body": "Gasta dinero, es de alto riesgo o no se puede deshacer.",
         "phraseLabel": "Escribe «{phrase}» para activar Aprobar",
         "phrase": "Apruebo el envío",
+        "phraseAction": "Apruebo esta acción",
         "reasonLabel": "Motivo (se guarda con tu decisión)"
       },
       "oneByOne": "Cada aprobación se decide una por una.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Tu presupuesto de tarea",
       "budgetNote": "no es un límite garantizado",
       "noLimit": "Sin límite superior",
+      "limitOf": {
+        "tenant": "Es el límite de todo el espacio de trabajo.",
+        "company": "Es el límite de la empresa.",
+        "project": "Es el límite del proyecto.",
+        "agent": "Es el límite del agente.",
+        "run": "Es el límite de esta ejecución.",
+        "job": "Es el presupuesto de la tarea."
+      },
       "unboundedBody": "No hay presupuesto de tarea, así que nada limita lo que esta ejecución puede gastar con tus claves de proveedor.",
       "reasonsHead": "Por qué no está verificado",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "El límite de coste que aprobaste ya no se puede garantizar, así que no se ha gastado nada más. Inicia la ejecución de nuevo para ver el límite actual.",
       "limitReached": "Esta ejecución se detuvo porque se alcanzó un límite de gasto.",
       "stepLimitReached": "Se alcanzó un límite de gasto.",
+      "loopLimitReached": "Se alcanzó el límite de lo que los agentes pueden hacer en una sola ejecución. Para continuar, inicia el trabajo como una ejecución nueva.",
       "expired": "Esta oferta ha caducado y no se ha iniciado nada. Cierra esta ventana y vuelve a iniciar para obtener una nueva.",
       "noticeTitle": "Problema al iniciar la ejecución",
       "malformed": "No se ha podido leer el límite de coste de esta ejecución. No se ha iniciado nada. Recarga la página e inténtalo de nuevo.",

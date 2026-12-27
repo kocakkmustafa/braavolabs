@@ -602,8 +602,14 @@
   {
     "file": "packages/api/src/modules/auth/pairing-sessions.ts",
     "kind": "queryRaw",
+    "count": 2,
+    "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution. A password reset holds the bound tenant row FOR KEY SHARE before the person, the order of closing an account."
+  },
+  {
+    "file": "packages/api/src/modules/auth/auth.service.ts",
+    "kind": "queryRaw",
     "count": 1,
-    "reason": "Serialize pairing password verification and revocation with FOR UPDATE in a restricted authority transaction. Both tenant and user are bound in SQL after account resolution."
+    "reason": "Password reset inside its own tenantTx: the bound tenant row FOR KEY SHARE before the person, the order of closing an account. Reads nothing else."
   },
   {
     "file": "packages/api/src/lib/account-closure.ts",

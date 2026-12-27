@@ -802,7 +802,7 @@
         "title": "Miejsca w zespole",
         "refresh": "Policz ponownie",
         "youHave": "Masz miejsce.",
-        "youHaveNot": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
+        "youHaveNot": "Nie masz miejsca w zespole. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
         "unknown": "Liczba kupionych miejsc nie jest jeszcze znana. Do tego czasu wszyscy pracują dalej.",
         "used": "Zajęte miejsca: {used} z {total}.",
         "estimate": "Około {price} miesięcznie.",
@@ -1075,6 +1075,8 @@
       "askResume": "Wznowić tę automatyzację?",
       "askRetry": "Powtórzyć to wykonanie?",
       "askStop": "Zatrzymać to wykonanie?",
+      "askTrigger": "Uruchomić tę automatyzację jeden raz?",
+      "askTriggerWebhook": "Wywołać ten webhook?",
       "effectPause": "Nie uruchomi niczego samodzielnie, dopóki jej nie wznowisz.",
       "effectResume": "Znowu działa samodzielnie według własnego harmonogramu lub wyzwalacza.",
       "effectRetry": "Nieudane wykonanie zostanie uruchomione ponownie. Kroki, które już się odbyły, mogą odbyć się drugi raz. Stąd można je powtórzyć tylko raz.",
@@ -1714,6 +1716,7 @@
         "body": "Wydaje pieniądze, jest wysokiego ryzyka lub nie można go cofnąć.",
         "phraseLabel": "Wpisz „{phrase}”, aby włączyć Zatwierdź",
         "phrase": "Zatwierdzam wysłanie",
+        "phraseAction": "Zatwierdzam to działanie",
         "reasonLabel": "Powód (zapisany wraz z decyzją)"
       },
       "oneByOne": "Każde zatwierdzenie rozstrzyga się osobno.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Budżet zadania",
       "budgetNote": "to nie jest gwarantowany limit",
       "noLimit": "Brak górnego limitu",
+      "limitOf": {
+        "tenant": "To limit całego obszaru roboczego.",
+        "company": "To limit firmy.",
+        "project": "To limit projektu.",
+        "agent": "To limit agenta.",
+        "run": "To limit tego uruchomienia.",
+        "job": "To budżet zadania."
+      },
       "unboundedBody": "Nie ustawiono budżetu zadania, więc nic nie ogranicza wydatków tego wykonania z użyciem Twoich kluczy dostawcy.",
       "reasonsHead": "Dlaczego nie zweryfikowano",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "Zatwierdzonego limitu kosztów nie można już zagwarantować, więc nic więcej nie wydano. Uruchom ponownie, aby zobaczyć aktualny limit.",
       "limitReached": "To uruchomienie zatrzymało się, bo osiągnięto limit wydatków.",
       "stepLimitReached": "Osiągnięto limit wydatków.",
+      "loopLimitReached": "Osiągnięto limit tego, co agenci mogą zrobić w jednym uruchomieniu. Aby kontynuować, rozpocznij zadanie jako nowe uruchomienie.",
       "expired": "Ta oferta wygasła i nic nie uruchomiono. Zamknij to okno i uruchom ponownie, aby otrzymać nową.",
       "noticeTitle": "Problem z uruchomieniem",
       "malformed": "Nie udało się odczytać limitu kosztów tego wykonania. Nic nie uruchomiono. Odśwież stronę i spróbuj ponownie.",
@@ -3902,7 +3914,7 @@
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
-      "seat": "Nie masz miejsca. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
+      "seat": "Nie masz miejsca w zespole. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
       "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony.",
       "modelEnded": "Ten model nie jest już oferowany. Wybierz inny."
     },

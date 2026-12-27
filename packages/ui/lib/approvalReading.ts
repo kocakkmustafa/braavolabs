@@ -91,7 +91,13 @@ export function outsideAsk(a: ReadableApproval): { program: string; platform: st
 type Described = ReadableApproval & { description?: string | null };
 type Say = (key: string, values?: Record<string, string>) => string;
 
-const CONTROL_TITLES: Record<string, string> = { PAUSE: "askPause", RESUME: "askResume", RETRY: "askRetry", STOP: "askStop", TRIGGER: "trigger" };
+const CONTROL_TITLES: Record<string, string> = { PAUSE: "askPause", RESUME: "askResume", RETRY: "askRetry", STOP: "askStop", TRIGGER: "askTrigger" };
+
+/** The ids behind a name that somebody gave: two connections can have the same name. */
+function idsOf(a: ReadableApproval): string {
+  const s = isObj(a.details) ? a.details.dataTransferStructured : null;
+  return isObj(s) && s.kind === "external_control" ? [s.connectionId, s.targetId].filter((id) => typeof id === "string" && id).map((id) => ` · ${id}`).join("") : "";
+}
 
 /**
  * ENT-10: what the server's line of an n8n or Make control says ("PAUSE N8N · connection · target · run", "PAUSE MAKE
@@ -102,7 +108,8 @@ export function externalControl(a: Described): { action: string; platform: strin
   if (a.type !== "EXTERNAL_CONTROL" || typeof a.description !== "string") return null;
   const [, action, platform, rest] = /^([A-Z]+) ([A-Z0-9]+) (.+)$/s.exec(a.description) ?? [];
   if (!rest || !Object.hasOwn(CONTROL_TITLES, action!) || !Object.hasOwn(PLATFORMS, platform!)) return null;
-  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? /^automation (".+")$/s.exec(rest)?.[1];
+  const label = /^automation (".+")$/s.exec(rest)?.[1];
+  const target = /^· (.+ · .+) · [^·]+$/s.exec(rest)?.[1] ?? /^webhook (.+)$/s.exec(rest)?.[1] ?? (label && label + idsOf(a));
   return target ? { action: action!, platform: PLATFORMS[platform!]!, target, webhook: rest.startsWith("webhook ") } : null;
 }
 
@@ -112,7 +119,7 @@ export function titleInWords(a: Described, t: Say): string | null {
   if (outside) return t("app.approvals.reading.outsideTitle", { program: outside.program });
   const control = externalControl(a);
   if (!control) return null;
-  return `${t(`app.connections.${control.action === "TRIGGER" && control.webhook ? "triggerWebhook" : CONTROL_TITLES[control.action]}`)} · ${control.platform}`;
+  return `${t(`app.connections.${control.action === "TRIGGER" && control.webhook ? "askTriggerWebhook" : CONTROL_TITLES[control.action]}`)} · ${control.platform}`;
 }
 
 /** The same where the title stands alone, without the card that names the target: two controls must not read alike. */

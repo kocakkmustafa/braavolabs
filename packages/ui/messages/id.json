@@ -1075,6 +1075,8 @@
       "askResume": "Lanjutkan otomatisasi ini?",
       "askRetry": "Ulangi eksekusi ini?",
       "askStop": "Hentikan eksekusi ini?",
+      "askTrigger": "Jalankan otomatisasi ini satu kali?",
+      "askTriggerWebhook": "Panggil webhook ini?",
       "effectPause": "Otomatisasi ini tidak memulai apa pun sendiri sampai Anda melanjutkannya.",
       "effectResume": "Otomatisasi ini berjalan sendiri lagi sesuai jadwal atau pemicunya.",
       "effectRetry": "Eksekusi yang gagal dijalankan lagi. Langkah yang sudah terjadi bisa terjadi untuk kedua kalinya. Dari sini Anda hanya bisa mengulanginya sekali.",
@@ -1714,6 +1716,7 @@
         "body": "Menghabiskan uang, berisiko tinggi, atau tidak dapat dibatalkan.",
         "phraseLabel": "Ketik “{phrase}” untuk mengaktifkan Setujui",
         "phrase": "Saya menyetujui pengiriman",
+        "phraseAction": "Saya menyetujui tindakan ini",
         "reasonLabel": "Alasan (disimpan bersama keputusanmu)"
       },
       "oneByOne": "Setiap persetujuan diputuskan satu per satu.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Anggaran tugas Anda",
       "budgetNote": "bukan batas yang dijamin",
       "noLimit": "Tanpa batas atas",
+      "limitOf": {
+        "tenant": "Ini batas seluruh ruang kerja.",
+        "company": "Ini batas perusahaan.",
+        "project": "Ini batas proyek.",
+        "agent": "Ini batas agen.",
+        "run": "Ini batas proses ini.",
+        "job": "Ini anggaran tugas."
+      },
       "unboundedBody": "Tidak ada anggaran tugas, jadi tidak ada yang membatasi pengeluaran eksekusi ini dengan kunci penyedia Anda.",
       "reasonsHead": "Mengapa belum terverifikasi",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "Batas biaya yang Anda setujui tidak dapat dijamin lagi, jadi tidak ada pengeluaran tambahan. Mulai lagi untuk melihat batas saat ini.",
       "limitReached": "Proses ini berhenti karena batas pengeluaran tercapai.",
       "stepLimitReached": "Batas pengeluaran tercapai.",
+      "loopLimitReached": "Batas hal yang boleh dilakukan agen dalam satu proses telah tercapai. Untuk melanjutkan, mulai pekerjaan ini sebagai proses baru.",
       "expired": "Penawaran ini kedaluwarsa dan tidak ada yang dimulai. Tutup jendela ini lalu mulai lagi untuk mendapatkan yang baru.",
       "noticeTitle": "Masalah saat memulai eksekusi",
       "malformed": "Batas biaya eksekusi ini tidak dapat dibaca. Tidak ada yang dimulai. Muat ulang halaman dan coba lagi.",

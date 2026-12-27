@@ -19,7 +19,7 @@ function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; 
   const tx = {
     runStep: {
       findFirst: vi.fn(async () => over.step === undefined
-        ? { agentId: "a1", startedAt, run: { pipelineId: "p1", pipeline: { config: over.pipelineConfig ?? {} } } } : over.step),
+        ? { agentId: "a1", startedAt, run: { status: "RUNNING", completedAt: null, pipelineId: "p1", pipeline: { config: over.pipelineConfig ?? {} } } } : over.step),
       aggregate: vi.fn(async () => ({ _sum: { costUsd: over.stepCost ?? null } })),
     },
     userAIConfig: { findFirst: vi.fn(async (args: { select: Record<string, boolean> }) => {
@@ -69,6 +69,18 @@ describe("tenant-key ProviderAuthority", () => {
     const { tx, raw } = fakeTx();
     expect(await tenantKeyProviderAuthority().approved(tx, a, period)).toBeNull();
     expect(raw.runStep.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("on a run that is over approves only the rerun of exactly that run", async () => {
+    const completedAt = new Date("2026-12-20T11:00:00Z");
+    const ask = (run: object, rerun?: Attempt["rerun"]) => tenantKeyProviderAuthority().approved(fakeTx({ step: { agentId: "a1", startedAt,
+      run: { pipelineId: "p1", pipeline: { config: {} }, ...run } } }).tx, attempt(rerun ? { rerun } : {}), period);
+    const over = { status: "FAILED", completedAt }, stand = { status: "FAILED", completedAt } as const;
+    expect(await ask(over, stand)).toMatchObject({ approved: true });
+    for (const status of ["FAILED", "COMPLETED", "CANCELLED", "PAUSED", "WAITING_APPROVAL", "PENDING"]) expect(await ask({ status, completedAt }), status).toBeNull();
+    for (const run of [{ status: "CANCELLED", completedAt }, { status: "RUNNING", completedAt: null }, { status: "FAILED", completedAt: new Date() }]) {
+      expect(await ask(run, stand), run.status).toBeNull();
+    }
   });
 
   it("refuses a stopped step, a missing tenant credential or an incomplete tool ledger", async () => {
@@ -166,6 +178,14 @@ describe("tenant-key ProviderAuthority", () => {
         .sendBounded({ ...attempt({ callId }), maximum: a.maximum!, expiresAt: a.expiresAt } as Permit, [])).rejects.toThrow();
       expect(await authority.noCharge!(attempt({ callId }))).toBe(expected);
     }
+  });
+
+  it("treats a sent request refused with 'no tools with this model' as no charge", async () => {
+    const authority = tenantKeyProviderAuthority();
+    const a = (await authority.approved(fakeTx().tx, attempt({ callId: "c-tools" }), period))!;
+    await expect(authority.withDialer(async (_p, _pl, token) => { markWire(token); throw Object.assign(new Error("no tools"), { name: "ToolsUnsupportedError" }); })
+      .sendBounded({ ...attempt({ callId: "c-tools" }), maximum: a.maximum!, expiresAt: a.expiresAt } as Permit, [])).rejects.toThrow();
+    expect(await authority.noCharge!(attempt({ callId: "c-tools" }))).toBe(true);
   });
 
   it("proves no charge only when nothing reached the provider, and then closes the key", async () => {

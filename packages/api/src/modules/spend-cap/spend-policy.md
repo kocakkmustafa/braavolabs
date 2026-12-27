@@ -84,7 +84,13 @@ written whole, the dearest case for the prompt it reported.
 Maintaining the table is our job: a new model is unpriced until an exact entry
 is added. Unpriced on the customer's own key is allowed only when no customer
 budget applies (cost recorded as `model.cost.unknown`), and stops
-(`price-unknown`) when one does.
+(`price-unknown`) when one does. A send that failed but may have been charged
+(no answer in time, a 5xx) is recorded the same way with `answered: false`, on
+the company's key and on a member's. A definite refusal is not: it costs nothing.
+On the company's key the step goes on after it (`stepContinues`), so the row does
+not stop a step from being resumed before its first answer. A budget set later in
+the same month counts it as it counts every call of unknown price: the run cannot
+be measured, so the budget admits nothing until the next month (`model_cost_unknown`).
 
 ## Production authority (`lib/provider-authority.ts`)
 
@@ -494,7 +500,7 @@ the first one off nothing below is read or written.
   existed (a company without a provider row has none, so the run fails); a run
   bound before the pipeline was disabled stops until it is enabled again.
 - **Trace.** A failed unpriced send that may have been charged writes
-  `model.cost.unknown`; when that write fails too, the server log carries it
+  `model.cost.unknown` with `answered: false`, as on the company's key; when that write fails too, the server log carries it
   with ids only. Run cost attribution v1 (`RUN_COST_ATTRIBUTION`) names such
   turns `keySource: member`, `payer: member`.
 - **Budgets.** The hold counts in tenant, company, project, agent, run and job
@@ -520,8 +526,28 @@ budgets.
 - **A pause around a reservation is a pause.** When the run went to `PAUSED` or `WAITING_APPROVAL` before the call was sent, nothing is sent, an
   open reservation is given back and the step is parked; after the resume it reserves again under a new call id. A stop, a cancel or a used-up
   limit stays a refusal and ends the step. Each reservation given back uses one of the turns a run may take.
-- **The rerun of a step on a run that is over is refused** ("Provider spend blocked: forbidden"): nothing is sent, held or done, and the step
-  says `FAILED`. The database accepts a reservation only for a run on `RUNNING` (`guard_spend_hold`); starting the whole run again works.
+- **The rerun of a step on a run that is over reserves like any other step**: one reservation for each turn, settled with the turn, under the
+  same limits. The run keeps its ended state. The database accepts a reservation for a run on `RUNNING`, or on `FAILED` or `COMPLETED` when
+  the row of the attempt carries `rerun_claim` equal to its `started_at` (`guard_spend_hold`, migration `20261226170000_rerun_claim`). The
+  executor writes the mark when it creates or takes up the row and takes it off when the attempt ends. A mark that stays behind counts for
+  nothing: the step is no longer `RUNNING`, or has another claim time, or its process is gone and nobody works with that claim. The
+  server also compares the run with the one the person saw
+  (`modules/run/rerun-stand.ts`): cancelled, started again, or started again and ended since, the rerun is refused.
+- With the switch on, only the newest attempt of a step can run again, and the cost of a rerun is added to its run (`step-rerun.ts`): the
+  limits count spend without a reservation from the run and step costs. If the run was started again meanwhile, that pass has already
+  counted the rows: then the run cost is only raised to the sum of its rows and the cost no row explained before (run-budget.md, "Step
+  reruns").
+- **With `RUN_LOOP_BUDGET` on**, a rerun counts its turns and messages like any other step, and goes on where the run ended: the ceilings
+  (`RUN_MAX_TURNS`, `RUN_MAX_AGENT_MESSAGES`) hold for the run, not for each attempt. `run_loop_receipts` takes a receipt in the same stand
+  as `guard_spend_hold` (`guard_run_loop_receipt`, migration `20261226200000_rerun_loop_receipts`); a receipt names no step, so which attempt
+  works is checked by the server (`lib/run-loop-store.ts`).
+- **A used-up ceiling refuses a rerun**, the one of the turns and the one of the messages (a rerun sends no message, but the run is over for
+  it as well; a ceiling of 0 messages does not refuse a run that never sent one). A retry (`POST /runs/:id/retry`) keeps the run and its
+  receipts: used-up turns refuse it too, used-up messages refuse its next message. The step ends as `FAILED` and says that the limit is reached and that the job has to be started as a new run
+  (`loopRefusal` in `spend-stop.ts`; the web app shows it in its own languages). A run whose ceilings were changed since is refused too.
+- **Still refused:** a rerun on an ended run paid with a member's own key (`MEMBER_PROVIDER_KEYS`). The key is handed out only while the run is
+  `RUNNING`; the reservation is cancelled, nothing is sent, the step says `FAILED`.
+- **What the mark does not prove:** that a person asked. The server role writes `run_steps`, so the database checks state and claim time only.
 
 ## Remaining gaps (recorded, not done here)
 

@@ -7,11 +7,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ArtifactCard } from "./ApprovalsLegacy";
 import {
-  canApprove, decisionNote, isDangerous, parseAmount, readDetails, reversibleKey, toolName,
+  canApprove, decisionNote, isDangerous, parseAmount, phraseKey, readDetails, reversibleKey, toolName,
   type CenterApproval,
 } from "../../lib/ux-approvals/approval";
 import { needsStopReason } from "../../lib/inboxActions";
-import { approvalTitle, contentCut, outsideAsk, ownContent } from "../../lib/approvalReading";
+import { approvalTitle, contentCut, externalControl, outsideAsk, ownContent } from "../../lib/approvalReading";
 import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
 import { focusIfLost } from "../../lib/focusLost";
 import { dimmed } from "../start/styles";
@@ -53,7 +53,8 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
 
   const details = readDetails(approval);
   const dangerous = isDangerous(approval);
-  const phrase = t("app.approvalCenter.danger.phrase");
+  const phrase = t(phraseKey(approval));
+  const target = externalControl(approval)?.target;
   // Nobody approves what is not here as a whole: no yes, no field that would lead to one. Reject stays.
   const cut = contentCut(approval);
   const content = ownContent(approval.artifact);
@@ -103,7 +104,8 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
     [cn("field.what"), <span key="w">{outsideAsk(approval) ? t("app.approvals.reading.outsideEffect") : title}</span>],
     [cn("field.tool"), tool ?? unknown],
     [cn("field.permissions"), lines(details.permissions, unknown)],
-    [cn("field.data"), lines(details.dataTransfer, unknown)],
+    // The whole target of a control stands below: not the same once more.
+    ...(target && details.dataTransfer && ` · ${target}`.endsWith(` · ${details.dataTransfer.join()}`) ? [] : [[cn("field.data"), lines(details.dataTransfer, unknown)] as [string, React.ReactNode]]),
     [cn("field.risk"), details.risk
       ? <span data-risk={details.risk} style={{ color: RISK_COLOR[details.risk], fontWeight: 700 }}>{cn(`riskLevel.${details.risk}`)}</span>
       : unknown],

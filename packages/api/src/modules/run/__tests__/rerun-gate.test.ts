@@ -237,7 +237,7 @@ describe("rerun × STEP_APPROVAL_GATE", () => {
     expect(money.cost).not.toHaveBeenCalled();
     expect((await rerun()).err).toBeUndefined();
     expect(money.admit).toHaveBeenLastCalledWith("t-1", expect.objectContaining({ id: "rs-1", runId: "run-1", stepIndex: 1 }), expect.any(Number));
-    expect(money.cost).toHaveBeenCalledWith("t-1", "run-1", result);
+    expect(money.cost).toHaveBeenCalledWith("t-1", "run-1", result, undefined, 0); // this run is not over: no stand; no cost without a row
   });
 
   it("MAL-11 w: a put back that finds the row changed, or fails, never hides the step's own answer or error", async () => {

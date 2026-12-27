@@ -23,6 +23,9 @@ type CloseManager = {
   observedStop?: boolean;
 };
 
+/** On a delegation that was cut and that the manager finished the run without. The status has no word for it and stays PENDING. */
+export const DELEGATION_LEFT = "Cut off before it was finished. The run ended without this attempt; nothing waits for it.";
+
 class ClaimReplaced extends Error {}
 
 /**
@@ -75,6 +78,15 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
       } catch (err) {
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") throw new ClaimReplaced();
         throw err;
+      }
+      // A cut delegation whose task was given anew in other words is never taken up again. Nothing waits for its row, so nobody else
+      // ends it: it says so and gives up its turns, as a finished step does. What it cost stays. After a failure it is kept: a retry
+      // goes on from it (hierarchical-resume.ts).
+      if (landed && outcome.kind === "answer") {
+        await tx.runStep.updateMany({
+          where: { runId, stepIndex: { gt: 0 }, name: { startsWith: "delegate:" }, status: "PENDING", ...ownRunStep(tenantId) },
+          data: { reasoning: DELEGATION_LEFT, transcript: Prisma.DbNull },
+        });
       }
       return landed;
     });

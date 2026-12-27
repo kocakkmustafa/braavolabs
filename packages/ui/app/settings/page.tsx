@@ -773,7 +773,7 @@ function SettingsContent() {
                       {/* Toggle */}
                       <button
                         onClick={() => setNotifs((n) => ({ ...n, [item.key]: !n[item.key] }))}
-                        className="relative flex-shrink-0 w-11 h-6 rounded-full transition-all ml-4"
+                        className="bv-switch relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4"
                         style={{
                           background: notifs[item.key]
                             ? "var(--bv-cobalt-glow)"
@@ -784,7 +784,7 @@ function SettingsContent() {
                         aria-pressed={notifs[item.key]}
                       >
                         <div
-                          className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow"
+                          className="absolute top-px h-5 w-5 rounded-full transition-all bg-white shadow"
                           style={{ left: notifs[item.key] ? "calc(100% - 22px)" : "2px" }}
                         />
                       </button>
@@ -806,13 +806,13 @@ function SettingsContent() {
                         aria-pressed={on}
                         disabled={!notifs.spendApproval}
                         onClick={() => setReminders(!on)}
-                        className="relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4 disabled:opacity-50"
+                        className="bv-switch relative flex-shrink-0 w-11 h-6 rounded-full transition-all ms-4 disabled:opacity-50"
                         style={{
                           background: on ? "var(--bv-cobalt-glow)" : "var(--color-surface-container-high)",
                           border: `1px solid ${on ? "rgba(59,130,246,0.5)" : "var(--color-outline-variant)"}`,
                         }}
                       >
-                        <span className="absolute top-0.5 h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
+                        <span className="absolute top-px h-5 w-5 rounded-full transition-all bg-white shadow" style={{ left: on ? "calc(100% - 22px)" : "2px" }} />
                       </button>
                     </div>
                   );

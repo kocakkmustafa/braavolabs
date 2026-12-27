@@ -1075,6 +1075,8 @@
       "askResume": "Diese Automatisierung fortsetzen?",
       "askRetry": "Diese Ausführung wiederholen?",
       "askStop": "Diese Ausführung stoppen?",
+      "askTrigger": "Diese Automatisierung einmal ausführen?",
+      "askTriggerWebhook": "Diesen Webhook aufrufen?",
       "effectPause": "Sie startet von selbst keine neuen Läufe, bis du sie fortsetzt.",
       "effectResume": "Sie läuft wieder von selbst nach ihrem eigenen Zeitplan oder Auslöser.",
       "effectRetry": "Die fehlgeschlagene Ausführung läuft noch einmal. Schritte, die schon passiert sind, können ein zweites Mal passieren. Von hier aus geht das nur einmal.",
@@ -1714,6 +1716,7 @@
         "body": "Sie gibt Geld aus, ist hochriskant oder nicht rückgängig zu machen.",
         "phraseLabel": "Tippe „{phrase}“, um Freigeben zu aktivieren",
         "phrase": "Ich genehmige das Senden",
+        "phraseAction": "Ich genehmige diese Aktion",
         "reasonLabel": "Grund (wird mit deiner Entscheidung gespeichert)"
       },
       "oneByOne": "Jede Freigabe wird einzeln entschieden.",
@@ -2139,6 +2142,14 @@
       "budgetLabel": "Ihr Aufgabenbudget",
       "budgetNote": "kein garantiertes Limit",
       "noLimit": "Keine Obergrenze",
+      "limitOf": {
+        "tenant": "Es ist das Limit des ganzen Arbeitsbereichs.",
+        "company": "Es ist das Limit des Unternehmens.",
+        "project": "Es ist das Limit des Projekts.",
+        "agent": "Es ist das Limit des Agenten.",
+        "run": "Es ist das Limit dieses Laufs.",
+        "job": "Es ist das Budget der Aufgabe."
+      },
       "unboundedBody": "Es ist kein Aufgabenbudget festgelegt, daher begrenzt nichts, was dieser Lauf mit Ihren Anbieter-Schlüsseln ausgibt.",
       "reasonsHead": "Warum nicht geprüft",
       "reason": {
@@ -2160,6 +2171,7 @@
       "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb wurde nichts weiter ausgegeben. Starten Sie den Lauf erneut, um das aktuelle Limit zu sehen.",
       "limitReached": "Dieser Lauf wurde gestoppt, weil ein Ausgabenlimit erreicht wurde.",
       "stepLimitReached": "Ein Ausgabenlimit wurde erreicht.",
+      "loopLimitReached": "Das Limit dafür, wie viel die Agenten in einem Lauf tun dürfen, wurde erreicht. Starten Sie die Aufgabe als neuen Lauf, um weiterzumachen.",
       "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
       "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
