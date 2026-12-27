@@ -583,7 +583,8 @@ budgets.
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
    to the next link or downgrade to prompt tools; a step with an
    answered turn of unknown price breaks the settled-prefix check on resume (turns
-   sent while the cap was off do not: the saved checkpoint stands beyond them); CASCADE and
+   sent while the cap was off do not: the saved checkpoint stands beyond them,
+   unless the cap had given a reservation of that same turn back); CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
    Deepseek-reasoner output may exceed max tokens (overrun halt).
@@ -599,6 +600,15 @@ budgets.
 10. **Period read cost**: every metered turn compares the month's run and step
    costs with their own settled holds, one statement for each scope
    (`lib/uncovered-cost.ts`). A materialized period total would remove it.
+11. **Cap switched on over work that waits**: a step can have turns from before
+   the cap and settled ones after it. If its worker dies between a settlement
+   and the write of the step cost, that one call hides in the older cost of the
+   same step. A turn that is out at the moment of the restart is sent again, as
+   without the cap: let the workers drain first. A manager's own cost stands on
+   its run, not on a step, so the month of the manager's agent does not show what
+   it spent before the cap; run, project, company and tenant do. RUN_LOOP_BUDGET
+   does not count turns and delegations from before it. Paid tools count for the
+   run and the job only, not for the monthly scopes: under the cap none is sent.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
 

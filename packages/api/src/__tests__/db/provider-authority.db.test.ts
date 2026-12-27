@@ -142,7 +142,7 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
         projectId: seed.pipelineId, claimAt, model: "deepseek-chat", keySource: "tenant", payer: "tenant", maximum: 500_000n, state: "open" } });
       await db.spendHold.update({ where: { tenantId_callId: { tenantId, callId } }, data: { state: "settled", actual: 500_000n, closedAt: new Date() } });
       dispatch.mockReset().mockImplementation(reply());
-      await expect(f.attempt()).rejects.toThrow(/spend blocked/i); // 0.6 + 0.5 are over the budget of 1
+      await expect(f.attempt()).rejects.toThrow(/spend blocked: company/i); // 0.6 + 0.5 are over the budget of 1
       expect(dispatch).not.toHaveBeenCalled();
       const { platformExposure } = await import("../../modules/jobs/goal-budget-check");
       const now = new Date(), month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -150,6 +150,45 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
         expect(await db.$transaction(tx => platformExposure(tx, tenantId, companyId, month, agentId))).toBe(1_100_000n);
       }
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  // The larger of run and steps is taken for each run: a manager's cost stands on its run only, a step at work may be ahead of its run.
+  it("adds the runs up one by one, and a hold closed before the month hides nothing of it", async () => {
+    const f = await setup();
+    try {
+      const { seed, db, tenantId } = f;
+      const { uncoveredCost } = await import("../../lib/uncovered-cost");
+      const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId } });
+      const run = async (costUsd: number | null, steps: Array<number | null>) => {
+        const id = await seedRun(db, seed, "COMPLETED");
+        await db.run.update({ where: { id }, data: { costUsd } });
+        const ids: string[] = [];
+        for (const [stepIndex, cost] of steps.entries()) ids.push((await db.runStep.create({ data: { runId: id, agentId: agent.id, name: "synthetic",
+          stepIndex, reasoning: "", status: "COMPLETED", costUsd: cost } })).id);
+        return { id, steps: ids };
+      };
+      const month = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+      const read = (scope = {}, since: Date | null = month) => db.$transaction(tx => uncoveredCost(tx, tenantId, scope, since));
+      const before = await read();
+      await run(0.6, [null]); // a manager
+      const mixed = await run(0.6, [0.6, null]);
+      const callId = randomUUID(), claimAt = new Date();
+      await db.run.update({ where: { id: mixed.id }, data: { status: "RUNNING" } });
+      await db.runStep.update({ where: { id: mixed.steps[1] }, data: { status: "RUNNING", startedAt: claimAt } });
+      await db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId: mixed.id, stepId: mixed.steps[1], companyId: seed.companyId,
+        agentId: agent.id, projectId: seed.pipelineId, claimAt, model: "deepseek-chat", keySource: "tenant", payer: "tenant", maximum: 500_000n, state: "open" } });
+      const key = { tenantId_callId: { tenantId, callId } };
+      await db.spendHold.update({ where: key, data: { state: "settled", actual: 500_000n, closedAt: new Date() } });
+      expect(await read() - before).toBe(1_200_000n);
+      expect(await read({ projectId: seed.pipelineId }) - before).toBe(1_200_000n);
+      expect(await read({ agentId: agent.id })).toBe(600_000n);
+      expect(await read({ runId: mixed.id }, null)).toBe(600_000n);
+      // Its cost is written now, and the hold counts for the month it was closed in.
+      await db.run.update({ where: { id: mixed.id }, data: { costUsd: 1.1 } });
+      await db.runStep.update({ where: { id: mixed.steps[1] }, data: { costUsd: 0.5 } });
+      expect(await read({ runId: mixed.id })).toBe(600_000n);
+      expect(await read({ runId: mixed.id }, new Date(Date.now() + 3_600_000))).toBe(0n); // no run of that time
+    } finally { await f.dispose(); }
   }, 30000);
 
   it("sends a governed call once even when the provider answers 503, and keeps the hold open", async () => {

@@ -51,7 +51,7 @@ describe("money helpers", () => {
 type Rows = {
   config?: unknown; lastRun?: { id: string; createdAt: Date } | null; companyRuns?: number;
   tenantBudget?: string | null; companyConfig?: unknown; projectAudit?: unknown;
-  holds?: { open: bigint; settled: bigint }; pipelineType?: string; uncoveredRuns?: bigint; uncoveredSteps?: bigint; pipelines?: number;
+  holds?: { open: bigint; settled: bigint }; pipelineType?: string; uncovered?: bigint; pipelines?: number;
 };
 
 function fakeTx(rows: Rows) {
@@ -73,7 +73,7 @@ function fakeTx(rows: Rows) {
       },
     },
     // lib/uncovered-cost.ts: the costs beyond their own holds.
-    async $queryRaw() { return [{ runs: rows.uncoveredRuns ?? 0n, steps: rows.uncoveredSteps ?? 0n }]; },
+    async $queryRaw() { return [{ spent: rows.uncovered ?? 0n }]; },
     tenant: { async findUnique() { return { monthlyBudgetUsd: rows.tenantBudget ?? null }; } },
     company: { async findFirst() { return { config: rows.companyConfig ?? {} }; } },
     activityLog: {
@@ -143,11 +143,11 @@ describe("digestAdmission", () => {
     expect(await digestAdmission(big.tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 1.0 } });
   });
   it("run cost beyond the holds counts on top of them", async () => {
-    const { tx } = fakeTx({ tenantBudget: "2.00", uncoveredRuns: 1_650_000n, holds: { open: 0n, settled: 100_000n } });
+    const { tx } = fakeTx({ tenantBudget: "2.00", uncovered: 1_650_000n, holds: { open: 0n, settled: 100_000n } });
     expect(await digestAdmission(tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 0.25 } });
   });
   it("step cost beyond the holds counts when larger; open holds come on top of posted spend", async () => {
-    const { tx } = fakeTx({ tenantBudget: "3.00", uncoveredSteps: 250_000n, holds: { open: 250_000n, settled: 1_000_000n } });
+    const { tx } = fakeTx({ tenantBudget: "3.00", uncovered: 250_000n, holds: { open: 250_000n, settled: 1_000_000n } });
     // posted = 1.00 + max(0, 0.25) = 1.25, + open 0.25 = 1.50 used of 3.00
     expect(await digestAdmission(tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 1.5 } });
   });

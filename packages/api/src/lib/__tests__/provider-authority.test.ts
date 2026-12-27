@@ -13,7 +13,7 @@ const attempt = (over: Partial<Attempt> = {}): Attempt => Object.freeze({
 const period = new Date(Date.UTC(2026, 11, 1));
 const startedAt = new Date("2026-12-20T10:00:00Z");
 
-function fakeTx(over: { step?: unknown; credential?: unknown; uncoveredRuns?: bigint; uncoveredSteps?: bigint;
+function fakeTx(over: { step?: unknown; credential?: unknown; uncovered?: bigint;
     tools?: unknown[]; pipelineConfig?: unknown; sessionOpen?: bigint } = {}) {
   const calls: string[] = [];
   const tx = {
@@ -27,7 +27,7 @@ function fakeTx(over: { step?: unknown; credential?: unknown; uncoveredRuns?: bi
     }) },
     activityLog: { findMany: vi.fn(async () => over.tools ?? []) },
     // lib/uncovered-cost.ts, against a real database in provider-authority.db.test.ts.
-    $queryRaw: vi.fn(async () => [{ runs: over.uncoveredRuns ?? 0n, steps: over.uncoveredSteps ?? 0n }]),
+    $queryRaw: vi.fn(async () => [{ spent: over.uncovered ?? 0n }]),
     // MAL-01 b: no client usage reports in these cases (covered by usage-reports.db.test.ts).
     usageReport: { aggregate: vi.fn(async () => ({ _sum: { costMicros: null } })), count: vi.fn(async () => 0) },
     // KOD-10: reservations of client sessions (storage: session-holds.db.test.ts).
@@ -91,10 +91,10 @@ describe("tenant-key ProviderAuthority", () => {
   });
 
   it("counts legacy spend outside holds and reads the optional project budget", async () => {
-    const { tx } = fakeTx({ uncoveredRuns: 400_000n, uncoveredSteps: 100_000n, pipelineConfig: { monthlyBudgetUsd: 25 } });
+    const { tx } = fakeTx({ uncovered: 400_000n, pipelineConfig: { monthlyBudgetUsd: 25 } });
     const a = await tenantKeyProviderAuthority().approved(tx, attempt(), period);
     expect(a!.outside!.tenant.spent).toBe(400_000n);
-    expect(a!.outside!.agent.spent).toBe(100_000n);
+    expect(a!.outside!.agent.spent).toBe(400_000n);
     expect(a!.outside!.project.limit).toBe(25_000_000n);
   });
 
