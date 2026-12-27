@@ -3932,6 +3932,33 @@
       "cron": "Programación",
       "webhook": "Webhook",
       "event": "Evento"
+    },
+    "refusal": {
+      "limitTooSmall": "El límite de esta ejecución, {limitUsd}, es demasiado bajo. Esta llamada puede costar hasta {callUsd} y quedan {leftUsd} para ella. Fija el límite en al menos {neededUsd}.",
+      "monthLimit": "El límite de gasto mensual no deja margen para esto. Sube el límite o espera al mes que viene.",
+      "budgetUsed": "Lo que queda del presupuesto no basta para esto. Aumenta el presupuesto y vuelve a iniciarlo.",
+      "costShare": "Esta ejecución ha costado {costUsd}. Es más del {percent} % de su presupuesto de {budgetUsd}, por eso se detuvo.",
+      "connectorCap": "Se ha alcanzado el tope de gasto de este conector, por eso no se ha ejecutado esta acción. Sube el tope en los ajustes del marketplace.",
+      "budgetInvalid": "El presupuesto no es válido. Corrígelo e inténtalo de nuevo.",
+      "unreadable": "No se ha podido comprobar un límite de gasto o un ajuste de parada, por eso no se ha continuado. Inténtalo más tarde.",
+      "key": "Para esto hace falta tu propia clave de proveedor. Añade una en los ajustes o revisa la que ya hay.",
+      "price": "No se conoce el precio de este modelo, así que con él no se puede respetar ningún límite de gasto. Elige otro modelo.",
+      "team": "Las reglas de tu equipo no permiten este modelo. Elige otro o pregunta a un administrador.",
+      "company": "Para esto hace falta una empresa activa. Elige una e inténtalo de nuevo.",
+      "costWaiting": "No se conoce el coste de una llamada anterior. Las llamadas de pago esperan hasta que un administrador lo indique.",
+      "halted": "Las llamadas de pago están detenidas en este espacio de trabajo. Un administrador puede contactar con soporte.",
+      "globalStop": "La parada global está activada. Un administrador puede retirarla; después, vuelve a iniciarlo.",
+      "agentLocked": "El agente «{agent}» está bloqueado. Un administrador puede desbloquearlo; después, vuelve a iniciarlo.",
+      "support": "El equipo de soporte ha detenido este trabajo. Contacta con soporte para continuar.",
+      "failures": "La ejecución se detuvo tras {count} pasos fallidos seguidos. Mira sus errores antes de volver a iniciarla.",
+      "timedOut": "La ejecución alcanzó su límite de tiempo y se detuvo.",
+      "stopped": "La ejecución se detuvo.",
+      "changed": "La ejecución ha cambiado mientras tanto. Recarga la página e inténtalo de nuevo.",
+      "actionNotRun": "Esta acción no se ha ejecutado.",
+      "callNotSent": "Un control de seguridad rechazó esta llamada antes de enviarla.",
+      "callNotPlaced": "No se ha realizado ninguna llamada telefónica.",
+      "outcomeUnknown": "No es seguro cómo terminó esta llamada ni cuánto costó. Puede que ya se haya cobrado. Compruébalo con el proveedor antes de volver a intentarlo.",
+      "general": "Se ha notificado un error. Mensaje del servidor:"
     }
   },
   "dataCopy": {

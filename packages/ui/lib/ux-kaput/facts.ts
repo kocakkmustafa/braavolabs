@@ -14,14 +14,14 @@ const nonNeg = (v: unknown): number | null => {
   return n !== null && n >= 0 ? n : null;
 };
 
-export interface KaputToolCall { id: string; toolName: string; status: string; durationMs: number | null; error: string | null }
+export interface KaputToolCall { id: string; toolName: string; status: string; durationMs: number | null; error: string | null; /** What the server knows about `error` (lib/refusal.ts). */ errorReason?: unknown }
 /** BRA-P1-01-N1 — adımı fiilen sunan model (`output.provider|model`) ve kip (`modelMode`, `modeDetail`). Alan yoksa null (uydurulmaz). */
 export type KaputModelMode = "DIRECT" | "CASCADE" | "COMPARE";
 export interface KaputModel { provider: string | null; model: string | null; mode: KaputModelMode | null; tried: string[]; /** The chosen model the provider does not know (`output.unknownModel`); `model` did the work. */ unknown?: string }
 /** Adım olay günlüğü: yalnız `startedAt`/`completedAt` zaman damgaları (koşu seviyesinde etkinlik günlüğü ucu yok). */
 export interface KaputLogEvent { kind: "started" | "ended"; at: string }
 export interface KaputTokens { input: number | null; output: number | null }
-export interface KaputStep { id: string; index: number; name: string; agentRole: string | null; status: string; costUsd: number | null; durationMs: number | null; reasoning: string | null; toolCalls: KaputToolCall[]; error?: string | null; modelInfo?: KaputModel | null; log?: KaputLogEvent[]; tokens?: KaputTokens | null; dependsOn?: string[] | null; createdAt?: string | null; graphSource?: string | null; graphReason?: string | null }
+export interface KaputStep { id: string; index: number; name: string; agentRole: string | null; status: string; costUsd: number | null; durationMs: number | null; reasoning: string | null; toolCalls: KaputToolCall[]; error?: string | null; errorReason?: unknown; noteReason?: unknown; modelInfo?: KaputModel | null; log?: KaputLogEvent[]; tokens?: KaputTokens | null; dependsOn?: string[] | null; createdAt?: string | null; graphSource?: string | null; graphReason?: string | null }
 /** BRA-P1-01-N2 — işin hattı tanımından yalnız ad ve sıra (`order`); `GET /runs/:id` yanıtındaki `pipeline.steps` + `pipeline.pipelineType`. */
 export interface KaputPipelineDef { name: string; order: number | null }
 /** Hat/koşu zamanları (ISO): hat kaydının koşudan sonra güncellenip güncellenmediğini sınamak için (`pipeline.updatedAt`, koşunun ilk adım satırı createdAt; adım yoksa startedAt ?? createdAt). `updatedAt` tanım dışı yazımlarla (lastRunAt) da ilerler: "güncellendi" ≠ "tanım değişti". */
@@ -76,6 +76,8 @@ export function parseKaput(raw: unknown): Kaput {
     durationMs: nonNeg(s.durationMs),
     reasoning: str(s.reasoning),
     error: str(s.error),
+    ...(s.errorReason !== undefined ? { errorReason: s.errorReason } : {}),
+    ...(s.noteReason !== undefined ? { noteReason: s.noteReason } : {}),
     modelInfo: parseKaputModel(s),
     log: [
       ...(isoTime(s.startedAt) ? [{ kind: "started" as const, at: isoTime(s.startedAt) as string }] : []),
@@ -92,6 +94,7 @@ export function parseKaput(raw: unknown): Kaput {
       status: (str(c.status) ?? "completed").toLowerCase(),
       durationMs: nonNeg(c.durationMs),
       error: str(c.error),
+      ...(c.errorReason !== undefined ? { errorReason: c.errorReason } : {}),
     })),
   }));
   return { steps, totalCostUsd: nonNeg(raw.costUsd), toolCallCount: steps.reduce((n, s) => n + s.toolCalls.length, 0), handoffCount: null, runError: str(raw.error), budgetUsd: positive(toNumber(raw.budgetUsd)), ...parsePipeline(raw.pipeline), times: { pipelineUpdatedAt: isObj(raw.pipeline) ? isoTime(raw.pipeline.updatedAt) : null, runStartedAt: firstStepAt(steps) ?? isoTime(raw.startedAt) ?? isoTime(raw.createdAt) } };

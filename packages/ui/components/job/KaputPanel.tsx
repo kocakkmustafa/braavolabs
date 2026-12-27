@@ -10,7 +10,8 @@ import { KaputDag } from "./KaputDag";
 import { clipText, safeText } from "../../lib/ux-kaput/mask";
 import { ACTIVITY_MAX_LINES, ACTIVITY_SUMMARY_MAX, type KaputActivity } from "../../lib/ux-kaput/activity";
 import { money, type T } from "../inbox/InboxParts";
-import { stepErrorText, stepNoteText } from "../../lib/run-cost/runError";
+import { saidRefusal, type Say } from "../../lib/refusal";
+import { SaidText } from "../RefusalText";
 
 export type KaputLoad = { status: "idle" } | { status: "loading" } | { status: "error" } | { status: "ready"; kaput: Kaput };
 
@@ -28,6 +29,8 @@ export function statusKey(raw: string): KnownStatus | null {
   return (KNOWN as readonly string[]).includes(s) ? (s as KnownStatus) : null;
 }
 export { clipText as clip };
+/** A refusal in words, both parts masked and clipped like every free text here. */
+const shown = ({ said, detail }: { said: string; detail: string | null }, max: number) => <SaidText said={safeText(said, max)} detail={detail && safeText(detail, max)} />;
 
 /** Süre biçimi için saf yardımcı: negatif/sonlu olmayan → null; yuvarlama sonrası eşik (999,6 ms → 1,0 sn). */
 export function durationParts(ms: number | null): { unit: "ms" | "s"; value: number } | null {
@@ -107,7 +110,7 @@ export default function KaputPanel({ load, full, t, locale, onRetry }: { load: K
         <ol style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6 }}>
           {steps.map((s, i) => {
             const failed = statusKey(s.status) === "failed";
-            const errs = [s.error ?? null, ...s.toolCalls.map((c) => c.error)].filter((e): e is string => !!e);
+            const errs = [{ kind: "step" as const, text: s.error, reason: s.errorReason }, ...s.toolCalls.map((c) => ({ kind: "tool" as const, text: c.error, reason: c.errorReason }))].filter((e): e is typeof e & { text: string } => !!e.text);
             return (
               <li key={s.id} style={{ display: "grid", gap: 2, ...wrap }}>
                 <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
@@ -115,7 +118,7 @@ export default function KaputPanel({ load, full, t, locale, onRetry }: { load: K
                   <span style={badgeStyle(failed)}>{status(s.status)}</span>
                   {s.toolCalls.length > 0 && <span style={muted}>· {s.toolCalls.length}</span>}
                 </div>
-                {errs.map((e, j) => <span key={j} dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {safeText(stepErrorText(e, t), STEP_ERROR_MAX)}</span>)}
+                {errs.map((e, j) => <span key={j} dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {shown(saidRefusal(e.kind, e.text, e.reason, t as Say, locale), STEP_ERROR_MAX)}</span>)}
               </li>
             );
           })}
@@ -177,8 +180,8 @@ function FullStep({ s, n, hid, t, locale, total, percent, duration, status }: {
       {row(t("app.jobs.kaput.tokens"), s.tokens ? t("app.jobs.kaput.tokensValue", { input: s.tokens.input === null ? unknown : fmtNum(s.tokens.input), output: s.tokens.output === null ? unknown : fmtNum(s.tokens.output) }) : unknown)}
       {row(t("app.jobs.kaput.duration"), duration(s.durationMs))}
       {row(t("app.jobs.kaput.stepCost"), s.costUsd !== null ? `${money(s.costUsd, locale) ?? unknown}${share ? ` · ${t("app.jobs.kaput.share", { percent: share })}` : ""}` : unknown)}
-      {s.error && row(t("app.jobs.kaput.errorLabel"), <span style={{ color: "var(--color-error)" }}>{safeText(stepErrorText(s.error, t), STEP_ERROR_MAX)}</span>)}
-      {s.reasoning && row(t("app.jobs.kaput.reasoning"), safeText(stepNoteText(s.reasoning, t), REASONING_MAX))}
+      {s.error && row(t("app.jobs.kaput.errorLabel"), <span style={{ color: "var(--color-error)" }}>{shown(saidRefusal("step", s.error, s.errorReason, t as Say, locale), STEP_ERROR_MAX)}</span>)}
+      {s.reasoning && row(t("app.jobs.kaput.reasoning"), shown(saidRefusal("note", s.reasoning, s.noteReason, t as Say, locale, s.error), REASONING_MAX))}
       <div style={muted}>{t("app.jobs.kaput.log")}</div>
       {log.length === 0 ? <span style={muted} data-testid="job-kaput-nolog">{t("app.jobs.kaput.noLog")}</span> : (
         <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 2 }} data-testid="job-kaput-log">
@@ -188,14 +191,14 @@ function FullStep({ s, n, hid, t, locale, total, percent, duration, status }: {
       <div style={muted}>{t("app.jobs.kaput.tools")}</div>
       {s.toolCalls.length === 0 ? <span style={muted}>{t("app.jobs.kaput.noTools")}</span> : (
         <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6 }}>
-          {s.toolCalls.map((c) => <ToolRow key={c.id} c={c} t={t} duration={duration} status={status} />)}
+          {s.toolCalls.map((c) => <ToolRow key={c.id} c={c} t={t} locale={locale} duration={duration} status={status} />)}
         </ul>
       )}
     </section>
   );
 }
 
-function ToolRow({ c, t, duration, status }: { c: KaputToolCall; t: T; duration: (ms: number | null) => string; status: (raw: string) => string }) {
+function ToolRow({ c, t, locale, duration, status }: { c: KaputToolCall; t: T; locale: string; duration: (ms: number | null) => string; status: (raw: string) => string }) {
   // Hata taşıyan çağrı "tamamlandı" görünmez (status eksik → varsayılan completed çelişkisi).
   const failed = statusKey(c.status) === "failed" || !!c.error;
   const dur = durationParts(c.durationMs) ? duration(c.durationMs) : null;
@@ -206,7 +209,7 @@ function ToolRow({ c, t, duration, status }: { c: KaputToolCall; t: T; duration:
         <span style={badgeStyle(failed)}>{c.error && statusKey(c.status) !== "failed" ? t("app.jobs.kaput.stepStatus.failed") : status(c.status)}</span>
         {dur && <span style={muted}>{dur}</span>}
       </div>
-      {c.error && <span dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {safeText(c.error, STEP_ERROR_MAX)}</span>}
+      {c.error && <span dir="auto" style={errStyle}>{t("app.jobs.kaput.errorLabel")}: {shown(saidRefusal("tool", c.error, c.errorReason, t as Say, locale), STEP_ERROR_MAX)}</span>}
     </li>
   );
 }

@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { parseCompareOptions, parseCompareSession } from "./compare";
 import * as modelLists from "./model-lists";
+import * as refusal from "./refusal";
 
 export function deferred<T = any>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -63,6 +64,7 @@ export function compareHarness(file = resolve(process.cwd(), "components/Compare
     const local = (name: string): any => {
       if (name === "react") return hooks;
       if (/\/(localized-error|useDisplayFormats|useStateLabel|i18n\/locales)$/.test(name)) return load(resolve(dirname(path), name + ".ts"));
+      if (name.endsWith("/refusal")) return refusal;
       if (name === "react/jsx-runtime") return {jsx: element, jsxs: element, Fragment: "Fragment"};
       if (name === "next-intl") return {useLocale: () => "en", useTranslations: () => Object.assign((key: string) => key, {rich: (key: string) => key})};
       if (name === "next/navigation") return {useParams: () => ({id: h.companyId})};

@@ -3932,6 +3932,33 @@
       "cron": "Harmonogram",
       "webhook": "Webhook",
       "event": "Zdarzenie"
+    },
+    "refusal": {
+      "limitTooSmall": "Limit tego uruchomienia, {limitUsd}, jest za niski. To wywołanie może kosztować do {callUsd}, a pozostało na nie {leftUsd}. Ustaw limit na co najmniej {neededUsd}.",
+      "monthLimit": "Miesięczny limit wydatków nie pozostawia na to miejsca. Podnieś limit lub poczekaj do następnego miesiąca.",
+      "budgetUsed": "To, co zostało z budżetu, na to nie wystarcza. Zwiększ budżet i uruchom ponownie.",
+      "costShare": "To uruchomienie kosztowało {costUsd}. To więcej niż {percent}% jego budżetu wynoszącego {budgetUsd}, dlatego je zatrzymano.",
+      "connectorCap": "Osiągnięto pułap wydatków tego konektora, dlatego tej akcji nie wykonano. Podnieś pułap w ustawieniach marketplace.",
+      "budgetInvalid": "Budżet jest nieprawidłowy. Popraw go i spróbuj ponownie.",
+      "unreadable": "Nie udało się sprawdzić limitu wydatków lub ustawienia zatrzymania, dlatego nie kontynuowano. Spróbuj ponownie później.",
+      "key": "Do tego potrzebny jest Twój własny klucz dostawcy. Dodaj go w ustawieniach lub sprawdź ten, który tam jest.",
+      "price": "Cena tego modelu nie jest znana, więc nie da się z nim utrzymać limitu wydatków. Wybierz inny model.",
+      "team": "Zasady Twojego zespołu nie pozwalają na ten model. Wybierz inny lub zapytaj administratora.",
+      "company": "Do tego potrzebna jest aktywna firma. Wybierz ją i spróbuj ponownie.",
+      "costWaiting": "Koszt wcześniejszego wywołania nie jest znany. Płatne wywołania czekają, aż administrator go wpisze.",
+      "halted": "Płatne wywołania są zatrzymane w tym obszarze roboczym. Administrator może skontaktować się ze wsparciem.",
+      "globalStop": "Globalne zatrzymanie jest włączone. Administrator może je zdjąć; potem uruchom ponownie.",
+      "agentLocked": "Agent „{agent}” jest zablokowany. Administrator może go odblokować; potem uruchom ponownie.",
+      "support": "Ta praca została zatrzymana przez dział wsparcia. Aby kontynuować, skontaktuj się ze wsparciem.",
+      "failures": "Uruchomienie zatrzymano po serii nieudanych kroków (liczba: {count}). Zanim uruchomisz je ponownie, sprawdź ich błędy.",
+      "timedOut": "Uruchomienie osiągnęło limit czasu i zostało zatrzymane.",
+      "stopped": "Uruchomienie zostało zatrzymane.",
+      "changed": "Uruchomienie w międzyczasie się zmieniło. Odśwież stronę i spróbuj ponownie.",
+      "actionNotRun": "Tej akcji nie wykonano.",
+      "callNotSent": "Kontrola bezpieczeństwa odrzuciła to wywołanie przed wysłaniem.",
+      "callNotPlaced": "Nie wykonano połączenia telefonicznego.",
+      "outcomeUnknown": "Nie ma pewności, jak zakończyło się to wywołanie ani ile kosztowało. Opłata mogła już zostać naliczona. Sprawdź to u dostawcy, zanim spróbujesz ponownie.",
+      "general": "Zgłoszono błąd. Komunikat serwera:"
     }
   },
   "dataCopy": {

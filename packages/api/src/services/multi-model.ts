@@ -37,6 +37,7 @@ import { logger } from "../lib/logger";
 import type { CallSession } from "../lib/session-call-hold";
 import { runAgentLoop } from "../modules/agent/claude";
 import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
+import { refusalReason, type RefusalReason } from "../modules/spend-cap/refusal-reason";
 import { failedCallCostUsd } from "./compare-metrics";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE } from "./provider-chain";
 import type { AIProviderType } from "./ai-client";
@@ -64,11 +65,19 @@ export interface ModelCandidateAnswer {
   durationMs: number;
 }
 
+/** The refusal behind a failed answer, read before its text is replaced. An answer that already cost money is never called "not sent". */
+function reasonOf<K extends string>(field: K, err: unknown, spentUsd: number | undefined): Partial<Record<K, RefusalReason>> {
+  const reason = refusalReason(err instanceof Error ? err.message : err);
+  return reason && !(spentUsd && reason.code === "CALL_NOT_SENT") ? { [field]: reason } as Record<K, RefusalReason> : {};
+}
+
 export interface ModelCandidateFailure {
   [failedCallCostUsd]?: number;
   provider: AIProviderType;
   model: string;
   error: string;
+  /** Code and values of `error` when it is a refusal of ours. */
+  errorReason?: RefusalReason;
 }
 
 export type SynthesisStatus = "structured" | "plain_text" | "invalid_structured" | "unavailable" | "budget_skipped";
@@ -105,6 +114,8 @@ export interface MultiModelCompareResult {
   } | null;
   /** Non-fatal synthesizer failure detail (candidates still returned). */
   synthesizerError?: string;
+  /** Code and values of the refusal behind `synthesizerError`, when it is one of ours. */
+  synthesizerErrorReason?: RefusalReason;
   /** Candidates + synthesizer, real metered prices (§2.6). Callers count
    * this against the run budget — rule #8. */
   totalCostUsd: number;
@@ -442,6 +453,7 @@ export async function compareAcrossModels(
         provider: candidates[i].link.provider,
         model: candidates[i].link.config.model,
         error: message.slice(0, 300),
+        ...reasonOf("errorReason", s.reason, spent),
       });
       logger.warn(
         { tenantId, provider: candidates[i].link.provider, err: message.slice(0, 300) },
@@ -604,6 +616,7 @@ export async function compareAcrossModels(
       synthesisStatus: "unavailable",
       synthesizer: null,
       synthesizerError: message.slice(0, 300),
+      ...reasonOf("synthesizerErrorReason", err, spent),
       ...(spent !== undefined ? { [failedCallCostUsd]: spent } : {}),
       totalCostUsd: candidateCost + (spent ?? 0),
       budgetExceeded: false,

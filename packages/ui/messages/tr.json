@@ -3932,6 +3932,33 @@
       "cron": "Zamanlama",
       "webhook": "Webhook",
       "event": "Olay"
+    },
+    "refusal": {
+      "limitTooSmall": "Bu çalıştırmanın {limitUsd} olan limiti çok düşük. Bu çağrı en fazla {callUsd} tutabilir ve bunun için {leftUsd} kaldı. Limiti en az {neededUsd} yapın.",
+      "monthLimit": "Aylık harcama limiti buna yer bırakmıyor. Limiti yükseltin ya da gelecek ayı bekleyin.",
+      "budgetUsed": "Kalan bütçe bunun için yeterli değil. Bütçeyi yükseltip yeniden başlatın.",
+      "costShare": "Bu çalıştırmanın maliyeti {costUsd}. Bu, {budgetUsd} tutarındaki bütçesinin %{percent} oranını aştığı için çalıştırma durduruldu.",
+      "connectorCap": "Bu bağlayıcının harcama sınırına ulaşıldığı için bu işlem yapılmadı. Sınırı pazar yeri ayarlarından yükseltin.",
+      "budgetInvalid": "Bütçe geçerli değil. Düzeltip yeniden deneyin.",
+      "unreadable": "Bir harcama limiti ya da durdurma ayarı kontrol edilemediği için devam edilmedi. Daha sonra yeniden deneyin.",
+      "key": "Bunun için kendi sağlayıcı anahtarınız gerekiyor. Ayarlardan bir anahtar ekleyin ya da mevcut anahtarı kontrol edin.",
+      "price": "Bu modelin fiyatı bilinmediği için onunla bir harcama limiti korunamıyor. Başka bir model seçin.",
+      "team": "Ekibinizin kuralları bu modele izin vermiyor. Başka bir model seçin ya da bir yöneticiye sorun.",
+      "company": "Bunun için etkin bir şirket gerekiyor. Bir şirket seçip yeniden deneyin.",
+      "costWaiting": "Önceki bir çağrının maliyeti bilinmiyor. Bir yönetici bunu girene kadar ücretli çağrılar bekliyor.",
+      "halted": "Bu çalışma alanında ücretli çağrılar durduruldu. Bir yönetici destek ekibiyle iletişime geçebilir.",
+      "globalStop": "Genel Durdurma açık. Bir yönetici bunu kaldırabilir; ardından yeniden başlatın.",
+      "agentLocked": "“{agent}” adlı ajan kilitli. Bir yönetici kilidi açabilir; ardından yeniden başlatın.",
+      "support": "Bu iş destek ekibi tarafından durduruldu. Devam etmek için destek ekibiyle iletişime geçin.",
+      "failures": "Çalıştırma, art arda {count} adım başarısız olduğu için durduruldu. Yeniden başlatmadan önce hatalarına bakın.",
+      "timedOut": "Çalıştırma süre sınırına ulaştığı için durduruldu.",
+      "stopped": "Çalıştırma durduruldu.",
+      "changed": "Çalıştırma bu arada değişti. Sayfayı yenileyip yeniden deneyin.",
+      "actionNotRun": "Bu işlem yapılmadı.",
+      "callNotSent": "Bir güvenlik kontrolü bu çağrıyı gönderilmeden önce reddetti.",
+      "callNotPlaced": "Telefon araması yapılmadı.",
+      "outcomeUnknown": "Bu çağrının nasıl sonuçlandığı ve kaça mal olduğu kesin değil. Ücreti alınmış olabilir. Yeniden denemeden önce sağlayıcıdan kontrol edin.",
+      "general": "Bir hata bildirildi. Sunucunun iletisi:"
     }
   },
   "dataCopy": {

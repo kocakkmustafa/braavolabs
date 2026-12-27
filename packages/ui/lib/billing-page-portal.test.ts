@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import * as refusal from "./refusal";
 
 const PORTAL_OK = "https://billing.stripe.com/p/session/test_abc123";
 function deferred() { let resolve!: (v: any) => void; const promise = new Promise<any>((y) => { resolve = y; }); return { promise, resolve }; }
@@ -28,6 +29,7 @@ function billingHarness(portal: () => Promise<any>, subscription: () => Promise<
   const element = (type: any, props: any, key?: any) => ({ type, props: props ?? {}, key });
   const requireLocal = (name: string): any => {
     if (name === "react") return hooks;
+    if (name.endsWith("/refusal")) return refusal;
     if (name === "react/jsx-runtime") return { jsx: element, jsxs: element };
     if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => (key: string) => key };
     if (name.endsWith("/localized-error")) return compile("lib/localized-error.ts", requireLocal);

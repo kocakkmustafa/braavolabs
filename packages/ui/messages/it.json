@@ -3932,6 +3932,33 @@
       "cron": "Pianificazione",
       "webhook": "Webhook",
       "event": "Evento"
+    },
+    "refusal": {
+      "limitTooSmall": "Il limite di questa esecuzione, {limitUsd}, è troppo basso. Questa chiamata può costare fino a {callUsd} e per essa restano {leftUsd}. Imposta il limite ad almeno {neededUsd}.",
+      "monthLimit": "Il limite di spesa mensile non lascia margine per questo. Aumenta il limite o attendi il mese prossimo.",
+      "budgetUsed": "Quello che resta del budget non basta per questo. Aumenta il budget e avvia di nuovo.",
+      "costShare": "Questa esecuzione è costata {costUsd}. È più del {percent}% del suo budget di {budgetUsd}, quindi è stata fermata.",
+      "connectorCap": "Il tetto di spesa di questo connettore è stato raggiunto, quindi l’azione non è stata eseguita. Aumenta il tetto nelle impostazioni del marketplace.",
+      "budgetInvalid": "Il budget non è valido. Correggilo e riprova.",
+      "unreadable": "Non è stato possibile verificare un limite di spesa o un’impostazione di arresto, quindi non si è proseguito. Riprova più tardi.",
+      "key": "Per questo serve una tua chiave del fornitore. Aggiungine una nelle impostazioni o controlla quella presente.",
+      "price": "Il prezzo di questo modello non è noto, quindi con esso non si può rispettare alcun limite di spesa. Scegli un altro modello.",
+      "team": "Le regole del tuo team non consentono questo modello. Scegline un altro o chiedi a un amministratore.",
+      "company": "Per questo serve un’azienda attiva. Scegline una e riprova.",
+      "costWaiting": "Il costo di una chiamata precedente non è noto. Le chiamate a pagamento attendono che un amministratore lo inserisca.",
+      "halted": "Le chiamate a pagamento sono ferme per questo spazio di lavoro. Un amministratore può contattare l’assistenza.",
+      "globalStop": "L’arresto globale è attivo. Un amministratore può revocarlo; poi avvia di nuovo.",
+      "agentLocked": "L’agente “{agent}” è bloccato. Un amministratore può sbloccarlo; poi avvia di nuovo.",
+      "support": "Questo lavoro è stato fermato dall’assistenza. Contatta l’assistenza per continuare.",
+      "failures": "L’esecuzione è stata fermata dopo {count} passaggi falliti di seguito. Guarda i loro errori prima di riavviarla.",
+      "timedOut": "L’esecuzione ha raggiunto il limite di tempo ed è stata fermata.",
+      "stopped": "L’esecuzione è stata fermata.",
+      "changed": "Nel frattempo l’esecuzione è cambiata. Ricarica la pagina e riprova.",
+      "actionNotRun": "Questa azione non è stata eseguita.",
+      "callNotSent": "Un controllo di sicurezza ha rifiutato questa chiamata prima dell’invio.",
+      "callNotPlaced": "Non è stata effettuata alcuna telefonata.",
+      "outcomeUnknown": "Non è certo come sia finita questa chiamata né quanto sia costata. Potrebbe essere già stata addebitata. Verifica con il fornitore prima di riprovare.",
+      "general": "È stato segnalato un errore. Messaggio del server:"
     }
   },
   "dataCopy": {
