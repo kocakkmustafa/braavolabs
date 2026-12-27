@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const db = vi.hoisted(() => ({ installs: vi.fn(), find: vi.fn(), create: vi.fn(), notice: vi.fn() }));
-vi.mock("../../../lib/db", () => ({ prisma: { tenantConnector: { findMany: db.installs }, activityLog: { findFirst: db.find, create: db.create } } }));
+const db = vi.hoisted(() => ({ installs: vi.fn(), find: vi.fn(), create: vi.fn(), notice: vi.fn(), run: vi.fn(), actor: vi.fn(), calls: vi.fn() }));
+vi.mock("../../../lib/db", () => ({ prisma: { tenantConnector: { findMany: db.installs }, activityLog: { findFirst: db.find, create: db.create },
+  run: { findFirst: db.run }, mcpRunActor: { findFirst: db.actor }, toolCall: { findMany: db.calls } } }));
 vi.mock("../withheld-notice", () => ({ notifyConnectorsWithheld: db.notice }));
-import { PERMISSION_OVER, permissionOverText, runReason, tellWithheld, withNote, type WithheldRun } from "../withheld-tools";
+import { currentTenantId } from "../../../lib/tenant-context";
+import { PERMISSION_OVER, PERMISSION_UNREAD, PERMISSION_WAITS, permissionOverInStep, permissionOverText, refusalText, runReason, starterMark,
+  tellWithheld, withNote, type WithheldRun } from "../withheld-tools";
 
 const person = randomUUID();
 const run = (over: Partial<WithheldRun> = {}): WithheldRun =>
@@ -65,6 +68,42 @@ describe("why a step goes without its connector tools", () => {
     const guided = withNote([...asked, { role: "user", content: "go on" }], "NOTE");
     expect(guided[2]).toEqual({ role: "user", content: "go on\n\nNOTE" });
     expect(withNote(guided, "NOTE")).toBe(guided);
+  });
+
+  it("takes back what an earlier leg was told when it no longer holds", async () => {
+    const note = async (name: string) => (await tellWithheld(step(), [tool(name)], []))!.agent;
+    const [one, two] = [await note("mcp_demo_read"), await note("mcp_demo_write")];
+    const answer = { role: "assistant", content: "b" };
+    const told = [{ role: "user", content: `do it\n\n${one}` }, answer, { role: "user", content: one }];
+    expect(withNote(told, null)).toEqual([{ role: "user", content: "do it" }, answer]);
+    expect(withNote(told, two)).toEqual([{ role: "user", content: "do it" }, answer, { role: "user", content: two }]);
+    expect(withNote(told, one)).toBe(told);
+    const plain = [{ role: "user", content: "do it" }, answer];
+    expect(withNote(plain, null)).toBe(plain);
+  });
+
+  it("says that a permission is over only when nothing else explains the refusal", async () => {
+    const refused = Object.assign(new Error("no"), { statusCode: 404 });
+    for (const status of ["WAITING_APPROVAL", "PAUSED"]) {
+      db.run.mockResolvedValueOnce({ status });
+      expect(await refusalText(refused, "run", "t")).toBe(PERMISSION_WAITS);
+    }
+    db.run.mockResolvedValueOnce({ status: "RUNNING" });
+    expect(await refusalText(refused, "run", "t")).toBe(PERMISSION_OVER);
+    db.run.mockRejectedValueOnce(new Error("down"));
+    expect(await refusalText(refused, "run", "t")).toBe(PERMISSION_UNREAD);
+    expect(await refusalText(new Error("down"), "run", "t")).toBe(PERMISSION_UNREAD);
+  });
+
+  it("reads who started the run as its tenant, which the worker is not", async () => {
+    db.actor.mockImplementation(async () => ({ userId: currentTenantId() }));
+    expect(await starterMark("run", "t")).toEqual({ userId: "t" });
+  });
+
+  it("finds the refused calls of every leg on the row of the step, and is silent when they cannot be read", async () => {
+    db.calls.mockResolvedValueOnce([{ toolName: "mcp_demo_read", error: PERMISSION_OVER }]).mockRejectedValueOnce(new Error("down"));
+    expect(await permissionOverInStep("s", "t")).toContain("read (demo)");
+    expect(await permissionOverInStep("s", "t")).toBe("");
   });
 
   it("names a tool once whose permission ended while the step worked", () => {

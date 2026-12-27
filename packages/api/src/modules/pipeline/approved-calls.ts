@@ -82,6 +82,8 @@ export interface RunApprovedPausedCallsArgs {
 }
 
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
+/** MCP_RUN_AUTHORITY: the run has no right to the tool any more. Never reached the action, so nothing about it is unknown. */
+const NOT_GIVEN = "the tool is not available to this run any more, so it was not started";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, type?: string): string {
@@ -108,7 +110,7 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
         return JSON.stringify({ error: `A person allowed this control of an outside automation, and the platform handled it at that moment, not in this step. How it ended stands in the messages below ("External control ..."); if nothing stands there, its outcome is unknown. ${NOT_RUN_SUFFIX}` });
       }
       if (outcome.askAgain) return JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." });
-      return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
+      return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent || outcome.error === NOT_GIVEN ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
   }
 }
 
@@ -381,7 +383,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       // The agent may still name it, but the run is not given it: a connector that was removed, or one this run has no right to
       // (MCP_RUN_AUTHORITY). Nothing was started, so this is no failure of the action.
       if (!def) {
-        await finish("NOT_RUN", "the tool is not available to this run any more", undefined, idx);
+        await finish("NOT_RUN", process.env.MCP_RUN_AUTHORITY === "true" ? NOT_GIVEN : "the tool is not available to this run any more", undefined, idx);
         continue;
       }
       const limited = await toolRateLimitError(toolName, def.meta?.rateLimit, companyId).catch(() => null);

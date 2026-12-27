@@ -4,6 +4,7 @@
 // company. The reasons are read after the decision, so a reason that cannot be read never opens a tool.
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { runWithTenant } from "../../lib/tenant-context";
 import type { ToolDefinition } from "../agent/registry";
 import { parseConnectorToolName } from "./dynamic-tools";
 
@@ -17,7 +18,7 @@ const WHY: Record<WithheldReason, string> = {
   starter_changed: "The run was handed to somebody else, and the permission belongs to the person who started it.",
   repeated_step: "A single step that is run again after its run ended gets no connector tools.",
   signed_in_connector: "The connector is signed in with an account (OAuth), and such a connector is not given to a run at the moment.",
-  no_permission: "The person who started the run has no valid permission for them: none was given, it is over, or a rule forbids it.",
+  no_permission: "No valid permission of the person who started the run could be used for them: none was given, it is over, a rule or the spending limit of the connector forbids it, or it could not be checked at that moment.",
   unreadable: "Why could not be read.",
 };
 
@@ -25,8 +26,13 @@ const WHY: Record<WithheldReason, string> = {
 export const PERMISSION_OVER = "the permission to use this connector tool is over, so it was not called; it needs a new run that a person starts";
 
 export type WithheldRun = {
-  id: string; trigger: string | null; status: string; ownerUserId: string | null; mcpActor: { userId: string } | null;
+  id: string; trigger: string | null; status: string; ownerUserId: string | null; mcpActor: { userId: string | null } | null;
 };
+
+/** Who started the run under the switch. The worker has no tenant of its own, and unbound the policy of this table shows no row. */
+export async function starterMark(runId: string, tenantId: string): Promise<{ userId: string | null } | null> {
+  return runWithTenant(tenantId, async () => await prisma.mcpRunActor.findFirst({ where: { runId, tenantId }, select: { userId: true } }));
+}
 
 /** What holds for every tool of the run; null when it depends on the tool. */
 export function runReason(run: WithheldRun, on = process.env.MCP_RUN_AUTHORITY === "true"): WithheldReason | null {
@@ -49,6 +55,9 @@ function forPerson(name: string): string {
   return parsed ? `${safe(parsed.remoteName)} (${safe(parsed.slug)})` : safe(name);
 }
 
+const NOTE_START = "Connector tools that are NOT available to you in this step: ";
+const NOTE_END = "say plainly in your answer what was not done.";
+
 export type Withheld = { reason: WithheldReason; names: string[] };
 export type WithheldNote = { agent: string; person: string };
 
@@ -57,15 +66,36 @@ export function withheldNote(groups: readonly Withheld[], resumed: boolean): Wit
   const start = resumed ? "When this step went on, it had to do without these connector tools" : "This step had to do without these connector tools";
   return {
     person: groups.map(g => `${start}: ${named(g.names.map(forPerson))}. ${WHY[g.reason]}`).join(" "),
-    agent: `Connector tools that are NOT available to you in this step: ${named(all.map(safe))}. ` +
-      "Do not call them and never write as if they had been used. If the task needs one of them, do the part you can do without it and say plainly in your answer what was not done.",
+    agent: `${NOTE_START}${named(all.map(safe))}. ` +
+      `Do not call them and never write as if they had been used. If the task needs one of them, do the part you can do without it and ${NOTE_END}`,
   };
 }
 
 type Message = { role: string; content?: unknown };
-/** The note for a step that goes on with messages it already has. Said once. */
-export function withNote<M extends Message>(messages: M[], note: string): M[] {
-  if (messages.some(m => typeof m.content === "string" && m.content.includes(note))) return messages;
+/** `content` without the notes of earlier legs that say something else than `note`. */
+function withoutOldNotes(content: string, note: string | null): string {
+  let from = 0;
+  for (;;) {
+    const start = content.indexOf(NOTE_START, from);
+    const last = start < 0 ? -1 : content.indexOf(NOTE_END, start);
+    if (last < 0) return content;
+    const end = last + NOTE_END.length;
+    if (content.slice(start, end) === note) { from = end; continue; }
+    from = content.slice(0, start).trimEnd().length;
+    content = content.slice(0, from) + content.slice(end);
+  }
+}
+
+/**
+ * The note for a step that goes on with messages it already has. Said once. What an earlier leg was told and no longer holds is
+ * taken out: a tool that is given again is not forbidden by an old sentence.
+ */
+export function withNote<M extends Message>(before: M[], note: string | null): M[] {
+  const old = (m: M) => m.role === "user" && typeof m.content === "string" && withoutOldNotes(m.content, note) !== m.content;
+  const messages = !before.some(old) ? before : before
+    .map(m => old(m) ? { ...m, content: withoutOldNotes(m.content as string, note) } : m)
+    .filter(m => m.content !== "" || m.role !== "user");
+  if (note === null || messages.some(m => typeof m.content === "string" && m.content.includes(note))) return messages;
   const last = messages[messages.length - 1];
   if (last?.role === "user" && typeof last.content === "string") {
     return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }];
@@ -77,10 +107,10 @@ async function groupsOf(run: WithheldRun, tenantId: string, names: string[]): Pr
   const whole = runReason(run);
   if (whole) return [{ reason: whole, names }];
   try {
-    const installs = await prisma.tenantConnector.findMany({
+    const installs = await runWithTenant(tenantId, async () => await prisma.tenantConnector.findMany({
       where: { tenantId, connector: { authMethod: "OAUTH2", slug: { in: names.flatMap(n => parseConnectorToolName(n)?.slug ?? []) } } },
       select: { id: true, profile: true, connector: { select: { slug: true } } },
-    });
+    }));
     const signedIn = (name: string) => {
       const parsed = parseConnectorToolName(name);
       return installs.some(i => i.connector.slug === parsed?.slug &&
@@ -128,6 +158,36 @@ export async function tellWithheld(step: WithheldStep, listed: readonly ToolDefi
     await notifyConnectorsWithheld({ tenantId, companyId: step.companyId, pipelineId: step.pipelineId, runId: run.id });
   }
   return note;
+}
+
+/** The other two answers of a refused call: nothing says that its permission is over. */
+export const PERMISSION_WAITS = "the run was waiting for a person, so this connector tool was not called; when the run goes on, call it again if it is still needed";
+export const PERMISSION_UNREAD = "the permission to use this connector tool could not be checked just now, so it was not called";
+
+/** What a refused call answers. The refusal stands already; this only finds its words. */
+export async function refusalText(err: unknown, runId: string | undefined, tenantId: string): Promise<string> {
+  // The authority refuses with a 404; everything else is a read that failed.
+  if ((err as { statusCode?: unknown } | null)?.statusCode !== 404) return PERMISSION_UNREAD;
+  try {
+    const run = runId ? await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }) : null;
+    return run?.status === "WAITING_APPROVAL" || run?.status === "PAUSED" ? PERMISSION_WAITS : PERMISSION_OVER;
+  } catch {
+    return PERMISSION_UNREAD;
+  }
+}
+
+/** permissionOverText over every leg of the step: the calls of a leg that ended with a wait stand only on the row of the step. */
+export async function permissionOverInStep(runStepId: string, tenantId: string): Promise<string> {
+  try {
+    const rows = await prisma.toolCall.findMany({
+      where: { runStepId, error: { contains: PERMISSION_OVER }, runStep: { run: { pipeline: { company: { tenantId } } } } },
+      select: { toolName: true, error: true }, orderBy: { createdAt: "asc" },
+    });
+    return permissionOverText([{ toolCalls: rows.map(r => ({ name: r.toolName, error: r.error })) }]);
+  } catch (err) {
+    logger.warn({ runStepId, err }, "withheld connector tools: the refused calls of the step could not be read");
+    return "";
+  }
 }
 
 type Called = { toolCalls?: ReadonlyArray<{ name: string; error?: string | null }> };

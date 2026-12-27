@@ -272,7 +272,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   }, LONG);
 
   it("started by hand with the issuer away", async () => {
-    await saidWhy(await byHand(pipes.manual), "no_permission", /read \(h2k-\w+\)\. The person who started the run has no valid permission/);
+    await saidWhy(await byHand(pipes.manual), "no_permission", /read \(h2k-\w+\)\. No valid permission of the person who started the run/);
     expect(push).not.toHaveBeenCalled();
   }, LONG);
 
@@ -286,7 +286,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
       await enqueue(runId);
       return runId;
     };
-    await saidWhy(await job(), "no_permission", /no valid permission/);
+    await saidWhy(await job(), "no_permission", /No valid permission/);
     await issue();
     const id = await job();
     const card = await cardOf(id);
@@ -355,7 +355,9 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     await ended(id);
     expect(calls).toHaveLength(1);
     // Both legs of the step went without it: once in the activity for each way of saying it, once in the step.
-    for (const line of await lines(id)) expect(line.details).toMatchObject({ reasons: ["signed_in_connector"] });
+    const said = await lines(id);
+    expect(said.length).toBeGreaterThan(0);
+    for (const line of said) expect(line.details).toMatchObject({ reasons: ["signed_in_connector"] });
     expect((await stepOf(id)).reasoning).toMatch(/read \(h2o-\w+\)\. The connector is signed in with an account/);
     // Without a permission both are gone, each with its own reason.
     await away();

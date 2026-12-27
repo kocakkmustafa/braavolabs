@@ -482,7 +482,6 @@ export async function executeStep(
   const run = await prisma.run.findUnique({
     where: { id: runId },
     include: {
-      mcpActor: { select: { runId: true, userId: true } },
       pipeline: {
         include: {
           company: {
@@ -803,6 +802,10 @@ export async function executeStep(
 
   /** The connector tools of the agent this step goes without (MCP_RUN_AUTHORITY), in words. */
   let withheld: import("../marketplace/withheld-tools").WithheldNote | null = null;
+  /** What the person reads about them, with the calls of every leg that were refused because the permission was over. */
+  let underPermission = false;
+  const wentWithout = async () => !underPermission ? "" : [withheld?.person, await (await import("../marketplace/withheld-tools"))
+    .permissionOverInStep(runStep.id, run.pipeline.company.tenantId)].filter(Boolean).join(" ");
   await publishRunEvent(runId, {
     type: "STEP_STARTED",
     stepId: runStep.id,
@@ -900,7 +903,10 @@ export async function executeStep(
       let connectorTools = toolNames?.length
         ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId), toolNames)
         : [];
-      if (connectorTools.length > 0 && (run.mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
+      // A mark that cannot be read ends in the catch below: no connector tools, never the unbound ones.
+      const mcpActor = connectorTools.length > 0 ? await (await import("../marketplace/withheld-tools")).starterMark(run.id, stepTenantId) : null;
+      if (connectorTools.length > 0 && (mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
+        underPermission = true;
         const { bindRunTools } = await import("../marketplace/tool-authority");
         const listed = connectorTools;
         connectorTools = await bindRunTools({
@@ -908,7 +914,7 @@ export async function executeStep(
         }, agent.id, connectorTools);
         // What the step goes without is said to the agent, in the step and in the activity of the run.
         withheld = await (await import("../marketplace/withheld-tools")).tellWithheld({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
-          pipelineId: run.pipelineId, run, stepId: runStep.id, stepIndex, resumed: resumed !== null }, listed, connectorTools);
+          pipelineId: run.pipelineId, run: { ...run, mcpActor }, stepId: runStep.id, stepIndex, resumed: resumed !== null }, listed, connectorTools);
         if (withheld) stepPrompt = `${stepPrompt}\n\n${withheld.agent}`;
       }
       if (gate.signed) connectorTools = await keepSignedConnectors(connectorTools, stepTenantId, gate.signed.connectors);
@@ -1068,9 +1074,9 @@ export async function executeStep(
     // takeover leg.
     const remaining = available - replayPaid.micros;
     if (remaining <= 0) throw new Error("Run budget exhausted after paid replay");
-    const { withNote, permissionOverText } = await import("../marketplace/withheld-tools");
+    const { withNote } = await import("../marketplace/withheld-tools");
     // An empty list means that the step starts from its prompt, which has the note already.
-    const goesOnWith = (messages: ChatMessage[]) => withheld && messages.length > 0 ? withNote(messages, withheld.agent) : messages;
+    const goesOnWith = (messages: ChatMessage[]) => messages.length > 0 ? withNote(messages, withheld?.agent ?? null) : messages;
     const modeRun = await runStepWithModelMode({
       agent,
       companyConfig: run.pipeline.company.config,
@@ -1152,7 +1158,7 @@ export async function executeStep(
       if (process.env.RUN_TASK_EFFECTS === "true" && notDone.some((o) => o.mayRunLater)) throw new ActionRefusedError(text);
       reasoning = `${reasoning} ${text}`.trim();
     }
-    const without = [withheld?.person, permissionOverText(result.turns)].filter(Boolean).join(" ");
+    const without = await wentWithout();
     if (without) reasoning = `${reasoning} ${without}`.trim();
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
@@ -1406,9 +1412,10 @@ export async function executeStep(
       ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
         .catch(() => null))?.status ?? "");
     await flushExitCost();
+    const without = await wentWithout();
     if (!await finishOwned({
       status: startedAgain ? "ROLLED_BACK" : "FAILED",
-      reasoning: `Step failed: ${errorMsg}${withheld ? ` ${withheld.person}` : ""}`,
+      reasoning: `Step failed: ${errorMsg}${without ? ` ${without}` : ""}`,
       error: errorMsg,
       completedAt: new Date(),
     })) return lostClaim();

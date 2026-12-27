@@ -14,8 +14,8 @@ modules/marketplace/withheld-tools.ts). All of these limits are deliberate:
 | Run | Connector tools | Reason given |
 |---|---|---|
 | Started by a person after the switch (pipeline, planned job, Telegram), a live binding | given, each call is asked for | none |
-| The same without a live binding, or a rule forbids the tool | none | `no_permission` |
-| The binding ends while the step works, or while its card waits | the call is not sent; the card takes only a no | said in the step |
+| The same without a live binding, or a rule or the spending limit of the connector forbids the tool, or the check failed | none | `no_permission` |
+| The binding ends while the step works, or while its card waits | the call is not sent; the card takes only a no (with the switch off again a card of before may still take a yes, which then runs nothing) | said in the step |
 | Started by a schedule or a webhook | none; the members of the company also get a notice, once per pipeline in seven days | `no_person` |
 | Begun before the switch, or handed to somebody else | none | `begun_before`, `starter_changed` |
 | Begun under the switch, which is off again | none; start a new run | `switched_off` |
