@@ -120,7 +120,7 @@ export async function call(url, source, credential, message) {
 | 409 | The same `request` with another text, or the work of the company is stopped |
 | 429 | Too many open asks, too many in this hour, or too many calls |
 
-In n8n: a Code node that signs, an HTTP Request node, a Wait node and an IF node on `status`. In Make and Zapier: the platform's own code step for the signature, then its HTTP step and a delay.
+In n8n: a Crypto node that signs (HMAC, SHA256, hex; the secret in a Crypto credential), an HTTP Request node with a raw body, a Wait node and an IF node on `status`. In Make and Zapier: the platform's own code step for the signature, then its HTTP step and a delay.
 
 ## Going back
 

@@ -19,7 +19,7 @@ import { decrypt } from "../../lib/encryption";
 import { n8nAdapter } from "./adapters/n8n";
 import { makeAdapter } from "./adapters/make";
 import { genericAdapter } from "./adapters/generic";
-import type { ExternalAdapter, NormalizedExecution } from "./adapters/types";
+import { retryStopEnabled, runAuthorityEnabled, type ExternalAdapter, type NormalizedExecution } from "./adapters/types";
 
 export const ADAPTERS: Record<string, ExternalAdapter> = {
   N8N: n8nAdapter,
@@ -199,7 +199,8 @@ export async function upsertExternalRun(connectionId: string, ex: NormalizedExec
       status: ex.status,
       // An answer without the id does not erase a known one.
       ...(ex.workflowId ? { workflowId: ex.workflowId } : {}),
-      workflowName: ex.workflowName ?? null,
+      // Nor does an answer without a name, while the n8n controls are in use (n8n names are looked up apart).
+      workflowName: ex.workflowName ?? (retryStopEnabled() || runAuthorityEnabled("N8N") ? undefined : null),
       finishedAt,
       finishedObservedAt,
       raw: (ex.raw ?? undefined) as any,
