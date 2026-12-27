@@ -241,7 +241,7 @@ describe.skipIf(!cliSource)("compiled CLI actual authenticated handoff HTTP outc
   it("post-claim enqueue failure is incomplete without inventing an unclaimed ledger", async () => {
     m.enqueue.mockRejectedValue(new Error("synthetic queue unavailable"));
     const result = await runCli(["approve", "synthetic-approval", "--yes", "--json"]);
-    expect(result.status).toBe(7); expect(JSON.parse(result.stdout).result).toMatchObject({ success: true, decision: "APPROVED", claimFailed: true, error: "synthetic queue unavailable" });
+    expect(result.status).toBe(7); expect(JSON.parse(result.stdout).result).toMatchObject({ success: true, decision: "APPROVED", claimFailed: true, error: "synthetic queue unavailable", code: "HANDOFF_INCOMPLETE", errorReason: { code: "HANDOFF_INCOMPLETE", params: {} } });
     expect(m.handoffClaim).toHaveBeenCalledOnce(); expect(m.enqueue).toHaveBeenCalledOnce(); expect(m.inference).not.toHaveBeenCalled(); expect(received).toHaveLength(1);
   });
   it("rejection cancels the ledger without claim, enqueue or inference", async () => {

@@ -514,6 +514,8 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
 import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { CONNECTOR_CAP_GONE } from "../spend-cap/refusal-reason";
+import { markRefusal } from "../spend-cap/refusal-mark";
 import { mayHaveCalled } from "../voice/call-outcome";
 
 import type { Refusal } from "./action-refused";
@@ -1300,13 +1302,14 @@ export async function executeTool(
             const month = monthOf;
             const installationId = meta?.connector?.installationId;
             const store = installationId ? await import("../marketplace/connector-spend-store") : null;
+            let connectorGone = false;
             const reserved = await reserveAndConsume(paidSpendDeps(context.tenantId), {
               ...(month ? { month: tx => month(tx as never, estimateMicros, true) } : {}),
               ...(store && installationId ? { installationId } : {}),
               ...(currentRunOwner(context.runId) || (store && installationId) ? {
                 // GUV-03: the run row is share-locked here, so a worker that lost the run spends no grant.
                 install: async tx => await lostRunRefusal(tx as never, context.runId!)
-                  ?? (store && installationId ? store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros }) : null) } : {}),
+                  ?? (store && installationId ? store.installRefusal(tx as never, { tenantId: context.tenantId, installationId, estimateMicros, onGone: gone => { connectorGone = gone; } }) : null) } : {}),
               effectKey: paidEffect?.effectKey,
               tenantId: context.tenantId,
               runId: context.runId,
@@ -1328,7 +1331,10 @@ export async function executeTool(
             } else if (reserved.kind === "refused") {
               // refused inside the transaction: nothing written, the grant is intact. Temporary ("not run"), never "ran and failed".
               logger.warn({ toolName, runId: context.runId, gate: reserved.gate }, "Paid call refused inside the reservation transaction");
-              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reserved.error}`, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
+              const refusal = `Tool "${toolName}": ${reserved.error}`;
+              if (connectorGone && context.runId) await markRefusal({ tenantId: context.tenantId, resource: "run", resourceId: context.runId,
+                ...(context.runStepId ? { stepId: context.runStepId } : {}) }, refusal, { code: CONNECTOR_CAP_GONE, params: {} });
+              return { output: null, status: "FAILED", durationMs: Date.now() - start, error: refusal, paidRefused: true, ...(reserved.gate === "run_state" ? await runNotAtWork(context) : {}) };
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");

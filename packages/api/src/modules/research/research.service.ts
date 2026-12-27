@@ -35,6 +35,7 @@ import { safeExternalFetch, SsrfError } from "../../lib/ssrf";
 import { runAgentLoop } from "../agent/claude";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { isRetiredRefusal } from "../../lib/retired-models";
+import { markThrown } from "../spend-cap/refusal-mark";
 import { refuseStoppedWork } from "../governance/stopped-work";
 import type { CallSession } from "../../lib/session-call-hold";
 import { closureOfWork } from "../../lib/account-closure";
@@ -430,6 +431,7 @@ async function runCompareSession(sessionId: string, opts: StartCompareOptions): 
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    await markThrown({ tenantId: opts.tenantId, resource: "research_session", resourceId: sessionId }, err);
     await prisma.webResearchSession.update({
       where: { id: sessionId },
       data: {
@@ -771,6 +773,7 @@ async function runResearchLoop(sessionId: string, multiModel = false, startedByU
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    await markThrown({ tenantId: tenantId, resource: "research_session", resourceId: sessionId }, err);
     await prisma.webResearchSession.update({
       where: { id: sessionId },
       data: {

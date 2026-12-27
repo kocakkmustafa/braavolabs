@@ -8,6 +8,7 @@ import { requireSignedModels, type SignedModels } from "../pipeline/ordered-revi
 import { observeTurn } from "../run/cost-attribution";
 import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
+import { triedBefore } from "../spend-cap/refusal-reason";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority } from "../../lib/provider-reservation";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
@@ -1742,6 +1743,7 @@ async function runProviderAgentLoopInner(
     };
 
     let result: ChatCompletionResult;
+    let linkTried = false; // an earlier model of the chain was asked in this turn and may have been paid
     // Failover at the TURN BOUNDARY (plan §2.2): a turn that dies with a
     // failover-eligible error retries the SAME turn — same canonical
     // transcript — on the next chain link. Bounded: every iteration either
@@ -1758,7 +1760,7 @@ async function runProviderAgentLoopInner(
         // A failed request hands its picture to nobody: no other link, no handoff.
         govContext?.sight?.drop();
         if (err instanceof SpendWaits) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, { status: err.runStatus });
-        if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw err;
+        if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw linkTried ? triedBefore(err) : err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health
         // and would replay identically elsewhere — never breaker-counted,
@@ -1801,6 +1803,7 @@ async function runProviderAgentLoopInner(
           throw ProviderExhaustedError.wrap(cls, callConfig.provider, callConfig.model, err);
         }
         const reason = `${cls}: ${err instanceof Error ? err.message : String(err)}`;
+        linkTried = true;
         const switched = await switchToNextProvider(reason, turn);
         // switchToNextProvider returned false ⇒ every remaining link is gone
         // (idx === -1, pendingLinks emptied) ⇒ chain exhausted, same marker.

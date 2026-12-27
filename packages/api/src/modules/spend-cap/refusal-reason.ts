@@ -6,6 +6,10 @@
 //    calls of the same run may have cost money.
 //  - SPEND_OUTCOME_UNKNOWN: a call that may have left, or whose cost is not settled. Also every reason that is used both before
 //    and after a send ("unavailable", "conflict", "duplicate"): what the text does not prove is not claimed.
+//  - JOB_BUDGET_OVER_AFTER_WORK, RUN_BUDGET_EXHAUSTED_AFTER_ACTION, STOPPED_AFTER_WORK: something ran before and may have cost money.
+//    `mayHaveCost: 1` beside any other code says the same. A client must not invite to repeat such work.
+// Some texts are used for two reasons and stay as they are: what tells them apart is on the error (`thrownReason`) or in a record
+// beside the text (refusal-mark.ts).
 // A new refusal text needs a line here; refusal-reason.test.ts reads the sources and is red without it.
 import { loopRefusal, SPEND_BLOCKED_PREFIX, SPEND_STOPPED, spendStopScope } from "./spend-stop";
 
@@ -86,6 +90,15 @@ function jobLimit(list: string | undefined): RefusalParams {
   return limit ? { limit } : {};
 }
 
+/** The connector was switched off or has no spend cap any more. */
+export const CONNECTOR_CAP_GONE = "CONNECTOR_CAP_GONE";
+/** The answer to an approved takeover that did not complete: the decision is saved, the state of the run is to be read. */
+export const HANDOFF_INCOMPLETE = "HANDOFF_INCOMPLETE";
+
+/** Behind the stop of a loop that had already acted (agent/claude.ts). */
+const MAY_REPEAT = ". What was already done stays done; starting the run again may do parts of it a second time.";
+const STOPS: ReadonlySet<string> = new Set(["SCOPE_STOPPED", "AGENT_LOCKED", "STOPPED_BY_SUPPORT", "STOP_UNREADABLE"]);
+
 type Rule = readonly [text: RegExp, code: string, params?: (found: RegExpExecArray) => RefusalParams];
 
 /** Whole texts of the run, its governance stops, the global Stop and the refusals of a tool call. */
@@ -99,7 +112,8 @@ const RULES: readonly Rule[] = [
   [/^Job budget (?:exhausted(?: \((.+)\))?|exceeded)$/, "JOB_BUDGET_EXHAUSTED", m => jobLimit(m[1])],
   [/^Job budget is invalid; run (?:stopped|not restarted) \(fail-closed\)$/, "BUDGET_INVALID"],
   [/^Invalid budget: /, "BUDGET_INVALID"],
-  [/^Run budget exhausted(?: before step execution| before paid replay| after paid replay|; step rerun refused)$/, "RUN_BUDGET_EXHAUSTED"],
+  [/^Run budget exhausted(?: before step execution| before paid replay|; step rerun refused)$/, "RUN_BUDGET_EXHAUSTED"],
+  [/^Run budget exhausted after paid replay$/, "RUN_BUDGET_EXHAUSTED_AFTER_ACTION"],
   [/^Run cost \$([\d.]+) exceeds (\d+)% of budget \(\$([\d.]+)\)$/, "RUN_COST_SHARE",
     m => ({ costUsd: Number(m[1]), percent: Number(m[2]), budgetUsd: Number(m[3]) })],
   [/^(\d+) consecutive step failures detected$/, "STEP_FAILURES", m => ({ count: Number(m[1]) })],
@@ -120,9 +134,10 @@ const RULES: readonly Rule[] = [
   [/^spending is stopped for this account after an overrun; the action was not run$/, "SPEND_HALTED"],
   [/^the estimated cost is above the remaining budget; the action was not run$/, "ACTION_OVER_BUDGET"],
   [/^the spend cap of this connector is reached; the action was not run$/, "CONNECTOR_CAP_REACHED"],
+  [/^this connector no longer has a spend cap; the action was not run$/, CONNECTOR_CAP_GONE],
   [/^Connector "[^"]*" has hit its per-tenant spend cap \(\$[\d.]+\)\. Raise the cap on Settings → Marketplace\.$/, "CONNECTOR_CAP_REACHED"],
   [/^Paid action already requested\. Check the external result before retrying\.$/, "SPEND_OUTCOME_UNKNOWN"],
-  [/^(?:the cost of this paid call could not be estimated|this run already made \d+ paid calls|the spend could not be recorded|the database clock could not be read|this connector no longer has a spend cap|the amount left for this connector changed|another paid call of this connector is still running|its provider is not known|no [\w-]+ integration is connected for this company|the per-minute limit of this paid tool is not known|the per-minute count of this paid tool could not be read|the paid tool tier is not part of this plan|the (?:plan|subscription source|approval) could not be checked right now|a trial \(sandbox\) or unverified store subscription cannot run paid tools|the provider key is not available right now); the action was not run$/, "ACTION_NOT_RUN"],
+  [/^(?:the cost of this paid call could not be estimated|this run already made \d+ paid calls|the spend could not be recorded|the database clock could not be read|the amount left for this connector changed|another paid call of this connector is still running|its provider is not known|no [\w-]+ integration is connected for this company|the per-minute limit of this paid tool is not known|the per-minute count of this paid tool could not be read|the paid tool tier is not part of this plan|the (?:plan|subscription source|approval) could not be checked right now|a trial \(sandbox\) or unverified store subscription cannot run paid tools|the provider key is not available right now); the action was not run$/, "ACTION_NOT_RUN"],
   [/^another worker has the run; the action was not run$/, "ACTION_NOT_RUN"],
   [/^Rate limit exceeded: \d+\/\d+ paid calls\/min for "[^"]*"$/, "ACTION_NOT_RUN"],
   [/^Connector tool "[^"]*" changed after the reviewers signed this step; the action was not run$/, "ACTION_NOT_RUN"],
@@ -160,6 +175,10 @@ export function refusalReason(text: unknown): RefusalReason | null {
   const bare = AROUND.reduce((left, part) => left.replace(part, ""), text);
   if (bare.startsWith(SPEND_BLOCKED_PREFIX)) return spendReason(bare.slice(SPEND_BLOCKED_PREFIX.length));
   if (bare.startsWith(COST_LIMIT_LOST + ":")) return say(COST_LIMIT_LOST);
+  if (bare.endsWith(MAY_REPEAT)) {
+    const stop = refusalReason(bare.slice(0, -MAY_REPEAT.length));
+    return stop && STOPS.has(stop.code) ? say("STOPPED_AFTER_WORK", stop.params.scope ? { scope: stop.params.scope } : {}) : null;
+  }
   for (const [pattern, code, params] of RULES) {
     const found = pattern.exec(bare);
     if (found) return say(code, params?.(found));
@@ -167,35 +186,79 @@ export function refusalReason(text: unknown): RefusalReason | null {
   return null;
 }
 
+/** Their own sentence says that money may have been spent. */
+const SAYS_COST: ReadonlySet<string> = new Set(["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK", "SPEND_OUTCOME_UNKNOWN", "RUN_COST_SHARE"]);
+/** A refusal before which something was sent or paid: the client says that too, whatever the reason. */
+export const paidBefore = <T extends RefusalReason | null | undefined>(reason: T, paid: boolean): T =>
+  reason && paid && !SAYS_COST.has(reason.code) ? { ...reason, params: { ...reason.params, mayHaveCost: 1 } } : reason;
+
+/** Marks a refusal that ended a chain of calls after one of them had been tried. For the words only: no decision reads it. */
+export function triedBefore<E>(err: E): E {
+  if (err && typeof err === "object" && Object.isExtensible(err)) (err as { mayHaveCost?: boolean }).mayHaveCost = true;
+  return err;
+}
+
+/** The code of a thrown refusal. The error knows more than its text: a stop after an earlier try, rules that could not be read. */
+export function thrownReason(err: unknown): RefusalReason | null {
+  const reason = refusalReason(err instanceof Error ? err.message : err);
+  const { afterSend, mayHaveCost, rulesUnreadable } = (err && typeof err === "object" ? err : {}) as { afterSend?: unknown; mayHaveCost?: unknown; rulesUnreadable?: unknown };
+  return paidBefore(reason?.code === "TEAM_MODEL_DENIED" && rulesUnreadable === true ? say("TEAM_RULES_UNREADABLE") : reason, afterSend === true || mayHaveCost === true);
+}
+
+const OF_A_JOB: ReadonlySet<string> = new Set(["JOB_BUDGET_EXHAUSTED", "BUDGET_INVALID", "JOB_SCOPE_MISMATCH"]);
+/** The last check of a job, after its work was done and paid: whatever it found, the work ran. */
+export const afterWork = (reason: RefusalReason | null): RefusalReason | null =>
+  reason && OF_A_JOB.has(reason.code) ? say("JOB_BUDGET_OVER_AFTER_WORK", reason.params) : reason;
+
+/** What a record beside a text says of it (refusal-mark.ts). Without `stepId` it is said of the run. */
+export type RefusalMark = Readonly<{ text: string; stepId?: string; reason: RefusalReason }>;
+type At = { stepId?: string; paid?: boolean };
+
+/** Texts that are used for more than one reason, or that end a chain of models: only for these a record is looked up. */
+const TWO_REASONS: ReadonlySet<string> = new Set([...STOPS, ...OF_A_JOB, "TEAM_MODEL_DENIED", "CONNECTOR_CAP_REACHED", "CALL_NOT_SENT", "OWN_KEY_NEEDED", "MEMBER_KEY_NEEDED"]);
+export const mayHaveMark = (text: unknown): boolean => TWO_REASONS.has(refusalReason(text)?.code ?? "");
+
+/** The code of a stored text, with what a record or a cost beside it adds. */
+export function storedReason(text: unknown, marks: readonly RefusalMark[] = [], at: At = {}): RefusalReason | null {
+  const own = refusalReason(text);
+  const mark = own && TWO_REASONS.has(own.code) ? marks.find(m => (at.stepId === undefined || m.stepId === at.stepId) && String(text).includes(m.text)) : undefined;
+  return paidBefore(mark?.reason ?? own, at.paid === true);
+}
+
 /** The field beside an `error` text: absent without a text, null when the text is not one of ours. */
-export const errorReasonField = (error: unknown): { errorReason: RefusalReason | null } | Record<never, never> =>
-  typeof error === "string" && error ? { errorReason: refusalReason(error) } : {};
+export const errorReasonField = (error: unknown, marks?: readonly RefusalMark[], at?: At): { errorReason: RefusalReason | null } | Record<never, never> =>
+  typeof error === "string" && error ? { errorReason: storedReason(error, marks, at) } : {};
 
 /**
  * The field beside the note (`reasoning`) of a step. The server writes a refusal there too, sometimes with a sentence after it, so
  * the error of the step decides. Every other note is what an agent wrote and has no field.
  */
-export function noteReasonField(step: { reasoning?: unknown; error?: unknown }): { noteReason: RefusalReason | null } | Record<never, never> {
+export function noteReasonField(step: { reasoning?: unknown; error?: unknown }, marks?: readonly RefusalMark[], at?: At): { noteReason: RefusalReason | null } | Record<never, never> {
   const { reasoning, error } = step;
   if (typeof reasoning !== "string") return {};
-  if (typeof error === "string" && error && reasoning.startsWith(`Step failed: ${error}`)) return { noteReason: refusalReason(error) };
+  if (typeof error === "string" && error && reasoning.startsWith(`Step failed: ${error}`)) return { noteReason: storedReason(error, marks, at) };
   // Without that error it may be an agent's own note: only a text of ours gets a field.
-  const known = /^(?:Step failed|Stopped before its next call): /.test(reasoning) ? refusalReason(reasoning) : null;
+  const known = /^(?:Step failed|Stopped before its next call): /.test(reasoning) ? storedReason(reasoning, marks, at) : null;
   return known ? { noteReason: known } : {};
 }
 
-type StepRow = { reasoning?: unknown; error?: unknown; toolCalls?: readonly { error?: unknown }[] };
+type StepRow = { id?: unknown; costUsd?: unknown; reasoning?: unknown; error?: unknown; toolCalls?: readonly { error?: unknown }[] };
 
 /** A step of GET /runs/:id with the fields beside its texts. */
-export const withStepReasons = <T extends StepRow>(step: T) => ({
-  ...step, ...errorReasonField(step.error), ...noteReasonField(step),
-  ...(step.toolCalls ? { toolCalls: step.toolCalls.map(call => ({ ...call, ...errorReasonField(call.error) })) } : {}),
-});
+export function withStepReasons<T extends StepRow>(step: T, marks: readonly RefusalMark[] = []) {
+  const stepId = String(step.id ?? ""), at = { stepId, paid: Number(step.costUsd ?? 0) > 0 };
+  return {
+    ...step, ...errorReasonField(step.error, marks, at), ...noteReasonField(step, marks, at),
+    ...(step.toolCalls ? { toolCalls: step.toolCalls.map(call => ({ ...call, ...errorReasonField(call.error, marks, { stepId }) })) } : {}),
+  };
+}
 
 /** An activity row with the code of its `details.reason`. */
 export function withRiskReason<T extends { details?: unknown }>(row: T): T & { errorReason?: RefusalReason | null } {
   const { details } = row;
-  return { ...row, ...(details && typeof details === "object" && !Array.isArray(details) ? errorReasonField((details as { reason?: unknown }).reason) : {}) };
+  if (!details || typeof details !== "object" || Array.isArray(details)) return { ...row };
+  const { reason, finalCheck } = details as { reason?: unknown; finalCheck?: unknown };
+  return { ...row, ...(finalCheck === true && typeof reason === "string" && reason ? { errorReason: afterWork(refusalReason(reason)) } : errorReasonField(reason)) };
 }
 
 /**

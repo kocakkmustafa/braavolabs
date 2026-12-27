@@ -48,6 +48,7 @@ import { jobStaleAfterMs } from "../run/job-bucket-query";
 import { parseJobBudget } from "../run/job-budget";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
+import { afterWork, refusalReason, type RefusalReason } from "../spend-cap/refusal-reason";
 import { playbookRunGate } from "../templates/playbook";
 import { incrementMeter, checkQuota, claimQuota } from "../billing/metering";
 import { admitDigest, digestAdmission, type DigestAdmission, type DigestSkipReason } from "../digest/digest-limit";
@@ -605,6 +606,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // First failed step's reason — surfaces on run.error so the API and UI
   // show *why* a run failed without forcing callers to fetch run_steps.
   let failureReason: string | null = null;
+  // The code beside it when the text alone would say less (spend-cap/refusal-reason.ts).
+  let failureSaid: RefusalReason | undefined;
 
   // Shared memory map — agents can write outputs for subsequent agents to read
   const sharedMemory = new Map<string, unknown>();
@@ -884,6 +887,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           stepFailed = true;
           if (!failureReason) {
             failureReason = result.reasoning ?? `Parallel step "${stepDef.name}" failed.`;
+            failureSaid = result.errorReason;
           }
           logger.error({ runId, step: stepDef.name, reason: result.reasoning }, "Parallel step failed");
         } else {
@@ -1006,6 +1010,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
         // or an upstream Anthropic 429. Run.error is the single field most UI
         // surfaces show by default.
         failureReason = result.reasoning ?? `Step "${stepDef.name}" failed.`;
+        failureSaid = result.errorReason;
         logger.error({ runId, step: stepDef.name, reason: result.reasoning }, "Step failed");
         break;
       }
@@ -1050,6 +1055,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     if (!finalBudget.allowed) {
       failed = true;
       failureReason = finalBudget.reason ?? "Job budget exceeded";
+      failureSaid = afterWork(refusalReason(failureReason)) ?? undefined; // the work ran and was paid
       governanceStopCounter.add(1, { reason: finalBudget.reason ?? "unknown" });
       logger.warn({ runId, reason: finalBudget.reason, costUsd: totalCost }, "Final job-budget check failed — run marked FAILED");
     }
@@ -1090,7 +1096,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   // Record metrics
   const runDuration = Date.now() - runStartTime;
   if (failed) {
-    await publishRunEvent(runId, { type: "RUN_FAILED", error: (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500), costUsd: totalCost });
+    await publishRunEvent(runId, { type: "RUN_FAILED", error: (failureReason ?? "Run failed for an unspecified reason.").slice(0, 500), costUsd: totalCost, ...(failureSaid ? { errorReason: failureSaid } : {}) });
   } else {
     await publishRunEvent(runId, { type: "RUN_COMPLETED", costUsd: totalCost, durationMs: runDuration });
   }
