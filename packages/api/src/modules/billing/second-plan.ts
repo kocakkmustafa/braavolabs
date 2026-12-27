@@ -30,7 +30,7 @@ async function paysHere(tenantId: string): Promise<"pays" | "unplaced" | null> {
   // Two subscriptions of which one is not the plan in force; what we cannot name is asked below and at Stripe.
   if (teamSeatsEnabled() && (await readSeats(tenantId)).pays === "recorded") return "pays";
   const beside = await besidePlan(tenantId);
-  if (beside.paymentRetry || beside.storePlanPaused) return "pays";
+  if (beside.storePlanRuns || beside.paymentRetry || beside.storePlanPaused) return "pays";
   const unplaced = projection.hasManualReview || beside.unrecordedPlan || (!beside.reviewsEnded && await hasPendingManualReviewCases(tenantId));
   return unplaced ? "unplaced" : null;
 }

@@ -14,6 +14,8 @@ const PAUSE_WINDOW_MS = 100 * 86_400_000;
 const ASK_STORE_MS = 3_000;
 
 export interface BesidePlan {
+  /** A store purchase that runs now, also one our records of plans do not know. */
+  storePlanRuns: boolean;
   /** Pays for a plan the entitlement answer cannot name. */
   unrecordedPlan: boolean;
   /** The store that may still collect a payment: the plan is off now and comes back with the money. */
@@ -84,6 +86,7 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   // The old plan came from store purchases we know, and they are over: it pays for nothing any more.
   const boughtAndOver = rows.length === 0 && mobile.length > 0 && mobile.every(over) && tenant.stripeSubscriptionId === null;
   return {
+    storePlanRuns: mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now)) && !refusesTestTeam(tenantId, m.storeEnvironment)),
     unrecordedPlan: !boughtAndOver && unnamedPlan(tenantId, tenant, rows, mobile, now),
     storePlanPaused: paused.length ? "google" : null,
     paymentRetry: (retries[0]?.provider as "apple" | "google" | undefined) ?? null,
