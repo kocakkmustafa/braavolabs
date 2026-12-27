@@ -5,6 +5,7 @@ import {
   buildApprovalResumeGuidance,
   buildResumeClaimMarker,
   isFreshResumeClaim,
+  NOT_GIVEN,
   pausedStepsCostSeed,
   readApprovalPauseMarker,
   readCheckpointMessages,
@@ -131,6 +132,9 @@ describe("guidance after the executor replayed an approved SPEND call", () => {
   });
   it("NOT_RUN: says the platform could not run it, outcome may be unknown, with the reason", () => {
     expect(g({ state: "NOT_RUN", error: "already used" })).toMatch(/could NOT run it \(already used\).*unknown.*Do NOT call it again without asking/);
+  });
+  it("NOT_RUN because the run has no right to the tool any more: it was not started, so nothing is unknown", () => {
+    expect(g({ state: "NOT_RUN", error: NOT_GIVEN })).toMatch(/so it was not started\)\. Do NOT call it again/);
   });
   it("NOT_RUN before anything was sent: the outcome is known, still not repeated without asking", () => {
     const text = g({ state: "NOT_RUN", error: "refused. Nothing was sent", notSent: true });

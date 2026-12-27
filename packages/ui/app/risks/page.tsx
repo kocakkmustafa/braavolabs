@@ -8,6 +8,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
+import { readReason, refusalSentence, type Say } from "../../lib/refusal";
 import { api } from "../../lib/api";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 
@@ -53,6 +54,8 @@ const FILTER_DOT: Record<FilterKey, string> = {
 export default function RisksPage() {
   const displayLocale = useDisplayLocale();
   const uiText = useLegacyTranslations("uiCopy");
+  /** The stop in words; the record below stays as it is stored. */
+  const said = (value: unknown) => { const reason = readReason(value); return reason ? refusalSentence(reason, t as Say, displayLocale) : null; };
   const t = useTranslations();
   const { token, hydrated } = useAuthGuard();
   const [events, setEvents] = useState<any[]>([]);
@@ -226,6 +229,7 @@ export default function RisksPage() {
                         className="border-t border-[var(--color-outline-variant)] px-5 py-4"
                         onClick={(ev) => ev.stopPropagation()}
                       >
+                        {said(e.errorReason) && <p className="bv-body text-[var(--color-on-surface)] mb-3">{said(e.errorReason)}</p>}
                         {e.details && (
                           <pre className="bv-mono text-[var(--color-on-surface-variant)] bg-[var(--color-surface-container-low)] border border-[var(--color-outline-variant)] rounded-xl p-3 mb-4 whitespace-pre-wrap leading-relaxed overflow-x-auto">
                             {typeof e.details === "string" ? e.details : JSON.stringify(e.details, null, 2)}

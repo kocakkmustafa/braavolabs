@@ -14,7 +14,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -32,7 +33,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -50,7 +52,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -68,7 +71,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -86,7 +90,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -104,7 +109,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -132,7 +138,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "mf293e311adbd"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -150,7 +157,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -191,7 +199,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "mff5d00a78d7e"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -223,7 +232,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -241,7 +251,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -270,7 +281,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "mf6a8a22d3745"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -288,7 +300,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -314,7 +327,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -332,7 +346,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -350,7 +365,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -417,7 +433,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -435,7 +452,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -457,7 +475,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "meda5eea8ae48"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"
@@ -503,7 +522,8 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
       "mf75327b3ab03"
     ],
     "surface": [
-      "surface.error"
+      "surface.error",
+      "surface.refusal"
     ],
     "runtime": [
       "runtime"

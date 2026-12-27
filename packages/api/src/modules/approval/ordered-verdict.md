@@ -47,6 +47,10 @@ value in both:
 1. `EXACT_ACTION_APPROVAL`, `MCP_AUTHORITY_READ`, `MCP_RUN_AUTHORITY` (with `MCP_TOOL_PREFERENCES` for stored rules)
 2. `ORDERED_RULES_READ`
 
+With `MCP_RUN_AUTHORITY` alone the decision still asks whether the permission of the card stands (`permissionStands`): a card whose
+permission ended or was renewed takes no yes (the same 403), and with `APPROVALS_WAIT` its opening says `permission_over`. It stays
+open for a no; nothing closes it by itself.
+
 `ORDERED_RULES_READ` in the API alone checks the decision but not the run path. Without `MCP_RUN_AUTHORITY` no card carries a
 scope, so it changes nothing. Way back: turn `ORDERED_RULES_READ` off; the run path still applies the restriction by itself.
 

@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import * as transport from "./api";
 import * as modelLists from "./model-lists";
+import * as refusal from "./refusal";
 import * as auth from "./store";
 
 export function privateToastHarness() {
@@ -61,6 +62,7 @@ export function privateToastHarness() {
     const local = (name: string): any => {
       if (name === "react") return hooks;
       if (/\/(localized-error|useDisplayFormats|useStateLabel|i18n\/locales|ux-agents\/agents)$/.test(name)) return load(resolve(dirname(path), name + ".ts"));
+      if (name.endsWith("/refusal")) return refusal;
       if (name === "react/jsx-runtime") return { jsx: element, jsxs: element, Fragment: "Fragment" };
       if (name === "next-intl") return { useLocale: () => "en", useTranslations: () => Object.assign(
         (key: string, values?: any) => values ? key + " " + JSON.stringify(values) : key,

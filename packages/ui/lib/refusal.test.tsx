@@ -1,0 +1,141 @@
+import React from "react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createTranslator } from "next-intl";
+import { locales } from "../i18n/locales";
+import { useLocalizedFailure } from "./localized-error";
+import { readReason, refusalSentence, saidRefusal, type Say } from "./refusal";
+import { RefusalText } from "../components/RefusalText";
+
+const messages = (locale: string) => JSON.parse(readFileSync(resolve(__dirname, `../messages/${locale}.json`), "utf8"));
+const say = (locale: string) => createTranslator({ locale, messages: messages(locale), onError: error => { throw error; } }) as unknown as Say;
+const context = vi.hoisted(() => ({ locale: "en" }));
+vi.mock("next-intl", async () => {
+  const actual = await vi.importActual<typeof import("next-intl")>("next-intl");
+  return { ...actual, useLocale: () => context.locale, useTranslations: (namespace?: string) => actual.createTranslator({
+    locale: context.locale, ...(namespace ? { namespace } : {}), messages: messages(context.locale), onError: error => { throw error; },
+  }) };
+});
+beforeEach(() => { context.locale = "en"; });
+
+const server = readFileSync(resolve(__dirname, "../../api/src/modules/spend-cap/refusal-reason.ts"), "utf8");
+/** Every code the server can say. */
+const codes = [...new Set([...server.matchAll(/(?:say\(|: |, )"([A-Z][A-Z_]{4,})"/g)].map(m => m[1]!).concat("SPEND_STOPPED", "cost-limit-not-enforced"))];
+/** Said with the general sentence and the server's text: nothing more is known about them. */
+const GENERAL = new Set(["RUN_WAITS", "RUN_RETRIES_EXHAUSTED", "RUN_FAILED_UNSPECIFIED", "JOB_SCOPE_MISMATCH", "MEDIA_AUTHORITY_CONFLICT", "COMPARE_ALL_FAILED"]);
+const params = { limitUsd: 0.5, callUsd: 0.734, leftUsd: 0.31, neededUsd: 0.930001, costUsd: 1.25, budgetUsd: 2, percent: 60, count: 5, agent: "Ada", scope: "project" };
+
+describe("a refusal in words", () => {
+  it("every code of the server has a sentence or is named here as general", () => {
+    expect(codes.length).toBeGreaterThanOrEqual(35);
+    const t = say("en");
+    expect(codes.filter(code => !refusalSentence({ code, params }, t, "en")).sort()).toEqual([...GENERAL].sort());
+  });
+
+  it.each(locales)("%s says every code, with its values", locale => {
+    const t = say(locale);
+    const said = codes.filter(code => !GENERAL.has(code)).map(code => refusalSentence({ code, params }, t, locale)!);
+    for (const text of said) { expect(text.length).toBeGreaterThan(5); expect(text).not.toMatch(/undefined|[{}]|surface\.|app\./); }
+    expect(refusalSentence({ code: "RUN_LIMIT_TOO_SMALL", params }, t, locale)).toContain(new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(0.930001));
+    expect(refusalSentence({ code: "AGENT_LOCKED", params }, t, locale)).toContain("Ada");
+    const own = messages(locale).surface.refusal, english = messages("en").surface.refusal;
+    const holes = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+    expect(Object.keys(own)).toEqual(Object.keys(english));
+    for (const key of Object.keys(english)) { expect(holes(own[key]), key).toEqual(holes(english[key])); if (locale !== "en") expect(own[key], key).not.toBe(english[key]); }
+  });
+
+  it("the Turkish sentences speak politely", () => {
+    for (const text of Object.values(messages("tr").surface.refusal) as string[]) expect(text).not.toMatch(/(?:^|\s)(?:dene|seç|başlat|yükselt|yap|ekle|bak|sor|bekle|düzelt)(?:[.;,]|$)/i);
+  });
+
+  it("does not say of an open call that nothing was sent or paid", () => {
+    const t = say("en");
+    const open = refusalSentence({ code: "SPEND_OUTCOME_UNKNOWN", params: {} }, t, "en")!;
+    expect(open).toContain("may already have been charged");
+    expect(open).not.toMatch(/not (?:run|sent|charged)|nothing/i);
+  });
+
+  it("only a job that is out of money is told to raise the budget; a limit is named with its owner", () => {
+    const t = say("en");
+    expect(refusalSentence({ code: "JOB_BUDGET_EXHAUSTED", params: { limit: "usd" } }, t, "en")).toContain("Raise the budget");
+    for (const params of [{ limit: "time" }, {}] as Record<string, string>[]) {
+      expect(refusalSentence({ code: "JOB_BUDGET_EXHAUSTED", params }, t, "en")).not.toMatch(/budget/i);
+      expect(saidRefusal("run", "Job budget exhausted (time: 9 of 8)", { code: "JOB_BUDGET_EXHAUSTED", params }, t, "en").detail).toContain("time: 9 of 8");
+    }
+    expect(refusalSentence({ code: "MONTH_LIMIT_REACHED", params: { scope: "agent" } }, t, "en")).toContain("limit of the agent");
+  });
+
+  it("a missing value gives no broken sentence", () => {
+    const t = say("en");
+    expect(refusalSentence({ code: "RUN_LIMIT_TOO_SMALL", params: { limitUsd: 1 } }, t, "en")).toBeNull();
+    expect(refusalSentence({ code: "toString", params: {} }, t, "en")).toBeNull();
+    expect(saidRefusal("run", "raw", { code: "AGENT_LOCKED" }, t, "en")).toEqual({ said: "The server’s message:", detail: "raw" });
+    for (const odd of [5, "x", [], {}, { code: 3 }]) expect(readReason(odd)).toBeNull();
+  });
+});
+
+describe("a stored text of a run", () => {
+  const t = say("en");
+  it("stays as it was when the server sends no reason", () => {
+    expect(saidRefusal("run", "Monthly spend limit reached", undefined, t, "en")).toEqual({ said: "Monthly spend limit reached", detail: null });
+    expect(saidRefusal("note", "I read the report.", undefined, t, "en")).toEqual({ said: "I read the report.", detail: null });
+  });
+  it("keeps the sentences this app already had", () => {
+    expect(saidRefusal("run", "Step failed: Provider spend blocked: company", { code: "SPEND_STOPPED", params: { scope: "company" } }, t, "en").said).toBe("This run stopped because a spending limit was reached. It is the limit of the company.");
+  });
+  it("an unknown text is a general sentence with the text as a detail", () => {
+    expect(saidRefusal("step", "ECONNRESET", null, t, "en")).toEqual({ said: "The server’s message:", detail: "ECONNRESET" });
+  });
+  it("a sentence that covers several reasons shows which one; what the server added to a note is not lost", () => {
+    expect(saidRefusal("tool", "x; the action was not run", { code: "ACTION_NOT_RUN", params: {} }, t, "en")).toEqual({ said: "This action was not run.", detail: "x; the action was not run" });
+    const error = "Provider spend blocked: price-unknown";
+    expect(saidRefusal("note", `Step failed: ${error} It went on without a tool.`, { code: "SPEND_PRICE_UNKNOWN", params: {} }, t, "en", error).detail).toBe("It went on without a tool.");
+  });
+  it("is escaped and keeps its own direction", () => {
+    const html = renderToStaticMarkup(<RefusalText kind="run" text="<b>boom</b>" reason={null} t={t} />);
+    expect(html).toContain('<small dir="auto"');
+    expect(html).toContain("&lt;b&gt;boom&lt;/b&gt;");
+  });
+});
+
+describe("a refused request", () => {
+  const failure = (over: Record<string, unknown>) => useLocalizedFailure()(Object.assign(new Error("PRIVATE"), over), "Action failed");
+  it("says the refusal instead of the general failure", () => {
+    expect(failure({ status: 403, code: "TEAM_MODEL_DENIED" })).toContain("rules of your team");
+    expect(failure({ status: 409, code: "SPEND_COMPANY_NEEDED" })).toContain("active company");
+    expect(failure({ status: 409, code: "RUN_COST_SHARE", errorReason: { code: "RUN_COST_SHARE", params } })).toContain("$1.25");
+    expect(failure({ status: 500, code: "SPEND_OUTCOME_UNKNOWN" })).toContain("not certain");
+  });
+  it("a stop whose state could not be read is not called a stop that is on", () => {
+    expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "STOP_UNREADABLE", params: {} } })).toBe(messages("en").surface.refusal.unreadable);
+    expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: {} } })).toBe(messages("en").surface.error.stopped);
+  });
+  it("a refused draft of an agent says why; its description is not blamed", async () => {
+    const { requestDraft } = await import("./ux-agents/agents");
+    const { AgentPanel } = await import("../components/start/AgentPanel");
+    const refused = (over: object) => requestDraft({ draft: async () => { throw Object.assign(new Error("x"), over); }, confirm: async () => null }, "Reads the sales mail every morning");
+    const show = async (over: object) => renderToStaticMarkup(<AgentPanel state={await refused(over)} t={say("en") as never} agentsHref="/" onDraft={() => undefined} onCreate={() => undefined} onCancel={() => undefined} />);
+    expect(await show({ status: 422, code: "SPEND_PRICE_UNKNOWN", errorReason: { code: "SPEND_PRICE_UNKNOWN", params: {} } })).toContain("The price of this model is not known");
+    expect(await show({ status: 422, code: "SPEND_PRICE_UNKNOWN" })).toContain(messages("en").app.agents.error.generic);
+  });
+  it("every other failure keeps its sentence", () => {
+    expect(failure({ status: 403 })).toBe(messages("en").surface.error.forbidden);
+    expect(failure({ status: 401, code: "TEAM_MODEL_DENIED" })).toBe(messages("en").surface.error.session);
+    expect(failure({ status: 409, code: "SCOPE_STOPPED" })).toBe(messages("en").surface.error.stopped);
+    expect(failure({ status: 500 })).toBe("Action failed");
+  });
+});
+
+describe("the panel of a failed job", () => {
+  it("says the reason of the run, its step and its tool; the technical text stays in the full view", async () => {
+    const { default: KaputPanel } = await import("../components/job/KaputPanel");
+    const { parseKaput } = await import("./ux-kaput/facts");
+    const kaput = parseKaput({ error: "Monthly spend limit reached", errorReason: { code: "MONTH_LIMIT_REACHED", params: {} }, steps: [{ id: "a", status: "FAILED", error: "Provider spend blocked: price-unknown", errorReason: { code: "SPEND_PRICE_UNKNOWN", params: {} },
+      toolCalls: [{ id: "t", toolName: "x", status: "FAILED", error: "ECONNRESET", errorReason: null }] }] });
+    const Panel = KaputPanel as React.ComponentType<any>;
+    const html = renderToStaticMarkup(<Panel load={{ status: "ready", kaput }} full t={say("en")} locale="en" onRetry={() => undefined} />);
+    for (const text of ["The monthly spend limit leaves no room", "Monthly spend limit reached", "The price of this model is not known", "The server’s message:", "ECONNRESET"]) expect(html).toContain(text);
+  });
+});

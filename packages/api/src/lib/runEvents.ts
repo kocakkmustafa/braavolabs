@@ -15,6 +15,7 @@
  */
 import { redis } from "./redis";
 import { logger } from "./logger";
+import { errorReasonField } from "../modules/spend-cap/refusal-reason";
 import type { RunEvent } from "@ai-company-os/core";
 
 // Built-in Omit isn't distributive over unions; this one is, so callers get
@@ -37,7 +38,7 @@ export async function publishRunEvent(runId: string, ev: RunEventInput): Promise
   try {
     const seq = await redis.incr(SEQ_KEY(runId));
     await redis.expire(SEQ_KEY(runId), SEQ_TTL_SECONDS);
-    const full = { ...ev, runId, seq, ts: new Date().toISOString() } as RunEvent;
+    const full = { ...ev, ...("error" in ev ? errorReasonField(ev.error) : {}), runId, seq, ts: new Date().toISOString() } as RunEvent;
     const payload = JSON.stringify(full);
     const buf = BUFFER_KEY(runId);
     await redis

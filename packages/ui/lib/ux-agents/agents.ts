@@ -18,7 +18,7 @@ export type ComposerState =
   | { phase: "draft"; description: string; result: DraftResult }
   | { phase: "confirming"; description: string; result: DraftResult }
   | { phase: "created"; created: CreatedAgent }
-  | { phase: "error"; stage: "draft" | "confirm"; description: string; kind: AgentFailure; result?: DraftResult };
+  | { phase: "error"; stage: "draft" | "confirm"; description: string; kind: AgentFailure; result?: DraftResult; /** `errorReason` of the answer: why a paid call was refused */ reason?: unknown };
 
 export function descriptionProblem(text: string): "tooShort" | "tooLong" | null {
   const n = text.trim().length;
@@ -87,6 +87,11 @@ export interface ComposeDeps {
   confirm: (draft: AgentDraft) => Promise<unknown>;
 }
 
+const refusedBecause = (e: unknown) => {
+  const reason = (e as { errorReason?: unknown } | null)?.errorReason;
+  return reason ? { reason } : {};
+};
+
 /** 1. adım: taslak. Kayıt YAZMAZ (yalnız `deps.draft` çağrılır). */
 export async function requestDraft(deps: ComposeDeps, description: string): Promise<ComposerState> {
   const text = description.trim();
@@ -95,7 +100,7 @@ export async function requestDraft(deps: ComposeDeps, description: string): Prom
     const result = parseDraftResponse(await deps.draft(text));
     return result ? { phase: "draft", description: text, result } : { phase: "error", stage: "draft", description: text, kind: "badResponse" };
   } catch (e) {
-    return { phase: "error", stage: "draft", description: text, kind: classifyAgentFailure(e) };
+    return { phase: "error", stage: "draft", description: text, kind: classifyAgentFailure(e), ...refusedBecause(e) };
   }
 }
 

@@ -15,6 +15,10 @@ const PAIRS: ReadonlyArray<{ on: string; needs: string; or?: string; effect: str
     or: "RUN_TOOL_LOOP", // it also stops a step at the question, so the step waits
     effect: "a step that asks for an approval goes on to its next model call instead of waiting, and a call that the spending limit counts is refused then, so the run can end as failed",
   },
+  {
+    on: "MCP_RUN_AUTHORITY", needs: "EXACT_ACTION_APPROVAL",
+    effect: "a connector tool is given to a run and every call to it is refused, because it cannot be asked for",
+  },
 ];
 
 export function switchOrderNotes(env: Record<string, string | undefined> = process.env): string[] {

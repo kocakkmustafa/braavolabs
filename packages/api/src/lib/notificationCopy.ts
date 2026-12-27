@@ -1,4 +1,5 @@
 import copy from "./notificationCopy.json";
+import { refusalReason } from "../modules/spend-cap/refusal-reason";
 import { resolveNotificationLocale } from "./notificationLocale";
 
 export type NotificationCopyKey = keyof typeof copy.en;
@@ -22,9 +23,21 @@ export function notificationText(locale: unknown, key: NotificationCopyKey, para
   });
 }
 
+/** A hard stop that names its own reason (governance/engine.ts); every other one is "a stop was recorded". */
+const HARD_STOP_COPY: Readonly<Record<string, NotificationCopyKey>> = {
+  SCOPE_STOPPED: "riskReason.globalStop",
+  AGENT_LOCKED: "riskReason.agentLock",
+  STOPPED_BY_SUPPORT: "riskReason.supportStop",
+  STOP_UNREADABLE: "riskReason.unreadable",
+  SPEND_BUDGET_UNREADABLE: "riskReason.unreadable",
+  BUDGET_INVALID: "riskReason.unreadable",
+  JOB_BUDGET_EXHAUSTED: "riskReason.jobBudget",
+};
+
 /** Copy selection never changes policy checks, stored diagnostics or run state. */
 export function governanceReasonCopy(result: {
   stopType?: string;
+  reason?: string;
   details?: Record<string, unknown>;
 }, thresholdFraction: number): { key: NotificationCopyKey; parameters: NotificationParameters } | undefined {
   const details = result.details ?? {};
@@ -40,9 +53,13 @@ export function governanceReasonCopy(result: {
       return typeof details.count === "number" && typeof details.target === "string" ? { key: "riskReason.spam", parameters: { count: details.count, target: details.target } } : undefined;
     case "brand_violation_stop":
       return typeof details.pattern === "string" ? { key: "riskReason.brand", parameters: { pattern: details.pattern } } : undefined;
-    case "hard_stop":
+    case "hard_stop": {
       if (typeof details.monthLimit === "string" && details.monthLimit !== "unreadable") return { key: "riskReason.month", parameters: {} };
-      return { key: "riskReason.manual", parameters: {} };
+      const said = refusalReason(result.reason);
+      // "The budget is used up" is said of money only, not of time, steps, tokens or retries.
+      if (said?.code === "JOB_BUDGET_EXHAUSTED" && said.params.limit !== "usd") return { key: "riskReason.manual", parameters: {} };
+      return { key: HARD_STOP_COPY[said?.code ?? ""] ?? "riskReason.manual", parameters: {} };
+    }
     default:
       return undefined;
   }

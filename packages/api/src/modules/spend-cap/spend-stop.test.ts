@@ -56,13 +56,13 @@ describe("MAL-04 p spend stop", () => {
   it("error handler: reached limit -> 402 SPEND_STOPPED with the scope", () => {
     const res = handle(new SpendBlocked("agent"));
     expect(res.statusCode).toBe(402);
-    expect(res.body).toEqual({ error: "Spend limit reached", code: "SPEND_STOPPED", details: { scope: "agent" } });
+    expect(res.body).toEqual({ error: "Spend limit reached", code: "SPEND_STOPPED", details: { scope: "agent" }, errorReason: { code: "SPEND_STOPPED", params: { scope: "agent" } } });
   });
 
-  it("error handler: other spend refusals keep their old handling (500, no code)", () => {
+  it("error handler: another spend refusal is no spend stop; it has its own code (refusal-reason.test.ts)", () => {
     const res = handle(new SpendBlocked("platform-off"));
-    expect(res.statusCode).toBe(500);
-    expect(res.body.code).toBeUndefined();
+    expect(res.statusCode).toBe(422);
+    expect(res.body.code).toBe("OWN_KEY_NEEDED");
     expect(handle(new AppError(409, "x", undefined, "BUDGET_CHANGED")).body.code).toBe("BUDGET_CHANGED");
   });
 

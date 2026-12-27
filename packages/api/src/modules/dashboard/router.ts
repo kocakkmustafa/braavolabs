@@ -1,5 +1,6 @@
 import { memberActivity } from "../../lib/member-activity";
 import { toPublicRun } from "../run/public-run";
+import { withRiskReason } from "../spend-cap/refusal-reason";
 import { listHosts } from "../run/run-host";
 import { publicPipeline } from "../pipeline/public-pipeline";
 import { notAnchorRun, ordinaryRuns, publicRun } from "../run/anchor-run";
@@ -169,7 +170,7 @@ dashboardRouter.get("/risk-events", async (req, res, next) => {
     const limit = clampLimit(req.query.limit);
 
     const { logs: events } = await memberActivity(req.auth!, { kind: "risk", limit });
-    res.json(events);
+    res.json(events.map(withRiskReason));
   } catch (err) { next(err); }
 });
 
