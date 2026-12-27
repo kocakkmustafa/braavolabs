@@ -1075,6 +1075,8 @@
       "askResume": "¿Reanudar esta automatización?",
       "askRetry": "¿Repetir esta ejecución?",
       "askStop": "¿Detener esta ejecución?",
+      "askTrigger": "¿Ejecutar esta automatización una vez?",
+      "askTriggerWebhook": "¿Llamar a este webhook?",
       "effectPause": "No iniciará nada por sí sola hasta que la reanudes.",
       "effectResume": "Vuelve a funcionar por sí sola según su horario o su activador.",
       "effectRetry": "La ejecución fallida se realiza de nuevo. Los pasos que ya ocurrieron pueden ocurrir otra vez. Desde aquí solo puedes repetirla una vez.",

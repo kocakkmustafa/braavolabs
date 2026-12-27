@@ -1075,6 +1075,8 @@
       "askResume": "要恢复此自动化吗？",
       "askRetry": "要重新执行这次运行吗？",
       "askStop": "要停止这次运行吗？",
+      "askTrigger": "要将此自动化运行一次吗？",
+      "askTriggerWebhook": "要调用此 Webhook 吗？",
       "effectPause": "在您恢复之前，它不会自行启动新的运行。",
       "effectResume": "它会按照自己的计划或触发器重新自动运行。",
       "effectRetry": "失败的运行会重新执行。已经完成的步骤可能会再次发生。从这里只能重试一次。",
