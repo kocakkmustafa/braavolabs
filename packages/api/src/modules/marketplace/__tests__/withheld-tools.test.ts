@@ -99,6 +99,13 @@ describe("why a step goes without its connector tools", () => {
     expect(await tellWithheld(step({ trigger: "scheduled", mcpActor: null }), [tool("mcp_demo_read")], [])).not.toBeNull();
   });
 
+  it("reads a long run of spaces in no time", () => {
+    const asked = [{ role: "user", content: " ".repeat(200_000) + "do it" + "\n".repeat(200_000) }];
+    const from = performance.now();
+    expect(withNote(asked, null)).toBe(asked);
+    expect(performance.now() - from).toBeLessThan(2_000);
+  });
+
   it("says that a permission is over only when nothing else explains the refusal", async () => {
     const refused = Object.assign(new Error("no"), { statusCode: 404 });
     for (const status of ["WAITING_APPROVAL", "PAUSED"]) {

@@ -307,7 +307,9 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), 5_000);
     expect(push).toHaveBeenCalledWith(userId, "risk", expect.objectContaining({ localized: { title: "push.connectorsWithheldTitle", body: "push.connectorsWithheldBody" } }));
     await saidWhy(await bySchedule(), "no_person", /started without a person/);
-    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), 5_000);
+    // The notice is not waited for: give a wrong second one the time to show.
+    await new Promise(r => setTimeout(r, 1_000));
+    expect(push).toHaveBeenCalledTimes(1);
   }, LONG);
 
   it("started by a webhook: the same", async () => {

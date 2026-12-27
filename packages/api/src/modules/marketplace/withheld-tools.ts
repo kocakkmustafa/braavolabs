@@ -78,10 +78,10 @@ export function unreadNote(listed: readonly string[], resumed: boolean): Withhel
 }
 
 type Message = { role: string; content?: unknown };
-/** A whole note as withheldNote writes it, and nothing a person could have written around it. */
 const literally = (text: string) => text.replace(/[.]/g, "\\$&");
 const NAMES = "[A-Za-z0-9_.,-]+(?: [A-Za-z0-9_.,-]+)*";
-const OLD_NOTE = new RegExp(`\\s*(${literally(NOTE_START)}${NAMES}${literally(NOTE_MIDDLE + NOTE_END)})`, "g");
+/** A whole note as withheldNote writes it with the blank line withNote puts before it. No open-ended space: it is read over long texts. */
+const OLD_NOTE = new RegExp(`(?:\\n\\n)?(${literally(NOTE_START)}${NAMES}${literally(NOTE_MIDDLE + NOTE_END)})`, "g");
 /** `content` without the notes of earlier legs that say something else than `note`. */
 const withoutOldNotes = (content: string, note: string | null) => content.replace(OLD_NOTE, (all: string, old: string) => old === note ? all : "");
 
