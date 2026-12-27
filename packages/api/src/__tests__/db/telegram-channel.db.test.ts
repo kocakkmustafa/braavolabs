@@ -422,6 +422,22 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(start).toHaveBeenCalledTimes(3);
   });
 
+  it("three confirmations at one moment, two places: the one that is not tried leaves no consent behind", async () => {
+    const seeds = [await seed(), await seed(), await seed()];
+    const ids: string[] = [];
+    for (const s of seeds) ids.push(await waitingJob(s));
+    let release!: () => void;
+    const held = new Promise<void>(r => { release = r; });
+    start.mockImplementation(async () => { await held; return 201; });
+    const all = seeds.map((s, i) => call(s, "/confirm", confirmation(s, ids[i]), undefined, undefined, undefined, { "x-braavo-keeps-question": "1" }));
+    const refused = await Promise.race(all.map(async (answer, i) => ({ i, answer: await answer })));
+    expect(refused.answer).toEqual({ status: 422, body: { status: "NOT_STARTED", open: true } });
+    expect(await consents(seeds[refused.i])).toEqual([]);
+    release();
+    expect((await Promise.all(all)).map(a => a.status).sort()).toEqual([201, 201, 422]);
+    expect((await call(seeds[refused.i], "/confirm", confirmation(seeds[refused.i], ids[refused.i], { planHash: "v1:" + "e".repeat(64) }))).status).toBe(201);
+  });
+
   it("a phone session that cannot be checked starts nothing", async () => {
     const { startWithLivePhone } = await import("../../modules/telegram/phone-session");
     const actor = { tenantId: randomUUID(), userId: randomUUID(), sessionId: randomUUID() };

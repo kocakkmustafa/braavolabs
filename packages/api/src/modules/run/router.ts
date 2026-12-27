@@ -50,7 +50,7 @@ import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";
-import { askForBudget, leaveToolPause, noStepAtWork, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
+import { RUN_NOT_READY, askForBudget, leaveToolPause, noStepAtWork, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
 import { closeRunResumes, holdRunResumes } from "./resume-job";
 import { decideResume, toLegacyStatus, type JobState } from "./job-state";
 import { evaluateRetryBudget, retryLimit } from "./retry";
@@ -764,12 +764,14 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       });
     } catch (err) {
       if (err instanceof RetryConflict) {
-        // Only a run that works, or that another request holds just now, is being retried. One that a person stopped is not.
+        // Only a run that works is being retried. One that a person stopped is not.
         const lost = !err.found.ok && err.found.reason === "lost_race";
         const now = lost ? await prisma.run.findFirst({ where: { id: run.id, ...tenantScope }, select: { status: true, state: true } }) : null;
         const state = now ? currentJobState(now.status, now.state) : "from" in err.found ? err.found.from : null;
-        const works = state === "RUNNING" || state === "RESUMING" || (lost && (state === "FAILED" || state === "PAUSED"));
-        throw retryCodes(409, works ? "already_retrying" : "run_not_retryable");
+        if (state === "RUNNING" || state === "RESUMING") throw retryCodes(409, "already_retrying");
+        // Another request moved it and it stands still again (its queue refused): this one may simply be asked again.
+        if (lost && (state === "FAILED" || state === "PAUSED")) throw new AppError(409, "Run state changed concurrently; retry", undefined, RUN_NOT_READY);
+        throw retryCodes(409, "run_not_retryable");
       }
       if (err instanceof RetryBudgetRace) throw retryCodes(409, "retry_budget_exhausted", { reason: "retry limit reached concurrently", stopped: ["retries"] });
       throw err;

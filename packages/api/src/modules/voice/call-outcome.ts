@@ -16,7 +16,11 @@ export const callNotRecorded = () =>
 
 /** `fetch` tells the reason in `cause`. The provider was never reached, so no phone rings. */
 export function callNotReached(err: unknown): AppError | null {
-  if (isFailedAfterSend(err) || !(noConnection(err) || noConnection((err as { cause?: unknown } | null)?.cause))) return null;
+  const why = noConnection(err) ? err : (err as { cause?: unknown } | null)?.cause;
+  if (isFailedAfterSend(err) || !noConnection(why)) return null;
+  // An open connection can lose its way too, after the request went out: then these two are not said by `connect`.
+  const { code, syscall } = why as { code: string; syscall?: unknown };
+  if ((code === "EHOSTUNREACH" || code === "ENETUNREACH") && syscall !== "connect") return null;
   return deniedBeforeSend(new AppError(503, "The voice provider could not be reached. No call was placed."));
 }
 

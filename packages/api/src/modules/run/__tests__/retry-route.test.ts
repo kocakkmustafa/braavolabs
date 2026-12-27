@@ -298,7 +298,7 @@ describe("POST /runs/:id/retry", () => {
     expect(activityLogCreate).not.toHaveBeenCalled();
   });
 
-  it.each([["CANCELLED", "run_not_retryable"], ["COMPLETED", "run_not_retryable"], ["PAUSED", "already_retrying"]])(
+  it.each([["CANCELLED", "run_not_retryable"], ["COMPLETED", "run_not_retryable"], ["PAUSED", "Run state changed concurrently; retry"]])(
     "race: the run became %s between read and write → 409 %s, no enqueue", async (status, code) => {
       store.beforeWrite = () => { store.row.status = status; store.row.state = status; };
       const { nextErr } = await invoke(retry);

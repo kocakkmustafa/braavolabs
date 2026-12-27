@@ -42,6 +42,11 @@ it.each(["ECONNREFUSED", "ENOTFOUND"])("%s: no call was placed, and the slot com
   expect(slots.size).toBe(0);
 });
 
+it.each([["connect", 503], ["read", 502]])("EHOSTUNREACH of %s is told as %i", async (syscall, statusCode) => {
+  place.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error("host"), { code: "EHOSTUNREACH", syscall }) }));
+  await expect(placeOutboundCall({ tenantId: "t", voiceAgentId: "va", calleeNumber: "+14155550101", prompt: "p" } as never)).rejects.toMatchObject({ statusCode });
+});
+
 it("a connection lost on the way stays unconfirmed", async () => {
   const call = () => placeOutboundCall({ tenantId: "t", voiceAgentId: "va", calleeNumber: "+14155550101", prompt: "p" } as never);
   place.mockRejectedValueOnce(new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }) }));

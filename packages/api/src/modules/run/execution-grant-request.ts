@@ -109,7 +109,8 @@ export async function takeBackQuestions(transaction: AuthorityTransaction, actor
 /**
  * Asked after a question was stored: did the work end while it was on its way? What ends the work takes back the questions
  * it finds, so one that is stored later has to look itself. A refusal is read twice (a lost race in the database reads
- * the same), and a failed read is none: then the question stays, and its yes is checked again before anything is done.
+ * the same), and a read that throws is none: then the question stays, and its yes is checked again before anything is done.
+ * A Stop that cannot be read counts as a Stop here as everywhere: the question goes, and the computer may ask again.
  */
 export async function overMeanwhile(stands: () => Promise<boolean>): Promise<boolean> {
   try { return !await stands() && !await stands(); } catch { return false; }

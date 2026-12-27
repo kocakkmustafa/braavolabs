@@ -41,7 +41,7 @@ export const CONFIRM_MS = 10 * 60_000;
 /** Jobs one process may be creating at once; see createTelegramJob. */
 export const MAX_STARTING = 2;
 let starting = 0;
-export const startsFull = () => starting >= MAX_STARTING;
+const startsFull = () => starting >= MAX_STARTING;
 /** The messages this process is making a job of. The row itself is locked only after the person and their phone were checked. */
 const underWay = new Map<string, number>();
 const messageKey = (tenantId: string, updateId: string) => JSON.stringify([tenantId, updateId]);
@@ -84,13 +84,34 @@ export class NotTried extends Error {}
 export const telegramRunKey = (botId: string, updateId: string) =>
   "telegram:" + createHash("sha256").update(JSON.stringify([botId, updateId])).digest("hex");
 
-export async function createTelegramJob(source: TelegramJobAuthority | undefined, updateId: string) {
+/**
+ * A place among the starts of this process, for one that stores a consent first. `take` throws NotTried when there is none; taken inside
+ * the consent's transaction, a consent is only ever stored together with a place, so none stays behind for a job that was not tried.
+ */
+export function startPlace() {
+  let held = false;
+  return {
+    take() {
+      if (held) return;
+      if (startsFull()) throw new NotTried();
+      starting++;
+      held = true;
+    },
+    free() {
+      if (held) starting--;
+      held = false;
+    },
+  };
+}
+
+/** `placed`: the caller holds a place (startPlace) and frees it. */
+export async function createTelegramJob(source: TelegramJobAuthority | undefined, updateId: string, placed = false) {
   const tenantId = currentTenantId();
   if (!tenantId || !source || !id.safeParse(updateId).success) return false;
   // Each creation holds one connection while jobs/start needs others. Refuse
   // before take, so a busy process never spends a consent on a starved start.
-  if (startsFull()) throw new NotTried();
-  starting++;
+  const place = startPlace();
+  if (!placed) place.take();
   const key = messageKey(tenantId, updateId);
   underWay.set(key, (underWay.get(key) ?? 0) + 1);
   try {
@@ -107,7 +128,7 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
     if (error instanceof StartRefused) throw error;
     return false;
   } finally {
-    starting--;
+    place.free();
     const others = underWay.get(key)! - 1;
     if (others) underWay.set(key, others); else underWay.delete(key);
   }

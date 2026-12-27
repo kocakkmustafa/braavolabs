@@ -17,7 +17,7 @@ import { confirmSchema, confirmTelegramJob, pendingTelegram } from "./confirm";
 import { choiceSchema, telegramGate } from "./gate";
 import { telegramGateStore } from "./gate-store";
 import { botIdSchema, telegramJobStore } from "./job-store";
-import { createTelegramJob, StartRefused, type TelegramJobAuthority } from "./jobs";
+import { createTelegramJob, startPlace, StartRefused, type TelegramJobAuthority } from "./jobs";
 import { issueLinkCode, readLink, unlink } from "./links";
 import { linkStands, startWithLivePhone } from "./phone-session";
 import { consentWithStart, declineTelegramJob, endUntried, keepsQuestionHeader, openTelegramJob, untried, waitingYes } from "./waiting";
@@ -149,14 +149,15 @@ export function telegramRouter(channel: TelegramChannel | null = telegramChannel
     const parsed = confirmSchema.safeParse(req.body);
     if (!parsed.success) return null;
     const { updateId } = parsed.data;
+    const place = startPlace();
     const created = await untried(botId, actor, updateId, false, async () => {
-      if (!await confirmTelegramJob(botId, pairing, actor, parsed.data)) return null;
+      if (!await confirmTelegramJob(botId, pairing, actor, parsed.data, place)) return null;
       // The consent is already stored, so from here the answer is about the job
       // only. 422 is a certain refusal, 409 START_UNCONFIRMED: a run may exist.
       return createTelegramJob(telegramJobStore({
         botId, transaction: tenantTx, start: startWithLivePhone(pairing, actor, start(req.auth!)),
-      }), updateId);
-    });
+      }), updateId, true);
+    }).finally(() => place.free());
     if (created === null) return null;
     if (created === "open") {
       if (req.get(keepsQuestionHeader) === "1") return stillOpen;
