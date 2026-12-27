@@ -187,7 +187,17 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       await db.run.update({ where: { id: mixed.id }, data: { costUsd: 1.1 } });
       await db.runStep.update({ where: { id: mixed.steps[1] }, data: { costUsd: 0.5 } });
       expect(await read({ runId: mixed.id })).toBe(600_000n);
-      expect(await read({ runId: mixed.id }, new Date(Date.now() + 3_600_000))).toBe(0n); // no run of that time
+      // At the edge of the month, in a session of another zone too.
+      expect(await db.$transaction(async tx => {
+        await tx.$executeRaw`SET LOCAL TIME ZONE 'America/New_York'`;
+        await tx.$executeRaw`SET LOCAL session_replication_role = replica`; // the ledger's own guards keep a closed hold as it is
+        const seen: bigint[] = [];
+        for (const closed of [month, new Date(month.getTime() - 1000)]) {
+          await tx.$executeRaw`UPDATE spend_holds SET closed_at = ${closed.toISOString()}::timestamptz WHERE tenant_id = ${tenantId} AND call_id = ${callId}`;
+          seen.push(await uncoveredCost(tx, tenantId, { runId: mixed.id }, month));
+        }
+        return seen;
+      })).toEqual([600_000n, 1_100_000n]);
     } finally { await f.dispose(); }
   }, 30000);
 

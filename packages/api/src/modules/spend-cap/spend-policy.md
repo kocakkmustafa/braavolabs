@@ -603,12 +603,14 @@ budgets.
 11. **Cap switched on over work that waits**: a step can have turns from before
    the cap and settled ones after it. If its worker dies between a settlement
    and the write of the step cost, that one call hides in the older cost of the
-   same step. A turn that is out at the moment of the restart is sent again, as
+   same step; in a run with a manager also in the manager's older cost, which
+   stands on the run (there one call of each worker at work). A turn that is out at the moment of the restart is sent again, as
    without the cap: let the workers drain first. A manager's own cost stands on
    its run, not on a step, so the month of the manager's agent does not show what
    it spent before the cap; run, project, company and tenant do. RUN_LOOP_BUDGET
-   does not count turns and delegations from before it. Paid tools count for the
-   run and the job only, not for the monthly scopes: under the cap none is sent.
+   does not count turns and delegations from before it. A paid tool counts for
+   the monthly scopes through the step cost it was added to; its spend row itself
+   counts for the run and the job only. Under the cap none is sent.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
 

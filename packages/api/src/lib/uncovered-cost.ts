@@ -6,8 +6,8 @@
 // compared with its own holds, and so is each step: a settled call whose cost
 // is not written yet (the step is at work, or its worker died) must not hide
 // what another run or step spent without a hold. A run counts with the larger
-// of its own rest and that of its steps. Inside one step the two cannot be told
-// apart (spend-policy.md, gap 11).
+// of its own rest and that of its steps. Inside one step, and
+// for a manager's own cost on its run, the two cannot be told apart (spend-policy.md, gap 11).
 import { Prisma } from "@prisma/client";
 
 type Tx = Prisma.TransactionClient;
@@ -17,12 +17,12 @@ export type CostScope = { companyId?: string; projectId?: string; agentId?: stri
 export async function uncoveredCost(tx: Tx, tenantId: string, scope: CostScope, since: Date | null): Promise<bigint> {
   const { companyId, projectId, agentId, runId } = scope;
   const all = Prisma.empty;
-  const at = since && Prisma.sql`(${since.toISOString()}::timestamptz AT TIME ZONE 'UTC')`;
+  const at = since && Prisma.sql`${since.toISOString()}::timestamptz`; // a run's column has no zone and holds UTC, a hold's has one
   const [row] = await tx.$queryRaw<{ spent: bigint }[]>`
     WITH period AS (
       SELECT r.id, r.cost_usd FROM runs r JOIN pipelines p ON p.id = r.pipeline_id JOIN companies c ON c.id = p.company_id
       WHERE c.tenant_id = ${tenantId}
-        ${at ? Prisma.sql`AND r.created_at >= ${at}` : all}
+        ${at ? Prisma.sql`AND r.created_at >= (${at} AT TIME ZONE 'UTC')` : all}
         ${companyId === undefined ? all : Prisma.sql`AND c.id = ${companyId}`}
         ${projectId === undefined ? all : Prisma.sql`AND p.id = ${projectId}`}
         ${runId === undefined ? all : Prisma.sql`AND r.id = ${runId}`}
