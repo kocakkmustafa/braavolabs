@@ -31,6 +31,10 @@ bindEnvToTestDb();
 const model = vi.hoisted(() => vi.fn());
 vi.mock("../../agent/claude", async original => ({ ...await original<typeof import("../../agent/claude")>(),
   runAgentLoop: (...a: unknown[]) => model(...a) }));
+// The provider behind the real loop, for the cases that run it.
+const answers = vi.hoisted(() => vi.fn());
+vi.mock("../../../services/ai-client", async original => ({ ...await original<typeof import("../../../services/ai-client")>(),
+  chatCompletion: (...a: unknown[]) => answers(...a) }));
 const told = vi.hoisted(() => vi.fn());
 vi.mock("../../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined), notifyUser: told }));
 const spent = vi.hoisted(() => ({ before: undefined as (() => Promise<void>) | undefined, then: undefined as (() => Promise<void>) | undefined }));
@@ -113,6 +117,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   let named: Record<string, string>; // the one phone, as the computer names it
   let publicKey: string;
   let run: typeof import("../../../lib/tenant-context").runWithTenant;
+  let signIn: () => Promise<void>;
+  let signedInAt = 0;
   const transaction: AuthorityTransaction = work => pairing.$transaction(async tx => {
     await tx.$queryRaw`SELECT set_config('app.tenant_id', ${seed.tenantId}, true)`;
     return work(tx);
@@ -174,6 +180,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
     // One phone, paired through the real routes (G16).
     auth.configurePairingSessions(action => db.$transaction(action));
+    const { redis } = await import("../../../lib/redis");
+    const { createRedisRegistryStore } = await import("../../relay/registry-store");
+    (await import("../../../lib/device-credential-store")).configureCredentialExecutor(transaction);
     const pair = async (path: string, handle: string, body: unknown, want = 200) => {
       const r = await http("POST", path, body, handle);
       expect(r.status, path).toBe(want);
@@ -181,33 +190,34 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     };
     const session = async (side: "phone" | "owner") => {
       const { handle } = await pair("/auth/pairing-session", "", { side, password }, 201);
-      const { id } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, select: { id: true } });
+      const { id } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, orderBy: { authenticatedAt: "desc" }, select: { id: true } });
       return { handle, scope: { ...account, sessionId: id } };
     };
-    owner = await session("owner");
-    phone = await session("phone");
-    const { qrText } = await pair("/device-pairing/v1/issue", owner.handle, {});
-    const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
-    const phoneKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-    const phonePublic = Buffer.from(await crypto.subtle.exportKey("raw", phoneKey.publicKey)).toString("hex");
-    sign = async message => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, phoneKey.privateKey,
-      new TextEncoder().encode(message))).toString("base64url");
-    const device = { deviceId: randomUUID(), keyId: randomUUID() };
-    const { intentId } = await pair("/device-pairing/v1/delegation/begin", phone.handle, { ...device, publicKey: phonePublic, qrText });
-    await pair("/device-pairing/v1/delegation/prove", phone.handle, { intentId,
-      signature: await sign(possessionInput(intentId, challengeHash, { ...device, publicKey: phonePublic })) });
-    await pair("/device-pairing/v1/delegation/review", owner.handle, { challengeHash });
-    await pair("/device-pairing/v1/delegation/decide", owner.handle, { intentId, decision: "APPROVE", fingerprint: fingerprint(phonePublic), password });
-    await pair("/device-pairing/v1/enroll", phone.handle, { ...device, confirmed: true, qrText,
-      signature: await sign(enrollmentInput(owner.scope, challengeHash, device)) });
-
-    const { redis } = await import("../../../lib/redis");
-    const { createRedisRegistryStore } = await import("../../relay/registry-store");
-    (await import("../../../lib/device-credential-store")).configureCredentialExecutor(transaction);
-    const relaySessionId = randomUUID();
-    await createRedisRegistryStore(redis as never).save({ ...account, sessionId: relaySessionId, surface: "desktop",
-      status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
-    named = { relaySessionId, ...device, challengeHash };
+    signIn = async () => {
+      const at = Date.now();
+      owner = await session("owner");
+      phone = await session("phone");
+      const { qrText } = await pair("/device-pairing/v1/issue", owner.handle, {});
+      const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
+      const phoneKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const phonePublic = Buffer.from(await crypto.subtle.exportKey("raw", phoneKey.publicKey)).toString("hex");
+      sign = async message => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, phoneKey.privateKey,
+        new TextEncoder().encode(message))).toString("base64url");
+      const device = { deviceId: randomUUID(), keyId: randomUUID() };
+      const { intentId } = await pair("/device-pairing/v1/delegation/begin", phone.handle, { ...device, publicKey: phonePublic, qrText });
+      await pair("/device-pairing/v1/delegation/prove", phone.handle, { intentId,
+        signature: await sign(possessionInput(intentId, challengeHash, { ...device, publicKey: phonePublic })) });
+      await pair("/device-pairing/v1/delegation/review", owner.handle, { challengeHash });
+      await pair("/device-pairing/v1/delegation/decide", owner.handle, { intentId, decision: "APPROVE", fingerprint: fingerprint(phonePublic), password });
+      await pair("/device-pairing/v1/enroll", phone.handle, { ...device, confirmed: true, qrText,
+        signature: await sign(enrollmentInput(owner.scope, challengeHash, device)) });
+      const relaySessionId = randomUUID();
+      await createRedisRegistryStore(redis as never).save({ ...account, sessionId: relaySessionId, surface: "desktop",
+        status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
+      named = { relaySessionId, ...device, challengeHash };
+      signedInAt = at;
+    };
+    await signIn();
     run = (await import("../../../lib/tenant-context")).runWithTenant;
     const { changeWorkSession } = await import("../../../lib/work-session");
     ({ sessionId } = await db.$transaction(tx => changeWorkSession(tx, account, seed.companyId)));
@@ -235,6 +245,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   };
 
   const stops: (() => void | Promise<void>)[] = [];
+  // A sign-in of the computer and of the phone is over after five minutes, as it should be, and this file takes about four on a
+  // quiet machine. So they pair again, as a person would, before one gets old: no case takes longer than three minutes. Not
+  // more often: an account has ten passwords in five minutes, and a pairing takes three.
+  beforeEach(async () => { if (Date.now() - signedInAt > 105_000) await signIn(); }, 60_000);
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop();
     model.mockReset();
@@ -316,17 +330,28 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const { about, attempt, ...rest } = offer;
       const claim = await http("POST", "/executor/v1/claims", { runId: offer.runId, stepId: offer.stepId,
         ...await signed(host, b => statement.claim({ ...account, ...rest, attempt: new Date(attempt) } as never, b)) });
-      if (claim.status !== 201) return;
+      // Not taken: the next list decides. The server offers a step for as long as nobody has it.
+      if (claim.status !== 201) return void handled.delete(offer.stepId);
       const { assignmentId } = claim.body as { assignmentId: string };
       let sequence = 0;
-      const beat = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: ++sequence,
-        event: "running" }, b => statement.report(account, b)))).status === 200;
+      let last = 0;
+      // By the clock, not by the round: the server holds a step for 15 seconds, and on a slow machine a round takes seconds.
+      const beat = async () => {
+        if (Date.now() - last < 1000) return true;
+        const send = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: sequence + 1,
+          event: "running" }, b => statement.report(account, b)))).status;
+        let status = await send();
+        // A lost race in the database is the same 409 as a refusal: once more, as the real computer does.
+        if (status === 409) { await new Promise(r => setTimeout(r, 300)); status = await send(); }
+        if (status === 200) { sequence += 1; last = Date.now(); }
+        return status === 200 || status >= 500;
+      };
       let alive = await beat();
       const requestId = randomUUID();
       let asked = false;
-      for (let n = 1; on && alive; n++) {
+      while (on && alive) {
         await new Promise(r => setTimeout(r, 200));
-        if (n % 5 === 0) alive = await beat();
+        alive = await beat();
         const path = `/executor/v1/assignments/${assignmentId}`;
         if (about.effect.op === "look") {
           // Only the picture is the computer's; the point and the app are the agent's.
@@ -334,7 +359,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
             const r = await http("POST", path + "/click", { ...named, requestId, preview: { ...picture, ...over.preview } }, owner.handle);
             asked = r.status === 201;
             // The phone may take its question a moment later: until then the picture is refused. Decided: no picture any more.
-            if (asked && !over.keepPicture) await until(async () => (await deposit(r.body.approvalId)).status === 201 ||
+            if (asked && !over.keepPicture) await until(async () => await beat() && (await deposit(r.body.approvalId)).status === 201 ||
               (await db.approval.count({ where: { tenantId: seed.tenantId, id: r.body.approvalId, status: "PENDING" } })) === 0);
           }
           continue;
@@ -1502,6 +1527,58 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect((await proposals(a.runId)).map(p => p.status)).toEqual(["CANCELLED", "COMPLETED"]);
     }, 120_000);
 
+    // The real loop, as the platform runs it with RUN_TOOL_LOOP: that switch counts every call and stops the step when its run does not
+    // work any more, and a run that waits for the owner does not work.
+    it("RUN_TOOL_LOOP too: the step waits for that very question, a second wait for the second one, and the model hears what became of each", async () => {
+      vi.stubEnv("RUN_TOOL_LOOP", "true");
+      stops.push(() => { vi.stubEnv("RUN_TOOL_LOOP", "false"); answers.mockReset(); });
+      const { executeStep } = await import("../../pipeline/executor");
+      const { runProviderAgentLoop } = await import("../../agent/claude");
+      const web = await approvals();
+      model.mockImplementation((p: never) => runProviderAgentLoop(p, { provider: "DEEPSEEK", model: "deepseek-chat", apiKey: randomUUID() }));
+      const heard: string[] = [];
+      const says = (...turns: number[]) => {
+        for (const calls of turns) answers.mockImplementationOnce(async (_config: unknown, _system: unknown, messages: { content: unknown }[]) => {
+          heard.push(JSON.stringify(messages.at(-1)?.content));
+          return { content: calls ? "" : "went on", inputTokens: 1, outputTokens: 1, model: "deepseek-chat", provider: "DEEPSEEK",
+            toolCalls: Array.from({ length: calls }, () => ({ id: randomUUID(), name: type[0], argumentsJson: JSON.stringify(type[1]) })) };
+        });
+      };
+      const runId = await startRun();
+      const next = () => run(seed.tenantId, () => executeStep(runId, step, 0, {}));
+      const row = () => db.runStep.findFirstOrThrow({ where: { runId, run: { tenantId: seed.tenantId } } });
+      const cards = async () => (await db.approval.findMany({ where: { runId, tenantId: seed.tenantId }, orderBy: { createdAt: "asc" } })).map(c => c.id);
+      const yes = async (id: string) => expect((await web.post(`/approvals/${id}/decide`, { decision: "APPROVED", note: "go on" })).status).toBe(200);
+
+      says(2);
+      expect(await next()).toMatchObject({ status: "INTERRUPTED" });
+      const [first] = await cards();
+      expect(await row()).toMatchObject({ status: "PENDING", output: { approvalPause: { approvalIds: [first] } } });
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("WAITING_APPROVAL");
+      await yes(first);
+
+      // Again nobody is there.
+      says(1);
+      expect(await next()).toMatchObject({ status: "INTERRUPTED" });
+      expect(heard[1]).toContain(first);
+      expect(heard[1]).toContain("was NOT done, and this answer allows nothing by itself");
+      const second = (await cards())[1];
+      expect(await cards()).toEqual([first, second]);
+      expect(await row()).toMatchObject({ status: "PENDING", output: { approvalPause: { approvalIds: [second] } } });
+      await yes(second);
+
+      vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
+      const did = await computer();
+      person(() => "APPROVED");
+      says(1, 0);
+      expect(await next()).toMatchObject({ status: "COMPLETED" });
+      expect(heard[2]).toContain(second);
+      expect(heard[2]).not.toContain(first);
+      expect(heard).toHaveLength(4);
+      expect(did).toHaveLength(1);
+      expect((await proposals(runId)).map(p => p.status)).toEqual(["CANCELLED", "CANCELLED", "COMPLETED"]);
+    }, 120_000);
+
     it("on the phone and not answered in time: that question is over for good, its late yes does nothing", async () => {
       const { readPairedReview, commitPairedDecision } = await import("../../../lib/paired-outbox");
       vi.stubEnv("EXECUTOR_CLAIM_WAIT_MS", "60000");
@@ -1603,9 +1680,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
           const { about: _about, attempt, ...rest } = o;
           const claim = await http("POST", "/executor/v1/claims", { runId: o.runId, stepId: o.stepId,
             ...await signed(host, b => statement.claim({ ...account, ...rest, attempt: new Date(attempt) } as never, b)) });
-          if (claim.status !== 201) continue;
+          if (claim.status !== 201) { got.pop(); continue; }
           const { assignmentId } = claim.body;
-          await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: 1, event: "running" }, b => statement.report(account, b)));
+          const report = async () => (await http("POST", "/executor/v1/reports", await signed({ ...host, assignmentId, sequence: 1, event: "running" }, b => statement.report(account, b)))).status;
+          if (await report() !== 200) await report(); // a lost race looks like a refusal: once more
           const s = answer(o);
           if (!s) continue;
           const { pngBase64, ...facts } = s;

@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
   pipeline: { findMany: vi.fn() },
+  $queryRaw: vi.fn(async () => [{ failClosed: null as string | null }]),
 }));
 vi.mock("../../../lib/db", () => ({ prisma: prismaMock }));
 
@@ -70,6 +71,14 @@ describe("initScheduledPipelines — boot reconcile", () => {
     expect(runQueueMock.getJobSchedulers).not.toHaveBeenCalled();
     expect(runQueueMock.upsertJobScheduler).not.toHaveBeenCalled();
     expect(runQueueMock.removeJobScheduler).not.toHaveBeenCalled();
+  });
+
+  it("BRA-112: a process that cannot see the pipelines of a closed database removes no schedule", async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([{ failClosed: "on" }]);
+    prismaMock.pipeline.findMany.mockResolvedValue([]);
+    scheduleQueueMock.getJobSchedulers.mockResolvedValue([{ key: "A", next: 123 }]);
+    await expect(initScheduledPipelines()).rejects.toThrow(/RLS_BIND_SYSTEM_SCOPE/);
+    expect(scheduleQueueMock.removeJobScheduler).not.toHaveBeenCalled();
   });
 
   it("with no desired pipelines, removes every existing scheduler", async () => {

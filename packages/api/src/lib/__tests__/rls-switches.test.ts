@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+vi.mock("../../config/env", () => ({ env: {} }));
+vi.mock("../db", () => ({ prisma: {} }));
 import { assertRlsSwitchesAgree } from "../rls-switches";
 
 describe("assertRlsSwitchesAgree", () => {

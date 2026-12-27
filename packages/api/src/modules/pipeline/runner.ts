@@ -15,6 +15,7 @@ import { redis } from "../../lib/redis";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { env } from "../../config/env";
+import { assertDatabaseIsReadable, assertRowIsReallyGone } from "../../lib/rls-switches";
 import {
   runQueue,
   scheduleQueue,
@@ -251,7 +252,7 @@ function processRunTracked(policy?: ScheduledFailurePolicy) {
   };
 }
 
-async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
+export async function processRun(job: Job<RunJobData>, token?: string): Promise<void> {
   const { runId, tenantId: enqueuedTenantId } = job.data;
   if (!runSingleOwnerEnabled() || nonExecutableRun(runId)) return executeRun(job, token);
   // GUV-03: only the owner of a run works on it. Everything below reads the run after the take.
@@ -290,6 +291,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
   });
 
   if (!run) {
+    await assertRowIsReallyGone();
     logger.error({ runId }, "Run not found");
     return;
   }
@@ -1516,6 +1518,8 @@ export async function processScheduledTick(
     },
   });
 
+  if (!pipeline) await assertRowIsReallyGone();
+
   // G3 — pipeline gone / disabled / no longer SCHEDULED / schedule cleared.
   if (
     !pipeline ||
@@ -1816,6 +1820,8 @@ export async function initScheduledPipelines(): Promise<void> {
 }
 
 async function initScheduledPipelinesImpl(): Promise<void> {
+  // A process that sees no pipelines would take every schedule for an orphan and remove it below.
+  await assertDatabaseIsReadable();
   const pipelines = await prisma.pipeline.findMany({
     where: {
       enabled: true,

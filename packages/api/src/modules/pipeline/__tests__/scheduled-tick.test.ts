@@ -12,6 +12,7 @@ const prismaMock = vi.hoisted(() => ({
   // run.findUnique is used by enqueueRun to snapshot the run's tenantId.
   run: { count: vi.fn(), create: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   activityLog: { create: vi.fn() },
+  $queryRaw: vi.fn(async () => [{ failClosed: null }] as unknown[]),
 }));
 vi.mock("../../../lib/db", () => ({ prisma: prismaMock, tenantTx: (fn: (tx: unknown) => unknown) => fn(prismaMock) }));
 

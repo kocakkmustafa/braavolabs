@@ -13,7 +13,7 @@ bindEnvToTestDb();
 
 type Hook = undefined | (() => Promise<unknown>);
 /** The model: asks for these calls, one entry per turn, then answers. */
-const wire = vi.hoisted(() => ({ sent: [] as { messages: unknown[] }[], turns: [] as string[][], during: undefined as Hook }));
+const wire = vi.hoisted(() => ({ sent: [] as { messages: unknown[] }[], turns: [] as string[][], during: undefined as Hook, refuse: false }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
   safeExternalFetch: async (_url: string, init?: { body?: unknown }) => {
@@ -21,6 +21,7 @@ vi.mock("../../lib/ssrf", async original => ({
     wire.sent.push(body);
     const calls = wire.turns.shift() ?? [];
     await wire.during?.();
+    if (wire.refuse) return new Response("{}", { status: 401, headers: { "content-type": "application/json" } });
     return new Response(JSON.stringify({ model: body.model, choices: [{ finish_reason: calls.length ? "tool_calls" : "stop",
       message: { content: calls.length ? "" : "## Reasoning\ndone", ...(calls.length ? { tool_calls: calls.map((args, i) => ({
         id: `c${wire.sent.length}-${i}`, type: "function", // a leading "!": the tool that needs an approval
@@ -93,7 +94,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     at.beforeReserve = at.reserved = at.chain = at.journal = undefined;
     act.mockReset().mockResolvedValue({ ok: true });
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => { vi.unstubAllEnvs(); wire.refuse = false; });
   afterAll(async () => {
     await new Promise<void>(done => server.close(() => done()));
     await dropTenants(db, tenants);
@@ -290,6 +291,18 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(await s.work()).toMatchObject({ status: "COMPLETED" });
       expect(act).toHaveBeenCalledTimes(1);
     }, 30_000);
+
+    // The provider refuses the key: the kind of failure that offers to go on with another provider, on the run.
+    it.each([["is put aside and offers nothing on a run that a person started again", true], ["still offers it on a run that is over", false]])("a rerun the provider refuses %s", async (_what, again) => {
+      on(EFFECTS);
+      const s = await setup();
+      wire.refuse = true;
+      if (again) wire.during = async () => { await s.set({ status: "RUNNING", completedAt: null }); };
+      await s.rerun();
+      expect((await s.steps()).at(-1)?.status).toBe(again ? "ROLLED_BACK" : "FAILED");
+      expect(await db.handoffLedger.count({ where: { runId: s.runId } })).toBe(again ? 0 : 1);
+      if (again) expect((await s.run()).status).toBe("RUNNING");
+    });
 
     it("but not because of a repeated-tool pause its run had before it ended", async () => {
       on(LOOP);

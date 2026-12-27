@@ -30,6 +30,7 @@ describe.skipIf(!url)("scheduled pipeline restart (Redis)", () => {
         findUnique: async () => ({ pipeline }),
       },
       activityLog: { create: vi.fn() },
+      $queryRaw: async () => [{ failClosed: null }],
     };
     const claimQuota = vi.fn(async () => ({ claimed: true }));
     const redis = new IORedis(url!, { maxRetriesPerRequest: null, keyPrefix: id + ":" });
