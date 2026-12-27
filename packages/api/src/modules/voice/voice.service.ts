@@ -30,7 +30,7 @@ import {
   missingVoiceLegalConfig,
 } from "../../lib/outbound-gates";
 import { refuseStoppedWork } from "../governance/stopped-work";
-import { callNotRecorded, callUnconfirmed } from "./call-outcome";
+import { callNotReached, callNotRecorded, callUnconfirmed } from "./call-outcome";
 
 export interface OutboundCallRequest {
   voiceAgentId: string;
@@ -139,9 +139,10 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     calleeNumber: req.calleeNumber,
     prompt: req.prompt,
     disclosure: legal.voiceDisclosure,
-  }).catch(async (err: unknown) => {
+  }).catch(async (cause: unknown) => {
+    const err = callNotReached(cause) ?? cause;
     // Refused by the egress rules, or the provider's key could not be used, before it was sent: no call was
-    // placed, so it does not use up the hour. If this fails the slot expires on its own.
+    // placed (nor was one when the provider could not be reached), so it does not use up the hour. If this fails the slot expires on its own.
     if (quota && isDeniedBeforeSend(err)) await redis.zrem(quota.key, quota.slot).catch(() => undefined);
     if (err instanceof AppError || isDeniedBeforeSend(err)) throw err;
     // Sent, but no answer came back: the phone may be ringing. A second call would be paid too.

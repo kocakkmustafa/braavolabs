@@ -253,6 +253,14 @@ export function carryDeniedBeforeSend<E extends Error>(from: unknown, to: E): E 
   return isDeniedBeforeSend(from) ? deniedBeforeSend(to) : to;
 }
 
+const NO_CONNECTION = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH"];
+
+/** The connection was never made, so nothing of the request arrived anywhere. */
+export function noConnection(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" && NO_CONNECTION.includes(code);
+}
+
 const afterSend = new WeakSet<object>();
 
 /** Marks a failure of a later redirect hop: an earlier request of the same call has reached its server. */

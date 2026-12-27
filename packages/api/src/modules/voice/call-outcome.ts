@@ -1,4 +1,4 @@
-import { deniedBeforeSend } from "../../lib/egress-rules";
+import { deniedBeforeSend, isFailedAfterSend, noConnection } from "../../lib/egress-rules";
 import { AppError } from "../../middleware/error";
 
 const UNCONFIRMED = "CALL_UNCONFIRMED";
@@ -13,6 +13,12 @@ export const callUnconfirmed = () =>
 
 export const callNotRecorded = () =>
   new AppError(502, "The call was placed, but it could not be recorded. Do not call again.", undefined, NOT_RECORDED);
+
+/** `fetch` tells the reason in `cause`. The provider was never reached, so no phone rings. */
+export function callNotReached(err: unknown): AppError | null {
+  if (isFailedAfterSend(err) || !(noConnection(err) || noConnection((err as { cause?: unknown } | null)?.cause))) return null;
+  return deniedBeforeSend(new AppError(503, "The voice provider could not be reached. No call was placed."));
+}
 
 /** The call may have been placed although it is reported as an error. */
 export const mayHaveCalled = (err: unknown): boolean =>
