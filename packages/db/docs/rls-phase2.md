@@ -42,9 +42,11 @@ before the API: the other way round sign-in and all workers see no rows. `/healt
 The switch belongs to the database, not to its content: a dump does not carry it. After every restore run step 3 and 4
 again, otherwise the restored database is open and nothing reports it.
 
-A worker of its own does not start in that state (exit 1, the log names both switches). If the database is closed under a
-running worker, a job whose row it cannot see fails and is tried again instead of ending as done. Compose gives api and
-worker the same variable; change both together.
+A worker of its own does not start in that state (exit 1, the log names both switches). If the database is closed
+under a running worker, a job whose row it cannot see fails and is reported instead of ending as done: a run is tried once
+more after 30 seconds, a fire of a schedule is lost. Connections from before the setting stay open, so restart at once. An
+API that starts in that state leaves the schedules in Redis alone. A run that was going on after a yes can stay RUNNING:
+stop it by hand. Compose gives api and worker the same variable; change both together.
 
 `FORCE` is of use only once the owner is no superuser. Before that step: backups need a role with `BYPASSRLS`, and the
 owner's `SECURITY DEFINER` functions must have been tested with that owner. That test does not exist yet.

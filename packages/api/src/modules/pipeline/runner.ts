@@ -15,7 +15,7 @@ import { redis } from "../../lib/redis";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { withRunOwnerActor } from "../../services/team-model-policy";
 import { env } from "../../config/env";
-import { assertRowIsReallyGone } from "../../lib/rls-switches";
+import { assertDatabaseIsReadable, assertRowIsReallyGone } from "../../lib/rls-switches";
 import {
   runQueue,
   scheduleQueue,
@@ -1820,6 +1820,8 @@ export async function initScheduledPipelines(): Promise<void> {
 }
 
 async function initScheduledPipelinesImpl(): Promise<void> {
+  // A process that sees no pipelines would take every schedule for an orphan and remove it below.
+  await assertDatabaseIsReadable();
   const pipelines = await prisma.pipeline.findMany({
     where: {
       enabled: true,

@@ -24,13 +24,13 @@ export async function assertDatabaseIsReadable(): Promise<void> {
 
 /**
  * For a job whose row is not there: gone, or not visible to this process? A worker has no health check, and a job that
- * ends quietly is lost, so the second case must fail the job. Only asked with the switch off: with it on, both agree.
+ * ends quietly leaves no trace, so the second case must fail the job (a run is tried once more, a schedule is not). Only asked with the switch off: with it on, both agree.
  */
 export async function assertRowIsReallyGone(): Promise<void> {
   if (!env.RLS_BIND_SYSTEM_SCOPE) await assertDatabaseIsReadable();
 }
 
-/** Before a worker process takes its first job. A database that does not answer yet is no reason to stay down: jobs are retried. */
+/** Before a worker process takes its first job. A database that does not answer yet is no reason to stay down. */
 export async function refuseToWorkBlind(): Promise<void> {
   await assertDatabaseIsReadable().catch((error: unknown) => {
     if (error instanceof BlindToDatabaseError) throw error;
