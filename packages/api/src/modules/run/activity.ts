@@ -49,6 +49,7 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.pending_requeued": "Run requeued",
   "run.hierarchical_failed": "Run failed",
   "run.hierarchical_completed": "Run completed",
+  "run.refusal_reason": "Reason of a refusal recorded",
   "run_step.rollback": "Step rolled back",
   "run_step.rerun": "Step rerun",
   "tool.refused": "Tool call refused",

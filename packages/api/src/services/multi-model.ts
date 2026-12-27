@@ -37,7 +37,7 @@ import { logger } from "../lib/logger";
 import type { CallSession } from "../lib/session-call-hold";
 import { runAgentLoop } from "../modules/agent/claude";
 import { FailedComparison, failedLoopSpend, remainingResearchBudget } from "../modules/research/research-limits";
-import { refusalReason, type RefusalReason } from "../modules/spend-cap/refusal-reason";
+import { paidBefore, thrownReason, type RefusalReason } from "../modules/spend-cap/refusal-reason";
 import { failedCallCostUsd } from "./compare-metrics";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE } from "./provider-chain";
 import type { AIProviderType } from "./ai-client";
@@ -67,7 +67,7 @@ export interface ModelCandidateAnswer {
 
 /** The refusal behind a failed answer, read before its text is replaced. An answer that already cost money is never called "not sent". */
 function reasonOf<K extends string>(field: K, err: unknown, spentUsd: number | undefined): Partial<Record<K, RefusalReason>> {
-  const reason = refusalReason(err instanceof Error ? err.message : err);
+  const reason = paidBefore(thrownReason(err), (spentUsd ?? 0) > 0);
   return reason && !(spentUsd && reason.code === "CALL_NOT_SENT") ? { [field]: reason } as Record<K, RefusalReason> : {};
 }
 

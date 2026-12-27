@@ -56,6 +56,8 @@ import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
 import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 import { CLOSED_RIGHT_LOST } from "../approval/decider-right";
+import { afterWork, refusalReason, type RefusalReason } from "../spend-cap/refusal-reason";
+import { markThrown } from "../spend-cap/refusal-mark";
 
 interface DelegationContext {
   runId: string;
@@ -462,6 +464,7 @@ function ensureDelegateToolRegistered(): void {
           } catch (markErr) {
             logger.warn({ runId: ctx.runId, err: (markErr as Error).message }, "failed-worker step mark failed (non-fatal)");
           }
+          await markThrown({ tenantId: ctx.tenantId, resource: "run", resourceId: ctx.runId, stepId: workerKey.id }, err);
           throw err;
         }
         // Pause/cancel/handoff caught the worker at a turn boundary: not a failure. The step
@@ -586,7 +589,7 @@ async function recordEnd(data: Prisma.ActivityLogUncheckedCreateInput): Promise<
 }
 
 /** How this delivery ended the run; undefined when it did not (parked, stopped from outside, another owner). */
-export type ManagerRunEnd = { type: "RUN_COMPLETED"; costUsd: number } | { type: "RUN_FAILED"; error: string; costUsd: number };
+export type ManagerRunEnd = { type: "RUN_COMPLETED"; costUsd: number } | { type: "RUN_FAILED"; error: string; costUsd: number; errorReason?: RefusalReason };
 
 export async function processHierarchicalRun(opts: {
   runId: string;
@@ -607,7 +610,8 @@ export async function processHierarchicalRun(opts: {
   ensureDelegateToolRegistered();
   const { runId, tenantId, pipeline, input } = opts;
 
-  const failedEnd = (error: string, costUsd: number): ManagerRunEnd => ({ type: "RUN_FAILED", error: error.slice(0, 500), costUsd });
+  const failedEnd = (error: string, costUsd: number, said?: RefusalReason | null): ManagerRunEnd =>
+    ({ type: "RUN_FAILED", error: error.slice(0, 500), costUsd, ...(said ? { errorReason: said } : {}) });
   const refuse = async (error: string) => await writeLifecycle(runId, tenantId, "FAILED", {
     error, completedAt: new Date(),
   }, { onlyIfStatus: ["RUNNING"] }) ? failedEnd(error, opts.spentUsd ?? 0) : undefined;
@@ -853,7 +857,7 @@ export async function processHierarchicalRun(opts: {
       resourceId: runId,
       details: { error: message.slice(0, 500) },
     });
-    return failedEnd(message, ctx.totalCost.value);
+    return failedEnd(message, ctx.totalCost.value, await markThrown({ tenantId, resource: "run", resourceId: runId, stepId: managerStepId }, err));
   } finally {
     clearDelegationCounter(runId);
   }
@@ -879,10 +883,14 @@ export async function processHierarchicalRun(opts: {
   // that merely reached its limit while finishing its last step is a success.
   // The manager's own cost is only known now (runAgentLoop returns it at the
   // end), so re-check the FINAL total strictly: a real overshoot also fails the run.
+  let endSaid: RefusalReason | null = null;
   if (ctx.budgetStop.reason === null) {
     const { runJobBudgetCheck } = await import("../governance/engine");
     const finalBudget = await runJobBudgetCheck(runId, tenantId, ctx.totalCost.value, undefined, { finalCheck: true });
-    if (!finalBudget.allowed) ctx.budgetStop.reason = finalBudget.reason ?? "Job budget exceeded";
+    if (!finalBudget.allowed) {
+      ctx.budgetStop.reason = finalBudget.reason ?? "Job budget exceeded";
+      endSaid = afterWork(refusalReason(ctx.budgetStop.reason)); // the work ran and was paid
+    }
   }
   if (ctx.budgetStop.reason !== null) {
     const landed = await settle({ kind: "failure", error: ctx.budgetStop.reason });
@@ -896,7 +904,7 @@ export async function processHierarchicalRun(opts: {
       resourceId: runId,
       details: { error: ctx.budgetStop.reason.slice(0, 500), cause: ctx.budgetStop.cause ?? "job_budget" },
     });
-    return failedEnd(ctx.budgetStop.reason, ctx.totalCost.value);
+    return failedEnd(ctx.budgetStop.reason, ctx.totalCost.value, endSaid);
   }
 
   const completed = await settle({ kind: "answer", text: finalOutput });

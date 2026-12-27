@@ -57,6 +57,40 @@ describe("a refusal in words", () => {
     expect(open).not.toMatch(/not (?:run|sent|charged)|nothing/i);
   });
 
+  const AFTER = ["JOB_BUDGET_OVER_AFTER_WORK", "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", "STOPPED_AFTER_WORK"];
+  it("says of work that ran that it may have cost money, invites nobody to repeat it and shows the server's text", () => {
+    const t = say("en");
+    for (const code of AFTER) {
+      const { said, detail } = saidRefusal("run", "the old text", { code, params: {} }, t, "en");
+      expect(said, code).toContain("may have cost money");
+      expect(said, code).not.toMatch(/then (?:start|try) again|nothing|not (?:run|sent|charged)/i);
+      expect(detail).toBe("the old text");
+    }
+  });
+  it("a stop after an earlier try says that too, once, and not that nothing ran", () => {
+    const t = say("en"), paid = messages("en").surface.refusal.paidBefore as string;
+    for (const code of ["SCOPE_STOPPED", "AGENT_LOCKED", "STOPPED_BY_SUPPORT", "CALL_NOT_SENT", "OWN_KEY_NEEDED", "MONTH_LIMIT_REACHED"]) {
+      expect(refusalSentence({ code, params: { agent: "Ada", mayHaveCost: 1 } }, t, "en")).toContain(paid);
+      expect(refusalSentence({ code, params: { agent: "Ada" } }, t, "en")).not.toContain(paid);
+    }
+    expect(refusalSentence({ code: "STOP_UNREADABLE", params: { mayHaveCost: 1 } }, t, "en")!.match(/may have cost money/g)).toHaveLength(1);
+  });
+  it("a lost cost limit and a used-up run do not say that nothing was spent, nor simply to start again", () => {
+    for (const code of ["cost-limit-not-enforced", "RUN_LOOP_LIMIT"]) {
+      const said = refusalSentence({ code, params: {} }, say("en"), "en")!;
+      expect(said, code).toContain("may have cost money");
+      expect(said, code).not.toMatch(/nothing|\. Start |To go on, start/);
+    }
+  });
+  it("no sentence calls a refused paid call waiting", () => {
+    expect(messages("en").surface.refusal.costWaiting).toContain("was refused");
+    expect(messages("tr").surface.refusal.costWaiting).toContain("reddedildi");
+  });
+  it("two older sentences speak politely", () => {
+    expect(messages("de").surface.error.stopped).toContain("versuchen Sie es");
+    expect(messages("tr").surface.error.planUnchecked).toMatch(/deneyin ya da desteğe yazın\.$/);
+  });
+
   it("only a job that is out of money is told to raise the budget; a limit is named with its owner", () => {
     const t = say("en");
     expect(refusalSentence({ code: "JOB_BUDGET_EXHAUSTED", params: { limit: "usd" } }, t, "en")).toContain("Raise the budget");
@@ -111,6 +145,11 @@ describe("a refused request", () => {
   it("a stop whose state could not be read is not called a stop that is on", () => {
     expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "STOP_UNREADABLE", params: {} } })).toBe(messages("en").surface.refusal.unreadable);
     expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: {} } })).toBe(messages("en").surface.error.stopped);
+  });
+  it("a stop after something was sent is not said to have run nothing", () => {
+    const said = failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: { mayHaveCost: 1 } } });
+    expect(said).toContain("may have cost money");
+    expect(said).not.toBe(messages("en").surface.error.stopped);
   });
   it("a refused draft of an agent says why; its description is not blamed", async () => {
     const { requestDraft } = await import("./ux-agents/agents");

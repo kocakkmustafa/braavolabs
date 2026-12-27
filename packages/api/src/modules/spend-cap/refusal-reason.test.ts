@@ -6,7 +6,7 @@ vi.mock("../../lib/logger", () => ({ logger: { info: vi.fn(), warn: vi.fn(), err
 
 import { AppError, errorHandler } from "../../middleware/error";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
-import { errorReasonField, noteReasonField, refusalReason, withRiskReason, withStepReasons } from "./refusal-reason";
+import { errorReasonField, noteReasonField, thrownReason, refusalReason, withRiskReason, withStepReasons } from "./refusal-reason";
 import { scopes } from "./reservation";
 import { loopRefusal, SPEND_BLOCKED_PREFIX } from "./spend-stop";
 
@@ -98,7 +98,7 @@ describe("every refusal text has a code, read from the sources", () => {
     expect(new Set(refused).size).toBeGreaterThanOrEqual(34);
     const spoken = refused.map(text => text.replace("limit of the 7", "limit of the project"));
     expect(unmapped(spoken)).toEqual([]);
-    expect(new Set(spoken.map(code))).toEqual(new Set(["ACTION_NOT_RUN", "ACTION_OVER_BUDGET", "CONNECTOR_CAP_REACHED", "MONTH_LIMIT_REACHED", "SPEND_BUDGET_UNREADABLE", "SPEND_HALTED"]));
+    expect(new Set(spoken.map(code))).toEqual(new Set(["ACTION_NOT_RUN", "ACTION_OVER_BUDGET", "CONNECTOR_CAP_GONE", "CONNECTOR_CAP_REACHED", "MONTH_LIMIT_REACHED", "SPEND_BUDGET_UNREADABLE", "SPEND_HALTED"]));
   });
 
   it("a phone call that was refused before the dialling", () => {
@@ -117,6 +117,20 @@ describe("what a code says about money", () => {
       expect(code(blocked(reason)), reason).toBe("SPEND_OUTCOME_UNKNOWN");
     }
     expect(code("Paid action already requested. Check the external result before retrying.")).toBe("SPEND_OUTCOME_UNKNOWN");
+  });
+
+  it("says of an approved action, and of a loop that had acted, that something ran before", () => {
+    expect(refusalReason("Run budget exhausted after paid replay")).toEqual({ code: "RUN_BUDGET_EXHAUSTED_AFTER_ACTION", params: {} });
+    expect(code("Run budget exhausted before paid replay")).toBe("RUN_BUDGET_EXHAUSTED");
+    const suffix = literals(read("modules/agent/claude.ts")).find(text => text.startsWith("What was already done stays done"))!;
+    expect(refusalReason(`Global stop is engaged (company). ${suffix}`)).toEqual({ code: "STOPPED_AFTER_WORK", params: { scope: "company" } });
+    expect(refusalReason(`Stop state could not be read. ${suffix}`)).toEqual({ code: "STOPPED_AFTER_WORK", params: {} });
+    expect(refusalReason(`Something else. ${suffix}`)).toBeNull();
+  });
+
+  it("a stop after an earlier try carries that as a number, the only kind of value besides a text that every client keeps", () => {
+    expect(thrownReason(Object.assign(new ScopeStopError("Global stop is engaged (company)"), { afterSend: true }))).toEqual({ code: "SCOPE_STOPPED", params: { scope: "company", mayHaveCost: 1 } });
+    expect(thrownReason(new ScopeStopError("Global stop is engaged (company)"))).toEqual({ code: "SCOPE_STOPPED", params: { scope: "company" } });
   });
 
   it("knows only the whole text: a longer or a quoted one is not ours", () => {
@@ -194,6 +208,13 @@ describe("the error handler", () => {
     const reached = answer(new AppError(402, "Spend limit reached", { scope: "project" }, "SPEND_STOPPED"));
     expect(reached).toEqual({ status: 402, body: { error: "Spend limit reached", details: { scope: "project" }, code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "project" } } } });
     expect(answer(new AppError(402, "Spend limit reached", { scope: "x" }, "SPEND_STOPPED")).body).not.toHaveProperty("errorReason.code");
+  });
+
+  it("a run that is not started because paid calls were stopped says that, not that a limit was reached", () => {
+    const { status, body } = answer(new AppError(402, "Spend limit reached", { scope: "tenant", halted: true }, "SPEND_STOPPED"));
+    expect(status).toBe(402);
+    expect(body).toMatchObject({ error: "Spend limit reached", code: "SPEND_STOPPED", errorReason: { code: "SPEND_HALTED", params: {} } });
+    expect(read("modules/spend-cap/run-budget.ts")).toContain('if (fence.halted) throw exhausted("tenant", true);');
   });
 
   it("a global Stop keeps its answer", () => {

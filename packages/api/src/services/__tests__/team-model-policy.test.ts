@@ -22,6 +22,15 @@ it("caps a request and checks current role and membership at each attempt", asyn
     await expect(dispatch()).rejects.toThrow("Team model");
   });
 });
+it("says apart whether a rule refused or the rules could not be read; the text is one", async () => {
+  await withTeamActor(actor, "c", async () => {
+    findFirst.mockRejectedValueOnce(new Error("db")).mockResolvedValueOnce(null);
+    const unread = await dispatch().then(() => null, (e: unknown) => e as Error & { rulesUnreadable: boolean });
+    const refused = await dispatch().then(() => null, (e: unknown) => e as Error & { rulesUnreadable: boolean });
+    expect([unread!.rulesUnreadable, refused!.rulesUnreadable]).toEqual([true, false]);
+    expect(unread!.message).toBe(refused!.message);
+  });
+});
 it("does not borrow another company or tenant or trust missing attribution", async () => {
   expect(() => teamDispatch("a")).toThrow();
   expect(() => withTeamActor(actor, "other", () => teamDispatch("a"))).toThrow();

@@ -814,7 +814,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
   it("R3 a halted tenant gets no budget", async () => {
     await setProjectLimit(10);
     await db.spendFence.create({ data: { tenantId: seed.tenantId, halted: true } });
-    expect(await refusal(admit())).toEqual({ status: 402, code: "SPEND_STOPPED", details: { scope: "tenant" } });
+    // `halted` is what lets the answer say "paid calls were stopped" (SPEND_HALTED) instead of "limit reached": middleware/error.ts.
+    expect(await refusal(admit())).toEqual({ status: 402, code: "SPEND_STOPPED", details: { scope: "tenant", halted: true } });
   });
 
   it("R3 paid tools of a deleted run still count this month, last month's do not", async () => {

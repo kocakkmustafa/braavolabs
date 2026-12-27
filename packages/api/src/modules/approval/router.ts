@@ -20,6 +20,7 @@ import { readPendingAdvice } from "./pending-advisory";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type RunTransitionClient, type TransitionOutcome } from "../run/transition";
 import { decideResume, isTerminal, toLegacyStatus, type JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, RUN_NOT_READY } from "../run/resume";
+import { HANDOFF_INCOMPLETE, thrownReason } from "../spend-cap/refusal-reason";
 import { reopenClaimedHandoff } from "../run/handoff.service";
 import { lockRun } from "../run/lock";
 import { closeRunResumes, holdRunResumes, RESUME_OPEN } from "../run/resume-job";
@@ -756,7 +757,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         await prisma.approval
           .update({ where: { id: approval.id, run: { pipeline: { company: { tenantId } } } }, data: { metadata: { ...prevMeta, claimError: reason } as any } })
           .catch(() => { /* audit best-effort */ });
-        return res.json({ success: true, decision, claimFailed: true, error: reason });
+        // The decision stands and the takeover did not complete: a code for the clients, and the reason when it is one of ours.
+        return res.json({ success: true, decision, claimFailed: true, error: reason, code: HANDOFF_INCOMPLETE,
+          errorReason: thrownReason(err) ?? { code: HANDOFF_INCOMPLETE, params: {} } });
       }
 
       return res.json({ success: true, decision });

@@ -60,8 +60,8 @@ function unreadable(cause: string): AppError {
   return new AppError(409, "The run was not started: its budget cannot be read.", { cause }, RUN_BUDGET_UNREADABLE);
 }
 
-function exhausted(level: Level): AppError {
-  return new AppError(SPEND_STOPPED_STATUS, "Spend limit reached", { scope: level }, SPEND_STOPPED);
+function exhausted(level: Level, halted = false): AppError {
+  return new AppError(SPEND_STOPPED_STATUS, "Spend limit reached", { scope: level, ...(halted ? { halted } : {}) }, SPEND_STOPPED);
 }
 
 type AgentRow = { id: string; name: string; role: string };
@@ -370,7 +370,7 @@ export async function admitRunBudget(tx: Tx, input: RunBudgetInput): Promise<Run
   const covered = project !== null || (acting.complete && acting.ids.every(id => limited.has(id)));
   if (!covered) return null;
   // The spend store stopped this tenant after an overrun: no paid tool budget either.
-  if (fence.halted) throw exhausted("tenant");
+  if (fence.halted) throw exhausted("tenant", true);
   if (malformed) throw unreadable("limit_malformed");
   const rooms = await roomsOf(tx, { tenantId, companyId, projectId: pipeline.id }, limits, start, runExposure);
   for (const { level, room } of rooms) if (room <= 0n) throw exhausted(level); // limit 0 = paid calls OFF
