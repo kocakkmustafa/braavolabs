@@ -3910,13 +3910,13 @@
       "signIn": "Entrar",
       "forbidden": "Você não tem permissão para visualizar isto. Contate o suporte se o acesso parecer incorreto.",
       "network": "Não foi possível acessar o servidor. Confira a conexão e tente novamente.",
+      "planUnchecked": "Não conseguimos verificar se este espaço já paga um plano, por isso nada foi vendido. Tente novamente mais tarde ou escreva para o suporte.",
       "rateLimit": "Muitas solicitações. Aguarde antes de tentar novamente.",
       "timeout": "A solicitação excedeu o tempo limite. O resultado pode ser incerto; confira o estado atual antes de repetir uma ação.",
       "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",
       "generic": "Ocorreu um erro inesperado. Tente novamente ou contate o suporte com a referência exibida.",
       "seat": "Você não tem um lugar. Você pode ler tudo, mas não iniciar trabalhos. Peça um lugar a um administrador do espaço.",
       "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado.",
-      "planUnchecked": "Não conseguimos verificar se este espaço já paga um plano, por isso nada foi vendido. Tente novamente mais tarde ou escreva para o suporte.",
       "modelEnded": "Este modelo não é mais oferecido. Escolha outro."
     },
     "forecast": {

@@ -25,12 +25,12 @@ const stripe = vi.hoisted(() => ({
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
-  askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => {
     stripe.updates.push({ itemId, quantity, more });
     await new Promise(go => setTimeout(go, 100));
   },
   getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
+  askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
   createCustomer: async () => "cus_checkout",
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));

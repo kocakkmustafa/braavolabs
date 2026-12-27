@@ -2,20 +2,20 @@
 
 import { useTranslations } from "next-intl";
 
-export type FailureKind = "session" | "forbidden" | "network" | "rateLimit" | "timeout" | "stopped" | "seat" | "planPaid" | "planUnchecked" | "modelEnded" | "generic";
+export type FailureKind = "session" | "forbidden" | "network" | "rateLimit" | "timeout" | "stopped" | "seat" | "planPaid" | "modelEnded" | "generic";
 
 /** Only locally translated control-flow messages may opt in to direct display. */
 export class LocalizedUiError extends Error {}
 
 /** Classify the envelope, never return an opaque provider/server message to UI. */
-export function classifyFailure(error: unknown): FailureKind {
+export function classifyFailure(error: unknown): FailureKind | "planUnchecked" {
   if (!error || typeof error !== "object") return "generic";
   const record = error as { status?: unknown; name?: unknown; code?: unknown; message?: unknown };
+  if (record.code === "PLAN_NOT_CHECKED") return "planUnchecked";
   if (record.code === "SCOPE_STOPPED") return "stopped";
   if (record.status === 401 || record.name === "SessionChangedError") return "session";
   if (record.code === "SEAT_REQUIRED") return "seat"; // EK4-04
   if (record.code === "PLAN_ALREADY_PAID") return "planPaid"; // EK4-04
-  if (record.code === "PLAN_NOT_CHECKED") return "planUnchecked";
   if (record.code === "MODEL_NOT_OFFERED") return "modelEnded";
   if (record.status === 403) return "forbidden";
   if (record.status === 429) return "rateLimit";
