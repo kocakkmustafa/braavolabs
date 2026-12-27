@@ -157,6 +157,7 @@
         "plan_changed": "Plan zmienił się od czasu pytania. Teraz możliwa jest tylko odmowa.",
         "connection_changed": "Połączenie lub jego uprawnienia zmieniły się od czasu pytania. Teraz możliwa jest tylko odmowa.",
         "asks_off": "Prośby programów zewnętrznych są wyłączone. Teraz możliwa jest tylko odmowa.",
+        "permission_over": "Pozwolenie dla tego łącznika wygasło. Teraz możliwa jest tylko odmowa.",
         "not_yours": "Zgodę może dać tylko osoba, której zadano pytanie. Odmowa jest możliwa.",
         "other_device": "Zgodę można dać tylko na komputerze lub telefonie, na którym zadano pytanie. Odmowa jest zawsze możliwa.",
         "onlyNo": "Teraz możliwa jest tylko odmowa.",
