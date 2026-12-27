@@ -2065,6 +2065,7 @@
         "timeout": "Die Anfrage hat zu lange gedauert.",
         "network": "Der Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
         "noProvider": "Kein KI-Anbieter eingerichtet. Füge in den Einstellungen einen hinzu und versuche es erneut.",
+        "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfen Sie zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
         "badDraft": "Der Entwurf wurde nicht akzeptiert. Beschreibe den Agenten anders und erstelle einen neuen Entwurf.",
         "badResponse": "Die Serverantwort wurde nicht verstanden. Nichts wurde als gespeichert angezeigt.",
         "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
@@ -3916,6 +3917,7 @@
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz.",
       "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
       "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde.",
+      "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfen Sie zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
       "modelEnded": "Dieses Modell wird nicht mehr angeboten. Wähle ein anderes."
     },
     "forecast": {

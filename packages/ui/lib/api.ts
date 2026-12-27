@@ -12,6 +12,7 @@ import type { CostConsent } from "./run-cost/consent";
 import { requestDeadline } from "./request-deadline";
 import { parseReviewList, parseReviewView } from "./ordered-reviews/parse";
 import { draftKey } from "./one-time-key";
+import { payOnce } from "./paid-once";
 import { stampRuns } from "./runPlace";
 import { defaultLocale, localeFromCookieHeader } from "../i18n/locales";
 import {
@@ -40,9 +41,13 @@ interface FetchOptions extends RequestInit {
   token?: string;
   /** One total request budget, including body and a single authentication replay. */
   timeoutMs?: number;
+  /** It costs money: the same press is paid once, also when its answer is lost (paid-once.ts). */
+  paid?: boolean;
 }
 
 export class ApiRequestError extends Error {
+  /** The answer the server gave to an earlier request of the same press. */
+  replayed = false;
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
     /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown,
@@ -181,9 +186,11 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
   const closedPass = body?.code === "ACCOUNT_CLOSED" && typeof body.details?.closedAccountToken === "string" ? body.details.closedAccountToken : undefined;
   // Support closed the account while this session was open: end it and say why.
   if (body?.code === "ACCOUNT_CLOSED" && !closedPass && session.token) hardLogout(session, "/login?closed=1");
-  throw new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
+  const error = new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
     typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined,
     body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
+  error.replayed = res.headers?.get("Idempotency-Replayed") === "true";
+  throw error;
 }
 
 const AUTH_ROUTES_WITH_SESSION = new Set(["/auth/verify-email/resend", "/auth/security", "/auth/sign-out-everywhere",
@@ -195,7 +202,9 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 
 /** Same request pipeline as apiFetch, but also returns the response headers (e.g. X-Next-Cursor). */
 export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions = {}): Promise<{ data: T; headers: Headers }> {
-  const { token, headers, signal, timeoutMs = 180_000, ...rest } = options;
+  const { paid, ...single } = options;
+  if (paid) return payOnce(`${path}\n${options.body ?? ""}`, id => apiFetchWithHeaders<T>(`${path}?once=${id}`, single), options.signal);
+  const { token, headers, signal, timeoutMs = 180_000, ...rest } = single;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
   // A 401 under /auth/* is a real credential failure, except on the routes there that take the session.
@@ -302,7 +311,7 @@ export const api = {
   compareOptions: async (token: string, companyId: string, signal?: AbortSignal) =>
     parseCompareOptions(await apiFetch<unknown>(`/research/compare/options?companyId=${encodeURIComponent(companyId)}`, {token, signal}), companyId),
   startSelectedCompare: async (token: string, body: CompareRequest, signal?: AbortSignal) => {
-    const result = await apiFetch<{id: string; status: string}>("/research/compare/selected", {token, signal, method: "POST", body: JSON.stringify(body)});
+    const result = await apiFetch<{id: string; status: string}>("/research/compare/selected", {token, signal, paid: true, method: "POST", body: JSON.stringify(body)});
     if (!result || typeof result.id !== "string" || !result.id || result.status !== "PENDING") throw new Error("Invalid compare start response");
     return result;
   },
@@ -471,9 +480,9 @@ export const api = {
   resumeCompany: (token: string, id: string) =>
     apiFetch<any>(`/companies/${id}/resume`, { method: "POST", token }),
   buildCompany: (token: string, description: string) =>
-    apiFetch<any>("/companies/build", { method: "POST", body: JSON.stringify({ description }), token, timeoutMs: 330_000 }),
+    apiFetch<any>("/companies/build", { method: "POST", body: JSON.stringify({ description }), token, timeoutMs: 330_000, paid: true }),
   buildAnswer: (token: string, sessionId: string, answer: string) =>
-    apiFetch<any>(`/companies/build/${sessionId}/answer`, { method: "POST", body: JSON.stringify({ answer }), token }),
+    apiFetch<any>(`/companies/build/${sessionId}/answer`, { method: "POST", body: JSON.stringify({ answer }), token, paid: true }),
   buildConfirm: (token: string, sessionId: string) =>
     apiFetch<any>(`/companies/build/${sessionId}/confirm`, { method: "POST", token }),
 
@@ -548,7 +557,7 @@ export const api = {
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
   /** `costConsent` only after an approval (MAL-02): without it the body stays exactly `{ input }`. */
   triggerRun: (token: string, pipelineId: string, input = {}, costConsent?: CostConsent) =>
-    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token }),
+    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token, paid: true }),
 
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the
@@ -582,7 +591,7 @@ export const api = {
       provider: string;
       model: string;
       generatedByAi: boolean;
-    }>(`/runs/${id}/explain`, { method: "POST", token }),
+    }>(`/runs/${id}/explain`, { method: "POST", token, paid: true }),
   // Mid-run steering — inject operator guidance into a live run; the agent
   // loop drains it on its next turn.
   steerRun: (token: string, runId: string, content: string, targetAgentId?: string) =>
@@ -765,7 +774,7 @@ export const api = {
   createPipelineFromNL: (token: string, companyId: string, description: string, name?: string) =>
     apiFetch<{ pipeline: any; generatedFrom: string; aiModel: string }>(
       "/pipelines/from-natural-language",
-      { method: "POST", body: JSON.stringify({ companyId, description, name }), token }
+      { method: "POST", body: JSON.stringify({ companyId, description, name }), token, paid: true }
     ),
 
   /** KOD-02: the templates of a code job for the person's own computer; 404 while the server switch is off. */
@@ -801,7 +810,7 @@ export const api = {
   // The one-step compose route answers 410. `confirmed: true` states that a person has seen this exact draft:
   // call composeAgentConfirm only from the button under the shown draft, never right after composeAgentDraft.
   composeAgentDraft: (token: string, companyId: string, description: string) =>
-    apiFetch<unknown>(`/companies/${companyId}/agents/compose/draft`, { method: "POST", body: JSON.stringify({ description }), token }),
+    apiFetch<unknown>(`/companies/${companyId}/agents/compose/draft`, { method: "POST", body: JSON.stringify({ description }), token, paid: true }),
   // The key belongs to this one draft: whoever repeats the request (also the browser by itself) gets the same agent back.
   composeAgentConfirm: (token: string, companyId: string, draft: object) =>
     apiFetch<unknown>(`/companies/${companyId}/agents/compose/confirm`, { method: "POST", body: JSON.stringify({ confirmed: true, draft, idempotencyKey: draftKey(draft) }), token }),
@@ -924,7 +933,7 @@ export const api = {
 
   // Natural Language Agent Editing
   nlEditPreview: (token: string, companyId: string, agentId: string, instruction: string) =>
-    apiFetch<any>(`/companies/${companyId}/agents/${agentId}/nl-edit`, { method: "POST", body: JSON.stringify({ instruction }), token }),
+    apiFetch<any>(`/companies/${companyId}/agents/${agentId}/nl-edit`, { method: "POST", body: JSON.stringify({ instruction }), token, paid: true }),
   nlEditApply: (token: string, companyId: string, agentId: string, updatedConfig: Record<string, any>) =>
     apiFetch<any>(`/companies/${companyId}/agents/${agentId}/nl-edit/apply`, { method: "POST", body: JSON.stringify({ updatedConfig }), token }),
 
