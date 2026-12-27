@@ -103,8 +103,8 @@ when `PROVIDER_SPEND_CAP=true`.
   (presence only, key material never selected). Returns the worst case as the
   hold maximum, `keySource = payer = tenant`, a 120 s permit, and an outside
   ledger that counts spend recorded outside holds (legacy run/step cost, paid
-  tools) with the same filters the spend store's coverage check uses, so
-  earlier spend is never treated as free. Project budget is read from
+  tools), each run and step compared with its own settled holds
+  (`lib/uncovered-cost.ts`), so earlier spend is never treated as free. Project budget is read from
   `Pipeline.config.monthlyBudgetUsd` with the company-budget validator.
 - **Single send.** With `PROVIDER_SPEND_CAP=true`, `chatCompletion` refuses
   every cloud request that does not carry a single-use token from
