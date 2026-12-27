@@ -227,7 +227,10 @@ export async function syncAppleSeats(tenantId: string): Promise<"none" | "ok" | 
   }
 }
 
-/** UNCLAIM_SEATS: the App Store took these seats back, so their members lose the seat here too. */
+/**
+ * UNCLAIM_SEATS: the App Store took these seats back, so their members lose the seat here too. Written down with the
+ * switch off as well (it changes nothing until it is on again): Apple stops sending a message after three days.
+ */
 export async function applyAppleUnclaim(tenantId: string, seatClaimIds: readonly string[]): Promise<void> {
   await tenantTx(async tx => {
     await lockTenantRow(tx, tenantId);

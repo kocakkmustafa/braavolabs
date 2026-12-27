@@ -475,9 +475,9 @@ export async function parseAppleNotification(
       signedDate: new Date(payload.signedDate ?? Date.now()),
     };
   }
-  // EK4-04: this type has `unclaimInfo` instead of `data` and no signed transaction. Same scope and age checks. While
-  // Team seats are off it is refused below like before: there is no claim it could be about.
-  if (payload.notificationType === "UNCLAIM_SEATS" && teamSeatsEnabled()) {
+  // EK4-04: this type has `unclaimInfo` instead of `data` and no signed transaction. Same scope and age checks. It is
+  // taken with Team seats off too: Apple only sends it about a seat we claimed while they were on, and never again.
+  if (payload.notificationType === "UNCLAIM_SEATS") {
     const info = payload.unclaimInfo;
     assertAppleNotificationScope(
       {
