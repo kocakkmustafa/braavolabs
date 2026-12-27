@@ -12,7 +12,7 @@
  * redirect URL, the SPA POSTs to /auth/oauth/exchange to redeem it.
  */
 
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { z } from "zod";
 import crypto from "node:crypto";
@@ -33,6 +33,7 @@ import {
   consumeCallback,
 } from "./sso.service";
 import { closedAccountPass } from "../../lib/account-closure-pass";
+import { askSecondStep } from "../../lib/second-step";
 import { stashOAuthExchange, issueTokenPair } from "../auth/auth.service";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { setSsoStateCookie, consumeSsoStateCookie } from "./sso-state-cookie";
@@ -147,6 +148,13 @@ ssoAuthRouter.get("/:tenantSlug", systemScope("route:sso-login"), initRateLimit,
   } catch (err) { next(err); }
 });
 
+/** The browser gets a one-time code; what it opens (a session or a question) is read with it. */
+async function backToApp(res: Response, bundle: Parameters<typeof stashOAuthExchange>[0]): Promise<void> {
+  const redirectUrl = new URL("/auth/callback", env.APP_URL);
+  redirectUrl.searchParams.set("code", await stashOAuthExchange(bundle));
+  res.redirect(redirectUrl.toString());
+}
+
 // GET /api/v1/auth/sso/:tenantSlug/callback  → consume IdP response
 ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async (req, res, next) => {
   try {
@@ -204,6 +212,14 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
         throw new AppError(403, "This account is linked to a different SSO identity");
       }
       if (byEmail) {
+        // With a second step the code binds it (docs/sign-in-security.md); the question travels like every other one.
+        const question = await askSecondStep({ userId: byEmail.id, tenantId: byEmail.tenantId, tokenVersion: byEmail.tokenVersion },
+          { field: "oidcSubject", subject: profile.sub, email: byEmail.email, avatarUrl: profile.picture ?? null })
+          .then(() => null, closedAccountPass);
+        if (question) {
+          await backToApp(res, question);
+          return;
+        }
         // First binding: record the subject atomically (only if still unbound).
         const linked = await prisma.user.updateMany({
           where: { id: byEmail.id, tenantId: profile.tenantId, oidcSubject: null },
@@ -243,7 +259,7 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
     // browser never sees the bearer token in the URL.
     const tenantRow = await prisma.tenant.findUniqueOrThrow({ where: { id: profile.tenantId } });
     const signedIn = user;
-    const code2 = await stashOAuthExchange(await issueTokenPair({
+    await backToApp(res, await issueTokenPair({
       userId: signedIn.id,
       tenantId: signedIn.tenantId,
       role: signedIn.role,
@@ -254,8 +270,5 @@ ssoAuthRouter.get("/:tenantSlug/callback", systemScope("route:sso-login"), async
       user: { id: signedIn.id, email: signedIn.email, name: signedIn.name, role: signedIn.role },
       tenant: { id: tenantRow.id, name: tenantRow.name, slug: tenantRow.slug, plan: tenantRow.plan },
     })).catch(closedAccountPass));
-    const redirectUrl = new URL("/auth/callback", env.APP_URL);
-    redirectUrl.searchParams.set("code", code2);
-    res.redirect(redirectUrl.toString());
   } catch (err) { next(err); }
 });
