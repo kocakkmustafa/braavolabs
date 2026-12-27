@@ -114,6 +114,17 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
   return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
 }
 
+export type StoppedAnswer = { text: string; model: string | null };
+
+/** The answer of an earlier model that a Stop left behind (api `modules/pipeline/stopped-answer.ts`). Only of a step without a result:
+ * a step that waits in a running run is asked again, and a finished one has its own result. */
+export function readStoppedAnswer(step: { status: string; output?: unknown }, live: boolean): StoppedAnswer | null {
+  if (step.status !== "FAILED" && (step.status !== "PENDING" || live)) return null;
+  const kept = (step.output as { stoppedAnswer?: { text?: unknown; model?: unknown } | null } | null | undefined)?.stoppedAnswer;
+  if (typeof kept?.text !== "string" || !kept.text.trim()) return null;
+  return { text: kept.text, model: typeof kept.model === "string" && kept.model ? kept.model : null };
+}
+
 export type Said = { said: string; detail: string | null };
 
 const OLD = { run: runErrorText, step: stepErrorText, note: stepNoteText } as const;

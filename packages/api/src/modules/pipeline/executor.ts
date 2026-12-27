@@ -37,6 +37,7 @@ import { requireStepApproval } from "./step-approval";
 import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
+import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -1372,7 +1373,7 @@ export async function executeStep(
               error: null,
               startedAt: null,
               completedAt: null,
-              output: buildApprovalPauseMarker(resumed!.approvalIds) as unknown as Prisma.InputJsonValue,
+              output: { ...buildApprovalPauseMarker(resumed!.approvalIds), ...stoppedAnswerField(err) } as unknown as Prisma.InputJsonValue,
               costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
             },
           });
@@ -1388,7 +1389,8 @@ export async function executeStep(
             error: null,
             startedAt: null,
             completedAt: null,
-            ...(((toolGuard && err.runStatus === "PAUSED") || (stopParked && parkedTurns > 0)) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue} : {}),
+            ...(((toolGuard && err.runStatus === "PAUSED") || (stopParked && parkedTurns > 0)) && !err.handoffLedgerId ? {output:buildApprovalPauseMarker([]) as unknown as Prisma.InputJsonValue}
+              : keptAnswer(err) ? { output: stoppedAnswerField(err) as unknown as Prisma.InputJsonValue } : {}),
           })) return lostClaim();
         }
       } catch (updateErr) {
@@ -1431,6 +1433,8 @@ export async function executeStep(
       status: startedAgain ? "ROLLED_BACK" : "FAILED",
       reasoning: `Step failed: ${errorMsg}${without ? ` ${without}` : ""}`,
       error: errorMsg,
+      // Under a name of its own: nobody reads it as the result of the step.
+      ...(keptAnswer(err) ? { output: stoppedAnswerField(err) as unknown as Prisma.InputJsonValue } : {}),
       completedAt: new Date(),
     })) return lostClaim();
 

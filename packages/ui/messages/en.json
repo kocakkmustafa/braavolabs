@@ -3967,6 +3967,8 @@
       "paidBefore": "What ran before this may have cost money.",
       "connectorGone": "This connector was switched off or has no spend cap any more, so this action was not run. Check it in the marketplace settings.",
       "handoff": "Your decision was saved, but the takeover was not completed. Look at the state of the run before you start it again.",
+      "stoppedAnswer": "Answer of an earlier model",
+      "stoppedAnswerNote": "The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
       "general": "The server’s message:"
     }
   },

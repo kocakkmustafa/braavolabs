@@ -3967,6 +3967,8 @@
       "paidBefore": "O que foi executado antes pode ter custado dinheiro.",
       "connectorGone": "Este conector foi desativado ou não tem mais um teto de gastos, por isso esta ação não foi executada. Confira-o nas configurações do marketplace.",
       "handoff": "Sua decisão foi salva, mas a transferência não foi concluída. Veja o estado da execução antes de iniciá-la de novo.",
+      "stoppedAnswer": "Resposta de um modelo anterior",
+      "stoppedAnswerNote": "O trabalho foi interrompido antes que outro modelo respondesse. Esta é apenas a resposta de um modelo consultado antes. Ela pode estar incompleta ou errada e pode ter custado dinheiro.",
       "general": "Mensagem do servidor:"
     }
   },

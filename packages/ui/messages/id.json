@@ -3967,6 +3967,8 @@
       "paidBefore": "Yang berjalan sebelumnya mungkin sudah menimbulkan biaya.",
       "connectorGone": "Konektor ini dimatikan atau tidak lagi memiliki batas pengeluaran, jadi tindakan ini tidak dijalankan. Periksa di pengaturan marketplace.",
       "handoff": "Keputusan Anda disimpan, tetapi pengambilalihan tidak selesai. Lihat status proses sebelum memulainya lagi.",
+      "stoppedAnswer": "Jawaban dari model sebelumnya",
+      "stoppedAnswerNote": "Pekerjaan dihentikan sebelum model berikutnya menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
       "general": "Pesan server:"
     }
   },
