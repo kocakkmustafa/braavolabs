@@ -897,6 +897,8 @@ export async function executeStep(
     // Reviewers of a signed step read the stored tools, so the step gets no other (EKP-08).
     const toolNames = storedToolNames(agent.tools)?.filter(name => !gate.signed || name !== TARGET_LIST_TOOL) ?? null;
     let extraTools: Map<string, ToolDefinition> | undefined;
+    const plainPrompt = stepPrompt;
+    let markUnread = false;
     try {
       // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the
       // approved-call replay, so an unlisted connector tool is neither offered to the model nor callable.
@@ -904,7 +906,9 @@ export async function executeStep(
         ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId), toolNames)
         : [];
       // A mark that cannot be read ends in the catch below: no connector tools, never the unbound ones.
+      markUnread = true;
       const mcpActor = connectorTools.length > 0 ? await (await import("../marketplace/withheld-tools")).starterMark(run.id, stepTenantId) : null;
+      markUnread = false;
       if (connectorTools.length > 0 && (mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
         underPermission = true;
         const { bindRunTools } = await import("../marketplace/tool-authority");
@@ -926,6 +930,12 @@ export async function executeStep(
         { tenantId: stepTenantId, err },
         "connector tool resolution failed (non-fatal — running with static tools only)",
       );
+      // Under permissions the step does not go without them in silence either.
+      if (markUnread || process.env.MCP_RUN_AUTHORITY === "true") {
+        withheld = (await import("../marketplace/withheld-tools")).unreadNote(toolNames ?? [], resumed !== null);
+        underPermission = true;
+        stepPrompt = withheld ? `${plainPrompt}\n\n${withheld.agent}` : plainPrompt;
+      }
     }
 
     // BIL-02: a step whose owner allowed it apps on a computer gets the one tool that asks for an action there. Request-scoped like

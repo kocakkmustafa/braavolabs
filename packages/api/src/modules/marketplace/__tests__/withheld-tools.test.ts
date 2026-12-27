@@ -7,7 +7,7 @@ vi.mock("../../../lib/db", () => ({ prisma: { tenantConnector: { findMany: db.in
 vi.mock("../withheld-notice", () => ({ notifyConnectorsWithheld: db.notice }));
 import { currentTenantId } from "../../../lib/tenant-context";
 import { PERMISSION_OVER, PERMISSION_UNREAD, PERMISSION_WAITS, permissionOverInStep, permissionOverText, refusalText, runReason, starterMark,
-  tellWithheld, withNote, type WithheldRun } from "../withheld-tools";
+  tellWithheld, unreadNote, withNote, type WithheldRun } from "../withheld-tools";
 
 const person = randomUUID();
 const run = (over: Partial<WithheldRun> = {}): WithheldRun =>
@@ -31,6 +31,8 @@ describe("why a step goes without its connector tools", () => {
     expect(runReason(run({ mcpActor: null, ownerUserId: null }), true)).toBe("no_person");
     expect(runReason(run({ ownerUserId: randomUUID() }), true)).toBe("starter_changed");
     for (const status of ["COMPLETED", "FAILED", "CANCELLED"]) expect(runReason(run({ status }), true)).toBe("repeated_step");
+    // A parallel step parked the run: nothing says that it ended.
+    for (const status of ["WAITING_APPROVAL", "PAUSED"]) expect(runReason(run({ status }), true)).toBeNull();
   });
 
   it("says nothing when every listed tool is given", async () => {
@@ -78,8 +80,23 @@ describe("why a step goes without its connector tools", () => {
     expect(withNote(told, null)).toEqual([{ role: "user", content: "do it" }, answer]);
     expect(withNote(told, two)).toEqual([{ role: "user", content: "do it" }, answer, { role: "user", content: two }]);
     expect(withNote(told, one)).toBe(told);
+    // A person who quotes the beginning of a note keeps every word of theirs.
+    const quoted = "You wrote: Connector tools that are NOT available to you in this step: why?";
+    expect(withNote([{ role: "user", content: `${quoted}\n\n${one}` }], null)).toEqual([{ role: "user", content: quoted }]);
+    const many = (await tellWithheld(step(), Array.from({ length: 13 }, (_, i) => tool("mcp_demo_t" + i)), []))!.agent;
+    expect(withNote([{ role: "user", content: `do it\n\n${many}` }], null)).toEqual([{ role: "user", content: "do it" }]);
     const plain = [{ role: "user", content: "do it" }, answer];
     expect(withNote(plain, null)).toBe(plain);
+  });
+
+  it("names every connector tool of the agent when nothing could be read, and nothing else", () => {
+    expect(unreadNote(["web_search", "mcp_demo_read"], false)!.person).toBe("This step had to do without these connector tools: read (demo). Why could not be read.");
+    expect(unreadNote(["web_search"], false)).toBeNull();
+  });
+
+  it("does not wait for the notice to the company", async () => {
+    db.notice.mockReturnValue(new Promise(() => undefined));
+    expect(await tellWithheld(step({ trigger: "scheduled", mcpActor: null }), [tool("mcp_demo_read")], [])).not.toBeNull();
   });
 
   it("says that a permission is over only when nothing else explains the refusal", async () => {

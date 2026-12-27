@@ -298,16 +298,16 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   it("started by a schedule while a permission of a person stands: not given, and the people of the company are told once", async () => {
     await issue();
     await saidWhy(await bySchedule(), "no_person", /started without a person/);
-    expect(push).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), 5_000);
     expect(push).toHaveBeenCalledWith(userId, "risk", expect.objectContaining({ localized: { title: "push.connectorsWithheldTitle", body: "push.connectorsWithheldBody" } }));
     await saidWhy(await bySchedule(), "no_person", /started without a person/);
-    expect(push).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), 5_000);
   }, LONG);
 
   it("started by a webhook: the same", async () => {
     await issue();
     await saidWhy(await byWebhook(), "no_person", /started without a person/);
-    expect(push).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), 5_000);
   }, LONG);
 
   it("begun before the switch: not given, although the person has a permission now", async () => {
@@ -372,7 +372,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     const id = await byHand(pipes.manual);
     expect((await ended(id)).status).toBe("COMPLETED");
     expect(calls).toEqual([]);
-    expect((await stepOf(id)).reasoning).toMatch(/^Did it\. The permission for these connector tools ended while the step was working, and a call to them was not sent: read \(h2k-/);
+    expect((await stepOf(id)).reasoning).toMatch(/^Did it\. The permission for these connector tools was not valid any more while the step was working, and a call to them was not sent: read \(h2k-/);
   }, LONG);
 
   it.each(["false", "true"])("the permission ends while the card waits (APPROVALS_WAIT %s): no yes is taken, a no is", async (wait) => {

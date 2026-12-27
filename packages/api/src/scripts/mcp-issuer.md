@@ -14,8 +14,8 @@ modules/marketplace/withheld-tools.ts). All of these limits are deliberate:
 | Run | Connector tools | Reason given |
 |---|---|---|
 | Started by a person after the switch (pipeline, planned job, Telegram), a live binding | given, each call is asked for | none |
-| The same without a live binding, or a rule or the spending limit of the connector forbids the tool, or the check failed | none | `no_permission` |
-| The binding ends while the step works, or while its card waits | the call is not sent; the card takes only a no (with the switch off again a card of before may still take a yes, which then runs nothing) | said in the step |
+| The same without a live binding, or a rule or the spending limit of the connector forbids the tool, or the check failed | none | `no_permission`, or `unreadable` when nothing could be read |
+| The binding ends while the step works, or while its card waits | the call is not sent; the card takes only a no (with the switch off again a card of before may still take a yes, which then runs nothing; a card that waits without an end, APPROVALS_WAIT, takes only a no then too) | said in the step |
 | Started by a schedule or a webhook | none; the members of the company also get a notice, once per pipeline in seven days | `no_person` |
 | Begun before the switch, or handed to somebody else | none | `begun_before`, `starter_changed` |
 | Begun under the switch, which is off again | none; start a new run | `switched_off` |
@@ -24,7 +24,9 @@ modules/marketplace/withheld-tools.ts). All of these limits are deliberate:
 | Manager run (HIERARCHICAL) | none, with the switch or without it | nothing is said, nothing changes |
 
 Before the switch goes on, list what it touches (ids and counts, read only):
-`node packages/api/dist/scripts/connector-run-inventory.js --execute`.
+`node packages/api/dist/scripts/connector-run-inventory.js --execute`. Schedules, webhooks and open runs are listed by id; pipelines that
+people start by hand are counted only. With MCP_SPEND_PARITY on, a priced connector whose limit is used up is not offered to any run, as
+before, and that is not said. The API and the worker need the same values.
 
 With the switch on, installing, testing or refreshing a connector that sends a credential works only for the address above.
 

@@ -22,8 +22,8 @@ const WHY: Record<WithheldReason, string> = {
   unreadable: "Why could not be read.",
 };
 
-/** A call whose permission ended while the step was working. The agent gets it as the answer of the tool, the person in the step. */
-export const PERMISSION_OVER = "the permission to use this connector tool is over, so it was not called; it needs a new run that a person starts";
+/** A call whose permission did not hold any more (over, renewed, or forbidden by a rule or a limit) while the step was working. The agent gets it as the answer of the tool, the person in the step. */
+export const PERMISSION_OVER = "there is no valid permission for this connector tool any more, so it was not called; do not call it again in this step";
 
 export type WithheldRun = {
   id: string; trigger: string | null; status: string; ownerUserId: string | null; mcpActor: { userId: string | null } | null;
@@ -40,7 +40,7 @@ export function runReason(run: WithheldRun, on = process.env.MCP_RUN_AUTHORITY =
   if (run.trigger !== "manual") return "no_person";
   if (!run.mcpActor) return run.ownerUserId ? "begun_before" : "no_person";
   if (run.mcpActor.userId !== run.ownerUserId) return "starter_changed";
-  return run.status === "RUNNING" ? null : "repeated_step";
+  return ["COMPLETED", "FAILED", "CANCELLED"].includes(run.status) ? "repeated_step" : null;
 }
 
 const MAX_NAMES = 10;
@@ -56,6 +56,7 @@ function forPerson(name: string): string {
 }
 
 const NOTE_START = "Connector tools that are NOT available to you in this step: ";
+const NOTE_MIDDLE = ". Do not call them and never write as if they had been used. If the task needs one of them, do the part you can do without it and ";
 const NOTE_END = "say plainly in your answer what was not done.";
 
 export type Withheld = { reason: WithheldReason; names: string[] };
@@ -66,36 +67,34 @@ export function withheldNote(groups: readonly Withheld[], resumed: boolean): Wit
   const start = resumed ? "When this step went on, it had to do without these connector tools" : "This step had to do without these connector tools";
   return {
     person: groups.map(g => `${start}: ${named(g.names.map(forPerson))}. ${WHY[g.reason]}`).join(" "),
-    agent: `${NOTE_START}${named(all.map(safe))}. ` +
-      `Do not call them and never write as if they had been used. If the task needs one of them, do the part you can do without it and ${NOTE_END}`,
+    agent: `${NOTE_START}${named(all.map(safe))}${NOTE_MIDDLE}${NOTE_END}`,
   };
 }
 
-type Message = { role: string; content?: unknown };
-/** `content` without the notes of earlier legs that say something else than `note`. */
-function withoutOldNotes(content: string, note: string | null): string {
-  let from = 0;
-  for (;;) {
-    const start = content.indexOf(NOTE_START, from);
-    const last = start < 0 ? -1 : content.indexOf(NOTE_END, start);
-    if (last < 0) return content;
-    const end = last + NOTE_END.length;
-    if (content.slice(start, end) === note) { from = end; continue; }
-    from = content.slice(0, start).trimEnd().length;
-    content = content.slice(0, from) + content.slice(end);
-  }
+/** The note when what the run may use could not be read at all: every connector tool the agent lists is missing. */
+export function unreadNote(listed: readonly string[], resumed: boolean): WithheldNote | null {
+  const names = listed.filter(name => parseConnectorToolName(name));
+  return names.length > 0 ? withheldNote([{ reason: "unreadable", names }], resumed) : null;
 }
+
+type Message = { role: string; content?: unknown };
+/** A whole note as withheldNote writes it, and nothing a person could have written around it. */
+const literally = (text: string) => text.replace(/[.]/g, "\\$&");
+const NAMES = "[A-Za-z0-9_.,-]+(?: [A-Za-z0-9_.,-]+)*";
+const OLD_NOTE = new RegExp(`\\s*(${literally(NOTE_START)}${NAMES}${literally(NOTE_MIDDLE + NOTE_END)})`, "g");
+/** `content` without the notes of earlier legs that say something else than `note`. */
+const withoutOldNotes = (content: string, note: string | null) => content.replace(OLD_NOTE, (all: string, old: string) => old === note ? all : "");
 
 /**
  * The note for a step that goes on with messages it already has. Said once. What an earlier leg was told and no longer holds is
  * taken out: a tool that is given again is not forbidden by an old sentence.
  */
 export function withNote<M extends Message>(before: M[], note: string | null): M[] {
-  const old = (m: M) => m.role === "user" && typeof m.content === "string" && withoutOldNotes(m.content, note) !== m.content;
+  const old = (m: M) => m?.role === "user" && typeof m.content === "string" && withoutOldNotes(m.content, note) !== m.content;
   const messages = !before.some(old) ? before : before
     .map(m => old(m) ? { ...m, content: withoutOldNotes(m.content as string, note) } : m)
-    .filter(m => m.content !== "" || m.role !== "user");
-  if (note === null || messages.some(m => typeof m.content === "string" && m.content.includes(note))) return messages;
+    .filter(m => m?.content !== "" || m.role !== "user");
+  if (note === null || messages.some(m => typeof m?.content === "string" && m.content.includes(note))) return messages;
   const last = messages[messages.length - 1];
   if (last?.role === "user" && typeof last.content === "string") {
     return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${note}` }];
@@ -155,7 +154,8 @@ export async function tellWithheld(step: WithheldStep, listed: readonly ToolDefi
   }
   if (groups.some(g => g.reason === "no_person")) {
     const { notifyConnectorsWithheld } = await import("./withheld-notice");
-    await notifyConnectorsWithheld({ tenantId, companyId: step.companyId, pipelineId: step.pipelineId, runId: run.id });
+    // Not waited for: a slow push service does not hold up the step. It never throws.
+    void notifyConnectorsWithheld({ tenantId, companyId: step.companyId, pipelineId: step.pipelineId, runId: run.id });
   }
   return note;
 }
@@ -194,5 +194,5 @@ type Called = { toolCalls?: ReadonlyArray<{ name: string; error?: string | null 
 /** What the step says about calls whose permission ended while it was working; "" when there was none. */
 export function permissionOverText(turns: readonly Called[]): string {
   const names = [...new Set(turns.flatMap(t => t.toolCalls ?? []).filter(c => c.error?.includes(PERMISSION_OVER)).map(c => forPerson(c.name)))];
-  return names.length === 0 ? "" : `The permission for these connector tools ended while the step was working, and a call to them was not sent: ${named(names)}.`;
+  return names.length === 0 ? "" : `The permission for these connector tools was not valid any more while the step was working, and a call to them was not sent: ${named(names)}.`;
 }

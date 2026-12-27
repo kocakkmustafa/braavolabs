@@ -24,6 +24,7 @@ import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
 import { approvalIdFromPauseError, approvalPauseText } from "../agent/approval-pause";
+import { NOT_GIVEN } from "./approval-resume";
 import { deciderStands, yesFell } from "../approval/decider-right";
 import { outsideActionSaved } from "../run/run-owner";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
@@ -82,8 +83,6 @@ export interface RunApprovedPausedCallsArgs {
 }
 
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
-/** MCP_RUN_AUTHORITY: the run has no right to the tool any more. Never reached the action, so nothing about it is unknown. */
-const NOT_GIVEN = "the tool is not available to this run any more, so it was not started";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, type?: string): string {

@@ -25,8 +25,8 @@ export async function notifyConnectorsWithheld(
       });
       for (const { id } of members) {
         await notifyUser(id, "risk", {
-          title: "A run went without its connectors", body: "It started without a person, so it did not get its connector tools. Start it yourself if it needs them.",
-          data: { kind: "run", id: runId, pipelineId },
+          title: "A run went without its connectors", body: "It started without a person, so it did not get its connector tools.",
+          data: { kind: "run", id: runId },
           localized: { title: "push.connectorsWithheldTitle", body: "push.connectorsWithheldBody" },
         });
       }
