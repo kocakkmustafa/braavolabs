@@ -21,6 +21,7 @@ import { initTelemetry, shutdownTelemetry } from "./lib/telemetry";
 initTelemetry();
 
 import { logger } from "./lib/logger";
+import { BlindToDatabaseError, refuseToWorkBlind } from "./lib/rls-switches";
 import { logSwitchOrder } from "./lib/switch-order";
 // Registers agent tools, exactly like the API entry does.
 import "./modules/agent/registry";
@@ -41,7 +42,8 @@ process.on("uncaughtException", (err: Error) => {
 
 // MOB-04 c: with EXECUTION_GRANTS on, computer-step results bind only through
 // the pairing executor; configure it before taking jobs or do not start.
-bootstrapWorkerPairing().then((pairing) => {
+// BRA-112: a worker that sees no rows would end every job as if there was nothing to do; it does not start either.
+refuseToWorkBlind().then(() => bootstrapWorkerPairing()).then((pairing) => {
   // After the drain: the last jobs still read through the pairing executor.
   const afterDrain = async () => {
     await pairing?.disconnect().catch(() => logger.warn("Pairing disconnect failed during shutdown"));
@@ -56,9 +58,11 @@ bootstrapWorkerPairing().then((pairing) => {
   }
   logger.info("Run worker process started");
   logSwitchOrder();
-}, () => {
+}, (error: unknown) => {
   // Never log the error or its message: a connection error may carry a host or user.
-  logger.fatal("Run worker refused to start (execution grants need the pairing executor)");
+  logger.fatal(error instanceof BlindToDatabaseError
+    ? "Run worker refused to start (the database is fail-closed, RLS_BIND_SYSTEM_SCOPE is off)"
+    : "Run worker refused to start (execution grants need the pairing executor)");
   process.exitCode = 1;
   setTimeout(() => process.exit(1), 1000).unref();
 });

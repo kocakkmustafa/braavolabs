@@ -13,6 +13,7 @@ import { prisma } from "../../lib/db";
 import { closureOfWork } from "../../lib/account-closure";
 import { logger } from "../../lib/logger";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
+import { assertRowIsReallyGone } from "../../lib/rls-switches";
 import { registerWorker } from "../../lib/queue";
 import { env } from "../../config/env";
 import { sendEmail } from "../../integrations/email";
@@ -126,6 +127,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   });
 
   if (!enrollment) {
+    await assertRowIsReallyGone();
     logger.warn({ enrollmentId }, "Enrollment not found — skipping");
     return;
   }

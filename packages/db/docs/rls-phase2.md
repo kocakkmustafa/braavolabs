@@ -7,10 +7,10 @@ the tables without row security that `tests/rls/00_catalog.test.sql` lists, `ref
 
 | Piece | Where | State |
 |---|---|---|
-| Policies with the switch, policy for `email_suppressions` | `scripts/rls-fail-closed.sql` | text for the next schema batch, not a migration yet |
-| `FORCE` for those tables | `scripts/rls-force.sql` | the same, a separate and later step |
+| Policies with the switch, policy for `email_suppressions` | migration `20261224000800_rls_fail_closed_switch`, same text as `scripts/rls-fail-closed.sql` | a migration, off |
+| `FORCE` for those tables | `scripts/rls-force.sql` | not a migration yet, a separate and later step |
 | System scope for `runWithoutTenant` | `packages/api/src/lib/db.ts`, `RLS_BIND_SYSTEM_SCOPE` | on main, off |
-| Check of the pair of switches | `packages/api/src/lib/rls-switches.ts`, in `/health` and `/ready` | on |
+| Check of the pair of switches | `packages/api/src/lib/rls-switches.ts`, in `/health`, `/ready` and the worker | on |
 
 `rls_open()` is true when no tenant is bound and either the switch is off or `app.system_scope` is `on`. A bound tenant
 always wins; system scope never widens it.
@@ -30,7 +30,7 @@ always wins; system scope never widens it.
 
 ## Order
 
-1. The migration from `rls-fail-closed.sql`. Look first at `SELECT count(*) FROM pg_policies WHERE qual LIKE '%IS NULL%'`.
+1. The migration. Look first at `SELECT count(*) FROM pg_policies WHERE qual LIKE '%IS NULL%'`.
 2. `RLS_BIND_SYSTEM_SCOPE=true` on api and worker. Needs nothing from step 1.
 3. `ALTER DATABASE <db> SET app.rls_fail_closed = 'on';` by the owner, then restart api and worker: only new connections see it.
 4. Read back as the runtime role: `SELECT rls_fail_closed(), rls_open();` gives true, false. `/health` is ok. Sign in, let
@@ -42,7 +42,9 @@ before the API: the other way round sign-in and all workers see no rows. `/healt
 The switch belongs to the database, not to its content: a dump does not carry it. After every restore run step 3 and 4
 again, otherwise the restored database is open and nothing reports it.
 
-The worker has no such check of its own. Compose gives api and worker the same variable; change both together.
+A worker of its own does not start in that state (exit 1, the log names both switches). If the database is closed under a
+running worker, a job whose row it cannot see fails and is tried again instead of ending as done. Compose gives api and
+worker the same variable; change both together.
 
 `FORCE` is of use only once the owner is no superuser. Before that step: backups need a role with `BYPASSRLS`, and the
 owner's `SECURITY DEFINER` functions must have been tested with that owner. That test does not exist yet.

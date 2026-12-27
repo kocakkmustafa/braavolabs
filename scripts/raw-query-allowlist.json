@@ -288,10 +288,10 @@
     "reason": "Pairing role only: reads the live draft of one run FOR SHARE, which Prisma cannot express, so that it cannot be replaced before the decision commits. Tenant, user, run and session are bound parameters."
   },
   {
-    "file": "packages/api/src/index.ts",
+    "file": "packages/api/src/lib/rls-switches.ts",
     "kind": "queryRaw",
     "count": 1,
-    "reason": "/health and /ready probe: a constant or one database setting (app.rls_fail_closed), touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
+    "reason": "/health and /ready probe and the workers' check: one database setting (app.rls_fail_closed), touches no tenant row and must answer even when tenant context is unavailable; fixed SQL, no parameters."
   },
   {
     "file": "packages/api/src/lib/task-effects.ts",

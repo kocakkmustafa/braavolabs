@@ -118,4 +118,24 @@ describe.skipIf(!harness?.hasRuntimeRoleDb)("row security, fail-closed", () => {
     expect(() => assertRlsSwitchesAgree(answer, false)).toThrow(/RLS_BIND_SYSTEM_SCOPE/);
     expect(() => assertRlsSwitchesAgree(answer, true)).not.toThrow();
   });
+
+  it("a worker that does not declare system paths fails its jobs here, it does not end them unseen", async () => {
+    const { env } = await import("../../config/env");
+    const { processRun, processScheduledTick } = await import("../../modules/pipeline/runner");
+    const run = await owner.run.create({ data: { pipelineId: a.pipelineId, status: "PENDING" } });
+    const job = (data: object) => ({ id: randomUUID(), data, opts: {}, attemptsMade: 0 }) as never;
+    const before = env.RLS_BIND_SYSTEM_SCOPE;
+    try {
+      env.RLS_BIND_SYSTEM_SCOPE = false;
+      await ctx.runWithoutTenant("test:blind-worker", async () => {
+        await expect(processRun(job({ runId: run.id, tenantId: a.tenantId }))).rejects.toThrow(/RLS_BIND_SYSTEM_SCOPE/);
+        await expect(processScheduledTick(job({ pipelineId: a.pipelineId }))).rejects.toThrow(/RLS_BIND_SYSTEM_SCOPE/);
+      });
+      env.RLS_BIND_SYSTEM_SCOPE = true;
+      await ctx.runWithoutTenant("test:run-gone", () => processRun(job({ runId: randomUUID(), tenantId: a.tenantId })));
+    } finally {
+      env.RLS_BIND_SYSTEM_SCOPE = before;
+    }
+    expect((await owner.run.findUniqueOrThrow({ where: { id: run.id } })).status).toBe("PENDING");
+  });
 });
