@@ -1,5 +1,6 @@
 import { withApprovalDetails } from "./details";
 import { OUTSIDE_ASK, withOutsideAsk } from "../external/outside-ask-text";
+import { RIGHT_LOST } from "./decider-right";
 import { isPermissionQuestion } from "./open-gate";
 
 /**
@@ -88,6 +89,10 @@ export function goneOf(row: { type?: unknown; openEnded?: unknown; metadata: unk
   return row.openEnded === true && row.type === OUTSIDE_ASK && m.closedBy === "system:expiry" ? { gone: "program_deadline" } : {};
 }
 
+/** The same was approved before, by a person who was no longer allowed to when it was to be done (decider-right.ts). Read from the stored row. */
+export const askedAgainOf = (row: { metadata: unknown }): { askedAgain?: string } =>
+  row.metadata && typeof row.metadata === "object" && (row.metadata as Record<string, unknown>).askedAgain === RIGHT_LOST ? { askedAgain: RIGHT_LOST } : {};
+
 /**
  * A waiting site question is stored as INPUT, but it is no question of an agent: words are no answer to it, and it is allowed only
  * where it was asked. It leaves with a type of its own; a client that does not know the type offers no yes and no field for words.
@@ -109,6 +114,7 @@ export function runDetailApproval<T extends { type?: unknown; metadata: unknown 
     ...shown,
     ...kindOf(row),
     ...goneOf(row),
+    ...askedAgainOf(row),
     metadata: {
       ...shown.metadata,
       ...(row.type === "INPUT" && typeof m.question === "string" ? { question: m.question } : {}),

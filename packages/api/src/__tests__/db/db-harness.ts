@@ -21,7 +21,7 @@
  * ids and removed in `afterAll`, best effort.
  */
 import { PrismaClient } from "@prisma/client";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
 
@@ -135,6 +135,29 @@ export async function seedTenant(db: PrismaClient, label: string): Promise<Seed>
     data: { id: randomUUID(), companyId: company.id, name: `P-${label}`, trigger: "MANUAL", steps: [] as never },
   });
   return { tenantId, companyId: company.id, pipelineId: pipeline.id };
+}
+
+const deciders = new Map<string, Promise<string>>();
+/** The person a stored yes names (`decidedBy`): an administrator who is a member of the workspace. A yes without one is not used. One per workspace. */
+export function decider(db: PrismaClient, { tenantId, companyId }: Pick<Seed, "tenantId" | "companyId">): Promise<string> {
+  let id = deciders.get(companyId);
+  if (!id) {
+    const userId = randomUUID();
+    id = db.user.create({ data: { id: userId, tenantId, role: "ADMIN", email: `${userId}@example.invalid`,
+      companyMemberships: { create: { tenantId, companyId } } } }).then(() => userId);
+    deciders.set(companyId, id);
+  }
+  return id;
+}
+
+/** A live key of this person's phone or computer, as the columns a yes signed with it has. */
+export async function signedWith(db: PrismaClient, { tenantId, userId }: { tenantId: string; userId: string }, channel: "phone" | "desktop" | "cli") {
+  const publicKey = "04" + randomBytes(64).toString("hex"), keyId = randomUUID(), client = randomUUID(), at = new Date(Date.now() - 60_000);
+  if (channel === "phone") {
+    await db.deviceCredential.create({ data: { publicKey, tenantId, userId, sessionId: randomUUID(), phoneSession: randomUUID(),
+      challengeHash: randomBytes(32).toString("hex"), deviceId: client, keyId, authorizedAt: at, enrolledAt: at, validUntil: new Date(at.getTime() + 60_000) } });
+  } else await db.executorCredential.create({ data: { computerId: client, tenantId, userId, keyId, publicKey, enrolledAt: at } });
+  return { decidedChannel: channel, decidedClientId: client };
 }
 
 export async function seedRun(

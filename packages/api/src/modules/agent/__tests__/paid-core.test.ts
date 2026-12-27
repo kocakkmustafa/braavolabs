@@ -14,6 +14,8 @@
  * The per-minute limits are injected through a partial mock of the PAID_CALLS_PER_MINUTE constant (the real one is empty).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 const events: string[] = [];
 const approvalCreate = vi.hoisted(() => vi.fn());

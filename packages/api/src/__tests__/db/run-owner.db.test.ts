@@ -6,7 +6,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
@@ -515,7 +515,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     const asOwner = <T>(fn: () => Promise<T>) => inTenant(() => ctx.runAsOwner(got.owner, fn));
     for (const ask of [gate, tool] as (() => Promise<unknown>)[]) {
       await asOwner(ask);
-      const { count } = await db.approval.updateMany({ where: { runId, tenantId: seed.tenantId, status: "PENDING" }, data: { status: "APPROVED", decidedAt: new Date() } });
+      const { count } = await db.approval.updateMany({ where: { runId, tenantId: seed.tenantId, status: "PENDING" }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       expect(count).toBe(1);
       await patch(runId, { status: "RUNNING" });
     }

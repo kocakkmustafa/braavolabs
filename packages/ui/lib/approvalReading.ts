@@ -16,6 +16,8 @@ export interface ReadableApproval {
   outsideAsk?: unknown;
   /** OTO-02 (`lib/approvalOpen.ts`): the server said that only a no is possible now, and why. */
   onlyNo?: string;
+  /** The same was approved before, by a person or device that may not approve any more; the server says so and nothing was done. */
+  askedAgain?: unknown;
 }
 type Artifact = NonNullable<ReadableApproval["artifact"]>;
 
@@ -72,6 +74,9 @@ export function wholeQuestion(a: { description?: string | null; metadata?: unkno
   const start = a.description ?? "";
   return typeof question === "string" && question.length > start.length && question.startsWith(start) ? question : a.description ?? undefined;
 }
+
+/** Asked again because the earlier yes fell with the right to give it. A reason this version does not know is not guessed. */
+export const yesFell = (a: ReadableApproval): boolean => a.askedAgain === "approver_right_lost";
 
 /** Platform names are not translated. */
 const PLATFORMS: Record<string, string> = { N8N: "n8n", MAKE: "Make", ZAPIER: "Zapier", GENERIC: "REST" };

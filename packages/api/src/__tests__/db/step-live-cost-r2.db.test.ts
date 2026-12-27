@@ -12,7 +12,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
 import { PARK_WAIT } from "../../modules/pipeline/approval-resume";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -92,7 +92,7 @@ d("BRA-335 PR-2 r2: the step row never goes down; resumed/taken-over base; owner
   const checkpointOf = (cost: number) => ({ messages: MESSAGES, turn: 1, toolUseMode: "native", costSoFarUsd: cost, systemPromptHash: "h", truncated: false });
   const mkApproval = (runId: string) =>
     db.approval.create({ data: { id: randomUUID(), runId, type: "SPEND", status: "PENDING", description: "gate", tenantId: seed.tenantId, metadata: { toolName: "paid_x", input: { q: "a" } } } });
-  const approve = (id: string) => db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+  const approve = async (id: string) => db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
   /** CASCADE loop script: the cheap attempt pays `cheap` and is escalated; the strong attempt pays `strong` and then runs `strongEnd`. */
   const cascadeLoop = (cheap: number, strong: number, strongEnd: (p: LoopParams) => Promise<unknown>) =>
     loopMock.mockImplementation(async (p: LoopParams) => {

@@ -127,6 +127,7 @@
       "refreshErrorBody": "Daftar di bawah mungkin sudah usang. Coba lagi.",
       "retryLoad": "Coba lagi",
       "reading": {
+        "askedAgain": "Ini sudah pernah disetujui, tetapi orang tersebut, atau perangkat yang digunakannya, tidak boleh lagi menyetujui di sini. Tidak ada yang dilakukan, jadi ditanyakan lagi.",
         "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
         "target": "Target lengkap",
         "agentText": "Teks dari agen",

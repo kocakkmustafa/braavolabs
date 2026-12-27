@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient, seedTenant, decider } from "./db-harness";
 
 const provider = vi.hoisted(() => vi.fn(async () => "a".repeat(64)));
 vi.mock("../../modules/marketplace/github-subject", async original => ({
@@ -194,7 +194,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       const ask = await inTenant(() => executeTool(toolName, { q: "one" }, governed));
       expect(ask).toMatchObject({ status: "PENDING_APPROVAL" });
       expect(invoke).not.toHaveBeenCalled();
-      await db.approval.update({ where: { id: ask.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: ask.approvalId! }, data: { status: "APPROVED", decidedBy: await decider(db, { tenantId, companyId }), decidedAt: new Date() } });
       await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
       const replay = (q: string) => inTenant(() => executeTool(toolName, { q }, {
         ...governed, replayApproved: true, replayApprovalId: ask.approvalId,
@@ -217,7 +217,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
       const next = await inTenant(() => executeTool(toolName, { q: "two" }, governed));
       expect(next.status).toBe("PENDING_APPROVAL");
       const approvalId = next.approvalId!;
-      await db.approval.update({ where: { id: approvalId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: approvalId }, data: { status: "APPROVED", decidedBy: await decider(db, { tenantId, companyId }), decidedAt: new Date() } });
       await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
       invoke.mockRejectedValueOnce(new AppError(502, missingSession));
       const resume = () => inTenant(() => runApprovedPausedCalls({
@@ -279,7 +279,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP restriction snap
         const context = { ...governed, extraTools: new Map([[toolName, current]]) };
         const pending = await inTenant(() => executeTool(toolName, { change }, context));
         expect(pending.status).toBe("PENDING_APPROVAL");
-        await db.approval.update({ where: { id: pending.approvalId! }, data: { status: "APPROVED", decidedAt: new Date() } });
+        await db.approval.update({ where: { id: pending.approvalId! }, data: { status: "APPROVED", decidedBy: await decider(db, { tenantId, companyId }), decidedAt: new Date() } });
         await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
         if (change === "preference") {
           const responses = await Promise.all([preference(request), preference(request)]);

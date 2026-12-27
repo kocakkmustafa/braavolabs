@@ -127,6 +127,7 @@
       "refreshErrorBody": "Poniższa lista może być nieaktualna. Spróbuj ponownie.",
       "retryLoad": "Spróbuj ponownie",
       "reading": {
+        "askedAgain": "To zostało już zatwierdzone, ale ta osoba lub urządzenie, którego użyła, nie może już tu zatwierdzać. Nic nie zostało wykonane, dlatego pytamy ponownie.",
         "makeReplay": "Make powtarza to ze starymi danymi na obecnej wersji scenariusza.",
         "target": "Pełny cel",
         "agentText": "Tekst od agenta",

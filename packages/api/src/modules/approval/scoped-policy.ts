@@ -6,6 +6,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { PERMISSION_QUESTION } from "./open-gate";
 import { canonicalize, computeActionHash, consumeGrant } from "./exact-action";
+import { keyStands } from "./decider-right";
 
 
 const id = z.string().regex(/^[a-zA-Z0-9_:-]{1,200}$/);
@@ -203,11 +204,11 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   const [row] = await tx.$queryRaw<Array<{
     duration: string; surface: string; scopeHash: string; expiresAt: Date; policyEpoch: string | null;
     companyId: string | null; agentId: string | null; toolName: string | null; origin: string | null;
-    decidedChannel: string | null; revokeEpoch: string;
+    decidedChannel: string | null; clientId: string | null; revokeEpoch: string;
   }>>`
     SELECT duration, surface, scope_hash AS "scopeHash", expires_at AS "expiresAt",
       policy_epoch::text AS "policyEpoch", company_id AS "companyId", agent_id AS "agentId",
-      tool_name AS "toolName", origin, decided_channel AS "decidedChannel", revoke_epoch::text AS "revokeEpoch"
+      tool_name AS "toolName", origin, decided_channel AS "decidedChannel", client_id AS "clientId", revoke_epoch::text AS "revokeEpoch"
     FROM scoped_permissions WHERE tenant_id = ${a.tenantId} AND user_id = ${a.userId}
       AND decision_id = ${key} AND revoked_at IS NULL FOR SHARE`;
   const { grantClockIn } = await import("./grant-clock");
@@ -220,7 +221,12 @@ export async function checkPermission(tx: Tx, input: unknown, decisionId: string
   // After the row lock, in the order of a revoke (its row, then the counter).
   // One check per transaction: a second one would lock its row after the counter.
   if (await currentRevokeRevision(tx, a) !== row.revokeEpoch) return false;
-  return row.expiresAt > await grantClockIn(tx);
+  const now = await grantClockIn(tx);
+  // SH-RIGHTS2: a permission falls with the key of the device it was given on.
+  if (row.expiresAt <= now) return false;
+  // The key of that time: a device that was set up again has another one. The answer can be gone with its run; then any live key of the device.
+  const answer = await tx.approval.findFirst({ where: { id: key, tenantId: a.tenantId }, select: { decidedAt: true } });
+  return keyStands(tx, a, { channel: row.surface, client: row.clientId, enrolledBy: answer?.decidedAt ?? now });
 }
 
 // Ends every permission this user saved so far, not only the named one: a

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, signedWith } from "../../../__tests__/db/db-harness";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { buildApprovalStamp } from "../exact-action";
 import { claimPermission, currentPolicyRevision, observePermissionRole, permissionAction } from "../scoped-policy";
@@ -21,7 +21,7 @@ vi.mock("../../../middleware/auth", async () => {
       const h = req.headers.authorization;
       if (!h) return res.status(401).json({ error: "unauthorized" });
       const [tenantId, userId] = String(h).replace("Bearer ", "").split(" ");
-      req.auth = { tenantId, userId, role: "MEMBER" };
+      req.auth = { tenantId, userId, role: "ADMIN" };
       return bind(tenantId!, async () => next());
     },
   };
@@ -54,8 +54,8 @@ describe.skipIf(!hasTestDb)("site permission route (db)", () => {
       headers: { "content-type": "application/json", authorization: `Bearer ${tenantId} ${who}` }, body: JSON.stringify(body) })
       .then(async res => ({ status: res.status, body: await res.json() }));
     try {
-      await db.user.create({ data: { id: userId, tenantId, name: "Test", email: userId + "@example.test" } });
-      await db.user.create({ data: { id: other, tenantId, name: "Other", email: other + "@example.test" } });
+      await db.user.create({ data: { id: userId, tenantId, role: "ADMIN", name: "Test", email: userId + "@example.test" } });
+      await db.user.create({ data: { id: other, tenantId, role: "ADMIN", name: "Other", email: other + "@example.test" } });
       await db.companyMember.create({ data: { ...actor, companyId } });
       await db.agent.create({ data: { id: agentId, companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
       const runId = await seedRun(db, seed, "RUNNING");
@@ -66,7 +66,7 @@ describe.skipIf(!hasTestDb)("site permission route (db)", () => {
       expect(listed.status).toBe(200);
       const { principal, policyRevision } = listed.body;
       expect(policyRevision).toMatch(/^[1-9][0-9]*$/);
-      expect(principal).toEqual({ ...actor, ...context, role: "MEMBER", policyRevision,
+      expect(principal).toEqual({ ...actor, ...context, role: "ADMIN", policyRevision,
         authorizationRevision: await runWithTenant(tenantId, () => tenantTx(tx => observePermissionRole(tx, { ...actor, ...context }))) });
       expect(listed.body.entries).toEqual([]);
       // Another user has no membership: no principal.
@@ -81,7 +81,7 @@ describe.skipIf(!hasTestDb)("site permission route (db)", () => {
         const stamp = buildApprovalStamp(permissionAction({ ...actor, ...authority }, selection));
         const { id } = await db.approval.create({ data: { ...stamp, runId, type: "INPUT", status: "APPROVED",
           description: "Synthetic permission", decidedBy: userId, decidedAt: new Date(),
-          decidedChannel: "desktop", decidedClientId: "client-1" } });
+          ...await signedWith(db, actor, "desktop") } });
         expect(await runWithTenant(tenantId, () => tenantTx(tx => claimPermission(tx, { ...actor, ...authority }, selection, id)))).toBe(true);
         return { id, selection, actionHash: stamp.actionHash };
       };

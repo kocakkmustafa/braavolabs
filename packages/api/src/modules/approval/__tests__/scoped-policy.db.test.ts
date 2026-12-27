@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, signedWith } from "../../../__tests__/db/db-harness";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { buildApprovalStamp } from "../exact-action";
 import {
@@ -22,7 +22,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
     const actor = { tenantId, userId };
     const transact = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => runWithTenant(tenantId, () => tenantTx(fn));
     try {
-      await db.user.create({ data: { id: userId, tenantId, name: "Test", email: userId + "@example.test" } });
+      await db.user.create({ data: { id: userId, tenantId, role: "ADMIN", name: "Test", email: userId + "@example.test" } });
       await db.companyMember.create({ data: { ...actor, companyId } });
       await db.agent.create({ data: { id: agentId, companyId, name: "Reader", role: "reader", systemPrompt: "Read" } });
       const runId = await seedRun(db, seed, "RUNNING");
@@ -33,7 +33,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
         const authorizationRevision = await transact(tx => observePermissionRole(tx, target));
         const policyRevision = await transact(tx => currentPolicyRevision(tx));
         expect(policyRevision).toMatch(/^[1-9][0-9]*$/);
-        const scope = { ...target, authorizationRevision, role: "MEMBER", policyRevision,
+        const scope = { ...target, authorizationRevision, role: "ADMIN", policyRevision,
           toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
           restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
         const selection = { duration, surface: duration === "always" ? "desktop" : "phone",
@@ -47,7 +47,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
         expect(await claim()).toBe(false);
         await db.approval.update({ where: { id }, data: { decidedChannel: duration === "always" ? "phone" : "desktop", decidedClientId: "client-1" } });
         expect(await claim()).toBe(false);
-        await db.approval.update({ where: { id }, data: { decidedChannel: selection.surface, decidedClientId: "client-1" } });
+        await db.approval.update({ where: { id }, data: await signedWith(db, actor, selection.surface as "phone" | "desktop") });
         // The policy revision must be the server epoch, not any caller value.
         expect(await transact(tx => claimPermission(tx, { ...scope, policyRevision: "p1" }, selection, id))).toBe(false);
         expect(await claim({ actionHash: "v1:" + "2".repeat(64) })).toBe(false);
@@ -116,7 +116,7 @@ describe.skipIf(!hasTestDb)("scoped approvals", () => {
               expect(await check()).toBe(false);
             }
           } else {
-            for (const role of ["ADMIN", "MEMBER"] as const) {
+            for (const role of ["OWNER", "ADMIN"] as const) {
               await db.user.updateMany({ where: { tenantId, id: userId }, data: { role } });
               expect(await check()).toBe(false);
             }
