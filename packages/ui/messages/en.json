@@ -3940,7 +3940,7 @@
       "jobLimit": "A limit set for this task is used up, so it did not go on. Work that already ran may have cost money. Check the limits of the task before you start again.",
       "costShare": "This run has cost {costUsd}. That is more than {percent}% of its budget of {budgetUsd}, so it was stopped.",
       "connectorCap": "The spend cap of this connector is reached, so this action was not run. Raise the cap in the marketplace settings.",
-      "budgetInvalid": "The budget is not valid, so this did not go on. Work that already ran may have cost money. Correct the budget before you start again.",
+      "budgetInvalid": "The budget is not valid, so this did not go on. Correct it before you start again.",
       "unreadable": "A spend limit or a stop setting could not be checked, so this did not go on. What ran before it may have cost money. Look at that before you try again later.",
       "key": "This needs a provider key of your own. Add one in the settings or check the one that is there.",
       "memberKey": "The personal provider key that this call needs could not be used here. Check the key in the settings, or ask the person it belongs to.",
@@ -3967,7 +3967,6 @@
       "paidBefore": "What ran before this may have cost money.",
       "connectorGone": "This connector was switched off or has no spend cap any more, so this action was not run. Check it in the marketplace settings.",
       "handoff": "Your decision was saved, but the takeover was not completed. Look at the state of the run before you start it again.",
-      "companyPaid": "This needs an active company. What ran before this may have cost money. Look at it first, before you choose a company and try again.",
       "stoppedAnswer": "Answer of an earlier model",
       "stoppedAnswerNote": "The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
       "general": "The server’s message:"

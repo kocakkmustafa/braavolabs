@@ -3940,7 +3940,7 @@
       "jobLimit": "Limit ustalony dla tego zadania został wyczerpany, więc nie było ono kontynuowane. Praca, która już została wykonana, mogła kosztować. Sprawdź limity zadania, zanim uruchomisz ponownie.",
       "costShare": "To uruchomienie kosztowało {costUsd}. To więcej niż {percent}% jego budżetu wynoszącego {budgetUsd}, dlatego je zatrzymano.",
       "connectorCap": "Osiągnięto pułap wydatków tego konektora, dlatego tej akcji nie wykonano. Podnieś pułap w ustawieniach marketplace.",
-      "budgetInvalid": "Budżet jest nieprawidłowy, więc nie kontynuowano. Praca, którą już wykonano, mogła kosztować. Popraw budżet, zanim uruchomisz ponownie.",
+      "budgetInvalid": "Budżet jest nieprawidłowy, więc nie kontynuowano. Popraw go, zanim uruchomisz ponownie.",
       "unreadable": "Nie udało się sprawdzić limitu wydatków lub ustawienia zatrzymania, dlatego nie kontynuowano. To, co wykonano wcześniej, mogło kosztować. Sprawdź to, zanim później spróbujesz ponownie.",
       "key": "Do tego potrzebny jest Twój własny klucz dostawcy. Dodaj go w ustawieniach lub sprawdź ten, który tam jest.",
       "memberKey": "Nie można było tu użyć osobistego klucza dostawcy, którego wymaga to wywołanie. Sprawdź klucz w ustawieniach lub zapytaj osobę, do której należy.",
@@ -3967,7 +3967,6 @@
       "paidBefore": "To, co wykonano wcześniej, mogło kosztować.",
       "connectorGone": "Ten konektor został wyłączony lub nie ma już pułapu wydatków, dlatego tej akcji nie wykonano. Sprawdź go w ustawieniach marketplace.",
       "handoff": "Twoja decyzja została zapisana, ale przejęcie nie zostało ukończone. Sprawdź stan uruchomienia, zanim uruchomisz je ponownie.",
-      "companyPaid": "Do tego potrzebna jest aktywna firma. To, co wykonano wcześniej, mogło kosztować. Najpierw to sprawdź, zanim wybierzesz firmę i spróbujesz ponownie.",
       "stoppedAnswer": "Odpowiedź wcześniejszego modelu",
       "stoppedAnswerNote": "Pracę zatrzymano, zanim odpowiedział kolejny model. To tylko odpowiedź modelu zapytanego wcześniej. Może być niepełna lub błędna i mogła kosztować.",
       "general": "Komunikat serwera:"

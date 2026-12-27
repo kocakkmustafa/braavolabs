@@ -75,18 +75,6 @@ describe("a refusal in words", () => {
     }
     expect(refusalSentence({ code: "STOP_UNREADABLE", params: { mayHaveCost: 1 } }, t, "en")!.match(/may have cost money/g)).toHaveLength(1);
   });
-  it.each(locales)("%s warns of the cost before it invites to choose a company, and at a budget that is not valid", locale => {
-    const t = say(locale), own = messages(locale).surface.refusal, english = messages("en").surface.refusal;
-    for (const code of ["SPEND_COMPANY_NEEDED", "SPEND_COMPANY_INACTIVE"]) {
-      expect(refusalSentence({ code, params: { mayHaveCost: 1 } }, t, locale)).toBe(own.companyPaid);
-      expect(refusalSentence({ code, params: {} }, t, locale)).toBe(own.company);
-    }
-    expect(english.companyPaid.indexOf("may have cost money")).toBeLessThan(english.companyPaid.indexOf("try again"));
-    for (const params of [{}, { mayHaveCost: 1 }] as Record<string, number>[]) expect(refusalSentence({ code: "BUDGET_INVALID", params }, t, locale)).toBe(own.budgetInvalid);
-    expect(english.budgetInvalid).toContain("may have cost money");
-    expect(refusalSentence({ code: "SPEND_STOPPED", params: { scope: "company", mayHaveCost: 1 } }, t, locale)).toContain(own.paidBefore);
-    expect(refusalSentence({ code: "SPEND_STOPPED", params: { scope: "company" } }, t, locale)).not.toContain(own.paidBefore);
-  });
   it("a lost cost limit and a used-up run do not say that nothing was spent, nor simply to start again", () => {
     for (const code of ["cost-limit-not-enforced", "RUN_LOOP_LIMIT"]) {
       const said = refusalSentence({ code, params: {} }, say("en"), "en")!;

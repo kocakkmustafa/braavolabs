@@ -3940,7 +3940,7 @@
       "jobLimit": "Se agotó un límite fijado para esta tarea, así que no continuó. El trabajo ya realizado puede haber costado dinero. Revisa los límites de la tarea antes de volver a iniciarla.",
       "costShare": "Esta ejecución costó {costUsd}. Es más del {percent} % de su presupuesto de {budgetUsd}, por eso se detuvo.",
       "connectorCap": "Se alcanzó el tope de gasto de este conector, por eso no se ejecutó esta acción. Aumenta el tope en la configuración del marketplace.",
-      "budgetInvalid": "El presupuesto no es válido, así que no se continuó. El trabajo que ya se ejecutó puede haber costado dinero. Corrige el presupuesto antes de volver a iniciar.",
+      "budgetInvalid": "El presupuesto no es válido, así que no se continuó. Corrígelo antes de volver a iniciar.",
       "unreadable": "No se pudo comprobar un límite de gasto o un ajuste de detención, por eso no se continuó. Lo que se ejecutó antes puede haber costado dinero. Revísalo antes de volver a intentarlo más tarde.",
       "key": "Para esto se necesita tu propia clave de proveedor. Agrega una en la configuración o revisa la que ya está.",
       "memberKey": "La clave de proveedor personal que necesita esta llamada no se pudo usar aquí. Revisa la clave en la configuración o pregunta a la persona a la que pertenece.",
@@ -3967,7 +3967,6 @@
       "paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
       "connectorGone": "Este conector se desactivó o ya no tiene tope de gasto, por eso no se ejecutó esta acción. Revísalo en la configuración del marketplace.",
       "handoff": "Tu decisión se guardó, pero el relevo no se completó. Mira el estado de la ejecución antes de volver a iniciarla.",
-      "companyPaid": "Para esto se necesita una empresa activa. Lo que se ejecutó antes puede haber costado dinero. Revísalo primero, antes de elegir una empresa e intentarlo de nuevo.",
       "stoppedAnswer": "Respuesta de un modelo anterior",
       "stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",
       "general": "Mensaje del servidor:"

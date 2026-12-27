@@ -3940,7 +3940,7 @@
       "jobLimit": "Bu görev için belirlenen bir sınıra ulaşıldığı için devam edilmedi. Daha önce yapılan işler ücretli olmuş olabilir. Yeniden başlatmadan önce görevin sınırlarını kontrol edin.",
       "costShare": "Bu çalıştırmanın maliyeti {costUsd}. Bu, {budgetUsd} tutarındaki bütçesinin %{percent} oranını aştığı için çalıştırma durduruldu.",
       "connectorCap": "Bu bağlayıcının harcama sınırına ulaşıldığı için bu işlem yapılmadı. Sınırı pazar yeri ayarlarından yükseltin.",
-      "budgetInvalid": "Bütçe geçerli olmadığı için devam edilmedi. Daha önce yapılan işler ücretli olmuş olabilir. Yeniden başlatmadan önce bütçeyi düzeltin.",
+      "budgetInvalid": "Bütçe geçerli olmadığı için devam edilmedi. Yeniden başlatmadan önce bütçeyi düzeltin.",
       "unreadable": "Bir harcama limiti ya da durdurma ayarı kontrol edilemediği için devam edilmedi. Öncesinde yapılanlar ücretli olmuş olabilir. Daha sonra yeniden denemeden önce bunlara bakın.",
       "key": "Bunun için kendi sağlayıcı anahtarınız gerekiyor. Ayarlardan bir anahtar ekleyin ya da mevcut anahtarı kontrol edin.",
       "memberKey": "Bu çağrı için gereken kişisel sağlayıcı anahtarı burada kullanılamadı. Ayarlardan anahtarı kontrol edin ya da anahtarın sahibine sorun.",
@@ -3967,7 +3967,6 @@
       "paidBefore": "Bundan önce yapılanlar ücretli olmuş olabilir.",
       "connectorGone": "Bu bağlayıcı kapatıldığı ya da artık bir harcama sınırı olmadığı için bu işlem yapılmadı. Pazar yeri ayarlarından kontrol edin.",
       "handoff": "Kararınız kaydedildi, ancak devir tamamlanmadı. Çalıştırmayı yeniden başlatmadan önce durumuna bakın.",
-      "companyPaid": "Bunun için etkin bir şirket gerekiyor. Bundan önce yapılanlar ücretli olmuş olabilir. Bir şirket seçip yeniden denemeden önce bunlara bakın.",
       "stoppedAnswer": "Daha önce sorulan modelin yanıtı",
       "stoppedAnswerNote": "İş, sonraki model yanıt vermeden durduruldu. Bu yalnızca daha önce sorulan bir modelin yanıtıdır. Eksik ya da yanlış olabilir ve ücretli olmuş olabilir.",
       "general": "Sunucunun iletisi:"

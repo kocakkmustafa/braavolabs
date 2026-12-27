@@ -3940,7 +3940,7 @@
       "jobLimit": "Se ha agotado un límite fijado para esta tarea, así que no continuó. El trabajo ya realizado puede haber costado dinero. Revisa los límites de la tarea antes de volver a iniciarla.",
       "costShare": "Esta ejecución ha costado {costUsd}. Es más del {percent} % de su presupuesto de {budgetUsd}, por eso se detuvo.",
       "connectorCap": "Se ha alcanzado el tope de gasto de este conector, por eso no se ha ejecutado esta acción. Sube el tope en los ajustes del marketplace.",
-      "budgetInvalid": "El presupuesto no es válido, así que no se ha continuado. El trabajo que ya se ha ejecutado puede haber costado dinero. Corrige el presupuesto antes de volver a iniciar.",
+      "budgetInvalid": "El presupuesto no es válido, así que no se ha continuado. Corrígelo antes de volver a iniciar.",
       "unreadable": "No se ha podido comprobar un límite de gasto o un ajuste de parada, por eso no se ha continuado. Lo que se ejecutó antes puede haber costado dinero. Revísalo antes de volver a intentarlo más tarde.",
       "key": "Para esto hace falta tu propia clave de proveedor. Añade una en los ajustes o revisa la que ya hay.",
       "memberKey": "La clave de proveedor personal que necesita esta llamada no se pudo usar aquí. Revisa la clave en los ajustes o pregunta a la persona a la que pertenece.",
@@ -3967,7 +3967,6 @@
       "paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
       "connectorGone": "Este conector se ha desactivado o ya no tiene tope de gasto, por eso no se ha ejecutado esta acción. Revísalo en los ajustes del marketplace.",
       "handoff": "Tu decisión se ha guardado, pero el relevo no se ha completado. Mira el estado de la ejecución antes de volver a iniciarla.",
-      "companyPaid": "Para esto hace falta una empresa activa. Lo que se ejecutó antes puede haber costado dinero. Revísalo primero, antes de elegir una empresa e intentarlo de nuevo.",
       "stoppedAnswer": "Respuesta de un modelo anterior",
       "stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",
       "general": "Mensaje del servidor:"
