@@ -21,7 +21,7 @@ import { decrypt } from "../../../lib/encryption";
 import { env } from "../../../config/env";
 import { AppError } from "../../../middleware/error";
 import { logger } from "../../../lib/logger";
-import { callUnconfirmed } from "../call-outcome";
+import { beforeCall, CALL_REQUEST_MS, callUnconfirmed } from "../call-outcome";
 import type { VoiceProviderAdapter } from "../voice.service";
 
 interface VapiCredentials {
@@ -60,19 +60,24 @@ async function getVapiCredentials(voiceAgentId: string): Promise<VapiCredentials
 
 export const vapiAdapter: VoiceProviderAdapter = {
   async placeOutboundCall(input) {
-    const creds = await getVapiCredentials(input.voiceAgent.id);
-    const cfg = (input.voiceAgent.voiceConfig ?? {}) as Record<string, unknown>;
-    const assistantId = (cfg.assistantId as string) ?? creds.defaultAssistantId;
-    const phoneNumberId = (cfg.phoneNumberId as string) ?? creds.phoneNumberId;
-    if (!assistantId || !phoneNumberId) {
-      throw new AppError(
-        503,
-        "Vapi voice agent missing assistantId or phoneNumberId in voiceConfig",
-      );
-    }
+    const { creds, assistantId, phoneNumberId } = await beforeCall(async () => {
+      const creds = await getVapiCredentials(input.voiceAgent.id);
+      const cfg = (input.voiceAgent.voiceConfig ?? {}) as Record<string, unknown>;
+      const assistantId = (cfg.assistantId as string) ?? creds.defaultAssistantId;
+      const phoneNumberId = (cfg.phoneNumberId as string) ?? creds.phoneNumberId;
+      if (!assistantId || !phoneNumberId) {
+        throw new AppError(
+          503,
+          "Vapi voice agent missing assistantId or phoneNumberId in voiceConfig",
+        );
+      }
+      return { creds, assistantId, phoneNumberId };
+    });
 
     const res = await fetch("https://api.vapi.ai/call", {
       method: "POST",
+      // Also covers reading the answer. After it the call counts as unconfirmed (voice.service.ts).
+      signal: AbortSignal.timeout(CALL_REQUEST_MS),
       headers: {
         Authorization: `Bearer ${creds.apiKey}`,
         "Content-Type": "application/json",

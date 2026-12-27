@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 
-export type FailureKind = "session" | "forbidden" | "network" | "rateLimit" | "timeout" | "stopped" | "seat" | "planPaid" | "modelEnded" | "generic";
+export type FailureKind = "session" | "forbidden" | "network" | "rateLimit" | "timeout" | "stopped" | "seat" | "planPaid" | "modelEnded" | "paidBefore" | "generic";
 
 /** Only locally translated control-flow messages may opt in to direct display. */
 export class LocalizedUiError extends Error {}
@@ -16,6 +16,8 @@ export function classifyFailure(error: unknown): FailureKind {
   if (record.code === "SEAT_REQUIRED") return "seat"; // EK4-04
   if (record.code === "PLAN_ALREADY_PAID") return "planPaid"; // EK4-04
   if (record.code === "MODEL_NOT_OFFERED") return "modelEnded";
+  if (record.code === "REQUEST_RESULT_GONE" || record.code === "REQUEST_OUTCOME_UNKNOWN") return "paidBefore";
+  if (record.code === "REQUEST_RUNNING") return "timeout";
   if (record.status === 403) return "forbidden";
   if (record.status === 429) return "rateLimit";
   if (record.status === 408 || record.status === 504 || record.name === "TimeoutError" || record.code === "REQUEST_TIMEOUT") return "timeout";

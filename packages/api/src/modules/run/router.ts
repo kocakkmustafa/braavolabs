@@ -1,3 +1,4 @@
+import { paidOnce } from "../../middleware/paid-once";
 import type { Prisma } from "@prisma/client";
 import { approvalsWait } from "../approval/wait-switch";
 import { controlsJustSent } from "../external/n8n-approval";
@@ -289,7 +290,7 @@ runRouter.get("/:id", async (req, res, next) => {
 //
 // The UI labels the result as an "AI explanation" — it's a best-effort
 // interpretation of the error string, not a guarantee.
-runRouter.post("/:id/explain", explainLimiter, async (req, res, next) => {
+runRouter.post("/:id/explain", paidOnce("run.explain"), explainLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const runIdParam = req.params.id as string;

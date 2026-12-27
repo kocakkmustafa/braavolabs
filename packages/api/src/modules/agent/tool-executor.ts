@@ -193,7 +193,7 @@ async function enforceTenantScopedCompany(
  */
 const SECONDARY_ID_VALIDATORS: Record<
   string,
-  (id: string, tenantId: string) => Promise<boolean>
+  (id: string, tenantId: string, companyId?: string) => Promise<boolean>
 > = {
   contactId: async (id, tenantId) =>
     !!(await prisma.contact.findFirst({ where: { id, company: { tenantId } }, select: { id: true } })),
@@ -206,8 +206,9 @@ const SECONDARY_ID_VALIDATORS: Record<
   // VoiceAgent → companyId → company.tenantId. make_outbound_call takes a
   // voiceAgentId; it is money-touching (approval-gated) and placeOutboundCall
   // re-scopes, but validating here makes the executor the single chokepoint.
-  voiceAgentId: async (id, tenantId) =>
-    !!(await prisma.voiceAgent.findFirst({ where: { id, company: { tenantId } }, select: { id: true } })),
+  // A run calls only with the voice agent, number and key of its own company.
+  voiceAgentId: async (id, tenantId, companyId) =>
+    !!(await prisma.voiceAgent.findFirst({ where: { id, company: { ...(companyId !== undefined ? { id: companyId } : {}), tenantId } }, select: { id: true } })),
   // external_control acts on a tenant's connected automation — the connection
   // must belong to the acting tenant (ExternalConnection is tenant-scoped
   // directly, not via company).
@@ -232,6 +233,8 @@ export async function enforceTenantScopedSecondaryIds(
   input: unknown,
   tenantId: string,
   toolName: string,
+  /** The company the run works for, when there is one. */
+  companyId?: string,
 ): Promise<void> {
   if (!input || typeof input !== "object") return;
   const obj = input as Record<string, unknown>;
@@ -259,7 +262,7 @@ export async function enforceTenantScopedSecondaryIds(
       throw new Error(`Tenant isolation violation: ${key} must be a string`);
     }
     if (value.length === 0) continue;
-    if (!(await validator(value, tenantId))) {
+    if (!(await validator(value, tenantId, companyId))) {
       throw new Error(
         `Tenant isolation violation: ${key} "${value}" does not belong to tenant "${tenantId}"`,
       );
@@ -829,7 +832,7 @@ export async function executeTool(
     // tenant-isolated table must trace back to this tenant. Otherwise an
     // agent prompt-injection can mutate a victim tenant's CRM/draft/seq.
     // Fails closed on unrecognised `*Id` fields (FINDINGS H2).
-    await enforceTenantScopedSecondaryIds(scopedInput, context.tenantId, toolName);
+    await enforceTenantScopedSecondaryIds(scopedInput, context.tenantId, toolName, context.companyId);
     if (!dynamicTool && tool.meta?.injectTenantId) scopedInput = withActingScope(toolName, scopedInput, context.tenantId, context.companyId);
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
