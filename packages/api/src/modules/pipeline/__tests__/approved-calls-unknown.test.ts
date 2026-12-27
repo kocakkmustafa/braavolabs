@@ -89,6 +89,18 @@ describe("a question a person answered", () => {
   });
 });
 
+describe("a control of an outside automation that a person allowed", () => {
+  it("is not told as not run: the decision sent it, and its result stands in a message of its own", async () => {
+    h.type = "EXTERNAL_CONTROL";
+    const out = await run();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    const { content } = out.messages.find(m => m.role === "tool")!;
+    expect(content).not.toMatch(/was not run|not a replayable/);
+    expect(content).toContain("messages below");
+    expect(content).toContain("Do not repeat");
+  });
+});
+
 describe("R1 an UNKNOWN paid outcome is recorded as UNKNOWN", () => {
   it("approval metadata.execution.state = UNKNOWN; log action approval.run_outcome_unknown (not approval.run_skipped)", async () => {
     const out = await run();

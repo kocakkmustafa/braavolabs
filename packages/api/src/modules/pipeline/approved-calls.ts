@@ -79,7 +79,7 @@ export interface RunApprovedPausedCallsArgs {
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, answered = false): string {
+function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, type?: string): string {
   switch (outcome.state) {
     case "RAN":
       return JSON.stringify(output ?? {});
@@ -97,7 +97,11 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
         return JSON.stringify({ error: `The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. ${NOT_RUN_SUFFIX}` });
       }
       // A question, not an action: what the answer means stands in the note after the results (buildApprovalResumeGuidance).
-      if (answered) return JSON.stringify({ error: "This call asked a person, who has answered. The platform ran nothing for it. What the answer means stands in the messages below." });
+      if (type === "INPUT") return JSON.stringify({ error: "This call asked a person, who has answered. The platform ran nothing for it. What the answer means stands in the messages below." });
+      // Sent by the decision itself (approval/control-dispatch.ts), which leaves its result as a message of the run.
+      if (type === "EXTERNAL_CONTROL") {
+        return JSON.stringify({ error: `A person allowed this control of an outside automation, and the platform handled it at that moment, not in this step. How it ended stands in the messages below ("External control ..."); if nothing stands there, its outcome is unknown. ${NOT_RUN_SUFFIX}` });
+      }
       if (outcome.askAgain) return JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." });
       return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
   }
@@ -231,7 +235,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       if (idx >= 0) {
         // RUN_TASK_EFFECTS: the step does not end COMPLETED without an action a person allowed.
         if (transient && process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
-        const content = toolMessageContent(outcome, output, row.type === "INPUT");
+        const content = toolMessageContent(outcome, output, row.type);
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
         await persist();
       }
@@ -242,7 +246,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       .then((now) => !!now && now.consumedAt === null, () => false);
     const idx = pausedToolMessageIndex(messages, approvalId);
     if (row.type !== "SPEND" || !toolName || meta.gate === "step" || meta.input === undefined) {
-      await finish("NOT_RUN", "not a replayable tool call", undefined, idx);
+      await finish("NOT_RUN", row.type === "EXTERNAL_CONTROL" ? "handled when it was allowed, not by the step" : "not a replayable tool call", undefined, idx);
       continue;
     }
     if (row.consumedAt) {
