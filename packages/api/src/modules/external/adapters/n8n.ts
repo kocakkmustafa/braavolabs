@@ -64,25 +64,29 @@ async function* workflowPages(cfg: ExternalConnConfig, timeoutMs?: number): Asyn
 // An execution of n8n carries only the id of its workflow. The names are kept in memory per address and key: asked for
 // when an id is new, again after an hour, and after ten minutes when an id was not found (null) or nobody answered.
 const NAMES_KEPT_MS = 3_600_000, NAMES_AGAIN_MS = 600_000, NAMES_TIME_MS = 12_000, NAMES_CONNECTIONS = 500, NAMES_EACH = 1_000;
-const knownNames = new Map<string, { at: number; names: Map<string, string | null> }>();
+const knownNames = new Map<string, { at: number; whole: boolean; names: Map<string, string | null> }>();
 async function workflowNames(cfg: ExternalConnConfig, ids: string[]): Promise<Map<string, string | null>> {
   if (!ids.length) return new Map();
   const key = createHash("sha256").update(`${cfg.baseUrl}\n${cfg.apiKey}`).digest("hex");
   let known = knownNames.get(key);
-  const kept = known && ids.every(id => known!.names.has(id)) ? (ids.some(id => known!.names.get(id) === null) ? NAMES_AGAIN_MS : NAMES_KEPT_MS) : 0;
+  const kept = known && ids.every(id => known!.names.has(id)) ? (!known.whole || ids.some(id => known!.names.get(id) === null) ? NAMES_AGAIN_MS : NAMES_KEPT_MS) : 0;
   if (!known || Date.now() - known.at >= kept) {
     const listed = new Map<string, string>(), until = Date.now() + NAMES_TIME_MS;
-    let answered = false;
+    let whole = false;
     try {
       for await (const page of workflowPages(cfg, 5_000)) {
-        for (const w of page) if (w?.id != null && typeof w.name === "string" && w.name && listed.size < NAMES_EACH) listed.set(String(w.id), w.name.slice(0, 200));
-        if (Date.now() > until || listed.size >= NAMES_EACH) break;
+        for (const w of page) {
+          const id = providerId(w?.id);
+          if (id && typeof w.name === "string" && w.name && listed.size < NAMES_EACH) listed.set(id, w.name.slice(0, 200));
+        }
+        whole = Date.now() <= until && listed.size < NAMES_EACH;
+        if (!whole) break;
       }
-      answered = true;
-    } catch { /* no right to list, or no answer: what is known stays */ }
-    const names = new Map<string, string | null>(listed);
-    for (const id of ids) if (!names.has(id)) names.set(id, (answered ? null : known?.names.get(id)) ?? null);
-    known = { at: Date.now(), names };
+    } catch { whole = false; /* no right to list, or no answer */ }
+    // A list that was not read to its end takes no known name away.
+    const names = new Map<string, string | null>(whole || (known?.names.size ?? 0) > NAMES_EACH ? listed : [...(known?.names ?? []), ...listed]);
+    for (const id of ids) if (!names.has(id)) names.set(id, known?.names.get(id) ?? null);
+    known = { at: Date.now(), whole, names };
   }
   // The one used last stands last; the first one goes when there are too many.
   knownNames.delete(key);

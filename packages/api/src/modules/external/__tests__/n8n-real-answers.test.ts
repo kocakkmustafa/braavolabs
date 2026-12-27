@@ -68,6 +68,20 @@ it("a key that may not list workflows still brings the executions, without names
   expect(lists()).toBe(1);
 });
 
+it("a list that n8n no longer gives takes no known name away; a new name comes after ten minutes", async () => {
+  const clock = vi.spyOn(Date, "now"), start = Date.now(), later = (minutes: number) => clock.mockReturnValue(start + minutes * 60_000);
+  const name = async () => (await n8nAdapter.fetchExecutions(cfg)).executions[0].workflowName;
+  try {
+    runs = [run("4", "error")];
+    later(0); expect(await name()).toBe("Orders");
+    flows[1].name = "Renamed"; flowStatus = 503;
+    later(61); expect(await name()).toBe("Orders");
+    flowStatus = 200;
+    later(65); expect(await name()).toBe("Orders");
+    later(72); expect(await name()).toBe("Renamed");
+  } finally { clock.mockRestore(); }
+});
+
 it("a waiting execution has no finish time, an ended one has", async () => {
   runs = [run("4", "waiting"), run("3", "success")];
   const { executions } = await n8nAdapter.fetchExecutions(cfg);
