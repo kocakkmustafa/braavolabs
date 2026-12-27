@@ -21,6 +21,7 @@ import {
   type ModelModeConfig,
 } from "@ai-company-os/core";
 import type { AgentLoopResult, runAgentLoop } from "../agent/claude";
+import { keepAnswer } from "./stopped-answer";
 import { computeHeuristicConfidence } from "../research/cascade.service";
 import { parseAutoSelectionEnabled, parseCompanyModelMode } from "../company/model-mode-settings";
 import { PROVIDER_MODELS, LOCAL_PROVIDERS, isModelCompatibleWithProvider, type AIProviderType } from "../../services/ai-client";
@@ -193,7 +194,10 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const allow = allowance(cheap.totalCostUsd);
     if (allow.reason) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
 
-    const strong = await runLoop({ ...loopParams, model: strongModel, budgetUsd: allow.usd });
+    const strong = await runLoop({ ...loopParams, model: strongModel, budgetUsd: allow.usd }).catch((err: unknown) => {
+      // The first answer is paid for: a Stop at the second model must not lose it.
+      throw keepAnswer(err, { text: cheap.finalContent ?? "", provider: clip(cheap.provider), model: clip(cheap.model ?? cheapModel) });
+    });
     const merged: AgentLoopResult = {
       ...strong,
       totalCostUsd: cheap.totalCostUsd + strong.totalCostUsd,

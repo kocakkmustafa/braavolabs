@@ -3940,7 +3940,7 @@
       "jobLimit": "Une limite fixée pour cette tâche est épuisée, elle n’a donc pas continué. Le travail déjà effectué a pu coûter de l’argent. Vérifiez les limites de la tâche avant de relancer.",
       "costShare": "Cette exécution a coûté {costUsd}. C’est plus de {percent} % de son budget de {budgetUsd} ; elle a donc été arrêtée.",
       "connectorCap": "Le plafond de dépenses de ce connecteur est atteint ; cette action n’a donc pas été exécutée. Relevez le plafond dans les paramètres de la place de marché.",
-      "budgetInvalid": "Le budget n’est pas valide, l’opération ne s’est donc pas poursuivie. Corrigez-le avant de relancer.",
+      "budgetInvalid": "Le budget n’est pas valide, l’opération ne s’est donc pas poursuivie. Le travail déjà exécuté a pu coûter de l’argent. Corrigez le budget avant de relancer.",
       "unreadable": "Une limite de dépenses ou un réglage d’arrêt n’a pas pu être vérifié ; l’opération ne s’est donc pas poursuivie. Ce qui a été exécuté avant a pu coûter de l’argent. Examinez-le avant de réessayer plus tard.",
       "key": "Il faut pour cela votre propre clé de fournisseur. Ajoutez-en une dans les paramètres ou vérifiez celle qui s’y trouve.",
       "memberKey": "La clé de fournisseur personnelle nécessaire à cet appel n’a pas pu être utilisée ici. Vérifiez la clé dans les paramètres ou demandez à la personne à qui elle appartient.",
@@ -3967,6 +3967,9 @@
       "paidBefore": "Ce qui a été exécuté avant a pu coûter de l’argent.",
       "connectorGone": "Ce connecteur a été désactivé ou n’a plus de plafond de dépenses ; cette action n’a donc pas été exécutée. Vérifiez-le dans les paramètres de la place de marché.",
       "handoff": "Votre décision a été enregistrée, mais la reprise n’a pas abouti. Regardez l’état de l’exécution avant de la relancer.",
+      "companyPaid": "Il faut pour cela une entreprise active. Ce qui a été exécuté avant a pu coûter de l’argent. Vérifiez-le d’abord, avant de choisir une entreprise et de réessayer.",
+      "stoppedAnswer": "Réponse d’un modèle précédent",
+      "stoppedAnswerNote": "Le travail a été arrêté avant qu’un autre modèle ait répondu. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",
       "general": "Message du serveur :"
     }
   },

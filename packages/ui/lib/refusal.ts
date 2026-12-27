@@ -74,7 +74,7 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
 };
 
 /** Sentences that say of themselves that money may have been spent. */
-const SAYS_COST: ReadonlySet<string> = new Set(["budgetUsed", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare"]);
+const SAYS_COST: ReadonlySet<string> = new Set(["budgetUsed", "budgetInvalid", "companyPaid", "jobLimit", "unreadable", "afterWork", "afterAction", "stoppedAfterWork", "outcomeUnknown", "costShare"]);
 
 /** A job stops at its money, or at its time, steps, tokens or retries: only the first is "raise the budget". */
 const sentenceOf = ({ code, params }: ErrorReason): Sentence | undefined =>
@@ -85,7 +85,12 @@ function ownSentence({ code, params }: ErrorReason, t: Say): string | null {
   if (code === "RUN_LOOP_LIMIT") return t("app.runCost.loopLimitReached");
   if (code === "cost-limit-not-enforced") return t("app.runCost.limitLost");
   if (code !== "SPEND_STOPPED") return null;
-  return withScope(t("app.runCost.stepLimitReached"), params, t);
+  return withCost(withScope(t("app.runCost.stepLimitReached"), params, t), params, t);
+}
+
+/** Something was sent or paid before this refusal. */
+function withCost(said: string, params: ErrorReason["params"], t: Say): string {
+  return params.mayHaveCost ? `${said}${said.endsWith("。") ? "" : " "}${t("surface.refusal.paidBefore")}` : said;
 }
 
 /** The sentence and whose limit it is, when the server says that. */
@@ -100,7 +105,9 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
   if (own) return own;
   const sentence = sentenceOf(reason);
   if (!sentence) return null;
-  const { key, money = [], count = [], name = [] } = sentence;
+  const { money = [], count = [], name = [] } = sentence;
+  // "Choose one, then try again" is not said before the warning that earlier work may have cost money.
+  const key = sentence.key === "company" && reason.params.mayHaveCost ? "companyPaid" : sentence.key;
   const values: Record<string, string> = {};
   for (const field of [...money, ...count, ...name]) {
     const value = reason.params[field];
@@ -109,9 +116,19 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
     values[field] = typeof value === "string" ? value : money.includes(field) ? formatCurrency(value, "USD", locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value, locale);
   }
   const plain = t(`surface.refusal.${key}`, values);
-  // Something was sent or paid before this refusal.
-  const said = reason.params.mayHaveCost && !SAYS_COST.has(key) ? `${plain}${plain.endsWith("。") ? "" : " "}${t("surface.refusal.paidBefore")}` : plain;
+  const said = SAYS_COST.has(key) ? plain : withCost(plain, reason.params, t);
   return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
+}
+
+export type StoppedAnswer = { text: string; model: string | null };
+
+/** The answer of an earlier model that a Stop left behind (api `modules/pipeline/stopped-answer.ts`). Only of a step without a result:
+ * a step that waits in a running run is asked again, and a finished one has its own result. */
+export function readStoppedAnswer(step: { status: string; output?: unknown }, live: boolean): StoppedAnswer | null {
+  if (step.status !== "FAILED" && (step.status !== "PENDING" || live)) return null;
+  const kept = (step.output as { stoppedAnswer?: { text?: unknown; model?: unknown } | null } | null | undefined)?.stoppedAnswer;
+  if (typeof kept?.text !== "string" || !kept.text.trim()) return null;
+  return { text: kept.text, model: typeof kept.model === "string" && kept.model ? kept.model : null };
 }
 
 export type Said = { said: string; detail: string | null };

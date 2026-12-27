@@ -29,6 +29,7 @@ vi.mock("../research.service", () => ({startResearch: m.research, startCompare: 
 import { researchRouter } from "../research.router";
 import { runTenantSelectedCascade } from "../cascade.service";
 import { AppError, errorHandler } from "../../../middleware/error";
+import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { encryptForTenant } from "../../../lib/encryption";
 import { env } from "../../../config/env";
 
@@ -275,5 +276,39 @@ describe("HTTP validation and shared legacy boundaries", () => {
     const result = await request("/cascade", {prompt: payload.prompt, secondOpinion: true});
     expect(result.status).toBe(200); expect(result.body.escalated).toBe(true);
     expect(result.body.attempts).toHaveLength(2); expect(m.run).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a Stop at a later model", () => {
+  const LOW = "I cannot answer that, insufficient information.";
+  /** Each model in its order: a text is its answer, an error ends its call. */
+  const ask = async (...calls: (string | Error)[]) => {
+    m.configs.mockResolvedValue([row("ZHIPU", "glm-4.7-flash"), row("CEREBRAS", "gpt-oss-120b", 1), row("ANTHROPIC", "claude-opus-4", 2)]);
+    let i = 0;
+    m.run.mockImplementation(async config => {
+      const next = calls[i++]!;
+      if (typeof next !== "string") throw next;
+      return completion(config.aiConfigOverride.provider, config.aiConfigOverride.model, next);
+    });
+    const result = await request("/cascade", {prompt: payload.prompt});
+    expect(m.run).toHaveBeenCalledTimes(calls.length);
+    return {...result, asked: m.run.mock.calls.map(([config]) => config.aiConfigOverride.provider as string)};
+  };
+  it("hands over the answer that was already paid for beside the same refusal", async () => {
+    const result = await ask(LOW, new ScopeStopError("Global stop is engaged (company)"));
+    expect(result.status).toBe(409);
+    expect(result.body).toEqual({error: "Global stop is engaged (company)", code: "SCOPE_STOPPED",
+      errorReason: {code: "SCOPE_STOPPED", params: expect.objectContaining({mayHaveCost: 1})},
+      stoppedAnswer: {text: LOW, provider: result.asked[0], model: expect.any(String)}});
+  });
+  it("of two answers the better one", async () => {
+    const result = await ask(`${LOW} CONFIDENCE: 0.2`, "Perhaps it is the second one, I am not sure about that.\nCONFIDENCE: 0.4", new ScopeStopError("Global stop is engaged (company)"));
+    expect(result.body.stoppedAnswer).toMatchObject({provider: result.asked[1], text: expect.stringContaining("the second one")});
+  });
+  it("at the first model there is none, and nothing is said of a cost", async () => {
+    const result = await ask(new ScopeStopError("Global stop is engaged (company)"));
+    expect(result.status).toBe(409);
+    expect(result.body).not.toHaveProperty("stoppedAnswer");
+    expect(result.body.errorReason.params).not.toHaveProperty("mayHaveCost");
   });
 });

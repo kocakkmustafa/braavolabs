@@ -3940,7 +3940,7 @@
       "jobLimit": "Un limite fissato per questa attività è esaurito, quindi non è andata avanti. Il lavoro già svolto potrebbe essere costato denaro. Controlla i limiti dell’attività prima di avviare di nuovo.",
       "costShare": "Questa esecuzione è costata {costUsd}. È più del {percent}% del suo budget di {budgetUsd}, quindi è stata fermata.",
       "connectorCap": "Il tetto di spesa di questo connettore è stato raggiunto, quindi l’azione non è stata eseguita. Aumenta il tetto nelle impostazioni del marketplace.",
-      "budgetInvalid": "Il budget non è valido, quindi non si è proseguito. Correggilo prima di avviare di nuovo.",
+      "budgetInvalid": "Il budget non è valido, quindi non si è proseguito. Il lavoro già eseguito potrebbe essere costato denaro. Correggi il budget prima di avviare di nuovo.",
       "unreadable": "Non è stato possibile verificare un limite di spesa o un’impostazione di arresto, quindi non si è proseguito. Ciò che è stato eseguito prima potrebbe essere costato denaro. Controllalo prima di riprovare più tardi.",
       "key": "Per questo serve una tua chiave del fornitore. Aggiungine una nelle impostazioni o controlla quella presente.",
       "memberKey": "La chiave personale del fornitore che serve a questa chiamata non si è potuta usare qui. Controlla la chiave nelle impostazioni o chiedi alla persona a cui appartiene.",
@@ -3967,6 +3967,9 @@
       "paidBefore": "Ciò che è stato eseguito prima potrebbe essere costato denaro.",
       "connectorGone": "Questo connettore è stato disattivato o non ha più un tetto di spesa, quindi l’azione non è stata eseguita. Controllalo nelle impostazioni del marketplace.",
       "handoff": "La tua decisione è stata salvata, ma il passaggio non è stato completato. Guarda lo stato dell’esecuzione prima di avviarla di nuovo.",
+      "companyPaid": "Per questo serve un’azienda attiva. Ciò che è stato eseguito prima potrebbe essere costato denaro. Controllalo prima di scegliere un’azienda e riprovare.",
+      "stoppedAnswer": "Risposta di un modello precedente",
+      "stoppedAnswerNote": "Il lavoro è stato fermato prima che un altro modello rispondesse. Questa è solo la risposta di un modello interrogato prima. Può essere incompleta o errata e potrebbe essere costata denaro.",
       "general": "Messaggio del server:"
     }
   },

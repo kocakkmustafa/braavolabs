@@ -11,13 +11,14 @@
  *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
  *   S7  a run ended by a hard stop whose step still works: the Stop ends that step too, the run keeps its own reason
  *   S8  a Stop pressed several times pushes once
+ *   S9  a Stop between the two models of a cascade: no second call, the first answer is kept with the step
  *   H   the hard stop of one run, with the switch OFF: no further turn, its own end stays, its approvals end with it
  */
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,8 +29,9 @@ const TEST_REDIS_URL = process.env.TEST_REDIS_URL;
 if (TEST_REDIS_URL) process.env.REDIS_URL = TEST_REDIS_URL;
 
 const TOOL = "ony05_note";
-/** The provider: its first answer asks for the tool, every later one ends the step. `during` runs while an answer is on its way. */
-const wire = vi.hoisted(() => ({ calls: 0, sent: "", during: undefined as undefined | (() => Promise<unknown>) }));
+/** The provider: its first answer asks for the tool, every later one ends the step. `during` runs while an answer is on its way.
+ * With `answer`, every answer is that text and asks for nothing. */
+const wire = vi.hoisted(() => ({ calls: 0, sent: "", answer: "", during: undefined as undefined | (() => Promise<unknown>) }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
   safeExternalFetch: async (_url: string, init?: { body?: unknown }) => {
@@ -37,8 +39,8 @@ vi.mock("../../lib/ssrf", async original => ({
     wire.calls += 1;
     wire.sent = JSON.stringify(body.messages);
     await wire.during?.();
-    const asks = !body.messages.some(m => m.role === "tool");
-    const message = asks
+    const asks = !wire.answer && !body.messages.some(m => m.role === "tool");
+    const message = wire.answer ? { content: wire.answer } : asks
       ? { content: "", tool_calls: [{ id: "c1", type: "function", function: { name: TOOL, arguments: "{}" } }] }
       : { content: "done" };
     return new Response(JSON.stringify({ model: body.model, choices: [{ message, finish_reason: asks ? "tool_calls" : "stop" }],
@@ -448,4 +450,54 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     expect(await refusals(runId)).toHaveLength(6);
     expect(pushes(runId)).toBe(1);
   }, LONG);
+
+  describe("S9 the step asks a cheap model first and would ask a second one", () => {
+    const FIRST = "I cannot answer that, insufficient information.";
+    let before: string;
+    beforeEach(async () => {
+      wire.answer = FIRST;
+      before = (await db.agent.findUniqueOrThrow({ where: { id: agentId } })).model;
+      await db.agent.update({ where: { id: agentId }, data: { tools: [], model: "zai-glm-4.7", modelMode: "CASCADE", modelModeConfig: { cheapModel: "gpt-oss-120b" } } });
+    });
+    afterEach(async () => {
+      wire.answer = "";
+      wire.during = undefined;
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+      await db.agent.update({ where: { id: agentId }, data: { tools: [TOOL], model: before, modelMode: null, modelModeConfig: Prisma.DbNull } });
+    });
+    const kept = { stoppedAnswer: { text: FIRST, provider: "CEREBRAS", model: "gpt-oss-120b" } };
+
+    it("without a Stop both models are asked and no answer is kept apart", async () => {
+      const over = await ended(await startRun());
+      expect(over.status).toBe("COMPLETED");
+      expect(wire.calls).toBe(2);
+      expect(over.steps[0].output).not.toHaveProperty("stoppedAnswer");
+    }, LONG);
+
+    it.each([
+      ["the run is cancelled by the Stop", () => engage(), "CANCELLED", "PENDING"],
+      ["the fan-out missed the run", () => latchOnly(), "FAILED", "FAILED"],
+    ] as const)("%s: no second call, the first answer is handed over with the run", async (_name, stop, runStatus, stepStatus) => {
+      let pressed = false;
+      wire.during = async () => { if (!pressed) { pressed = true; await stop(); } };
+      const over = await ended(await startRun());
+      expect(wire.calls).toBe(1);
+      expect(over).toMatchObject({ status: runStatus, steps: [{ status: stepStatus, output: kept }] });
+      const read = await call("GET", `/runs/${over.id}`);
+      expect(read.body.steps[0].output).toEqual(kept);
+      expect(Number(over.steps[0].costUsd)).toBeGreaterThan(0); // what the first answer cost stays counted
+    }, LONG);
+
+    it("a hard stop of the run does the same", async () => {
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      let id = "";
+      const gate = Promise.withResolvers<void>();
+      wire.during = async () => { await gate.promise; expect((await call("POST", `/governance/hard-stop/${id}`, { reason: "enough" })).status).toBe(200); };
+      id = await startRun();
+      gate.resolve();
+      const over = await ended(id);
+      expect(wire.calls).toBe(1);
+      expect(over).toMatchObject({ status: "FAILED", error: "Hard stop: enough", steps: [{ output: kept }] });
+    }, LONG);
+  });
 });

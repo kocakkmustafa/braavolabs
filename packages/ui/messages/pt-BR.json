@@ -3940,7 +3940,7 @@
       "jobLimit": "Um limite definido para esta tarefa se esgotou, então ela não continuou. O trabalho já realizado pode ter custado dinheiro. Confira os limites da tarefa antes de iniciar de novo.",
       "costShare": "Esta execução custou {costUsd}. Isso é mais de {percent}% do orçamento de {budgetUsd}, por isso ela foi parada.",
       "connectorCap": "O teto de gastos deste conector foi atingido, por isso esta ação não foi executada. Aumente o teto nas configurações do marketplace.",
-      "budgetInvalid": "O orçamento não é válido, por isso não houve continuidade. Corrija-o antes de iniciar de novo.",
+      "budgetInvalid": "O orçamento não é válido, por isso não houve continuidade. O trabalho já executado pode ter custado dinheiro. Corrija o orçamento antes de iniciar de novo.",
       "unreadable": "Não foi possível verificar um limite de gastos ou uma configuração de parada, por isso não houve continuidade. O que foi executado antes pode ter custado dinheiro. Confira isso antes de tentar novamente mais tarde.",
       "key": "Isto precisa de uma chave de provedor sua. Adicione uma nas configurações ou confira a que já está lá.",
       "memberKey": "A chave de provedor pessoal de que esta chamada precisa não pôde ser usada aqui. Confira a chave nas configurações ou pergunte à pessoa a quem ela pertence.",
@@ -3967,6 +3967,9 @@
       "paidBefore": "O que foi executado antes pode ter custado dinheiro.",
       "connectorGone": "Este conector foi desativado ou não tem mais um teto de gastos, por isso esta ação não foi executada. Confira-o nas configurações do marketplace.",
       "handoff": "Sua decisão foi salva, mas a transferência não foi concluída. Veja o estado da execução antes de iniciá-la de novo.",
+      "companyPaid": "Isto precisa de uma empresa ativa. O que foi executado antes pode ter custado dinheiro. Veja isso primeiro, antes de escolher uma empresa e tentar novamente.",
+      "stoppedAnswer": "Resposta de um modelo anterior",
+      "stoppedAnswerNote": "O trabalho foi interrompido antes que outro modelo respondesse. Esta é apenas a resposta de um modelo consultado antes. Ela pode estar incompleta ou errada e pode ter custado dinheiro.",
       "general": "Mensagem do servidor:"
     }
   },

@@ -3940,7 +3940,7 @@
       "jobLimit": "Batas yang ditetapkan untuk tugas ini sudah habis, jadi tugas tidak dilanjutkan. Pekerjaan yang sudah berjalan mungkin sudah menimbulkan biaya. Periksa batas tugas sebelum memulai lagi.",
       "costShare": "Proses ini menghabiskan {costUsd}. Itu lebih dari {percent}% anggarannya sebesar {budgetUsd}, jadi proses dihentikan.",
       "connectorCap": "Batas pengeluaran konektor ini tercapai, jadi tindakan ini tidak dijalankan. Naikkan batasnya di pengaturan marketplace.",
-      "budgetInvalid": "Anggaran tidak valid, jadi ini tidak dilanjutkan. Perbaiki sebelum memulai lagi.",
+      "budgetInvalid": "Anggaran tidak valid, jadi ini tidak dilanjutkan. Pekerjaan yang sudah berjalan mungkin telah menimbulkan biaya. Perbaiki anggaran sebelum memulai lagi.",
       "unreadable": "Batas pengeluaran atau pengaturan penghentian tidak dapat diperiksa, jadi ini tidak dilanjutkan. Yang berjalan sebelumnya mungkin sudah menimbulkan biaya. Periksa hal itu sebelum mencoba lagi nanti.",
       "key": "Ini memerlukan kunci penyedia milik Anda sendiri. Tambahkan di pengaturan atau periksa kunci yang sudah ada.",
       "memberKey": "Kunci penyedia pribadi yang diperlukan panggilan ini tidak dapat digunakan di sini. Periksa kunci di pengaturan atau tanyakan kepada pemiliknya.",
@@ -3967,6 +3967,9 @@
       "paidBefore": "Yang berjalan sebelumnya mungkin sudah menimbulkan biaya.",
       "connectorGone": "Konektor ini dimatikan atau tidak lagi memiliki batas pengeluaran, jadi tindakan ini tidak dijalankan. Periksa di pengaturan marketplace.",
       "handoff": "Keputusan Anda disimpan, tetapi pengambilalihan tidak selesai. Lihat status proses sebelum memulainya lagi.",
+      "companyPaid": "Ini memerlukan perusahaan yang aktif. Yang berjalan sebelumnya mungkin sudah menimbulkan biaya. Periksa dahulu sebelum memilih perusahaan dan mencoba lagi.",
+      "stoppedAnswer": "Jawaban dari model sebelumnya",
+      "stoppedAnswerNote": "Pekerjaan dihentikan sebelum model berikutnya menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
       "general": "Pesan server:"
     }
   },

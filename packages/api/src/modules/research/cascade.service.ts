@@ -61,6 +61,7 @@ import { randomUUID } from "node:crypto";
 import { runAgentLoop } from "../agent/claude";
 import { AppError } from "../../middleware/error";
 import { isSpendBlocked } from "../spend-cap/spend-stop";
+import { keepAnswer, type StoppedAnswer } from "../pipeline/stopped-answer";
 import { cacheTokens, type CacheTokens } from "../spend-cap/route-policy";
 import { listTenantProviderLinks, isCloudBlockedByLocalDefault, LOCAL_DEFAULT_CLOUD_BLOCKED_MESSAGE, type ProviderChainLink } from "../../services/provider-chain";
 import { resolveModelSelections, type ModelSelection } from "../../services/multi-model";
@@ -312,6 +313,8 @@ async function runCascadeWithLinks(
 
   const { sessionId = randomUUID(), ...scope } = opts.scope ?? {};
   let effectiveReasoningEffort: ModelSelection["reasoningEffort"];
+  // The best answer so far, chosen like the cascade chooses its result: a Stop at a later model must not lose it.
+  let best: (StoppedAnswer & { confidence: number }) | undefined;
   const run: CascadeRunner = async (model) => {
     const link = linkByModelId.get(model.id);
     if (!link) {
@@ -366,6 +369,7 @@ async function runCascadeWithLinks(
     // model can never inflate above the structural signal.
     const structural = computeHeuristicConfidence(answer, lastTurn?.stopReason);
     const confidence = selfConfidence != null ? Math.min(structural, selfConfidence) : structural;
+    if (answer.trim() && (!best || confidence >= best.confidence)) best = { text: answer, provider: link.provider, model: model.id, confidence };
     return { answer, confidence, costUsd: result.totalCostUsd };
   };
 
@@ -376,7 +380,9 @@ async function runCascadeWithLinks(
     ...(process.env.PROVIDER_SPEND_CAP === "true" ? { refused: isSpendBlocked } : {}),
   };
 
-  const result = await runCascade(req, models, run, cascadeOpts);
+  const result = await runCascade(req, models, run, cascadeOpts).catch((err: unknown) => {
+    throw keepAnswer(err, best && { text: best.text, provider: best.provider, model: best.model });
+  });
 
   const toAttempt = (a: { model: ModelSpec; confidence: number; costUsd: number }): TenantCascadeAttempt => ({
     provider: linkByModelId.get(a.model.id)?.provider ?? "unknown",
