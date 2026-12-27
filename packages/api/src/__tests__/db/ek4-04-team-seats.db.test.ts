@@ -385,9 +385,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       await db.mobileSubscription.updateMany({ where: { tenantId: seed.tenantId }, data: { lastVerifiedAt: longAgo, ...(answer === "renewed" ? { expiresAt: new Date(Date.now() + 3_600_000) } : {}) } });
       await runWithoutTenant("test:seats", () => sweepIapReverify({
         enabled: true, dryRun: false, shadow: false, configured: true, bundleId: process.env.APPLE_BUNDLE_ID, claim: async () => true, pause: async () => undefined,
-        // Only this test's row; other files share the database.
+        // Only this test's row: rows of other files get an answer that changes nothing (an error would cut the check short).
         verify: async (id, product, options) => {
-          if (id !== apple.chain) throw new Error("not ours");
+          if (id !== apple.chain) return { originalTransactionId: id, status: "paused" as const, startedAt: new Date(), expiresAt: new Date(), autoRenew: false };
           return { ...await verifyAppleReceipt(id, product, options), expiresAt };
         },
       }));
