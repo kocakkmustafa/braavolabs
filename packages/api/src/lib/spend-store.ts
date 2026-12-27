@@ -192,6 +192,9 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
   return { balances };
 }
 
+/** The month turned after the fence was read: the balances are those of the month before. Nothing was written. */
+class PeriodChanged extends Error {}
+
 // The transition is the trusted #620 policy. No external work, retries or
 // dispatch inside the transaction. Only the commit winner receives allow.
 export function spendStore(authority: SpendAuthority, transaction: Transaction = tenantTx): SpendStore {
@@ -199,7 +202,7 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
     async transact(call, action, transition) {
       const { tenantId, callId, binding } = call;
       if (currentTenantId() !== tenantId) throw new Error("Invalid spend tenant");
-      return transaction(async tx => {
+      const attempt = () => transaction(async tx => {
         await tx.spendFence.createMany({ data: [{ tenantId }], skipDuplicates: true });
         const targetRun = action === "reserve" ? authority.target(call) : null;
         const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun, revision: { increment: 1 } } });
@@ -228,7 +231,7 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
           posted = await tx.spendHold.create({ data: { ...key, binding, companyId, projectId, agentId, runId, stepId,
             claimAt, model, keySource, payer, maximum: write.maximum, state: "open" } });
           if (posted.createdAt.getUTCFullYear() !== start.getUTCFullYear() ||
-              posted.createdAt.getUTCMonth() !== start.getUTCMonth()) throw new Error("Spend period changed");
+              posted.createdAt.getUTCMonth() !== start.getUTCMonth()) throw new PeriodChanged("Spend period changed");
           // Only the winning insert can publish. The run activity feed reads
           // committed rows, so rollback and duplicate deliveries are silent.
           for (const scope of monthly) {
@@ -264,6 +267,14 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
         } });
         return result;
       });
+      try {
+        return await attempt();
+      } catch (err) {
+        // Rolled back, nothing sent. An approved call is not refused because of the date: decided once more, from the start,
+        // against the limits of the new month.
+        if (!(err instanceof PeriodChanged)) throw err;
+        return attempt();
+      }
     },
   };
 }

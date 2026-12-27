@@ -133,7 +133,10 @@ when `PROVIDER_SPEND_CAP=true`.
 
 The reservation itself (#714 `reserve` / `resolveHold`, #731 receipt snapshot)
 is unchanged: scopes tenant, company, project, agent, run, job; a null limit is
-"not set"; open holds survive month rollover; settled rows are immutable.
+"not set"; open holds survive month rollover; settled rows are immutable. When
+the month turns between the fence and the hold, the transaction rolls back and is
+decided once more against the limits of the new month; nothing was sent and the
+hold exists once.
 
 ## Metadata-only contract (`budget-contract.ts`)
 
