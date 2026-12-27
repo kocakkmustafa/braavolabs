@@ -1627,7 +1627,7 @@ export async function executeTool(
     // SW-5: nothing was asked for, so the "already requested" mark goes too. If that fails it stays: the safe side.
     if (notSent) await release?.().catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) {
-      const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      const timedOut = mayHaveCalled(err) || (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError"));
       await settlePaidSpend(context, paidReservation, timedOut ? "unknown" : "failed", undefined, notSent);
     }
 
