@@ -197,6 +197,13 @@ async function follow(press: Press, res: Response): Promise<void> {
 export const pressIdOf = (req: Request): string | undefined => typeof req.query.once === "string" ? req.query.once : undefined;
 
 // `any` for the same reason as authMiddleware: beside a real handler a typed one would widen its route parameters.
+/** What is asked for. The yes to an offered cost limit is not part of it: the same start pressed again brings a newer yes, or none. */
+function work(body: unknown): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body ?? null;
+  const { costConsent: _yes, ...asked } = body as Record<string, unknown>;
+  return asked;
+}
+
 export function paidOnce(operation: string, { idsOnly = false } = {}): RequestHandler<any, any, any, any> {
   return async function paidOnceGate(req, res, next) {
     if (req.query.once === undefined) return next();
@@ -209,7 +216,7 @@ export function paidOnce(operation: string, { idsOnly = false } = {}): RequestHa
       const key = once.toLowerCase();
       const press: Press = {
         id: `once_${sha256([tenantId, userId, key])}`, tenantId, userId, operation,
-        content: sha256([key, req.method, req.baseUrl + req.path, canonical(req.body ?? null)]),
+        content: sha256([key, req.method, req.baseUrl + req.path, canonical(work(req.body))]),
       };
       const claim = await prisma.activityLog.createMany({ data: [row(press, false, { content: press.content })], skipDuplicates: true });
       if (claim.count === 0) return await follow(press, res);

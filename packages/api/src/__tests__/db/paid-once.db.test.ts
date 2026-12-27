@@ -179,6 +179,8 @@ d("a paid request that arrives again is not paid again", () => {
     }
     // The order of the fields and the letter case of the id are not the content.
     expect((await send("/own/text", { more: 1, text: "x" }, { once: once.toUpperCase() })).body).toEqual(first.body);
+    // Nor is the yes to a cost limit: the same start asked for again would otherwise be a second one.
+    expect((await send("/own/text", { text: "x", more: 1, costConsent: { quoteId: "q" } }, { once })).body).toEqual(first.body);
     expect(paid).toHaveBeenCalledTimes(3);
   });
 

@@ -72,6 +72,13 @@ describe("one press is paid once", () => {
     expect(d).not.toBe(a);
   });
 
+  it("a start whose answer was lost after the yes to its cost limit: pressed again, it is the same start", async () => {
+    fixture.fetch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(answer(200, { id: "run" }, true));
+    await expect(api.triggerRun("old", "p", {}, { quoteId: "q", upperBoundUsd: null })).rejects.toThrow();
+    await expect(api.triggerRun("old", "p", {})).resolves.toEqual({ id: "run" });
+    expect(new Set(once()).size).toBe(1);
+  });
+
   it("still running: asked again with the same id until the answer is there", async () => {
     fixture.fetch.mockResolvedValueOnce(answer(409, { error: "Still running", code: "REQUEST_RUNNING" })).mockResolvedValueOnce(answer(200, { name: "ready" }));
     const pending = draft("long");

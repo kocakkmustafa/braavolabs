@@ -41,8 +41,8 @@ interface FetchOptions extends RequestInit {
   token?: string;
   /** One total request budget, including body and a single authentication replay. */
   timeoutMs?: number;
-  /** It costs money: the same press is paid once, also when its answer is lost (paid-once.ts). */
-  paid?: boolean;
+  /** It costs money: the same press is paid once, also when its answer is lost (paid-once.ts). A text stands for the content where the body also carries a yes to a cost limit. */
+  paid?: true | string;
 }
 
 export class ApiRequestError extends Error {
@@ -203,7 +203,7 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 /** Same request pipeline as apiFetch, but also returns the response headers (e.g. X-Next-Cursor). */
 export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions = {}): Promise<{ data: T; headers: Headers }> {
   const { paid, ...single } = options;
-  if (paid) return payOnce(`${path}\n${options.body ?? ""}`, id => apiFetchWithHeaders<T>(`${path}?once=${id}`, single), options.signal);
+  if (paid) return payOnce(`${path}\n${paid === true ? options.body ?? "" : paid}`, id => apiFetchWithHeaders<T>(`${path}?once=${id}`, single), options.signal);
   const { token, headers, signal, timeoutMs = 180_000, ...rest } = single;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
@@ -557,7 +557,7 @@ export const api = {
     apiFetch<unknown>(`/runs/${encodeURIComponent(id)}/activity?limit=${limit}`, { token }),
   /** `costConsent` only after an approval (MAL-02): without it the body stays exactly `{ input }`. */
   triggerRun: (token: string, pipelineId: string, input = {}, costConsent?: CostConsent) =>
-    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token, paid: true }),
+    apiFetch<any>(`/pipelines/${pipelineId}/run`, { method: "POST", body: JSON.stringify({ input, costConsent }), token, paid: JSON.stringify(input) }),
 
   // Pre-run cost ESTIMATE (range, never exact) using the tenant's configured
   // provider/model. Labelled as an estimate in the UI; live `costUsd` on the
