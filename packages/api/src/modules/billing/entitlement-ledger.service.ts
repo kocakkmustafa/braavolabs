@@ -181,7 +181,9 @@ function projectRows(tenantId: string, rows: readonly EntitlementRow[], now: Dat
     streamId: winner?.streamId ?? null,
     expiresAt: winner?.expiresAt ?? null,
     autoRenew: winner?.autoRenew ?? null,
-    hasManualReview: streamStates.some((state) => state.planTier === "MANUAL_REVIEW"),
+    // Only while it runs: a plan that ended needs nobody to look at it and does not stand in the way of a new one.
+    hasManualReview: streamStates.some((state) => state.planTier === "MANUAL_REVIEW" &&
+      (state.status === "in_grace_period" || (state.status === "active" && (!state.expiresAt || state.expiresAt > now)))),
   };
 }
 

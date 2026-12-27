@@ -10,6 +10,8 @@ import { getIapProduct } from "./catalog";
  * A session can refresh a previously linked Apple chain. Never create or
  * transfer ownership, process a refund, or provision a manual-review SKU.
  * Unknown and foreign chains have the same result and never reach Apple.
+ * So a purchase whose first payment came late or whose app was closed is skipped here on purpose: nothing on record says
+ * whose it is. The phone that opened the store sheet knows, and takes it up through /verify at its next start.
  */
 export async function restoreOwnedApple(
   tenantId: string,

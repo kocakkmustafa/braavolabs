@@ -76,6 +76,14 @@ async function rowsFor(store: Pick<GoogleLineageStore, "findMany">, f: GoogleLin
         throw conflict();
     return new Map(rows.map(r => [r.tokenDigest, r]));
 }
+/**
+ * What Google just said about this purchase, for the row that records it. Written with the switch off too: Google
+ * forgets a replaced purchase 60 days after its end, and without this the chain could never be proven later.
+ */
+export function lineageAtFirstSight(observations: readonly GoogleLineageObservation[] | undefined, tokenDigest: string, readComplete: Date) {
+    const seen = observations?.find(o => o.tokenDigest === tokenDigest);
+    return seen ? { lineageState: seen.state, lineagePredecessorDigest: seen.predecessorDigest, lineageVerifiedAt: readComplete, lineageEvidenceSource: "play-subscriptionsv2-v1" } : {};
+}
 /** Caller holds the same-owner subscription lock; no ownership is created here. */
 export async function persistGoogleLineage(store: GoogleLineageStore, input: GoogleLineageFence & {
     observations: GoogleLineageObservation[];
