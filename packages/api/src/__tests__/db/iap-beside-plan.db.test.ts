@@ -115,6 +115,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
   it.each([
     ["a failed payment the App Store still collects", "expired", 3, {}, { paymentRetry: "apple" }],
     ["the same at Google", "expired", 3, { provider: "google" }, { paymentRetry: "google" }],
+    ["a renewal the store has not told us about yet", "active", 1, {}, { paymentRetry: "apple" }],
+    ["one nobody told us about for too long", "active", 61, {}, {}],
+    ["a cancelled plan we still have as active", "active", 1, { autoRenew: false }, {}],
     ["a cancelled plan that ended", "expired", 3, { autoRenew: false }, {}],
     ["a failed payment the store gave up", "expired", 61, {}, {}],
     ["a refunded plan", "revoked", 3, {}, {}],
@@ -152,6 +155,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       expect(await w.said()).toMatchObject({ hasManualReview: true });
       expect(await w.said()).not.toHaveProperty("manualReviewEnded");
     }
+  });
+
+  it("a review of a purchase that may just have renewed is not over", async () => {
+    const w = await workspace();
+    await w.review((await w.bought("active", 1)).id);
+    expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, paymentRetry: "apple" });
   });
 
   it("a plan only support can place counts while it runs", async () => {

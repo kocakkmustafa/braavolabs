@@ -859,7 +859,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
             receiptTier: null,
             effectiveTier: projection.effectiveTier,
             providerStatus,
-            expiresAt: verified.expiresAt,
+            expiresAt: grantExpiry(verified),
             reviewCaseId,
           });
           return;

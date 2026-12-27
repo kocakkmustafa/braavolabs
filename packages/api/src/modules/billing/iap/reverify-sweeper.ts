@@ -447,7 +447,7 @@ async function reverifyOne(
     return decision.action === "close" ? "closed" : decision.action === "update" ? "updated" : "unchanged";
   }
 
-  return runWithTenant(row.tenantId, async (): Promise<Outcome | { providerError: ProviderFailure }> => {
+  return runWithTenant(row.tenantId, async (): Promise<Outcome> => {
     // The value we read; a null is compared as `equals: null` (Prisma's null filter form).
     const readVerifiedAt = (row.lastVerifiedAt ?? { equals: null }) as Date;
     // Fresh tenant-scoped read: if /verify (or anything else) moved the row since it was listed, leave it.
@@ -466,8 +466,9 @@ async function reverifyOne(
     }
 
     if (decision.action === "noop") {
-      // Before the row is marked as looked at, so a failed count is asked again with the next claim of this row.
-      if (!await countSeats(row.tenantId, verified, product)) return { providerError: "transient" };
+      // Before the row is marked as looked at, so a failed count is asked again with the next claim of this row. Not a
+      // provider error: Apple answered about the plan, and seats must not cut the check of the other rows short.
+      if (!await countSeats(row.tenantId, verified, product)) return "unchanged";
       await prisma.mobileSubscription.updateMany({
         where: { id: row.id, tenantId: row.tenantId, lastVerifiedAt: readVerifiedAt },
         data: { lastVerifiedAt: new Date() },

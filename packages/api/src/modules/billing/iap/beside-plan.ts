@@ -12,7 +12,7 @@ const PAUSE_WINDOW_MS = 100 * 86_400_000;
 export interface BesidePlan {
   /** Pays for a plan the entitlement answer cannot name. */
   unrecordedPlan: boolean;
-  /** The store that may still collect a failed payment: the plan is off now and comes back with the money. */
+  /** The store that may still collect a payment: the plan is off now and comes back with the money. */
   paymentRetry: "apple" | "google" | null;
   /** Google goes on with this purchase, and charges for it, when its pause ends. */
   storePlanPaused: "google" | null;
@@ -33,10 +33,12 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
     const reviews = await tx.activityLog.findMany({
       where: { tenantId, resource: "iap_manual_review", action: "billing.iap.manual_review.pending" }, select: { details: true },
     });
-    const over = (m: (typeof mobile)[number]) => m.status !== "in_grace_period" && !(m.status === "active" && m.expiresAt > now);
-    // Google and Apple both report a purchase whose payment failed as ended while it still renews.
-    const retry = mobile.find(m => m.status === "expired" && m.autoRenew && m.expiresAt.getTime() > now.getTime() - RETRY_WINDOW_MS
-      && !refusesTestTeam(tenantId, m.storeEnvironment));
+    // Google and Apple both report a purchase whose payment failed as ended while it still renews. One we still have as
+    // active after its end renews too: the store has just not told us yet.
+    const renews = (m: (typeof mobile)[number]) => (m.status === "expired" || m.status === "active") && m.autoRenew
+      && m.expiresAt.getTime() > now.getTime() - RETRY_WINDOW_MS;
+    const over = (m: (typeof mobile)[number]) => m.status !== "in_grace_period" && !(m.status === "active" && m.expiresAt > now) && !renews(m);
+    const retry = mobile.find(m => renews(m) && m.expiresAt <= now && !refusesTestTeam(tenantId, m.storeEnvironment));
     const paused = mobile.some(m => m.provider === "google" && m.status === "paused" && m.expiresAt.getTime() > now.getTime() - PAUSE_WINDOW_MS
       && !refusesTestTeam(tenantId, m.storeEnvironment));
     // The old plan came from store purchases we know, and they are over: it pays for nothing any more.
