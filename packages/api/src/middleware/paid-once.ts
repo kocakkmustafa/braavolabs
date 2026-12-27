@@ -47,7 +47,11 @@ const BEAT_SECONDS = 60;
 /** No handler works this long; a request that never answers stops counting as running. */
 const LONGEST_MS = 30 * 60 * 1000;
 /** How long a repeat waits for the first answer before it is told to ask again. Changed only by tests. */
-export const paidOnceTiming = { waitMs: 20_000, pollMs: 500, silentMs: BEAT_SECONDS * 1000 };
+export const paidOnceTiming = {
+  waitMs: 20_000, pollMs: 500, silentMs: BEAT_SECONDS * 1000,
+  /** Longer than the time between two signs of life, shorter than `waitMs`. */
+  quietMs: (BEAT_SECONDS * 1000) / 4 + 2 * REDIS_MS,
+};
 
 /** On every answer that belongs to the id: "false" on the first one, "true" when it is given again. */
 const ANSWERED_HEADER = "Idempotency-Replayed";
@@ -175,13 +179,16 @@ async function follow(press: Press, res: Response): Promise<void> {
     throw refuse(PAID_ONCE_CODE.reused, "This request id was already used for something else. Nothing was started.");
   }
   const deadline = Date.now() + paidOnceTiming.waitMs;
-  let seenAlive = false;
+  let quietSince: number | undefined;
   for (;;) {
     let outcome = await outcomeOf(press);
     if (!outcome && Date.now() - first!.createdAt.getTime() > paidOnceTiming.silentMs) {
       // An unreadable Redis is no proof that the work ended.
-      seenAlive ||= !!await inTime(redis.exists(runningKey(press.id))).catch(() => 1);
-      if (!seenAlive && Date.now() >= deadline && await takesWrites(press)) {
+      const alive = await inTime(redis.exists(runningKey(press.id))).catch(() => 1);
+      // The silence counts only while a sign could have got in.
+      if (alive || !await takesWrites(press)) quietSince = undefined;
+      else quietSince ??= Date.now();
+      if (quietSince !== undefined && Date.now() - quietSince >= paidOnceTiming.quietMs) {
         outcome = await outcomeOf(press); // It may have ended between the two reads.
         if (!outcome) throw refuse(PAID_ONCE_CODE.unknown, "The first request was interrupted. It may have been paid. Start again only if you want to pay for a new one.");
       }

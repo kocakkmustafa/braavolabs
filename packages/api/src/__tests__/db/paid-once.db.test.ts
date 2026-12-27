@@ -110,7 +110,7 @@ d("a paid request that arrives again is not paid again", () => {
   beforeEach(() => {
     paid.mockClear();
     work.mockReset();
-    Object.assign(timing, { waitMs: 5_000, pollMs: 20, silentMs: 60_000 });
+    Object.assign(timing, { waitMs: 5_000, pollMs: 20, silentMs: 60_000, quietMs: 50 });
   });
 
   const image = { kind: "image", model: "fal-ai/flux/schnell", prompt: "A boat at sunrise", n: 1, width: 512, height: 512, acknowledgedCostUsd: 1 };
@@ -287,6 +287,10 @@ d("a paid request that arrives again is not paid again", () => {
     try {
       await vi.waitFor(() => expect(paid).toHaveBeenCalledTimes(1));
       await new Promise(done => setTimeout(done, 80));
+      expect((await send("/own/text", { text: "x" }, { once })).body.code).toBe("REQUEST_RUNNING");
+      // Room again shortly before the end of the wait: the next sign of life is not due yet.
+      Object.assign(timing, { waitMs: 500, quietMs: 400 });
+      setTimeout(() => full.mockRestore(), 250);
       expect((await send("/own/text", { text: "x" }, { once })).body.code).toBe("REQUEST_RUNNING");
     } finally { full.mockRestore(); }
     timing.waitMs = 600;
