@@ -202,6 +202,17 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     expect(calls).toEqual(["deactivate/wf1"]);
   });
 
+  it.each(["MAKE_RUN_AUTHORITY", PERSON])("%s goes off after a confirmed pause was sent: the same confirmation sends no second one", async (gone) => {
+    const id = await connect("MAKE");
+    const ok = await reviewed(id, "PAUSE", "42");
+    const unused = await reviewed(id, "PAUSE", "42");
+    expect((await send(id, ok)).status).toBe(200);
+    vi.stubEnv(gone, "");
+    expect(await send(id, ok)).toMatchObject({ status: 409 });
+    expect(await send(id, unused)).toMatchObject({ status: 409 });
+    expect(calls).toEqual(["make/stop/42"]);
+  });
+
   it("without a review, with the review of another action, target, connection or person: nothing is sent", async () => {
     const id = await connect();
     const second = await connect();
