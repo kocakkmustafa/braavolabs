@@ -277,7 +277,7 @@ async function claimPausedStepRow(
       // "not decided yet, do not call it" and could finish the step without the action; the later approval then restores that
       // step as COMPLETED and the human-approved action never runs. The decision of THAT approval enqueues its own job.
       const pending = await prisma.approval.count({
-        where: { id: { in: readApprovalPauseMarker(row.output)!.approvalIds }, runId, tenantId, status: "PENDING" },
+        where: { id: { in: (await followAskedAgain({ runId, tenantId, approvalIds: readApprovalPauseMarker(row.output)!.approvalIds, messages: [] })).approvalIds }, runId, tenantId, status: "PENDING" },
       });
       if (pending > 0) {
         logger.info({ runId, stepIndex, runStepId: row.id, pending }, "Paused row still has an undecided approval — standing down (that decision resumes it)");
@@ -308,7 +308,7 @@ async function claimPausedStepRow(
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
   let messages = readCheckpointMessages(row.transcript);
-  if (messages && takenOver) ({ approvalIds: marker.approvalIds, messages } = await followAskedAgain({ runId, tenantId, approvalIds: marker.approvalIds, messages }));
+  if (messages) ({ approvalIds: marker.approvalIds, messages } = await followAskedAgain({ runId, tenantId, approvalIds: marker.approvalIds, messages }));
   if (!messages) {
     if (process.env.RUN_TOOL_LOOP === "true") throw new ResumeClaimError(false);
     const closed = await prisma.runStep.updateMany({

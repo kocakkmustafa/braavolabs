@@ -110,7 +110,7 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
   afterEach(() => { vi.unstubAllEnvs(); });
 
   describe("a tool call that waited", () => {
-    async function paused(loss: Loss | null, count = 1) {
+    async function paused(loss: Loss | null, count = 1, input = (i: number) => `a${i}`) {
       const { executeTool } = await import("../../modules/agent/tool-executor");
       const runId = await seedRun(db, seed, "RUNNING");
       const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "act", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
@@ -118,15 +118,17 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
         stopOnApproval: true, extraTools: new Map([[tool.name, tool as never]]) };
       const ids: string[] = [], people: string[] = [];
       for (let i = 0; i < count; i++) {
-        const r = await inTenant(() => executeTool(tool.name, { q: `a${i}` }, ctx as never));
+        const r = await inTenant(() => executeTool(tool.name, { q: input(i) }, ctx as never));
         expect(r).toMatchObject({ status: "PENDING_APPROVAL" });
         ids.push(r.approvalId!);
+      }
+      for (let i = 0; i < count; i++) {
         people.push(await person());
         await db.approval.update({ where: { id: ids[i] }, data: await yesColumns(people[i]!, loss) });
       }
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       const messages: Msg[] = [{ role: "user", content: "task" },
-        { role: "assistant", content: "calling", toolCalls: ids.map((_, i) => ({ id: `c${i}`, name: tool.name, input: { q: `a${i}` } })) },
+        { role: "assistant", content: "calling", toolCalls: ids.map((_, i) => ({ id: `c${i}`, name: tool.name, input: { q: input(i) } })) },
         ...ids.map((id, i): Msg => ({ role: "tool", toolCallId: `c${i}`, content: JSON.stringify({ error: approvalPauseText(id) }) }))];
       await db.runStep.update({ where: { id: step.id }, data: { transcript: { messages } as never } });
       const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
@@ -237,6 +239,18 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
     await db.run.update({ where: { id: p.runId }, data: { status: "RUNNING" } });
     await p.replay([first!.to, r2.askedAgain[0]!.to], r2.messages as Msg[]);
     expect(acted).toHaveBeenCalledTimes(2);
+  });
+
+  it("two calls with the same input that both lost their yes stay two", async () => {
+    const p = await paused(null, 2, () => "same");
+    for (const who of p.people) await lose(who, "removed");
+    const r1 = await p.replay();
+    const [first] = r1.askedAgain, left = p.ids.find((id) => id !== first!.from)!;
+    await db.approval.update({ where: { id: first!.to }, data: await yesColumns(await person(), null) });
+    await db.run.update({ where: { id: p.runId }, data: { status: "RUNNING" } });
+    const r2 = await p.replay([first!.to, left], r1.messages as Msg[]);
+    expect(acted).toHaveBeenCalledTimes(1);
+    expect(r2.askedAgain).toEqual([{ from: left, to: expect.any(String) }]);
   });
 
   it("a worker that died after it asked again: the new question is found from the old one", async () => {
@@ -394,7 +408,7 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
       expect(failed).toBeUndefined();
     };
 
-    it("the run waits for the new question and goes on with the yes of somebody else; the action is done once", async () => {
+    it.each([false, true])("the run waits for the new question and goes on with the yes of somebody else; the action is done once (the worker died before it noted the new question: %s)", async (died) => {
       const { executeTool } = await import("../../modules/agent/tool-executor");
       await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [{ name: "act", agentRole: "doer", order: 0 }] } });
       shown.length = 0;
@@ -427,6 +441,10 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
       expect(shown).toHaveLength(0);
       await expectAskedAgain(runId, asked!.id);
 
+      if (died) {
+        const row = (await parked())!, old = (v: unknown) => JSON.parse(JSON.stringify(v).replaceAll(open.id, asked!.id));
+        await db.runStep.update({ where: { id: row.id }, data: { output: old(row.output), transcript: old(row.transcript) } });
+      }
       await say(open.id, second);
       await until(async () => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status === "COMPLETED", "the end of the run");
       expect(acted).toHaveBeenCalledTimes(1);

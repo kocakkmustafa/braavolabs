@@ -1447,11 +1447,16 @@ export async function executeTool(
         // alone moves the run to WAITING_APPROVAL (in this same transaction, see openCard), logs and notifies.
         const made = await tenantTx(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${paidStep ? `${exactStamp.actionHash}:${paidStep.key}` : exactStamp.actionHash}))`;
-          const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash, paidStep?.ids), select: { id: true } });
+          const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash, paidStep?.ids), select: { id: true, metadata: true } });
           if (again && !fallen.length) return { id: again.id, created: false as const };
           if (!await waitIn(tx, runId, context.tenantId)) return null;
           await closeFallen(tx, place, fallen);
-          if (again) return { id: again.id, created: false as const };
+          if (again) {
+            const { insteadOf } = (again.metadata ?? {}) as { insteadOf?: string[] };
+            await tx.approval.updateMany({ where: { id: again.id, tenantId: context.tenantId, status: "PENDING" },
+              data: { metadata: { ...again.metadata as Prisma.JsonObject, ...askedAgainMark([...new Set([...insteadOf ?? [], ...fallen])]) } } });
+            return { id: again.id, created: false as const };
+          }
           const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
           return { id: row.id, created: true as const };
         });

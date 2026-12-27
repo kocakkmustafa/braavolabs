@@ -156,9 +156,14 @@ const ASKED_AGAIN = "the same action was asked for again later, and that newer a
 /** The same action has a newer card, opened after this yes: two yes for one action must not run it twice. */
 async function askedAgain(row: { id: string; runId: string; actionHash: string | null; decidedAt: Date | null }, tenantId: string): Promise<boolean> {
   if (!row.actionHash || !row.decidedAt) return false;
-  return await prisma.approval.count({
-    where: { runId: row.runId, tenantId, actionHash: row.actionHash, id: { not: row.id }, createdAt: { gt: row.decidedAt } },
-  }) > 0;
+  const where = { runId: row.runId, tenantId, actionHash: row.actionHash, id: { not: row.id }, createdAt: { gt: row.decidedAt } };
+  if (await prisma.approval.count({ where }) === 0) return false;
+  const newer = await prisma.approval.findMany({ where, select: { metadata: true } });
+  // A card that was opened instead of another one (its yes fell) is the question of that call, not of this one.
+  return newer.some(({ metadata }) => {
+    const { insteadOf } = asRecord(metadata);
+    return !Array.isArray(insteadOf) || insteadOf.includes(row.id);
+  });
 }
 
 /**
@@ -282,8 +287,8 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       await record(approvalId, outcome, true);
     };
     // Unreadable counts as used: the safe side.
-    const stillUnused = () => prisma.approval.findFirst({ where: { id: approvalId, runId, run: runScope }, select: { consumedAt: true } })
-      .then((now) => !!now && now.consumedAt === null, () => false);
+    const stillUnused = () => prisma.approval.findFirst({ where: { id: approvalId, runId, run: runScope }, select: { status: true, consumedAt: true } })
+      .then((now) => now?.status === "APPROVED" && now.consumedAt === null, () => false);
     const idx = pausedToolMessageIndex(messages, approvalId);
     if (row.type !== "SPEND" || !toolName || meta.gate === "step" || meta.input === undefined) {
       await finish("NOT_RUN", row.type === "EXTERNAL_CONTROL" ? "handled when it was allowed, not by the step" : "not a replayable tool call", undefined, idx);
@@ -427,8 +432,15 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else await finish("FAILED", res.error ?? "tool failed", undefined, idx, res.toolCallId);
       } catch (err) {
         if (err instanceof ResumeClaimError) throw err;
+        // It was asked again before the error: the new card counts.
+        const next = await followAskedAgain({ runId, tenantId, approvalIds: [approvalId], messages }).catch(() => null);
+        if (next && next.approvalIds[0] !== approvalId) {
+          messages[idx] = next.messages[idx]!;
+          await persist();
+          replaced.push({ from: approvalId, to: next.approvalIds[0]! });
+        }
         // An approval nobody spent: the call never started, and it still waits for the next pass.
-        if (await stillUnused()) await finish("NOT_RUN", "it could not be started after an internal error", undefined, idx, undefined, true);
+        else if (await stillUnused()) await finish("NOT_RUN", "it could not be started after an internal error", undefined, idx, undefined, true);
         else await finish("FAILED", err instanceof Error ? err.message : String(err), undefined, idx);
       }
     } catch (err) {

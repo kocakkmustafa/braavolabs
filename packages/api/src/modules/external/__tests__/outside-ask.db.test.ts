@@ -167,14 +167,29 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     await db.user.create({ data: { id: asker, tenantId: a.tenantId, name: "Person", email: `${asker}@example.test`, role: "ADMIN" } });
     await db.companyMember.create({ data: { tenantId: a.tenantId, companyId: a.companyId, userId: asker, role: "MEMBER" } });
     const who = `${a.tenantId} ${asker} ADMIN`, text = "Send invoice 1042?";
-    const had = await asked(), read = await asked(), again = await asked(), over = await asked();
-    for (const x of [had, read, again, over]) expect((await decide(x.card.id, "APPROVED", {}, who)).status).toBe(200);
+    const had = await asked(), read = await asked(), again = await asked(), over = await asked(), back = await asked(), kept = await asked(), held = await asked();
+    for (const x of [had, read, again, over, back, kept, held]) expect((await decide(x.card.id, "APPROVED", { note: "a private word" }, who)).status).toBe(200);
+    expect((await flow({ op: "withdraw", request: kept.request })).body.status).toBe("approved"); // told here for the first time
     expect(await status(had.request)).toBe("approved"); // the program has it: it may have acted on it
     await db.approval.update({ where: { id: over.card.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
     await db.user.update({ where: { id: asker }, data: { role: "MEMBER" } });
     push.mockClear();
 
-    expect(await status(had.request)).toBe("approved");
+    // A Stop holds the company: nothing is asked until it is over.
+    process.env.GOVERNANCE_SCOPE_STOP = "true";
+    try {
+      expect((await person("POST", "/api/governance/scope-stop", { scope: "company", id: a.companyId })).status).toBeLessThan(300);
+      expect(await status(held.request)).toBe("waiting");
+      expect(push).not.toHaveBeenCalled();
+      await person("POST", "/api/governance/scope-stop/release", { scope: "company", id: a.companyId });
+      expect(await status(held.request)).toBe("waiting");
+      expect(push).toHaveBeenCalledTimes(1);
+    } finally { delete process.env.GOVERNANCE_SCOPE_STOP; }
+    push.mockClear();
+
+    for (const x of [had, kept]) expect(await status(x.request)).toBe("approved");
+    for (let i = 0; i < 2; i++) expect((await flow({ op: "withdraw", request: back.request })).body.status).toBe("withdrawn");
+    expect(push).not.toHaveBeenCalled();
     expect(await status(over.request)).toBe("expired"); // the end the ask had still holds
     // Both ways to read the answer, and many at once: one new card each.
     const first = await Promise.all(Array.from({ length: 4 }, () => status(read.request)));
@@ -186,6 +201,7 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
       const cards = await db.approval.findMany({ where: { tenantId: a.tenantId, status: "PENDING", metadata: { path: ["outsideAsk", "request"], equals: x.request } } });
       expect(cards).toHaveLength(1);
       expect(cards[0]).toMatchObject({ description: x.card.description, expiresAt: x.card.expiresAt, metadata: { askedAgain: "approver_right_lost" } });
+      expect(JSON.stringify(cards[0]!.metadata)).not.toContain("private");
     }
     // The right that comes back does not bring the old yes back; a new one of somebody who may counts.
     await db.user.update({ where: { id: asker }, data: { role: "ADMIN" } });
