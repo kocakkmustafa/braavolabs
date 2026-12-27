@@ -1075,6 +1075,8 @@
       "askResume": "Reprendre cette automatisation ?",
       "askRetry": "Relancer cette exécution ?",
       "askStop": "Arrêter cette exécution ?",
+      "askTrigger": "Exécuter cette automatisation une fois ?",
+      "askTriggerWebhook": "Appeler ce webhook ?",
       "effectPause": "Elle ne lance plus rien d’elle-même jusqu’à ce que vous la repreniez.",
       "effectResume": "Elle fonctionne de nouveau d’elle-même, selon son planning ou son déclencheur.",
       "effectRetry": "L’exécution en échec est relancée. Des étapes déjà faites peuvent se produire une seconde fois. Vous ne pouvez la relancer d’ici qu’une seule fois.",
