@@ -107,6 +107,22 @@ describe.skipIf(!hasTestDb)("GOZ-03 leaving a run paused by the repeated tool gu
     expect(await works(runId)).toBe(true);
   });
 
+  it.each([["delegate", true], ["search", false]] as const)("a manager row taken over from a dead worker in the middle of %s goes on: %s", async (tool, on) => {
+    const { beginTool, checkDispatch } = await import("../../lib/run-loop-store");
+    const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
+    const e = { ...(await step(runId))(), tool };
+    await runWithTenant(seed.tenantId, () => beginTool(e));
+    const within = () => runWithTenant(seed.tenantId, () => checkDispatch({ ...e, eventId: randomUUID() }));
+    await expect(within()).rejects.toThrow("Unresolved"); // the same attempt still has it open
+    // The next worker keeps the row and takes the cut delegations up again (pipeline/hierarchical.ts).
+    const claimStartedAt = new Date(e.claimStartedAt.getTime() + 1000);
+    await db.runStep.update({ where: { id: e.runStepId }, data: { startedAt: claimStartedAt } });
+    const next = { ...e, claimStartedAt, eventId: randomUUID() };
+    const taken = runWithTenant(seed.tenantId, async () => await checkDispatch(next) && await beginTool(next));
+    if (on) expect(await taken).toBe(true);
+    else await expect(taken).rejects.toThrow("Unresolved"); // nobody knows what became of it: the run ends and says so
+  });
+
   it("a step beside it that is still at work holds the resume", async () => {
     const runId = await paused();
     await step(runId, 2);
