@@ -405,7 +405,7 @@ export interface StepExecutionResult {
    * `costUsd` are the finished row's. The runner either restores it (this job carries the run) or stands down (the finisher does).
    */
   lateCompleted?: boolean;
-  /** FAILED: the code of the refusal behind `reasoning`, when it is one of ours. */
+  /** FAILED: the code of the refusal behind `reasoning`, when the text alone would say less. */
   errorReason?: RefusalReason;
   /** BRA-360: we ran but our row changed owners. Only the winner may update the run. */
   lostOwnership?: boolean;

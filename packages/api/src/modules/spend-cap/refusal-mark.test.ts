@@ -72,7 +72,7 @@ describe("a stop after an earlier try", () => {
   });
 
   it("a stop before the first call writes no row and says nothing of money", async () => {
-    expect(await markThrown(at, new ScopeStopError(STOPPED))).toEqual({ code: "SCOPE_STOPPED", params: { scope: "company" } });
+    expect(await markThrown(at, new ScopeStopError(STOPPED))).toBeNull();
     expect(db.create).not.toHaveBeenCalled();
   });
 
@@ -84,7 +84,7 @@ describe("a stop after an earlier try", () => {
 describe("two reasons under one text", () => {
   it("a team rule and rules that could not be read", async () => {
     expect(new TeamModelDenied(true).message).toBe(new TeamModelDenied().message);
-    expect((await markThrown(at, new TeamModelDenied()))?.code).toBe("TEAM_MODEL_DENIED");
+    expect(await markThrown(at, new TeamModelDenied())).toBeNull();
     expect(db.create).not.toHaveBeenCalled();
     expect((await markThrown(at, new TeamModelDenied(true)))?.code).toBe("TEAM_RULES_UNREADABLE");
     const text = new TeamModelDenied().message;

@@ -265,7 +265,7 @@ runRouter.get("/:id", async (req, res, next) => {
     // BRA-P2-04: adımlara order/group/dependsOn/parentStepId ek alanları (saf türetme, migration yok).
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const marks = await readRefusalMarks({ tenantId: req.auth!.tenantId, resource: "run", resourceId: run.id },
-      [run.error, ...run.steps.flatMap(s => [s.error, s.reasoning, ...s.toolCalls.map(c => c.error)])]);
+      [run.error, ...run.steps.flatMap(s => [s.error, s.reasoning, ...(s.toolCalls ?? []).map(c => c.error)])]);
     const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => withStepReasons({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }, marks));
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"

@@ -21,11 +21,12 @@ export async function markRefusal(at: MarkedAt, text: string, reason: RefusalRea
   }
 }
 
-/** The code of a thrown refusal, recorded when its text alone would say less. */
+/** The code of a thrown refusal whose text alone would say less, recorded beside it; null when the text says it all. */
 export async function markThrown(at: MarkedAt, err: unknown): Promise<RefusalReason | null> {
   const reason = thrownReason(err);
   const text = err instanceof Error ? err.message : String(err);
-  if (reason && JSON.stringify(reason) !== JSON.stringify(refusalReason(text))) await markRefusal(at, text, reason);
+  if (!reason || JSON.stringify(reason) === JSON.stringify(refusalReason(text))) return null;
+  await markRefusal(at, text, reason);
   return reason;
 }
 
