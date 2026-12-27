@@ -198,7 +198,7 @@ export const pressIdOf = (req: Request): string | undefined => typeof req.query.
 
 // `any` for the same reason as authMiddleware: beside a real handler a typed one would widen its route parameters.
 export function paidOnce(operation: string, { idsOnly = false } = {}): RequestHandler<any, any, any, any> {
-  return async (req, res, next) => {
+  return async function paidOnceGate(req, res, next) {
     if (req.query.once === undefined) return next();
     try {
       const once = req.query.once;

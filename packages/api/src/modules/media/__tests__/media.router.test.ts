@@ -582,7 +582,7 @@ describe("POST /media/generate caller identity (EK1-06)", () => {
   it("runs requireVerifiedCaller before the handler; with the flag on, no caller header is refused", async () => {
     const layer = (mediaRouter as any).stack.find((l: any) => l.route?.path === "/generate" && l.route.methods.post);
     const stack = layer.route.stack;
-    expect(stack).toHaveLength(2);
+    expect(stack.map((l: any) => l.name).slice(1, -1)).toEqual(["paidOnceGate"]); // only a verified caller takes a request id
     expect(mediaGenerateOperation).toBe("media.generate");
     process.env.MEDIA_CALLER_IDENTITY = "true";
     try {
