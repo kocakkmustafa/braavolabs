@@ -3912,6 +3912,7 @@
       "signIn": "Iniciar sesión",
       "forbidden": "No tienes permiso para ver esto. Contacta a soporte si la restricción de acceso parece incorrecta.",
       "network": "No se pudo acceder al servidor. Revisa la conexión y vuelve a intentarlo.",
+      "planUnchecked": "No pudimos comprobar si este espacio ya paga un plan, así que no se vendió nada. Inténtalo más tarde o escribe a soporte.",
       "rateLimit": "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
       "timeout": "Se agotó el tiempo de espera de la solicitud. Su resultado puede ser incierto; revisa el estado actual antes de reintentar una acción.",
       "stopped": "La parada global está activada, por eso no se ha hecho. Un administrador puede retirarla; después, inténtalo de nuevo.",

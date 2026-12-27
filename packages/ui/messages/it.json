@@ -3912,6 +3912,7 @@
       "signIn": "Accedi",
       "forbidden": "Non hai il permesso di vedere questo contenuto. Contatta l’assistenza se l’accesso sembra errato.",
       "network": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
+      "planUnchecked": "Non siamo riusciti a verificare se questo spazio paga già un piano, quindi non è stato venduto nulla. Riprova più tardi o scrivi all’assistenza.",
       "rateLimit": "Troppe richieste. Attendi prima di riprovare.",
       "timeout": "La richiesta è scaduta. L’esito potrebbe essere incerto; verifica lo stato attuale prima di riprovare un’azione.",
       "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
