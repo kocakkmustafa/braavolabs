@@ -105,14 +105,6 @@ function binding(d: Dispatch) {
   return { ...rest, stepId, attempt };
 }
 
-export async function currentOwner(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
-  const owners = await tx.$queryRaw<{ id: string }[]>`
-    SELECT u.id FROM company_members m JOIN users u ON u.id=m.user_id AND u.tenant_id=m.tenant_id
-    WHERE m.company_id=${companyId} AND m.tenant_id=${tenantId} AND m.role='OWNER'
-    LIMIT 2 FOR SHARE OF m,u`;
-  return owners.length === 1 ? owners[0].id : null;
-}
-
 /** Everybody who owns the company now: a paused run is told to each of them. */
 export async function currentOwners(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
   const owners = await tx.$queryRaw<{ id: string }[]>`
@@ -120,6 +112,11 @@ export async function currentOwners(tx: Prisma.TransactionClient, tenantId: stri
     WHERE m.company_id=${companyId} AND m.tenant_id=${tenantId} AND m.role='OWNER'
     ORDER BY u.id FOR SHARE OF m,u`;
   return owners.map((owner) => owner.id);
+}
+
+export async function currentOwner(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
+  const owners = await currentOwners(tx, tenantId, companyId);
+  return owners.length === 1 ? owners[0] : null;
 }
 
 export function checkDispatch(d: Dispatch) {
