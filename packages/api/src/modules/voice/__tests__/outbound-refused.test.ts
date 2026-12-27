@@ -8,8 +8,8 @@ vi.mock("../../../lib/db", () => ({ prisma: {
   activityLog: { create: async () => ({}) },
 } }));
 vi.mock("../../../lib/redis", () => ({ redis: {
-  zremrangebyscore: async () => 0, zcard: async () => slots.size, expire: async () => 1,
-  zadd: async (_k: string, _s: number, m: string) => { slots.add(m); }, zrem: async (_k: string, m: string) => { slots.delete(m); },
+  eval: async (_s: string, _n: number, _k: string, _from: number, limit: number, _now: number, m: string) => slots.size < limit ? (slots.add(m), 1) : 0,
+  zrem: async (_k: string, m: string) => { slots.delete(m); },
 } }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() } }));
 vi.mock("../providers/vapi", () => ({ vapiAdapter: { placeOutboundCall: place } }));
@@ -30,7 +30,7 @@ it("gives the slot back only for a refusal before sending", async () => {
   await expect(call()).rejects.toThrow("denied");
   expect(slots.size).toBe(0);
   place.mockRejectedValueOnce(new Error("lost"));
-  await expect(call()).rejects.toThrow("lost");
+  await expect(call()).rejects.toMatchObject({ code: "CALL_UNCONFIRMED" });
   expect(slots.size).toBe(1);
   await expect(call()).rejects.toMatchObject({ statusCode: 429 });
 });

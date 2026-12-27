@@ -156,6 +156,7 @@ interface AppleSubscriptionResponse {
 
 interface AppleTransactionPayload {
   originalTransactionId: string;
+  transactionId?: string;
   bundleId?: string;
   productId: string;
   purchaseDate: number;
@@ -173,6 +174,24 @@ interface AppleRenewalPayload {
   expirationIntent?: number;
   recentSubscriptionStartDate?: number;
   gracePeriodExpiresDate?: number;
+}
+
+/**
+ * Apple answers with every subscription group of the customer, not only the one that was asked for. The payloads are
+ * read here only to choose; the caller checks the chosen one.
+ */
+function subscriptionAskedFor(response: AppleSubscriptionResponse, transactionId: string, productId: string) {
+  const all = (response.data ?? []).flatMap(group => group.lastTransactions ?? []);
+  if (all.length < 2) return all[0];
+  const read = all.map(item => {
+    try { return { item, tx: decodeJws(item.signedTransactionInfo) as unknown as AppleTransactionPayload }; } catch { return { item, tx: null }; }
+  });
+  return (
+    read.find(({ item }) => item.originalTransactionId === transactionId) ??
+    read.find(({ tx }) => tx?.transactionId === transactionId) ??
+    read.find(({ tx }) => tx?.productId === productId) ??
+    read[0]
+  )?.item;
 }
 
 async function callAppleSubscriptionApi(
@@ -268,8 +287,7 @@ export async function verifyAppleReceipt(
     // The mobile app could in theory ship a transactionId from a
     // different productId — verify the response actually matches the
     // tier the caller is requesting.
-    const group = resp.data[0];
-    const last = group.lastTransactions?.[0];
+    const last = subscriptionAskedFor(resp, receipt, productId);
     if (!last) throw new AppError(404, "Apple subscription has no recent transactions");
 
     let tx: AppleTransactionPayload;

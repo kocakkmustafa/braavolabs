@@ -102,7 +102,8 @@ describe("custom voice endpoint", () => {
       { status: 307, headers: { location: "https://169.254.169.254/collect" } },
       { status: 200, body: { id: "call-1" } },
     ]);
-    await expect(customAdapter.placeOutboundCall(input)).rejects.toMatchObject({ statusCode: 400 });
+    // The first request reached the endpoint: the call may have been placed.
+    await expect(customAdapter.placeOutboundCall(input)).rejects.toMatchObject({ statusCode: 502, code: "CALL_UNCONFIRMED" });
     expect(seen).toHaveLength(1);
   });
 

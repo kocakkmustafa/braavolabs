@@ -238,7 +238,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
           status: "FAILED",
         });
         logger.warn({ tenantId: req.auth!.tenantId, kind: "image", provider: mediaProvider, generationId }, "media generation failed");
-        throw new AppError(status, "Media generation failed");
+        // Our own refusal says why, and that nothing was sent; words of a provider stay out.
+        throw new AppError(status, err instanceof AppError && isDeniedBeforeSend(err) ? err.message : "Media generation failed");
       }
 
       const generationId = await recordGeneration({
@@ -289,7 +290,8 @@ mediaRouter.post("/generate", requireVerifiedCaller(mediaGenerateOperation), asy
         status: "FAILED",
       });
       logger.warn({ tenantId: req.auth!.tenantId, kind: "tts", provider: mediaProvider, generationId }, "media generation failed");
-      throw new AppError(status, "Media generation failed");
+      // Our own refusal says why, and that nothing was sent; words of a provider stay out.
+      throw new AppError(status, err instanceof AppError && isDeniedBeforeSend(err) ? err.message : "Media generation failed");
     }
 
     const generationId = await recordGeneration({
