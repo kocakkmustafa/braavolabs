@@ -12,8 +12,7 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type S
 
 bindEnvToTestDb();
 const d = hasTestDb ? describe : describe.skip;
-const { place } = vi.hoisted(() => ({ place: vi.fn() }));
-vi.mock("../../modules/voice/providers/vapi", () => ({ vapiAdapter: { placeOutboundCall: place } }));
+const place = vi.fn();
 
 const TO = "+14155550101";
 
@@ -35,11 +34,13 @@ d("an outgoing call is placed and counted once", () => {
     a = await seedTenant(db, "voice-a");
     b = await seedTenant(db, "voice-b");
     voice = await import("../../modules/voice/voice.service");
-    await import("../../modules/voice/providers/vapi"); // two first imports at one moment would get the real one
+    // On the real object, not a mocked module: many first imports at one moment would partly get the real one.
+    vi.spyOn((await import("../../modules/voice/providers/vapi")).vapiAdapter, "placeOutboundCall").mockImplementation(place);
     ({ runWithTenant } = await import("../../lib/tenant-context"));
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await dropTenants(db, [a.tenantId, b.tenantId]);
     await db.$disconnect();
   });
