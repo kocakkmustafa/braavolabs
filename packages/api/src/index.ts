@@ -103,6 +103,7 @@ import { startupSchedulePolicy } from "./modules/pipeline/schedule-policy";
 import { initPipelineRunner, initScheduledPipelines, initScheduledTickWorker, stopScheduledPipelines } from "./modules/pipeline/runner";
 import { closeWorkers } from "./lib/queue";
 import { initOutreachWorker } from "./modules/outreach/sequence-runner";
+import { initLostStepSweeper, stopLostStepSweeper } from "./modules/outreach/lost-steps";
 import { initConsolidationCron, stopConsolidationCron } from "./modules/memory/consolidation-cron";
 import { initApprovalExpiryCron, stopApprovalExpiryCron } from "./modules/approval/expiry-cron";
 import { initJobAlerts, stopJobAlerts } from "./modules/inbox/job-alert";
@@ -451,6 +452,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
 
   // Initialize outreach sequence worker
   initOutreachWorker();
+  initLostStepSweeper(); // no-op unless sequences and contact mail are on and configured
 
   // Initialize memory consolidation cron (daily)
   initConsolidationCron();
@@ -539,6 +541,7 @@ process.on("SIGTERM", async () => {
   stopApprovalExpiryCron();
   stopPendingSweeper();
   stopOwnerSweeper();
+  stopLostStepSweeper();
   stopApprovalResumeSweeper();
   await stopJobAlerts();
   await stopBudgetAlertDelivery();

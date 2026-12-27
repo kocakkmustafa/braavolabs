@@ -395,6 +395,16 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       const unpriced = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
         action: "model.cost.unknown", details: { runStepId: stepId } } });
       await expect(base()).rejects.toThrow("unverified checkpoint");
+      // A send that failed on the company's key is on record and does not end the step; one that ended it does.
+      const mark = (details: object) => f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: stepId, ...details } } });
+      await mark({ answered: false, stepContinues: true });
+      await expect(base()).resolves.toBe(0);
+      const answered = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+        action: "model.cost.unknown", details: { runStepId: stepId } } });
+      await expect(base()).rejects.toThrow("unverified checkpoint");
+      await f.db.activityLog.delete({ where: { id: answered.id } });
+      await mark({ answered: false });
+      await expect(base()).rejects.toThrow("unverified checkpoint");
       await f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: randomUUID() } } });
       await expect(base()).resolves.toBe(0);
       await transcript(-1);

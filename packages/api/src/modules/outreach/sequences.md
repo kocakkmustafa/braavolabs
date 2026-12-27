@@ -36,11 +36,23 @@ other sequences. Marking a reply afterwards does not take it back.
 When a mail was refused, or it is not certain whether it was accepted, the enrollment is PAUSED with `delivery_uncertain` and the mail
 is never repeated.
 
+## A step without a job (`lost-steps.ts`)
+
+An enrollment can be ACTIVE while the queue holds no job for it: the process ended between a write and its job, a step failed five times
+in a row (about 75 minutes), the switch was off when the step was due, or the queue lost its data.
+
+- **Who finds it:** the api, every 15 minutes, while the switches and legal settings of a mail are there. An enrollment that changed in
+  the last 15 minutes is left alone.
+- **What it does:** the step is queued again for the moment it is due, or at once when that is up to 24 hours ago
+  (`outreach.requeued`). Later than that the enrollment is PAUSED with `job_lost`: no old mails go out when a switch comes back.
+- **Who may start it again:** a person with access to the company (and a seat, where seats count), through
+  `POST /outreach/enrollments/:id/resume`, written as `outreach.resumed`. Only a pause for `job_lost` can be resumed.
+- **Nothing is sent twice:** a step queued again goes through every check above, and only the job that claims it in the database sends it.
+  A step that was claimed and has no record is never repeated: it ends as `delivery_uncertain`.
+
 ## Known limits
 
-- There is no route that resumes a PAUSED enrollment.
-- A step dropped because the switch is off is not queued again when the switch comes back. The enrollment stays ACTIVE without a job.
-- The same happens when the process ends between writing the enrollment and queueing its first step, or when a step fails five times in a
-  row (about 75 minutes). No mail goes out for such an enrollment, and nothing looks for them yet.
+- An enrollment PAUSED for any other reason has no route back.
+- No screen shows the reason of a pause or offers to start it again; it stands in the activity log.
 - A signed approval on a paired phone does not carry the text of the mails.
 - The Stop of a single agent does not hold sequences it enrolled; the Stop of the company or the workspace does.

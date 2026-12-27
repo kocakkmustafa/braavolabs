@@ -8,11 +8,11 @@ const m = vi.hoisted(() => ({ runAgentLoop: vi.fn(), writeLifecycle: vi.fn(), ag
 vi.mock("../../agent/claude", () => ({ runAgentLoop: (...a: unknown[]) => m.runAgentLoop(...a) }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({
-  tenantTx: (fn: (tx: unknown) => unknown) => fn({ runStep: { update: vi.fn() }, run: { updateMany: vi.fn() } }),
+  tenantTx: (fn: (tx: unknown) => unknown) => fn({ runStep: { update: vi.fn(), updateMany: vi.fn() }, run: { updateMany: vi.fn() } }),
   prisma: {
     agent: { findUnique: (...a: unknown[]) => m.agentFindUnique(...a) },
     run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
-    runStep: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+    runStep: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
     activityLog: { create: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
   toolCall: { findMany: vi.fn().mockResolvedValue([]) },
   },
