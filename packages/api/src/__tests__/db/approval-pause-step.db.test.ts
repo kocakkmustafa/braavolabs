@@ -994,6 +994,21 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       });
     });
 
+    it("the connector is not offered to the run any more when the yes comes: nothing was sent, and the person reads that", async () => {
+      process.env.EXACT_ACTION_APPROVAL = "true";
+      const runId = await seedRun(db, seed, "RUNNING");
+      const tool = { ...paidTool, name: "paid_keep_1" };
+      const id = await realFirstLeg(runId, tool);
+      await approve(id);
+      connectorTools.list = [];
+      loopMock.mockResolvedValueOnce(DONE);
+      await step(runId);
+      expect(paidHandler).not.toHaveBeenCalled();
+      const g = JSON.stringify((loopMock.mock.calls[1][0] as LoopParams).resumeMessages);
+      expect(g).not.toMatch(/was run by the platform and failed/);
+      expect((await stepRows(runId))[0].reasoning).toContain(`"${tool.name}" was approved but was not done`);
+    });
+
     it("text consistency: 'no record' says ONE thing ('may have run, outcome unknown'), never also 'not run'; a recorded FAILED is given in the error field", async () => {
       process.env.EXACT_ACTION_APPROVAL = "true";
       const runId = await seedRun(db, seed, "RUNNING");

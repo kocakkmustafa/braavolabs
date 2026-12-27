@@ -328,7 +328,13 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         continue;
       }
       const def = args.extraTools?.get(toolName) ?? getTool(toolName);
-      const limited = await toolRateLimitError(toolName, def?.meta?.rateLimit, companyId).catch(() => null);
+      // The agent may still name it, but the run is not given it: a connector that was removed, or one this run has no right to
+      // (MCP_RUN_AUTHORITY). Nothing was started, so this is no failure of the action.
+      if (!def) {
+        await finish("NOT_RUN", "the tool is not available to this run any more", undefined, idx);
+        continue;
+      }
+      const limited = await toolRateLimitError(toolName, def.meta?.rateLimit, companyId).catch(() => null);
       if (limited) {
         await finish("DEFERRED", limited, undefined, idx, undefined, true);
         continue;
