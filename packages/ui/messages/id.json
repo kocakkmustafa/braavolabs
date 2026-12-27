@@ -3916,6 +3916,7 @@
       "generic": "Terjadi kesalahan tak terduga. Coba lagi atau hubungi dukungan dengan referensi yang ditampilkan.",
       "seat": "Anda tidak punya kursi. Anda bisa membaca semuanya, tetapi tidak bisa memulai pekerjaan. Minta kursi kepada admin ruang kerja.",
       "planPaid": "Ruang kerja ini sudah membayar sebuah paket. Ubah atau akhiri paket itu di tempat pembeliannya.",
+      "planUnchecked": "Kami tidak dapat memeriksa apakah ruang kerja ini sudah membayar sebuah paket, jadi tidak ada yang dijual. Coba lagi nanti atau hubungi dukungan.",
       "modelEnded": "Model ini tidak lagi ditawarkan. Pilih yang lain."
     },
     "forecast": {

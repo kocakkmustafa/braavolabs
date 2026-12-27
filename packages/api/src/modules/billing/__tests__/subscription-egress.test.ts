@@ -5,8 +5,8 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { expect, it, vi } from "vitest";
 
-const { getSubscription } = vi.hoisted(() => ({ getSubscription: vi.fn() }));
-vi.mock("@ai-company-os/integrations", async original => ({ ...await original<typeof import("@ai-company-os/integrations")>(), getSubscription }));
+const { askSubscription } = vi.hoisted(() => ({ askSubscription: vi.fn() }));
+vi.mock("@ai-company-os/integrations", async original => ({ ...await original<typeof import("@ai-company-os/integrations")>(), askSubscription }));
 vi.mock("../../../lib/db", () => ({
   prisma: { tenant: { findUnique: async () => ({ plan: "INDIVIDUAL", stripeCustomerId: "cus_1", stripeSubscriptionId: "sub_1" }) } },
   tenantTx: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock("../entitlement-ledger.service", async original => ({
 import { errorHandler } from "../../../middleware/error";
 import { billingRouter } from "../router";
 
-it("names a refusal, and still answers null for any other failed read", async () => {
+it("names a refusal, and tells that there is none from no answer", async () => {
   const app = express();
   app.use("/billing", express.json(), billingRouter, errorHandler);
   const server = app.listen(0, "127.0.0.1");
@@ -38,12 +38,12 @@ it("names a refusal, and still answers null for any other failed read", async ()
   };
   try {
     const refused = Object.assign(new Error("Destination denied by egress rules"), { name: "EgressDeniedError" });
-    getSubscription.mockRejectedValueOnce(Object.assign(new Error("connection"), { type: "StripeConnectionError", detail: refused }));
+    askSubscription.mockRejectedValueOnce(Object.assign(new Error("connection"), { type: "StripeConnectionError", detail: refused }));
     expect(await read()).toMatchObject({ status: 503, body: { code: "STRIPE_EGRESS_DENIED", error: expect.stringContaining("outbound destination rules") } });
-    getSubscription.mockResolvedValueOnce(null);
-    expect(await read()).toMatchObject({ status: 200, body: { subscription: null } });
-    getSubscription.mockRejectedValueOnce(new Error("connection"));
-    expect(await read()).toMatchObject({ status: 200, body: { subscription: null } });
+    askSubscription.mockResolvedValueOnce({ state: "none" });
+    expect((await read()).body).toEqual({ plan: "INDIVIDUAL", stripeCustomerId: "cus_1", subscription: null });
+    askSubscription.mockRejectedValueOnce(new Error("connection"));
+    expect((await read()).body).toEqual({ plan: "INDIVIDUAL", stripeCustomerId: "cus_1", subscription: null, subscriptionUnread: true });
   } finally {
     await new Promise<void>(done => { server.close(() => done()); });
   }

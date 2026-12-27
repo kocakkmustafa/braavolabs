@@ -71,6 +71,9 @@ vi.mock("../entitlement-mapping", () => ({
   resolveStripePricePlan: vi.fn(),
 }));
 
+// Read from the database (iap-beside-plan.db.test.ts); here the workspace pays nowhere yet.
+vi.mock("../second-plan", () => ({ refuseSecondPlan: vi.fn(), stripeAnswer: vi.fn() }));
+
 import { billingRouter } from "../router";
 
 function getHandler(router: Router, method: string, path: string): (req: any, res: any, next: any) => Promise<void> {

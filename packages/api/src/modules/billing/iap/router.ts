@@ -275,7 +275,7 @@ function googleObservationStale(): AppError {
 }
 
 function googleOwnershipConflict(): AppError {
-  return new AppError(409, "This subscription is already linked to a different account.");
+  return new AppError(409, "This subscription is already linked to a different account.", undefined, "IAP_OTHER_ACCOUNT");
 }
 
 function activeAliasMatches(
@@ -712,7 +712,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
         },
         "IAP verify rejected — receipt belongs to a different tenant",
       );
-      throw new AppError(409, "This subscription is already linked to a different account.");
+      throw new AppError(409, "This subscription is already linked to a different account.", undefined, "IAP_OTHER_ACCOUNT");
     };
 
     const createData = {
@@ -817,7 +817,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       return;
     }
     if ("staleReplacedToken" in subscription && subscription.staleReplacedToken) {
-      throw new AppError(409, "Replaced Google purchase is no longer current");
+      throw new AppError(409, "Replaced Google purchase is no longer current", undefined, "GOOGLE_PURCHASE_REPLACED");
     }
     const currentGoogleAlias = provider === "google"
       ? normalizedGoogleAliases(verified as VerifiedGoogleReceipt)[0]
@@ -881,7 +881,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
               : retainInternalCatalogTier(terminalEvent, planTier)),
           });
           if (projected === null) {
-            throw new AppError(409, "Replaced Google purchase is no longer current");
+            throw new AppError(409, "Replaced Google purchase is no longer current", undefined, "GOOGLE_PURCHASE_REPLACED");
           }
         } catch (error) {
           if (error instanceof AppError) throw error;
@@ -917,7 +917,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
     }
 
     if (!receiptTier) {
-      throw new AppError(409, "Verified receipt is not eligible for entitlement");
+      throw new AppError(409, "Verified receipt is not eligible for entitlement", undefined, "IAP_NOT_ELIGIBLE");
     }
 
     const mappedEvent = mapIapVerify(provider, verified, receiptTier, currentGoogleAlias, verifyObservedAt);
@@ -931,7 +931,7 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
           : retainInternalCatalogTier(mappedEvent, planTier)),
       });
       if (projectedPlan === null) {
-        throw new AppError(409, "Replaced Google purchase is no longer current");
+        throw new AppError(409, "Replaced Google purchase is no longer current", undefined, "GOOGLE_PURCHASE_REPLACED");
       }
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -1226,6 +1226,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       ...(beside?.unrecordedPlan ? { unrecordedPlan: true } : {}),
       ...(beside?.storePlanPaused ? { storePlanPaused: beside.storePlanPaused } : {}),
       ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
+      ...(beside?.storeHoldEndsAt ? { storeHoldEndsAt: beside.storeHoldEndsAt } : {}),
       ...(hasPendingManualReview && !projection.hasManualReview && beside?.reviewsEnded ? { manualReviewEnded: true } : {}),
     });
   } catch (err) {

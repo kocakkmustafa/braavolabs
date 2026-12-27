@@ -3916,6 +3916,7 @@
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz.",
       "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
       "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde.",
+      "planUnchecked": "Wir konnten nicht prüfen, ob dieser Arbeitsbereich bereits einen Tarif bezahlt, deshalb wurde nichts verkauft. Versuche es später erneut oder schreibe dem Support.",
       "modelEnded": "Dieses Modell wird nicht mehr angeboten. Wähle ein anderes."
     },
     "forecast": {

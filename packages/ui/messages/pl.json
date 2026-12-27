@@ -3916,6 +3916,7 @@
       "generic": "Wystąpił nieoczekiwany błąd. Spróbuj ponownie lub skontaktuj się z pomocą, podając wyświetlony identyfikator.",
       "seat": "Nie masz miejsca w zespole. Możesz wszystko czytać, ale nie uruchamiać pracy. Poproś administratora obszaru o miejsce.",
       "planPaid": "Ten obszar opłaca już plan. Zmień go lub zakończ tam, gdzie został kupiony.",
+      "planUnchecked": "Nie udało się sprawdzić, czy ten obszar opłaca już plan, więc nic nie zostało sprzedane. Spróbuj ponownie później lub napisz do pomocy.",
       "modelEnded": "Ten model nie jest już oferowany. Wybierz inny."
     },
     "forecast": {

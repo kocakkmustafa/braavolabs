@@ -3916,6 +3916,7 @@
       "generic": "Ocorreu um erro inesperado. Tente novamente ou contate o suporte com a referência exibida.",
       "seat": "Você não tem um lugar. Você pode ler tudo, mas não iniciar trabalhos. Peça um lugar a um administrador do espaço.",
       "planPaid": "Este espaço já paga um plano. Altere ou cancele esse plano onde ele foi comprado.",
+      "planUnchecked": "Não conseguimos verificar se este espaço já paga um plano, por isso nada foi vendido. Tente novamente mais tarde ou escreva para o suporte.",
       "modelEnded": "Este modelo não é mais oferecido. Escolha outro."
     },
     "forecast": {

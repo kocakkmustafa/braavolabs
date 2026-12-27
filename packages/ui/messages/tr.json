@@ -3916,6 +3916,7 @@
       "generic": "Beklenmeyen bir hata oluştu. Tekrar deneyin veya gösterilen referansla destek ekibine başvurun.",
       "seat": "Koltuğun yok. Her şeyi okuyabilirsin ama iş başlatamazsın. Çalışma alanı yöneticisinden koltuk iste.",
       "planPaid": "Bu çalışma alanı zaten bir plan için ödeme yapıyor. O planı satın alındığı yerden değiştir ya da sonlandır.",
+      "planUnchecked": "Bu çalışma alanının zaten bir plan için ödeme yapıp yapmadığını kontrol edemedik, bu yüzden satış yapılmadı. Daha sonra yeniden dene ya da desteğe yaz.",
       "modelEnded": "Bu model artık sunulmuyor. Başka bir model seç."
     },
     "forecast": {

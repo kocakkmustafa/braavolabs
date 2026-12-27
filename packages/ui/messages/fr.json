@@ -3916,6 +3916,7 @@
       "generic": "Une erreur inattendue s'est produite. Réessayez ou contactez l'assistance avec la référence affichée.",
       "seat": "Vous n’avez pas de place. Vous pouvez tout lire, mais pas lancer de travail. Demandez une place à un admin de l’espace.",
       "planPaid": "Cet espace paie déjà une formule. Modifiez-la ou résiliez-la là où elle a été achetée.",
+      "planUnchecked": "Nous n’avons pas pu vérifier si cet espace paie déjà une formule ; rien n’a donc été vendu. Réessayez plus tard ou écrivez au support.",
       "modelEnded": "Ce modèle n'est plus proposé. Choisissez-en un autre."
     },
     "forecast": {

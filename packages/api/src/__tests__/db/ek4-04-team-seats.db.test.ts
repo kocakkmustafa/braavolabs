@@ -25,6 +25,7 @@ const stripe = vi.hoisted(() => ({
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
   getSubscription: async () => stripe.subscription,
+  askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => {
     stripe.updates.push({ itemId, quantity, more });
     await new Promise(go => setTimeout(go, 100));
@@ -301,6 +302,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
       expect((await call(owner, "POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(409);
       expect(stripe.checkout).toEqual([]);
+      stripe.subscription!.status = "canceled";
       await stripeEvent("customer.subscription.deleted", 10, stripe.subscription!);
       expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
       expect(stripe.checkout).toEqual([2]);

@@ -3916,6 +3916,7 @@
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
       "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
       "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato.",
+      "planUnchecked": "Non siamo riusciti a verificare se questo spazio paga già un piano, quindi non è stato venduto nulla. Riprova più tardi o scrivi all’assistenza.",
       "modelEnded": "Questo modello non è più disponibile. Scegline un altro."
     },
     "forecast": {
