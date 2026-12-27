@@ -60,9 +60,9 @@ const ALLOWED: Record<string, Allowed> = {
     count: 1,
     reason: "Isolated pairing role binds the authenticated tenant locally before authority operations. Rejects missing context and owner connections.",
   },
-  "index.ts:prisma.$queryRaw": {
+  "lib/rls-switches.ts:prisma.$queryRaw": {
     count: 1,
-    reason: "/health liveness probe `SELECT 1`: touches no tenant row; must answer even when tenant context is unhappy (same exclusion as route-marker-census).",
+    reason: "/health liveness probe and the workers' check: reads one database setting, touches no tenant row; must answer even when tenant context is unhappy.",
   },
   "modules/skills-registry/skills.router.ts:prisma.$transaction": {
     count: 3,
