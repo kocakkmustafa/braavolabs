@@ -10,6 +10,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { clientUsage, REPORT_RESOURCE } from "../../lib/usage-report-store";
+import { uncoveredCost } from "../../lib/uncovered-cost";
 import { validateBudgetInput } from "../company/budget";
 import { tenantTx } from "../../lib/db";
 
@@ -41,10 +42,6 @@ export type BudgetPosture = z.infer<typeof BudgetPostureSchema>;
 export type BudgetRefusal = "ledger-off" | "posture-invalid" | "period" | "participant" | "company" | "budget-unreadable"
   | "budget-mismatch" | "reports-mismatch" | "unknown-cost" | "budget-used";
 
-/** Distinct runs with a settled hold this month; more is refused rather than summed in part. */
-const RUN_READ_CAP = 50_000;
-const CHUNK = 5_000;
-
 const micros = (value: unknown): bigint | null => {
   if (value == null) return null;
   const amount = Math.round(Number(value) * 1e6);
@@ -58,34 +55,19 @@ const holds = (l: { budgetUsd: number | null; spentUsd: number; unpricedCalls: n
 
 /**
  * Spend plus open holds of the month outside client reports, for the tenant or
- * one company. Same rule as the provider authority: run and step costs overlap
- * settled holds of the same runs (the larger counts), a hold settled this month
- * for an older run is added, open holds count at their worst case. With an
- * agent, only its own steps and holds (a run's cost names no agent).
+ * one company. Same rule as the provider authority: holds settled this month,
+ * what run and step costs show beyond their own settled holds
+ * (lib/uncovered-cost.ts), and open holds at their worst case. With an agent,
+ * only its own steps and holds (a run's cost names no agent).
  */
 export async function platformExposure(tx: Tx, tenantId: string, companyId: string | null, start: Date, agentId?: string): Promise<bigint> {
   const scope = companyId === null ? {} : { companyId };
   const agent = agentId === undefined ? {} : { agentId };
-  const run = { createdAt: { gte: start }, pipeline: { ...scope, company: { tenantId } } };
-  const runs = agentId !== undefined ? 0n : micros((await tx.run.aggregate({ where: run, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
-  const steps = micros((await tx.runStep.aggregate({ where: { run, ...agent }, _sum: { costUsd: true } }))._sum.costUsd) ?? 0n;
-  const open = (await tx.spendHold.aggregate({ where: { tenantId, ...scope, ...agent, state: "open" }, _sum: { maximum: true } }))._sum.maximum ?? 0n;
-  const settled = await tx.spendHold.groupBy({ by: ["runId"], orderBy: { runId: "asc" }, take: RUN_READ_CAP + 1,
-    where: { tenantId, ...scope, ...agent, state: "settled", closedAt: { gte: start } }, _sum: { actual: true } });
-  if (settled.length > RUN_READ_CAP) throw new Error("Too many settled runs");
-  let current = 0n;
-  let older = 0n;
-  for (let i = 0; i < settled.length; i += CHUNK) {
-    const part = settled.slice(i, i + CHUNK);
-    const found = await tx.run.findMany({ where: { ...run, id: { in: part.map(p => p.runId) } }, select: { id: true } });
-    const thisMonth = new Set(found.map(r => r.id));
-    for (const p of part) {
-      if (thisMonth.has(p.runId)) current += p._sum.actual ?? 0n;
-      else older += p._sum.actual ?? 0n;
-    }
-  }
-  const legacy = runs > steps ? runs : steps;
-  return (legacy > current ? legacy : current) + older + open;
+  const uncovered = await uncoveredCost(tx, tenantId, { ...scope, ...agent }, start);
+  const sum = { where: { tenantId, ...scope, ...agent }, _sum: { maximum: true, actual: true } } as const;
+  const open = (await tx.spendHold.aggregate({ ...sum, where: { ...sum.where, state: "open" } }))._sum.maximum ?? 0n;
+  const settled = (await tx.spendHold.aggregate({ ...sum, where: { ...sum.where, state: "settled", closedAt: { gte: start } } }))._sum.actual ?? 0n;
+  return uncovered + settled + open;
 }
 
 /**

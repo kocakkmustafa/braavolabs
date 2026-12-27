@@ -194,8 +194,8 @@ describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
           if (key !== "spendHold") return value;
           return new Proxy(value, { get(delegate, method) {
             const f = Reflect.get(delegate, method);
-            if (method !== "groupBy") return typeof f === "function" ? f.bind(delegate) : f;
-            return async (args: unknown) => { if (!settled) { settled = true; await settle(); } return f.call(delegate, args); };
+            if (method !== "aggregate") return typeof f === "function" ? f.bind(delegate) : f;
+            return async (args: { where: { state: string } }) => { if (args.where.state === "settled" && !settled) { settled = true; await settle(); } return f.call(delegate, args); };
           } });
         },
       })), isolation ? { ...options, isolationLevel: isolation } : options)) as never;

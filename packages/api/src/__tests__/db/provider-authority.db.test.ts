@@ -2,6 +2,7 @@
 // loop, the real transport gate and the real spend store. Synthetic provider
 // only: the network fetch is mocked, no request leaves the process and no key
 // is decrypted.
+import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant } from "../../lib/tenant-context";
@@ -108,6 +109,39 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       expect(dispatch).toHaveBeenCalledTimes(sent);
       expect(await f.holds()).toHaveLength(sent);
     } finally { between.times = 0; vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  // SH-MONEY: the ledger went on in the middle of the month, and a run whose call is settled has not written its cost yet
+  // (it is at work, or it crashed). That call must not hide what other runs spent before the ledger.
+  it.each(["another run", "another step of the same run"])("counts what %s spent without a hold beside a settled call that no cost shows yet", async where => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup({ companyBudgetUsd: 1 });
+    try {
+      const { seed, db, tenantId } = f;
+      const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId } });
+      const step = (runId: string, costUsd: number | null) => db.runStep.create({ data: { runId, agentId: agent.id, name: "synthetic",
+        stepIndex: 1, reasoning: "", status: "COMPLETED", costUsd } });
+      const old = await seedRun(db, seed, "COMPLETED");
+      await db.run.update({ where: { id: old }, data: { costUsd: 0.6 } });
+      await step(old, 0.6);
+      const paying = where === "another run" ? await seedRun(db, seed, "RUNNING") : old;
+      const claimAt = new Date();
+      await db.run.update({ where: { id: paying }, data: { status: "RUNNING" } });
+      const { id: stepId } = await step(paying, null);
+      await db.runStep.update({ where: { id: stepId }, data: { status: "RUNNING", startedAt: claimAt } });
+      const callId = randomUUID();
+      await db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId: paying, stepId, companyId: seed.companyId, agentId: agent.id,
+        projectId: seed.pipelineId, claimAt, model: "deepseek-chat", keySource: "tenant", payer: "tenant", maximum: 500_000n, state: "open" } });
+      await db.spendHold.update({ where: { tenantId_callId: { tenantId, callId } }, data: { state: "settled", actual: 500_000n, closedAt: new Date() } });
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.attempt()).rejects.toThrow(/spend blocked/i); // 0.6 + 0.5 are over the budget of 1
+      expect(dispatch).not.toHaveBeenCalled();
+      const { platformExposure } = await import("../../modules/jobs/goal-budget-check");
+      const now = new Date(), month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      for (const [companyId, agentId] of [[null], [seed.companyId], [seed.companyId, agent.id]] as const) {
+        expect(await db.$transaction(tx => platformExposure(tx, tenantId, companyId, month, agentId))).toBe(1_100_000n);
+      }
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 
   it("sends a governed call once even when the provider answers 503, and keeps the hold open", async () => {

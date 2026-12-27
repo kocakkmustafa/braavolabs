@@ -51,7 +51,7 @@ describe("money helpers", () => {
 type Rows = {
   config?: unknown; lastRun?: { id: string; createdAt: Date } | null; companyRuns?: number;
   tenantBudget?: string | null; companyConfig?: unknown; projectAudit?: unknown;
-  holds?: { open: bigint; settled: bigint }; pipelineType?: string; runCost?: string | null; stepCost?: string | null; pipelines?: number;
+  holds?: { open: bigint; settled: bigint }; pipelineType?: string; uncoveredRuns?: bigint; uncoveredSteps?: bigint; pipelines?: number;
 };
 
 function fakeTx(rows: Rows) {
@@ -71,9 +71,9 @@ function fakeTx(rows: Rows) {
         calls.push("run.groupBy");
         return Array.from({ length: rows.companyRuns ?? 0 }, (_, i) => ({ pipelineId: `o${i}` }));
       },
-      async aggregate() { return { _sum: { costUsd: rows.runCost ?? null } }; },
     },
-    runStep: { async aggregate() { return { _sum: { costUsd: rows.stepCost ?? null } }; } },
+    // lib/uncovered-cost.ts: the costs beyond their own holds.
+    async $queryRaw() { return [{ runs: rows.uncoveredRuns ?? 0n, steps: rows.uncoveredSteps ?? 0n }]; },
     tenant: { async findUnique() { return { monthlyBudgetUsd: rows.tenantBudget ?? null }; } },
     company: { async findFirst() { return { config: rows.companyConfig ?? {} }; } },
     activityLog: {
@@ -142,13 +142,13 @@ describe("digestAdmission", () => {
     const big = fakeTx({ config: { digest: { maxCostUsd: 50 } }, tenantBudget: "1.00" });
     expect(await digestAdmission(big.tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 1.0 } });
   });
-  it("legacy run cost counts when larger than the holds", async () => {
-    const { tx } = fakeTx({ tenantBudget: "2.00", runCost: "1.75", holds: { open: 0n, settled: 100_000n } });
+  it("run cost beyond the holds counts on top of them", async () => {
+    const { tx } = fakeTx({ tenantBudget: "2.00", uncoveredRuns: 1_650_000n, holds: { open: 0n, settled: 100_000n } });
     expect(await digestAdmission(tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 0.25 } });
   });
-  it("step cost counts when larger; open holds come on top of posted spend", async () => {
-    const { tx } = fakeTx({ tenantBudget: "3.00", runCost: "0.50", stepCost: "1.25", holds: { open: 250_000n, settled: 1_000_000n } });
-    // posted = max(1.00, 0.50, 1.25) = 1.25, + open 0.25 = 1.50 used of 3.00
+  it("step cost beyond the holds counts when larger; open holds come on top of posted spend", async () => {
+    const { tx } = fakeTx({ tenantBudget: "3.00", uncoveredSteps: 250_000n, holds: { open: 250_000n, settled: 1_000_000n } });
+    // posted = 1.00 + max(0, 0.25) = 1.25, + open 0.25 = 1.50 used of 3.00
     expect(await digestAdmission(tx, scope, now)).toEqual({ kind: "admit", jobBudget: { maxUsd: 1.5 } });
   });
   it("skips when a shared limit is exhausted or set to 0 (paid calls OFF)", async () => {
@@ -165,8 +165,6 @@ describe("digestAdmission", () => {
     // Project budget stored without its audited setter.
     const project = fakeTx({ config: { digest: true, monthlyBudgetUsd: 3 } });
     expect(await digestAdmission(project.tx, scope, now)).toMatchObject({ kind: "skip", reason: "digest_budget_unreadable" });
-    const cost = fakeTx({ tenantBudget: "1.00", runCost: "garbage" });
-    expect(await digestAdmission(cost.tx, scope, now)).toMatchObject({ kind: "skip", reason: "digest_budget_unreadable" });
   });
   it("uses the audited project budget", async () => {
     const { tx } = fakeTx({ config: { digest: true, monthlyBudgetUsd: 3 }, projectAudit: 3, holds: { open: 0n, settled: 2_000_000n } });

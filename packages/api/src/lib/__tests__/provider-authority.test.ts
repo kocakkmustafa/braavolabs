@@ -13,22 +13,21 @@ const attempt = (over: Partial<Attempt> = {}): Attempt => Object.freeze({
 const period = new Date(Date.UTC(2026, 11, 1));
 const startedAt = new Date("2026-12-20T10:00:00Z");
 
-function fakeTx(over: { step?: unknown; credential?: unknown; runCost?: number; stepCost?: number; posted?: bigint;
+function fakeTx(over: { step?: unknown; credential?: unknown; uncoveredRuns?: bigint; uncoveredSteps?: bigint;
     tools?: unknown[]; pipelineConfig?: unknown; sessionOpen?: bigint } = {}) {
   const calls: string[] = [];
   const tx = {
     runStep: {
       findFirst: vi.fn(async () => over.step === undefined
         ? { agentId: "a1", startedAt, run: { status: "RUNNING", completedAt: null, pipelineId: "p1", pipeline: { config: over.pipelineConfig ?? {} } } } : over.step),
-      aggregate: vi.fn(async () => ({ _sum: { costUsd: over.stepCost ?? null } })),
     },
     userAIConfig: { findFirst: vi.fn(async (args: { select: Record<string, boolean> }) => {
       calls.push(JSON.stringify(args.select));
       return over.credential === undefined ? { id: "k1" } : over.credential;
     }) },
     activityLog: { findMany: vi.fn(async () => over.tools ?? []) },
-    spendHold: { aggregate: vi.fn(async () => ({ _sum: { actual: over.posted ?? null } })) },
-    run: { aggregate: vi.fn(async () => ({ _sum: { costUsd: over.runCost ?? null } })), findMany: vi.fn(async () => [{ id: "r1" }]) },
+    // lib/uncovered-cost.ts, against a real database in provider-authority.db.test.ts.
+    $queryRaw: vi.fn(async () => [{ runs: over.uncoveredRuns ?? 0n, steps: over.uncoveredSteps ?? 0n }]),
     // MAL-01 b: no client usage reports in these cases (covered by usage-reports.db.test.ts).
     usageReport: { aggregate: vi.fn(async () => ({ _sum: { costMicros: null } })), count: vi.fn(async () => 0) },
     // KOD-10: reservations of client sessions (storage: session-holds.db.test.ts).
@@ -92,7 +91,7 @@ describe("tenant-key ProviderAuthority", () => {
   });
 
   it("counts legacy spend outside holds and reads the optional project budget", async () => {
-    const { tx } = fakeTx({ runCost: 0.5, stepCost: 0.2, posted: 100_000n, pipelineConfig: { monthlyBudgetUsd: 25 } });
+    const { tx } = fakeTx({ uncoveredRuns: 400_000n, uncoveredSteps: 100_000n, pipelineConfig: { monthlyBudgetUsd: 25 } });
     const a = await tenantKeyProviderAuthority().approved(tx, attempt(), period);
     expect(a!.outside!.tenant.spent).toBe(400_000n);
     expect(a!.outside!.agent.spent).toBe(100_000n);
