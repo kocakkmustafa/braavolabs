@@ -6,12 +6,16 @@ import { refusesTestTeam } from "../test-purchases";
 
 /** Both stores try a failed payment again for at most 60 days. */
 const RETRY_WINDOW_MS = 60 * 86_400_000;
+/** Google lets a subscription rest for at most three months, then it charges again. */
+const PAUSE_WINDOW_MS = 100 * 86_400_000;
 
 export interface BesidePlan {
   /** Pays for a plan the entitlement answer cannot name. */
   unrecordedPlan: boolean;
   /** The store that may still collect a failed payment: the plan is off now and comes back with the money. */
   paymentRetry: "apple" | "google" | null;
+  /** Google goes on with this purchase, and charges for it, when its pause ends. */
+  storePlanPaused: "google" | null;
   /** Every open review is about a purchase that is over. */
   reviewsEnded: boolean;
 }
@@ -19,7 +23,7 @@ export interface BesidePlan {
 /** What a phone has to know before it sells a plan to a workspace that has none in force. Read only. */
 export async function besidePlan(tenantId: string, now = new Date()): Promise<BesidePlan> {
   return tenantTx(async tx => {
-    const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true } });
+    const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true } });
     if (!tenant) throw new Error("Tenant not visible");
     const rows = await tx.entitlementEvent.findMany({ where: { tenantId }, distinct: ["streamId"], select: { streamId: true } });
     const mobile = (await tx.mobileSubscription.findMany({
@@ -33,8 +37,13 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
     // Google and Apple both report a purchase whose payment failed as ended while it still renews.
     const retry = mobile.find(m => m.status === "expired" && m.autoRenew && m.expiresAt.getTime() > now.getTime() - RETRY_WINDOW_MS
       && !refusesTestTeam(tenantId, m.storeEnvironment));
+    const paused = mobile.some(m => m.provider === "google" && m.status === "paused" && m.expiresAt.getTime() > now.getTime() - PAUSE_WINDOW_MS
+      && !refusesTestTeam(tenantId, m.storeEnvironment));
+    // The old plan came from store purchases we know, and they are over: it pays for nothing any more.
+    const boughtAndOver = rows.length === 0 && mobile.length > 0 && mobile.every(over) && tenant.stripeSubscriptionId === null;
     return {
-      unrecordedPlan: unnamedPlan(tenantId, tenant, rows, mobile, now),
+      unrecordedPlan: !boughtAndOver && unnamedPlan(tenantId, tenant, rows, mobile, now),
+      storePlanPaused: paused ? "google" : null,
       paymentRetry: (retry?.provider as "apple" | "google" | undefined) ?? null,
       reviewsEnded: reviews.every(({ details }) => {
         const d = details as { subscriptionId?: unknown; reviewKind?: unknown } | null;

@@ -352,6 +352,64 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect(apple.claims.size).toBe(1);
   });
 
+  it("a seat the App Store takes back while Team seats are off is gone when they are on again", async () => {
+    const { seed, owner, a, b } = await team();
+    await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect(await seats(owner)).toMatchObject({ capacity: 3 });
+    const claims = (await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "team_seats.claim" } })).map(r => r.details as Record<string, string>);
+    const seatClaimId = claims.find(d => d.userId === b.id && d.phase === "claimed")!.seatClaimId!;
+    const notify = (id: string) => call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationUUID: randomUUID(), signedDate: Date.now(), notificationType: "UNCLAIM_SEATS",
+      unclaimInfo: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", originalTransactionId: apple.chain, unclaimSeatIds: [id] } }) });
+    vi.stubEnv("TEAM_SEATS", "");
+    const before = await rows(seed.tenantId);
+    // A seat we never gave writes nothing.
+    expect((await notify(randomUUID())).status).toBe(200);
+    expect(await rows(seed.tenantId)).toBe(before);
+    expect((await notify(seatClaimId)).status).toBe(200);
+    expect(await start(seed, b)).toBe("may start");
+    vi.stubEnv("TEAM_SEATS", "true");
+    expect([await start(seed, a), await start(seed, b)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+  });
+
+  it.each(["unchanged", "renewed"])("the acting check counts the seats again (%s), and asks later when Apple cannot count", async (answer) => {
+    const { seed, owner } = await team();
+    await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" });
+    expect((await seats(owner)).capacity).toBe(3);
+    const { sweepIapReverify } = await import("../../modules/billing/iap/reverify-sweeper");
+    const { verifyAppleReceipt } = await import("../../modules/billing/iap/apple");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const row = () => db.mobileSubscription.findFirstOrThrow({ where: { tenantId: seed.tenantId } });
+    const { expiresAt } = await row();
+    const longAgo = new Date(Date.now() - 10 * DAY);
+    const sweep = async () => {
+      await db.mobileSubscription.updateMany({ where: { tenantId: seed.tenantId }, data: { lastVerifiedAt: longAgo, ...(answer === "renewed" ? { expiresAt: new Date(Date.now() + 3_600_000) } : {}) } });
+      await runWithoutTenant("test:seats", () => sweepIapReverify({
+        enabled: true, dryRun: false, shadow: false, configured: true, bundleId: process.env.APPLE_BUNDLE_ID, claim: async () => true, pause: async () => undefined,
+        // Only this test's row; other files share the database.
+        verify: async (id, product, options) => {
+          if (id !== apple.chain) throw new Error("not ours");
+          return { ...await verifyAppleReceipt(id, product, options), expiresAt };
+        },
+      }));
+      return row();
+    };
+    apple.seats = 5;
+    apple.down = true;
+    const failed = await sweep();
+    expect(failed.lastVerifiedAt).toEqual(longAgo);
+    // The plan does not wait for the seats.
+    if (answer === "renewed") expect(failed.expiresAt).toEqual(expiresAt);
+    expect((await seats(owner)).capacity).toBe(3);
+    apple.down = false;
+    expect((await sweep()).lastVerifiedAt.getTime()).toBeGreaterThan(longAgo.getTime());
+    expect((await seats(owner)).capacity).toBe(5);
+    vi.stubEnv("TEAM_SEATS", "");
+    apple.seats = 7;
+    const quiet = await rows(seed.tenantId);
+    await sweep();
+    expect(await rows(seed.tenantId)).toBe(quiet);
+  });
+
   it("a failed count at Apple makes the notification come again; a group Apple hosts locks nobody out", async () => {
     const { seed, owner, c } = await team();
     apple.management = "APPLE";

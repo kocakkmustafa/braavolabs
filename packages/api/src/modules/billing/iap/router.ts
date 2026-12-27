@@ -1224,6 +1224,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       ...presentEntitlement(projection.winner, projection.effectiveTier !== null),
       // Additive, each only when it says something: what else a phone has to know before it sells a plan.
       ...(beside?.unrecordedPlan ? { unrecordedPlan: true } : {}),
+      ...(beside?.storePlanPaused ? { storePlanPaused: beside.storePlanPaused } : {}),
       ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
       ...(hasPendingManualReview && !projection.hasManualReview && beside?.reviewsEnded ? { manualReviewEnded: true } : {}),
     });
