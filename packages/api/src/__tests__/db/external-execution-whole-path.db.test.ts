@@ -183,6 +183,11 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
       expect(await mirror(connectionId, e2)).toMatchObject({ status: "RUNNING", workflowId: workflow });
       expect(await mirror(connectionId, "edit1")).toBeNull();
       if (platform === "N8N") expect([await mirror(connectionId, e1), await mirror(connectionId, e2)].map(r => r!.workflowName)).toEqual(["Orders", "Orders"]);
+      if (platform === "N8N") {
+        // An answer without a name does not erase the known one.
+        await runWithTenant(seed.tenantId, () => poller.upsertExternalRun(connectionId, { externalId: e1, workflowId: workflow, status: "FAILED" }));
+        expect((await mirror(connectionId, e1))!.workflowName).toBe("Orders");
+      }
 
       const retry = await ask(run, connectionId, "RETRY", e1);
       expect(retry.status, retry.error).toBe("PENDING_APPROVAL");
@@ -219,7 +224,7 @@ d("retry and stop of one execution, n8n and Make (real Postgres)", () => {
       repeats = true;
       const retry = await ask(run, connectionId, "RETRY", e1);
       expect(await approve(retry.approvalId!)).toBe(200);
-      expect(await said(run.runId)).toEqual(["External control RETRY executed: Execution retried"]);
+      expect(await said(run.runId)).toEqual(["External control RETRY executed: Execution retried (n8n shows a new execution of it)"]);
       expect(calls.filter(c => c === sent.RETRY)).toHaveLength(1);
     }, 60_000);
 

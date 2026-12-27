@@ -18,13 +18,13 @@ const run = (id: string, status: string, more: object = {}) => ({ id, finished: 
 const flow = (id: string, name: string, more: object = {}) => ({ id, name, active: true, isArchived: false, nodes: [], connections: {}, ...more });
 
 let server: http.Server, port = 0, cfg: { baseUrl: string; apiKey: string; cursor: null };
-let runs: any[], flows: any[], flowStatus: number, asked: string[];
+let runs: any[], flows: any[], flowStatus: number, listStatus: number, asked: string[];
 let onRetry: (res: express.Response) => void;
 beforeAll(async () => {
   vi.stubEnv("EXTERNAL_ALLOW_INSECURE_HTTP", "true");
   const app = express();
   app.use((req, _res, next) => { asked.push(`${req.method} ${req.path}`); next(); });
-  app.get("/api/v1/executions", (req, res) => void res.json({ nextCursor: null,
+  app.get("/api/v1/executions", (req, res) => void res.status(listStatus).json({ nextCursor: null,
     data: runs.filter(r => (r.status === "running") === (req.query.status === "running")) }));
   app.get("/api/v1/workflows", (req, res) => {
     if (flowStatus !== 200) return void res.status(flowStatus).json({ message: "Forbidden" });
@@ -40,7 +40,7 @@ afterAll(() => { server.closeAllConnections(); server.close(); vi.unstubAllEnvs(
 beforeEach(() => {
   // A key of its own per test: names are remembered per connection.
   cfg = { baseUrl: `http://127.0.0.1:${port}`, apiKey: randomUUID(), cursor: null };
-  asked = []; flowStatus = 200; runs = []; flows = [flow(OLD, "Old", { active: false, isArchived: true }), flow(FLOW, "Orders")];
+  asked = []; flowStatus = 200; listStatus = 200; runs = []; flows = [flow(OLD, "Old", { active: false, isArchived: true }), flow(FLOW, "Orders")];
   onRetry = res => void res.json({ id: "10", mode: "retry", retryOf: "9", status: "success" });
   vi.stubEnv("EXTERNAL_RETRY_STOP", "true"); vi.stubEnv("N8N_RUN_AUTHORITY", "true");
 });
@@ -53,6 +53,9 @@ it("gives an execution the name of its workflow, also of an archived one, and as
   const first = lists();
   await named();
   expect(lists()).toBe(first);
+  // A workflow made since then has its name at once.
+  flows.push(flow("newFlow", "New")); runs.push(run("6", "error", { workflowId: "newFlow" }));
+  expect((await named())[6]).toBe("New");
 });
 
 it("a key that may not list workflows still brings the executions, without names and without asking each time", async () => {
@@ -99,6 +102,12 @@ it("without a new execution the outcome stays unknown, and an earlier repeat pro
   onRetry = lost;
   const err = await n8nAdapter.retryExecution!(cfg, "9").catch(e => e);
   expect(controlFailure(err)).toBe("UNKNOWN");
+});
+it("without a first look at the list the outcome stays unknown", async () => {
+  runs = [run("9", "error"), run("8", "error", { retryOf: "9" })];
+  listStatus = 503;
+  onRetry = res => { listStatus = 200; lost(res); };
+  expect(controlFailure(await n8nAdapter.retryExecution!(cfg, "9").catch(e => e))).toBe("UNKNOWN");
 });
 it("a refusal stays a refusal and is not looked up", async () => {
   runs = [run("9", "success")];

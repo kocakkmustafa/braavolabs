@@ -55,7 +55,8 @@ Same pinned approval, for n8n and Make; what stands above holds, with these diff
 - The two requests together may take up to 24 seconds, for an n8n retry with its two looks at the list up to 34; the
   desktop app waits 40.
 - n8n answers a retry only when the repeated run has ended. When our time limit or a proxy ends the wait, the list of
-  executions is read: a new execution that names this one in `retryOf` counts as retried. Without one the outcome is unknown.
+  executions is read: a new execution that names this one in `retryOf` and is newer than all before counts
+  as retried (also when somebody repeated it in n8n in the same seconds). Without one the outcome is unknown.
 - An n8n execution carries no workflow name. With `EXTERNAL_RETRY_STOP` or `N8N_RUN_AUTHORITY` ON the poll takes the names from the list of
   workflows (kept in memory for up to an hour); archived workflows are not offered, and a waiting execution has no finish time.
 - The n8n key needs the rights `execution:list`, `execution:read`, `execution:retry`, `execution:stop`, `workflow:list`,
