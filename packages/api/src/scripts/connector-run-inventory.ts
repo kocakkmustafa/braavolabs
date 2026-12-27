@@ -58,6 +58,9 @@ export function usedTools(pipeline: { pipelineType: string; steps: unknown }, ag
 export async function inventory(client: PrismaClient) {
   const found: Finding[] = [];
   let pipelines = 0;
+  // Started by a person: each run needs a permission of that person, and a tool of a signed-in connector is never given.
+  let byHand = 0;
+  let byHandSignedIn = 0;
   let cursor: string | undefined;
   for (;;) {
     const page = await client.pipeline.findMany({
@@ -80,7 +83,11 @@ export async function inventory(client: PrismaClient) {
     });
     for (const { p, used, tools } of uses) {
       const openRuns = open.find(o => o.pipelineId === p.id)?._count._all ?? 0;
-      if (p.trigger === "MANUAL" && openRuns === 0) continue;
+      if (p.trigger === "MANUAL") {
+        byHand += 1;
+        if (used.some(name => tools.get(name))) byHandSignedIn += 1;
+        if (openRuns === 0) continue;
+      }
       found.push({ tenantId: p.company.tenantId, companyId: p.companyId, pipelineId: p.id, trigger: p.trigger, enabled: p.enabled,
         tools: used.length, signedIn: used.filter(name => tools.get(name)).length, openRuns });
     }
@@ -91,6 +98,7 @@ export async function inventory(client: PrismaClient) {
   return { found, summary: {
     pipelinesRead: pipelines, unattendedOn: alone.filter(f => f.enabled).length, unattendedOff: alone.filter(f => !f.enabled).length,
     openRuns: found.reduce((sum, f) => sum + f.openRuns, 0), workspaces: new Set(found.map(f => f.companyId)).size,
+    byHand, byHandSignedIn,
   } };
 }
 
@@ -117,6 +125,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     return [
       `connection ${name} · pipelines read ${s.pipelinesRead} · companies concerned ${s.workspaces}`,
       `go without connector tools once MCP_RUN_AUTHORITY is on: ${s.unattendedOn} schedules/webhooks that are on, ${s.unattendedOff} that are off, ${s.openRuns} open runs`,
+      `started by a person: ${s.byHand} pipelines use connector tools and need a permission of that person for every run; ${s.byHandSignedIn} of them use a connector signed in with an account, whose tools are not given`,
       ...found.map(f => `${f.trigger} ${f.enabled ? "on" : "off"} · company ${f.companyId} · pipeline ${f.pipelineId} · tools ${f.tools} (signed in with an account ${f.signedIn}) · open runs ${f.openRuns}`),
       "",
     ].join("\n");

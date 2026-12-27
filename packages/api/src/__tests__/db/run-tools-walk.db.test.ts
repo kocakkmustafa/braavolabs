@@ -416,7 +416,11 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   it("the list before the switch: the schedule, the webhook and the open run it touches, by id only", async () => {
     const { inventory, main } = await import("../../scripts/connector-run-inventory");
     await db.run.create({ data: { pipelineId: pipes.both, tenantId: seed.tenantId, workspaceId: seed.companyId, trigger: "manual", status: "PAUSED", input: {}, ownerUserId: userId } });
-    const mine = (await inventory(db)).found.filter(f => f.tenantId === seed.tenantId).sort((a, b) => a.trigger < b.trigger ? -1 : 1);
+    const listed = await inventory(db);
+    // By hand: at least the two pipelines whose agents list connector tools, one of them of a signed-in connector.
+    expect(listed.summary.byHand).toBeGreaterThanOrEqual(2);
+    expect(listed.summary.byHandSignedIn).toBeGreaterThanOrEqual(1);
+    const mine = listed.found.filter(f => f.tenantId === seed.tenantId).sort((a, b) => a.trigger < b.trigger ? -1 : 1);
     expect(mine).toEqual([
       expect.objectContaining({ pipelineId: pipes.both, trigger: "MANUAL", tools: 2, signedIn: 1, openRuns: 1 }),
       expect.objectContaining({ pipelineId: pipes.scheduled, trigger: "SCHEDULED", enabled: true, tools: 1, signedIn: 0, openRuns: 0 }),
@@ -426,6 +430,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     expect(await main([], env)).toContain("DRY RUN");
     const text = await main(["--execute"], env);
     expect(text).toContain(`SCHEDULED on · company ${seed.companyId} · pipeline ${pipes.scheduled} · tools 1`);
+    expect(text).toMatch(/started by a person: \d+ pipelines use connector tools/);
     for (const name of [read, "Demo", "P-research", slugs.key, companySlug]) expect(text).not.toContain(name);
     await expect(main(["--write"], env)).rejects.toThrow("Unknown argument");
   }, LONG);
