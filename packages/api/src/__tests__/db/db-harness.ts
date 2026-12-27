@@ -72,8 +72,9 @@ export function makeClient(): PrismaClient {
 /**
  * The real BullMQ queue name ("pipeline-runs") is fixed and every test file that starts a worker on it gets its own process
  * (vitest runs files in parallel): two such files at once pick up EACH OTHER's jobs and both go red. A file that drives the
- * real queue holds this Redis lock from its first hook to its last (waits for the other file to finish; the lock expires by
- * itself if a process dies). Returns the release function. Other DB tests stay parallel.
+ * real queue holds this Redis lock from its first hook to its last (waits for the other file to finish). The holder renews the
+ * lock while it works, however long the file takes; if its process dies the lock expires by itself after `ttlMs`. Returns the
+ * release function. Other DB tests stay parallel.
  */
 export async function acquireRealQueueLock(redisUrl: string, ttlMs = 120_000, waitMs = 240_000): Promise<() => Promise<void>> {
   const { default: IORedis } = await import("ioredis");
@@ -89,9 +90,15 @@ export async function acquireRealQueueLock(redisUrl: string, ttlMs = 120_000, wa
     }
     await new Promise((res) => setTimeout(res, 250));
   }
+  const renew = setInterval(() => {
+    void r.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0", 1, key, token, ttlMs)
+      .catch(() => undefined);
+  }, ttlMs / 4);
+  renew.unref();
   return async () => {
+    clearInterval(renew);
     try {
-      if ((await r.get(key)) === token) await r.del(key);
+      await r.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, key, token);
     } finally {
       r.disconnect();
     }

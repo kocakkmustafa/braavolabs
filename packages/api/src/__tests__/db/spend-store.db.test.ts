@@ -112,6 +112,48 @@ async function setup() {
   };
 }
 
+describe.skipIf(!hasTestDb)("the end of a month", () => {
+  it("reserves a call whose month turned between the lock and the hold, once and in the new month", async () => {
+    const f = await setup();
+    try {
+      const { spendStore } = await import("../../lib/spend-store");
+      const periods: number[] = [];
+      let turned = 0;
+      // The first transaction took the lock in the month before; its hold is written in this one.
+      const transaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => f.transaction(async tx => {
+        if (turned++) return fn(tx);
+        const spendFence = new Proxy(tx.spendFence, { get: (target, key) => key !== "update" ? Reflect.get(target, key)
+          : async (args: Prisma.SpendFenceUpdateArgs) => {
+            const row = await target.update(args);
+            const at = row.observedAt;
+            return { ...row, observedAt: new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1) - 1) };
+          } });
+        return fn(new Proxy(tx, { get: (target, key) => key === "spendFence" ? spendFence : Reflect.get(target, key) }));
+      });
+      const [a] = f.admissions;
+      const store = spendStore({
+        target: () => a.runId,
+        async admit(_tx, _call, period) {
+          periods.push(period.getTime());
+          const o = a.outside!;
+          const periodStartMs = period.getTime();
+          return { ...a, outside: { ...o, agent: { ...o.agent, periodStartMs }, project: { ...o.project, periodStartMs },
+            company: { ...o.company, periodStartMs } } };
+        },
+        reconcile: async () => false,
+      }, transaction);
+      const decision = await runWithTenant(f.tenantId, () => reserve(store, f.calls[0]));
+      expect(decision).toMatchObject({ decision: "allow", reason: "reserved" });
+      expect(turned).toBe(2);
+      expect(new Set(periods).size).toBe(2);
+      const { holds } = await f.read();
+      expect(holds).toHaveLength(1);
+      expect(periods.at(-1)).toBe(Date.UTC(holds[0].createdAt.getUTCFullYear(), holds[0].createdAt.getUTCMonth(), 1));
+      expect(await f.db.activityLog.count({ where: { tenantId: f.tenantId, action: "model.hold.open" } })).toBe(1);
+    } finally { await f.dispose(); }
+  });
+});
+
 describe.skipIf(!hasTestDb)("AJS-03 monthly thresholds", () => {
   it("rejects stale or mismatched scope authority before inserting a hold", async () => {
     const f = await setup();
