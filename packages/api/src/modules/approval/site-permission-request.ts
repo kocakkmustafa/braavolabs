@@ -262,8 +262,7 @@ async function heardAsker(decisionId: string) {
 
 async function closeAnchor(actor: Actor, runId: string) {
   const { closeGrantAnchor } = await import("../run/execution-grant-request");
-  // Once more: the signature and a waiting claim can close it at the same moment.
-  await closeGrantAnchor(actor, runId).catch(() => closeGrantAnchor(actor, runId)).catch(() => logger.warn({ runId }, "phone permission anchor not closed"));
+  await closeGrantAnchor(actor, runId);
 }
 
 /**

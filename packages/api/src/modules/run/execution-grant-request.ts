@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Request } from "express";
 import { z } from "zod";
-import { pairingAuthority } from "../../lib/device-credential-store";
+import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
+import { logger } from "../../lib/logger";
 import { currentTenantId, runWithTenant } from "../../lib/tenant-context";
 import { bindPairingRequest } from "../auth/pairing-sessions";
 import { takePairingHandle } from "../device-pairing/handle";
@@ -75,11 +76,43 @@ const closed = { status: "CANCELLED" as const, state: "CANCELLED" as const };
 // Closes one approval anchor of this owner that is still waiting (after its
 // grant was consumed, refused, rejected or revoked). Other runs are never
 // touched: only the pex_ prefix, this owner, WAITING_APPROVAL.
-export async function closeGrantAnchor(actor: Actor, runId: string, freeRequestId = false) {
-  if (!runId.startsWith(anchorPrefix)) return;
-  await scoped(actor.tenantId, async tx => tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId,
-    ownerUserId: actor.userId, status: "WAITING_APPROVAL", completedAt: null },
-  data: { ...closed, completedAt: await grantClockIn(tx), ...(freeRequestId ? { idempotencyKey: null } : {}) } }));
+// Never throws: nobody who closes one can do more about it than try again (a signature and a waiting claim lock the same
+// row at one moment). An anchor that stays open holds its pipeline's scheduled ticks until its deadline, when
+// closeExpiredAnchors, the next tick or the sweep (anchor-sweep.ts) closes it; so it is said. False: it may be open.
+export async function closeGrantAnchor(actor: Actor, runId: string, freeRequestId = false): Promise<boolean> {
+  if (!runId.startsWith(anchorPrefix)) return true;
+  for (let tries = 1; ; tries++) {
+    try {
+      await scoped(actor.tenantId, async tx => tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId,
+        ownerUserId: actor.userId, status: "WAITING_APPROVAL", completedAt: null },
+      data: { ...closed, completedAt: await grantClockIn(tx), ...(freeRequestId ? { idempotencyKey: null } : {}) } }));
+      return true;
+    } catch (err) {
+      if (tries < 2) continue;
+      logger.warn({ runId, err: err instanceof Error ? err.name : "error" }, "approval anchor not closed, it stays open until its deadline");
+      return false;
+    }
+  }
+}
+
+/** Takes back the open questions of these anchor runs: a yes to them could do nothing. One that was used stays as it is. Never throws. */
+export async function takeBackQuestions(transaction: AuthorityTransaction, actor: Actor, runIds: string[]): Promise<void> {
+  if (!runIds.length) return;
+  const { tenantId, userId } = actor;
+  const revoke = () => runWithTenant(tenantId, () => transaction(tx => tx.pairedApproval.updateMany({ where: { tenantId, recipientUserId: userId,
+    runId: { in: runIds }, revokedAt: null, approval: { tenantId, consumedAt: null } }, data: { revokedAt: new Date() } })));
+  await revoke().catch(revoke).catch(err =>
+    logger.warn({ runIds, err: err instanceof Error ? err.name : "error" }, "phone question not taken back, it stays until its deadline"));
+  for (const runId of runIds) await closeGrantAnchor(actor, runId);
+}
+
+/**
+ * Asked after a question was stored: did the work end while it was on its way? What ends the work takes back the questions
+ * it finds, so one that is stored later has to look itself. A refusal is read twice (a lost race in the database reads
+ * the same), and a failed read is none: then the question stays, and its yes is checked again before anything is done.
+ */
+export async function overMeanwhile(stands: () => Promise<boolean>): Promise<boolean> {
+  try { return !await stands() && !await stands(); } catch { return false; }
 }
 
 // Anchors of this owner whose deadline passed (a grant never decided, or
@@ -181,7 +214,11 @@ Promise<ExecutionGrantRequested | typeof hostTooOld | typeof desktopOnly | typeo
       // reach the phone with it. A live grant is refused above either way.
       const issued = await transaction(tx => tx.pairedApproval.count({ where: { tenantId: actor.tenantId,
         runId: anchor.runId } })).catch(() => 1);
-      await closeGrantAnchor(actor, anchor.runId, issued === 0).catch(() => undefined);
+      await closeGrantAnchor(actor, anchor.runId, issued === 0);
+      return null;
+    }
+    if (await overMeanwhile(async () => await readAssignedWork(actor, assignmentId, effect.computerId) !== null)) {
+      await takeBackQuestions(transaction, actor, [anchor.runId]);
       return null;
     }
     return { approvalId: record.approvalId, effectId: record.effect.effectId,
