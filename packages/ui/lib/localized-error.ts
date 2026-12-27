@@ -31,6 +31,8 @@ export function useLocalizedFailure() {
   const copy = useTranslations("surface.error");
   return (error: unknown, fallback?: string): string => {
     if (error instanceof LocalizedUiError) return error.message;
+    // A sale is refused with its own sentence, not with "generic".
+    if ((error as { code?: unknown } | null)?.code === "PLAN_NOT_CHECKED") return copy("planUnchecked");
     const kind = classifyFailure(error);
     return kind === "generic" ? (fallback ?? copy("generic")) : copy(kind);
   };

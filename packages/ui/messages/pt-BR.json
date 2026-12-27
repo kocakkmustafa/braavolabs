@@ -3911,6 +3911,7 @@
       "signIn": "Entrar",
       "forbidden": "Você não tem permissão para visualizar isto. Contate o suporte se o acesso parecer incorreto.",
       "network": "Não foi possível acessar o servidor. Confira a conexão e tente novamente.",
+      "planUnchecked": "Não conseguimos verificar se este espaço já paga um plano, por isso nada foi vendido. Tente novamente mais tarde ou escreva para o suporte.",
       "rateLimit": "Muitas solicitações. Aguarde antes de tentar novamente.",
       "timeout": "A solicitação excedeu o tempo limite. O resultado pode ser incerto; confira o estado atual antes de repetir uma ação.",
       "stopped": "A parada global está ativada, por isso isto não foi feito. Um administrador pode retirá-la; depois, tente novamente.",

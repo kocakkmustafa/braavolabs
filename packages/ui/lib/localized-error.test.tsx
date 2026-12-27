@@ -41,9 +41,9 @@ describe("safe localized error envelopes", () => {
     const error = Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 403, code: "SEAT_REQUIRED" });
     expect(useLocalizedFailure()(error, "Action failed")).toContain("Ask a workspace admin for a seat");
   });
-  it.each(locales)("tells in %s that the workspace already pays for a plan (EK4-04)", locale => {
+  it.each(locales.flatMap(locale => [[locale, 409, "PLAN_ALREADY_PAID"], [locale, 503, "PLAN_NOT_CHECKED"]] as const))("tells in %s why no second plan is sold: %i %s", (locale, status, code) => {
     context.locale = locale;
-    const message = useLocalizedFailure()(Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status: 409, code: "PLAN_ALREADY_PAID" }), "Action failed");
+    const message = useLocalizedFailure()(Object.assign(new Error("PRIVATE_UPSTREAM_DETAIL"), { status, code }), "Action failed");
     expect(message.length).toBeGreaterThan(15); expect(message).not.toMatch(/PRIVATE_UPSTREAM_DETAIL|Action failed/);
   });
   it("recognizes the real deadline code and retains uncertain-outcome guidance", () => {

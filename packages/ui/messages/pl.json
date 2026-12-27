@@ -3911,6 +3911,7 @@
       "signIn": "Zaloguj się",
       "forbidden": "Nie masz uprawnień do tego widoku. Jeśli dostęp wydaje się nieprawidłowy, skontaktuj się z pomocą.",
       "network": "Nie można połączyć się z serwerem. Sprawdź połączenie i spróbuj ponownie.",
+      "planUnchecked": "Nie udało się sprawdzić, czy ten obszar opłaca już plan, więc nic nie zostało sprzedane. Spróbuj ponownie później lub napisz do pomocy.",
       "rateLimit": "Zbyt wiele żądań. Odczekaj przed ponowieniem.",
       "timeout": "Żądanie przekroczyło czas oczekiwania. Wynik może być niepewny; przed ponowieniem działania sprawdź bieżący stan.",
       "stopped": "Globalne zatrzymanie jest włączone, dlatego tego nie wykonano. Administrator może je zdjąć; potem spróbuj ponownie.",

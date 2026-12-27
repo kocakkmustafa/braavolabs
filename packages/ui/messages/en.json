@@ -3911,6 +3911,7 @@
       "signIn": "Sign in",
       "forbidden": "You do not have permission to view this. Contact support if the access seems incorrect.",
       "network": "The server could not be reached. Check the connection and retry.",
+      "planUnchecked": "We could not check whether this workspace already pays for a plan, so nothing was sold. Try again later, or write to support.",
       "rateLimit": "Too many requests. Wait before trying again.",
       "timeout": "The request timed out. Its outcome may be uncertain; check current state before retrying an action.",
       "stopped": "The global Stop is on, so this was not done. An admin can lift the Stop; then try again.",

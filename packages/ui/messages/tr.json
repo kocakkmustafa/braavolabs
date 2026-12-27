@@ -3911,6 +3911,7 @@
       "signIn": "Giriş yap",
       "forbidden": "Bunu görüntüleme izniniz yok. Erişimin hatalı olduğunu düşünüyorsanız destekle iletişime geçin.",
       "network": "Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin.",
+      "planUnchecked": "Bu çalışma alanının zaten bir plan için ödeme yapıp yapmadığını kontrol edemedik, bu yüzden satış yapılmadı. Daha sonra yeniden dene ya da desteğe yaz.",
       "rateLimit": "Çok fazla istek gönderildi. Yeniden denemeden önce bekleyin.",
       "timeout": "İstek zaman aşımına uğradı. Sonucu belirsiz olabilir; bir işlemi yeniden denemeden önce güncel durumu kontrol edin.",
       "stopped": "Genel Durdurma açık olduğu için bu işlem yapılmadı. Bir yönetici Durdurma'yı kaldırabilir; ardından yeniden deneyin.",
