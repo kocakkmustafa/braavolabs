@@ -47,6 +47,8 @@ export interface ReplayOutcome {
   askAgain?: true;
   /** RAN only: false when the result is not in the checkpoint's tool message. */
   resultKept?: false;
+  /** Nothing was spent and the call may still run later: the step has to keep this approval when it waits again. */
+  mayRunLater?: true;
 }
 
 /** The yes of `from` fell with the right of its giver (approval/decider-right.ts): the run waits for `to`, and the step with it. */
@@ -82,7 +84,7 @@ export interface RunApprovedPausedCallsArgs {
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, answered = false): string {
+function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, type?: string): string {
   switch (outcome.state) {
     case "RAN":
       return JSON.stringify(output ?? {});
@@ -100,7 +102,11 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
         return JSON.stringify({ error: `The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. ${NOT_RUN_SUFFIX}` });
       }
       // A question, not an action: what the answer means stands in the note after the results (buildApprovalResumeGuidance).
-      if (answered) return JSON.stringify({ error: "This call asked a person, who has answered. The platform ran nothing for it. What the answer means stands in the messages below." });
+      if (type === "INPUT") return JSON.stringify({ error: "This call asked a person, who has answered. The platform ran nothing for it. What the answer means stands in the messages below." });
+      // Sent by the decision itself (approval/control-dispatch.ts), which leaves its result as a message of the run.
+      if (type === "EXTERNAL_CONTROL") {
+        return JSON.stringify({ error: `A person allowed this control of an outside automation, and the platform handled it at that moment, not in this step. How it ended stands in the messages below ("External control ..."); if nothing stands there, its outcome is unknown. ${NOT_RUN_SUFFIX}` });
+      }
       if (outcome.askAgain) return JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." });
       return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
   }
@@ -145,12 +151,48 @@ export async function followAskedAgain(
   return { approvalIds: [...new Set(ids)], messages: now };
 }
 
+const ASKED_AGAIN = "the same action was asked for again later, and that newer answer counts";
+
+/** The same action has a newer card, opened after this yes: two yes for one action must not run it twice. */
+async function askedAgain(row: { id: string; runId: string; actionHash: string | null; decidedAt: Date | null }, tenantId: string): Promise<boolean> {
+  if (!row.actionHash || !row.decidedAt) return false;
+  return await prisma.approval.count({
+    where: { runId: row.runId, tenantId, actionHash: row.actionHash, id: { not: row.id }, createdAt: { gt: row.decidedAt } },
+  }) > 0;
+}
+
+/**
+ * The approved actions of this step that were not done: approved, never used, and not asked for again since. Read when the step waits
+ * again (they stay with it) and when it ends (the person is told). An unreadable state keeps them: nothing runs by that.
+ */
+export async function approvedNotDone(outcomes: readonly ReplayOutcome[], runId: string, tenantId: string): Promise<ReplayOutcome[]> {
+  const open = outcomes.filter((o) => o.state === "DEFERRED" || (o.state === "NOT_RUN" && !o.mayHaveRun && !o.notSent));
+  if (open.length === 0) return [];
+  try {
+    const rows = await prisma.approval.findMany({
+      where: { id: { in: open.map((o) => o.approvalId) }, runId, tenantId, type: "SPEND", status: "APPROVED", consumedAt: null },
+      select: { id: true, runId: true, actionHash: true, decidedAt: true },
+    });
+    const left = new Set<string>();
+    for (const row of rows) if (!await askedAgain(row, tenantId)) left.add(row.id);
+    return open.filter((o) => left.has(o.approvalId));
+  } catch (err) {
+    logger.warn({ runId, err }, "approved call: could not read which approved actions are still open");
+    return open.filter((o) => o.mayRunLater);
+  }
+}
+
+/** What the step says about them, for the person who gave the yes. */
+export function notDoneText(open: readonly ReplayOutcome[]): string {
+  return open.map((o) => `The action "${o.toolName ?? "tool call"}" was approved but was not done: ${o.error ?? "it could not be started"}. Nothing was sent.`).join(" ");
+}
+
 export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): Promise<{ messages: ChatMessage[]; outcomes: ReplayOutcome[]; askedAgain: AskedAgain[] }> {
   const { runId, runStepId, tenantId, companyId } = args;
   const runScope = { pipeline: { company: { tenantId } } };
   const messages: ChatMessage[] = args.messages.map((m) => ({ ...m }));
   const outcomes: ReplayOutcome[] = [];
-  const askedAgain: AskedAgain[] = [];
+  const replaced: AskedAgain[] = [];
 
   const rows = await prisma.approval.findMany({
     where: { id: { in: [...args.approvalIds] }, runId, run: runScope },
@@ -217,7 +259,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     const toolName = typeof meta.toolName === "string" ? meta.toolName : undefined;
     // Only a decided-APPROVED tool-call SPEND approval is replayable; everything else stays as the pause text says.
     if (row.status === "PENDING" && meta.askedAgain) {
-      askedAgain.push({ from: approvalId, to: approvalId }); // still open (followAskedAgain): the step waits for it
+      replaced.push({ from: approvalId, to: approvalId }); // still open (followAskedAgain): the step waits for it
       continue;
     }
     if (row.status !== "APPROVED") {
@@ -229,9 +271,11 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // these messages, so a step cut and re-parked afterwards must still FIND the approved call on the next resume
     // (`pausedToolMessageIndex` recognises the marker); otherwise "not in the checkpoint" and the approved action would be lost.
     const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false, notSent = false, askAgain = false) => {
-      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(askAgain ? { askAgain: true as const } : {}) };
+      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(askAgain ? { askAgain: true as const } : {}), ...(transient && idx >= 0 ? { mayRunLater: true as const } : {}) };
       if (idx >= 0) {
-        const content = toolMessageContent(outcome, output, row.type === "INPUT");
+        // RUN_TASK_EFFECTS: the step does not end COMPLETED without an action a person allowed.
+        if (transient && process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
+        const content = toolMessageContent(outcome, output, row.type);
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
         await persist();
       }
@@ -242,7 +286,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       .then((now) => !!now && now.consumedAt === null, () => false);
     const idx = pausedToolMessageIndex(messages, approvalId);
     if (row.type !== "SPEND" || !toolName || meta.gate === "step" || meta.input === undefined) {
-      await finish("NOT_RUN", "not a replayable tool call", undefined, idx);
+      await finish("NOT_RUN", row.type === "EXTERNAL_CONTROL" ? "handled when it was allowed, not by the step" : "not a replayable tool call", undefined, idx);
       continue;
     }
     if (row.consumedAt) {
@@ -311,9 +355,13 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // fault) is reported NOT_RUN / outcome unknown / do not repeat, so the model is never left with the stale "call it again, it
     // will run once" guidance for a call that already ran, and the calls that did run keep their outcome and usage ids.
     try {
+      if (await askedAgain(row, tenantId)) {
+        messages[idx] = { ...messages[idx], refused: undefined };
+        await finish("NOT_RUN", ASKED_AGAIN, undefined, idx, undefined, false, false, true);
+        continue;
+      }
       const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
       if (run?.status !== "RUNNING") {
-        if (process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
         await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx, undefined, true);
         continue;
       }
@@ -324,7 +372,13 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         continue;
       }
       const def = args.extraTools?.get(toolName) ?? getTool(toolName);
-      const limited = await toolRateLimitError(toolName, def?.meta?.rateLimit, companyId).catch(() => null);
+      // The agent may still name it, but the run is not given it: a connector that was removed, or one this run has no right to
+      // (MCP_RUN_AUTHORITY). Nothing was started, so this is no failure of the action.
+      if (!def) {
+        await finish("NOT_RUN", "the tool is not available to this run any more", undefined, idx);
+        continue;
+      }
+      const limited = await toolRateLimitError(toolName, def.meta?.rateLimit, companyId).catch(() => null);
       if (limited) {
         await finish("DEFERRED", limited, undefined, idx, undefined, true);
         continue;
@@ -363,7 +417,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
           // Not done and asked again: the call stands in the checkpoint as one that waits, for the new card.
           messages[idx] = { ...messages[idx], content: JSON.stringify({ error: approvalPauseText(res.approvalId) }) };
           await persist();
-          askedAgain.push({ from: approvalId, to: res.approvalId });
+          replaced.push({ from: approvalId, to: res.approvalId });
         } else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
         // The run was paused before the approval was spent: it is still good, and the next pass runs the action.
         else if (waited && await stillUnused()) await finish("NOT_RUN", res.error, undefined, idx, res.toolCallId, true);
@@ -384,5 +438,5 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx, undefined, true);
     }
   }
-  return { messages, outcomes, askedAgain };
+  return { messages, outcomes, askedAgain: replaced };
 }

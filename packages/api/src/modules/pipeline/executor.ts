@@ -26,6 +26,7 @@ import { spendStopEventFields } from "../spend-cap/spend-stop";
 import { withSpan, toolCallCounter, stepDurationHistogram } from "../../lib/telemetry";
 import { listConnectorToolsForTenant, selectAgentConnectorTools } from "../marketplace/dynamic-tools";
 import type { ToolDefinition } from "../agent/registry";
+import { ActionRefusedError } from "../agent/action-refused";
 import { requireToolNames, storedToolNames } from "./stored-tools";
 import { TARGET_LIST_TOOL } from "../external/agent-targets";
 import { keepSignedConnectors, readMemory } from "./ordered-review-content";
@@ -51,7 +52,7 @@ import {
   toolNameOfApproval,
   type PausedApprovalView,
 } from "./approval-resume";
-import { followAskedAgain, runApprovedPausedCalls } from "./approved-calls";
+import { approvedNotDone, followAskedAgain, notDoneText, runApprovedPausedCalls, type ReplayOutcome } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
@@ -644,6 +645,8 @@ export async function executeStep(
   // so with the flag off every figure below is exactly what it was). It is part of this leg's cost: the step row, the reported leg
   // cost and the loop's remaining budget. The loop's own spend share also sees it through the record (counted twice there: the safe side).
   const replayPaid = { micros: 0 };
+  /** What became of the approved calls this resume began with. */
+  let replayed: ReplayOutcome[] = [];
   const replayUsd = () => replayPaid.micros / 1_000_000;
   // BRA-335 PR-1: what THIS call's loop(s) already PAID (every paid LLM turn and paid tool charge, across the CASCADE / COMPARE attempts),
   // reported by the loop through govContext.onPaid. Used ONLY by the failure and cut exits; the success and park paths keep the
@@ -1022,6 +1025,7 @@ export async function executeStep(
           approvalIds: resumed.approvalIds,
           ...(extraTools ? { extraTools } : {}),
         });
+        replayed = replay.outcomes;
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
         // The run waits for a person again, so the step does too, on this row. The other approvals stay named: what was decided on them is told then.
         if (replay.askedAgain.length > 0) {
@@ -1117,15 +1121,22 @@ export async function executeStep(
     await costTail?.finish();
 
     // Extract reasoning from agent response (MANDATORY)
-    const reasoning = extractReasoning(result);
+    let reasoning = extractReasoning(result);
     if (!reasoning) {
       logger.warn({ runStepId: runStep.id }, "Agent did not provide reasoning — adding default");
     }
-
     // Log all tool calls
     const toolCallIds = [...new Set([...replayToolCallIds, ...(await logToolCalls(runStep.id, result, resumed !== null))])];
     toolCallCounter.add(toolCallIds.length, { step: stepDef.name });
     stepDurationHistogram.record(Date.now() - claimStartedAt.getTime(), { step: stepDef.name });
+
+    // A yes that was given and never used: the model went on without the action, so the person hears it from the step.
+    const notDone = await approvedNotDone(replayed, runId, run.pipeline.company.tenantId);
+    if (notDone.length > 0) {
+      const text = notDoneText(notDone);
+      if (process.env.RUN_TASK_EFFECTS === "true" && notDone.some((o) => o.mayRunLater)) throw new ActionRefusedError(text);
+      reasoning = `${reasoning} ${text}`.trim();
+    }
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
@@ -1267,6 +1278,8 @@ export async function executeStep(
         }
         return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null, costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [] };
       }
+      // A yes that could not be used yet (rate limit) stays with the step: the next resume runs that action too.
+      const kept = (await approvedNotDone(replayed, runId, run.pipeline.company.tenantId)).filter((o) => o.mayRunLater).map((o) => o.approvalId);
       try {
         if (!await finishOwned({
           status: "PENDING",
@@ -1274,7 +1287,7 @@ export async function executeStep(
           error: null,
           startedAt: null,
           completedAt: null,
-          output: buildApprovalPauseMarker(err.approvalIds) as unknown as Prisma.InputJsonValue,
+          output: buildApprovalPauseMarker([...new Set([...err.approvalIds, ...kept])]) as unknown as Prisma.InputJsonValue,
           costUsd: exitRowCost(safeCost(err.costSoFarUsd)),
         })) return lostClaim(safeCost(err.costSoFarUsd));
       } catch (updateErr) {
