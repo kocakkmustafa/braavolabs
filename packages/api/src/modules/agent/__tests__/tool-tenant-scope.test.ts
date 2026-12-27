@@ -74,6 +74,14 @@ describe("enforceTenantScopedSecondaryIds — validator path", () => {
     expect(findFirst.voiceAgent).toHaveBeenCalledOnce();
   });
 
+  it("a voice agent must belong to the acting company, not only to the workspace", async () => {
+    findFirst.voiceAgent.mockImplementation(async (q: { where: { company: { id?: string } } }) => q.where.company.id === "company-2" ? null : { id: "va-1" });
+    const check = (companyId: string) => enforceTenantScopedSecondaryIds({ voiceAgentId: "va-1" }, T, "make_outbound_call", companyId);
+    await expect(check("company-2")).rejects.toThrow(/voiceAgentId/);
+    await expect(check("company-1")).resolves.toBeUndefined();
+    expect(findFirst.voiceAgent).toHaveBeenLastCalledWith({ where: { id: "va-1", company: { id: "company-1", tenantId: T } }, select: { id: true } });
+  });
+
   it("validates multiple id fields and rejects if any is foreign", async () => {
     findFirst.contact.mockResolvedValue({ id: "ct1" });
     findFirst.deal.mockResolvedValue(null);

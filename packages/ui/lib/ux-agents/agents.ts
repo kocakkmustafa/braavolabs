@@ -10,7 +10,7 @@ export interface AgentDraft { name: string; role: string; systemPrompt: string; 
 export interface DraftResult { draft: AgentDraft; droppedTools: string[]; provider: string | null; model: string | null }
 export interface CreatedAgent { id: string | null; name: string; role: string; tools: string[]; droppedTools: string[] }
 
-export type AgentFailure = "session" | "payment" | "forbidden" | "notFound" | "rateLimit" | "timeout" | "network" | "noProvider" | "badDraft" | "badResponse" | "stopped" | "generic";
+export type AgentFailure = "session" | "payment" | "forbidden" | "notFound" | "rateLimit" | "timeout" | "network" | "noProvider" | "badDraft" | "badResponse" | "stopped" | "paidBefore" | "generic";
 
 export type ComposerState =
   | { phase: "idle" }
@@ -61,6 +61,8 @@ export function classifyAgentFailure(error: unknown): AgentFailure {
   if (r.status === 403) return "forbidden";
   if (r.status === 404) return "notFound";
   if (r.status === 429) return "rateLimit";
+  if (r.code === "REQUEST_RESULT_GONE" || r.code === "REQUEST_OUTCOME_UNKNOWN") return "paidBefore";
+  if (r.code === "REQUEST_RUNNING") return "timeout";
   if (r.status === 409) return "badDraft"; // the draft's one-time key is used up: a clear answer, a new draft is needed
   if (r.status === 408 || r.status === 504 || r.name === "TimeoutError" || r.code === "REQUEST_TIMEOUT") return "timeout";
   if (r.status === 400) return /ai provider|api key|configure/i.test(message) ? "noProvider" : "badDraft";

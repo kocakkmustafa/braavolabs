@@ -2066,6 +2066,7 @@
         "timeout": "La richiesta è scaduta.",
         "network": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
         "noProvider": "Nessun provider IA configurato. Aggiungine uno nelle Impostazioni e riprova.",
+        "paidBefore": "Questa richiesta è già stata inviata una volta e potrebbe essere stata pagata, ma il risultato non è più disponibile. Controlla prima se è presente: avviarla di nuovo può avere un altro costo.",
         "badDraft": "La bozza non è stata accettata. Descrivi l'agente in altro modo e crea una nuova bozza.",
         "badResponse": "La risposta del server non è stata compresa. Nulla è stato mostrato come salvato.",
         "stopped": "L'arresto globale è attivo, quindi l'operazione non è stata eseguita. Un amministratore può revocarlo; poi riprova.",
@@ -3917,6 +3918,7 @@
       "generic": "Si è verificato un errore imprevisto. Riprova o contatta l’assistenza con il riferimento mostrato.",
       "seat": "Non hai un posto. Puoi leggere tutto, ma non avviare lavori. Chiedi un posto a un amministratore dello spazio.",
       "planPaid": "Questo spazio paga già un piano. Modificalo o disdicilo dove è stato acquistato.",
+      "paidBefore": "Questa richiesta è già stata inviata una volta e potrebbe essere stata pagata, ma il risultato non è più disponibile. Controlla prima se è presente: avviarla di nuovo può avere un altro costo.",
       "modelEnded": "Questo modello non è più disponibile. Scegline un altro."
     },
     "forecast": {

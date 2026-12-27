@@ -1,19 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const { integration, plain } = vi.hoisted(() => ({ integration: vi.fn(), plain: vi.fn() }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
     voiceAgent: { findUnique: vi.fn().mockResolvedValue({ companyId: "company-1" }) },
-    integration: { findFirst: vi.fn().mockResolvedValue({ credentials: "enc" }) },
+    integration: { findFirst: () => integration() },
   },
 }));
-vi.mock("../../../lib/encryption", () => ({
-  decrypt: () => JSON.stringify({
-    apiKey: "synthetic-key",
-    defaultAssistantId: "asst-1",
-    phoneNumberId: "pn-1",
-    endpointUrl: "https://voice.example.test",
-  }),
-}));
+vi.mock("../../../lib/encryption", () => ({ decrypt: () => plain() }));
 vi.mock("../../../lib/ssrf", () => ({
   assertSafeExternalUrl: vi.fn().mockResolvedValue(undefined),
   // The custom adapter sends through the pinned transport; route it to the same spy.
@@ -22,11 +16,20 @@ vi.mock("../../../lib/ssrf", () => ({
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
 
+import { isDeniedBeforeSend } from "../../../lib/egress-rules";
+import { AppError } from "../../../middleware/error";
 import { vapiAdapter } from "../providers/vapi";
 import { customAdapter } from "../providers/custom";
 
 const fetchMock = vi.fn();
 beforeEach(() => {
+  integration.mockReset().mockResolvedValue({ credentials: "enc" });
+  plain.mockReset().mockReturnValue(JSON.stringify({
+    apiKey: "synthetic-key",
+    defaultAssistantId: "asst-1",
+    phoneNumberId: "pn-1",
+    endpointUrl: "https://voice.example.test",
+  }));
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(new Response(JSON.stringify({ id: "call-1" }), { status: 200 }));
   vi.stubGlobal("fetch", fetchMock);
@@ -78,6 +81,30 @@ describe.each([["vapi", vapiAdapter], ["custom", customAdapter]])("%s: what is k
   ])("%s: it may have been placed", async (_case, answer) => {
     fetchMock.mockResolvedValue(answer());
     await expect(dial()).rejects.toMatchObject({ code: "CALL_UNCONFIRMED" });
+  });
+
+  it.each([
+    ["the key cannot be read from the database", () => integration.mockRejectedValue(new Error("connection lost"))],
+    ["no key is stored", () => integration.mockResolvedValue(null)],
+    ["the key cannot be decrypted", () => plain.mockImplementation(() => { throw new Error("bad tag"); })],
+    ["what is stored is no key", () => plain.mockReturnValue("null")],
+    ["the key is incomplete", () => plain.mockReturnValue("{}")],
+  ])("%s: nothing was sent, and nobody hears that it may have been placed", async (_case, broken) => {
+    broken();
+    const err = await dial().catch((e: unknown) => e) as AppError;
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(err).toBeInstanceOf(AppError);
+    expect(isDeniedBeforeSend(err)).toBe(true);
+    expect(err.code).toBeUndefined();
+    expect(err.message).not.toContain("connection lost");
+  });
+
+  it("the request to the provider has a time limit", async () => {
+    const limit = vi.spyOn(AbortSignal, "timeout");
+    await dial();
+    expect(limit).toHaveBeenCalledWith(15_000);
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).signal).toBe(limit.mock.results[0]!.value);
+    limit.mockRestore();
   });
 
   it("400: it was refused, a plain failure", async () => {

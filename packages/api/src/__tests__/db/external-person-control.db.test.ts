@@ -76,12 +76,14 @@ d("a person controls a connected automation; an agent finds its targets (real Po
     app.use("/external", externalRouter);
     app.use("/approvals", approvalRouter);
     app.get("/api/v1/workflows", (_req, res) => void res.json({ data: [
-      { id: "wf1", name: "Orders https://shop.example/hook?x=1", active: true }, { id: "bad id", name: "x", active: true }] }));
+      { id: "wf1", name: "Orders https://shop.example/hook?x=1", active: true }, { id: "bad id", name: "x", active: true },
+      // As a real n8n 3.6.8 lists it (2026-12-27).
+      { id: "wfOld", name: "Archived", active: false, isArchived: true }] }));
     app.post("/api/v1/workflows/:id/:verb", (req, res) => {
       calls.push(`${req.params.verb}/${req.params.id}`);
       res.status(reply).json({});
     });
-    app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, workflowId: "wf1", status: live[req.params.id] }));
+    app.get("/api/v1/executions/:id", (req, res) => void res.json({ id: req.params.id, finished: false, mode: "webhook", retryOf: null, retrySuccessId: null, status: live[req.params.id], workflowId: "wf1", waitTill: null }));
     app.post("/api/v1/executions/:id/:verb", (req, res) => {
       calls.push(`${req.params.verb}/${req.params.id}`);
       res.status(reply).json({});

@@ -20,11 +20,12 @@ const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
   updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
+  read: null as null | (() => Promise<void>),
   invoices: {} as Record<string, { reason: string; subscriptionId?: string; lines: { priceId: string; quantity: number; amount: number; proration: boolean; periodEnd: number }[] }>,
 }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(),
-  getSubscription: async () => stripe.subscription,
+  getSubscription: async () => { await stripe.read?.(); return stripe.subscription; },
   updateSubscriptionSeats: async (_c: unknown, _s: string, itemId: string, quantity: number, more: boolean) => {
     stripe.updates.push({ itemId, quantity, more });
     await new Promise(go => setTimeout(go, 100));
@@ -266,6 +267,22 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect(both.map(r => r.status).sort()).toEqual([202, 409]);
     expect(both.find(r => r.status === 409)!.body.code).toBe("SEATS_STALE");
     expect(stripe.updates).toHaveLength(1);
+  });
+
+  it("a manager whose claim on the number has ended changes nothing and leaves the claim of the next one alone", async () => {
+    const { seed, owner } = await team();
+    await link(seed);
+    await stripeSays(seed, 2, 400);
+    const { redis } = await import("../../lib/redis");
+    const claim = `team-seats:quantity:${seed.tenantId}`;
+    stripe.read = async () => { stripe.read = null; await redis.set(claim, "the next one", "EX", 60); };
+    const late = await call(owner, "POST", "/billing/seats/quantity", { quantity: 5, expectedQuantity: 2 });
+    expect([late.status, late.body.code]).toEqual([409, "SEATS_STALE"]);
+    expect(stripe.updates).toEqual([]);
+    expect(await redis.get(claim)).toBe("the next one");
+    await redis.del(claim);
+    expect((await call(owner, "POST", "/billing/seats/quantity", { quantity: 5, expectedQuantity: 2 })).status).toBe(202);
+    expect(await redis.get(claim)).toBeNull();
   });
 
   it("two managers change the same seats at once: exactly one wins", async () => {

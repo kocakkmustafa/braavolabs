@@ -2066,6 +2066,7 @@
         "timeout": "La solicitud agotó el tiempo.",
         "network": "No se pudo contactar con el servidor. Revisa la conexión y reintenta.",
         "noProvider": "No hay proveedor de IA configurado. Añade uno en Ajustes y reintenta.",
+        "paidBefore": "Esta solicitud ya se envió una vez y es posible que se haya cobrado, pero su resultado ya no está disponible. Revisa primero si está ahí: volver a iniciarla puede tener otro costo.",
         "badDraft": "No se aceptó el borrador. Describe el agente de otra forma y crea otro borrador.",
         "badResponse": "No se entendió la respuesta del servidor. No se mostró nada como guardado.",
         "stopped": "La detención global está activada, por eso no se realizó. Un administrador puede quitarla; luego, inténtalo de nuevo.",
@@ -3917,6 +3918,7 @@
       "generic": "Ocurrió un error inesperado. Vuelve a intentarlo o contacta a soporte con la referencia mostrada.",
       "seat": "No tienes lugar. Puedes leer todo, pero no iniciar trabajos. Pide un lugar a un administrador del espacio.",
       "planPaid": "Este espacio ya paga un plan. Cambia o cancela ese plan donde se compró.",
+      "paidBefore": "Esta solicitud ya se envió una vez y es posible que se haya cobrado, pero su resultado ya no está disponible. Revisa primero si está ahí: volver a iniciarla puede tener otro costo.",
       "modelEnded": "Este modelo ya no se ofrece. Elige otro."
     },
     "forecast": {

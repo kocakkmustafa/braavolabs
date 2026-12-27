@@ -1,3 +1,4 @@
+import { paidOnce } from "../../middleware/paid-once";
 import { NEW_AGENT_MODEL } from "../../lib/retired-models";
 import { assertSeat } from "../team-seats/gate";
 import { teamDefaults } from "./team-defaults";
@@ -346,7 +347,7 @@ companyRouter.post("/:id/resume", async (req, res, next) => {
 // ─── COMPANY BUILDER (Freeform text → AI company) ──────
 
 // POST /api/v1/companies/build — start building from freeform text
-companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
+companyRouter.post("/build", paidOnce("company.build"), buildStartLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = z
@@ -399,7 +400,7 @@ companyRouter.post("/build", buildStartLimiter, async (req, res, next) => {
 });
 
 // POST /api/v1/companies/build/:sessionId/answer — answer clarification questions
-companyRouter.post("/build/:sessionId/answer", buildAnswerLimiter, async (req, res, next) => {
+companyRouter.post("/build/:sessionId/answer", paidOnce("company.build.answer"), buildAnswerLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS)
     const { answer } = z
@@ -856,7 +857,7 @@ async function findOwnCompany(req: { auth?: { tenantId: string } }, companyId: s
 // Tasarım 04-design §5.5 "Taslak → Oluştur" 1. adım. Aynı LLM çağrısı ve aynı
 // oran sınırı; ajan YAZILMAZ, activity_log YAZILMAZ. İstemci taslağı tutar,
 // düzenler ve POST …/agents/compose/confirm ile oluşturur (draftId/migration yok).
-companyRouter.post("/:id/agents/compose/draft", agentComposeLimiter, async (req, res, next) => {
+companyRouter.post("/:id/agents/compose/draft", paidOnce("agent.compose.draft"), agentComposeLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const companyId = req.params.id as string;
@@ -972,7 +973,7 @@ const nlEditApplySchema = approval.extend({
 });
 
 // POST /api/v1/companies/:companyId/agents/:agentId/nl-edit — Preview NL edit
-companyRouter.post("/:companyId/agents/:agentId/nl-edit", async (req, res, next) => {
+companyRouter.post("/:companyId/agents/:agentId/nl-edit", paidOnce("agent.nl-edit"), async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const company = await prisma.company.findFirst({
