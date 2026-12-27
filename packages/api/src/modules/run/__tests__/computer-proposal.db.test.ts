@@ -113,6 +113,8 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   let named: Record<string, string>; // the one phone, as the computer names it
   let publicKey: string;
   let run: typeof import("../../../lib/tenant-context").runWithTenant;
+  let signIn: () => Promise<void>;
+  let signedInAt = 0;
   const transaction: AuthorityTransaction = work => pairing.$transaction(async tx => {
     await tx.$queryRaw`SELECT set_config('app.tenant_id', ${seed.tenantId}, true)`;
     return work(tx);
@@ -174,6 +176,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
 
     // One phone, paired through the real routes (G16).
     auth.configurePairingSessions(action => db.$transaction(action));
+    const { redis } = await import("../../../lib/redis");
+    const { createRedisRegistryStore } = await import("../../relay/registry-store");
+    (await import("../../../lib/device-credential-store")).configureCredentialExecutor(transaction);
     const pair = async (path: string, handle: string, body: unknown, want = 200) => {
       const r = await http("POST", path, body, handle);
       expect(r.status, path).toBe(want);
@@ -181,33 +186,34 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     };
     const session = async (side: "phone" | "owner") => {
       const { handle } = await pair("/auth/pairing-session", "", { side, password }, 201);
-      const { id } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, select: { id: true } });
+      const { id } = await db.pairingSession.findFirstOrThrow({ where: { ...account, side }, orderBy: { authenticatedAt: "desc" }, select: { id: true } });
       return { handle, scope: { ...account, sessionId: id } };
     };
-    owner = await session("owner");
-    phone = await session("phone");
-    const { qrText } = await pair("/device-pairing/v1/issue", owner.handle, {});
-    const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
-    const phoneKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-    const phonePublic = Buffer.from(await crypto.subtle.exportKey("raw", phoneKey.publicKey)).toString("hex");
-    sign = async message => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, phoneKey.privateKey,
-      new TextEncoder().encode(message))).toString("base64url");
-    const device = { deviceId: randomUUID(), keyId: randomUUID() };
-    const { intentId } = await pair("/device-pairing/v1/delegation/begin", phone.handle, { ...device, publicKey: phonePublic, qrText });
-    await pair("/device-pairing/v1/delegation/prove", phone.handle, { intentId,
-      signature: await sign(possessionInput(intentId, challengeHash, { ...device, publicKey: phonePublic })) });
-    await pair("/device-pairing/v1/delegation/review", owner.handle, { challengeHash });
-    await pair("/device-pairing/v1/delegation/decide", owner.handle, { intentId, decision: "APPROVE", fingerprint: fingerprint(phonePublic), password });
-    await pair("/device-pairing/v1/enroll", phone.handle, { ...device, confirmed: true, qrText,
-      signature: await sign(enrollmentInput(owner.scope, challengeHash, device)) });
-
-    const { redis } = await import("../../../lib/redis");
-    const { createRedisRegistryStore } = await import("../../relay/registry-store");
-    (await import("../../../lib/device-credential-store")).configureCredentialExecutor(transaction);
-    const relaySessionId = randomUUID();
-    await createRedisRegistryStore(redis as never).save({ ...account, sessionId: relaySessionId, surface: "desktop",
-      status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
-    named = { relaySessionId, ...device, challengeHash };
+    signIn = async () => {
+      const at = Date.now();
+      owner = await session("owner");
+      phone = await session("phone");
+      const { qrText } = await pair("/device-pairing/v1/issue", owner.handle, {});
+      const { challengeHash } = (await protocol.parsePairingQr(qrText))!;
+      const phoneKey = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const phonePublic = Buffer.from(await crypto.subtle.exportKey("raw", phoneKey.publicKey)).toString("hex");
+      sign = async message => Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, phoneKey.privateKey,
+        new TextEncoder().encode(message))).toString("base64url");
+      const device = { deviceId: randomUUID(), keyId: randomUUID() };
+      const { intentId } = await pair("/device-pairing/v1/delegation/begin", phone.handle, { ...device, publicKey: phonePublic, qrText });
+      await pair("/device-pairing/v1/delegation/prove", phone.handle, { intentId,
+        signature: await sign(possessionInput(intentId, challengeHash, { ...device, publicKey: phonePublic })) });
+      await pair("/device-pairing/v1/delegation/review", owner.handle, { challengeHash });
+      await pair("/device-pairing/v1/delegation/decide", owner.handle, { intentId, decision: "APPROVE", fingerprint: fingerprint(phonePublic), password });
+      await pair("/device-pairing/v1/enroll", phone.handle, { ...device, confirmed: true, qrText,
+        signature: await sign(enrollmentInput(owner.scope, challengeHash, device)) });
+      const relaySessionId = randomUUID();
+      await createRedisRegistryStore(redis as never).save({ ...account, sessionId: relaySessionId, surface: "desktop",
+        status: "active", createdAt: new Date().toISOString(), sequence: { events: 0, commands: 0 } }, "create");
+      named = { relaySessionId, ...device, challengeHash };
+      signedInAt = at;
+    };
+    await signIn();
     run = (await import("../../../lib/tenant-context")).runWithTenant;
     const { changeWorkSession } = await import("../../../lib/work-session");
     ({ sessionId } = await db.$transaction(tx => changeWorkSession(tx, account, seed.companyId)));
@@ -235,6 +241,10 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   };
 
   const stops: (() => void | Promise<void>)[] = [];
+  // A sign-in of the computer and of the phone is over after five minutes, as it should be, and this file takes about four on a
+  // quiet machine. So they pair again, as a person would, before one gets old: no case takes longer than three minutes. Not
+  // more often: an account has ten passwords in five minutes, and a pairing takes three.
+  beforeEach(async () => { if (Date.now() - signedInAt > 105_000) await signIn(); }, 60_000);
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop();
     model.mockReset();
