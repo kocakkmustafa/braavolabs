@@ -1,12 +1,13 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApprovalPauseMarker } from "../approval-resume";
 import { executeStep } from "../executor";
 import { HandoffInterrupt } from "../../agent/claude";
 
-const { replay, model, step, verify, revoke, finish } = vi.hoisted(() => ({
+const { follow, claim, replay, model, step, verify, revoke, finish } = vi.hoisted(() => ({
+  follow: vi.fn(), claim: vi.fn(),
   replay: vi.fn(), model: vi.fn(), step: vi.fn(), verify: vi.fn(), revoke: vi.fn(), finish: vi.fn(),
 }));
-vi.mock("../approved-calls", () => ({ runApprovedPausedCalls: replay }));
+vi.mock("../approved-calls", () => ({ runApprovedPausedCalls: replay, followAskedAgain: follow }));
 vi.mock("../../agent/claude", async original => ({
   ...await original<typeof import("../../agent/claude")>(), runAgentLoop: model,
 }));
@@ -31,10 +32,11 @@ vi.mock("../../../lib/db", () => ({
     runStep: {
       findMany: async () => [{
         id: "paused", status: "PENDING", output: buildApprovalPauseMarker(["decision"]),
-        transcript: { messages: [{ role: "user", content: "prior context" }] }, costUsd: 0,
+        transcript: { kept: 1, messages: [{ role: "user", content: "prior context" }] }, costUsd: 0,
       }],
       updateMany: async ({ data }: { data: { startedAt: Date } }) => {
         claimed = data.startedAt;
+        claim(data);
         return { count: 1 };
       },
       findUniqueOrThrow: step, findFirst: verify, update: finish,
@@ -42,6 +44,7 @@ vi.mock("../../../lib/db", () => ({
   },
 }));
 let claimed: Date;
+beforeEach(() => { follow.mockImplementation(async ({ approvalIds, messages }) => ({ approvalIds: [...approvalIds], messages })); });
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
 it.each([null, "former", "current"])("checks the paused agent (%s) before approval replay", async agentId => {
@@ -95,4 +98,19 @@ it("does not revoke the winner's grant after losing the step claim", async () =>
   expect(revoke).not.toHaveBeenCalled();
   expect(replay).not.toHaveBeenCalled();
   expect(model).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("SH-RIGHTS2: the claim keeps the ids and the messages that belong together (asked again: %s)", async (again) => {
+  vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+  finish.mockResolvedValue({ count: 1 });
+  step.mockImplementation(() => ({ id: "paused", agentId: "current", status: "RUNNING", startedAt: claimed }));
+  const messages = [{ role: "user", content: "names the new card" }];
+  if (again) follow.mockResolvedValue({ approvalIds: ["newer"], messages });
+  // The worker dies right after the claim: whoever takes over has only what the claim wrote.
+  replay.mockRejectedValue(new HandoffInterrupt("run", "CANCELLED", null, 0));
+  await executeStep("run", { name: "write", agentRole: "writer", order: 0 }, 0, {});
+  const [data] = claim.mock.calls[0]!;
+  expect(JSON.stringify(data.output)).toContain(again ? "newer" : "decision");
+  if (again) expect(data.transcript).toEqual({ kept: 1, messages });
+  else expect(data).not.toHaveProperty("transcript");
 });

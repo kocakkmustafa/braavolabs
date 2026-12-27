@@ -285,6 +285,43 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
   });
   });
 
+  it("a card that asks for a fallen yes too still stands for an earlier yes of the same paid action: done once", async () => {
+    const { executeTool } = await import("../../modules/agent/tool-executor");
+    const { runApprovedPausedCalls } = await import("../../modules/pipeline/approved-calls");
+    const { createPaidSpend } = await import("../../modules/approval/paid-spend");
+    const { buildApprovalStamp } = await import("../../modules/approval/exact-action");
+    const paid = { ...tool, name: "paid_x", meta: { ...tool.meta, moneyTouching: true, estimateCostUsd: () => 0.01 } };
+    const runId = await seedRun(db, seed, "RUNNING");
+    await db.run.update({ where: { id: runId }, data: { budgetUsd: 1 } });
+    const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "act", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
+    const spend = createPaidSpend({ loopLimitMicros: 1e6, limitMicros: 1e6, seedMicros: 0, loopLlmMicros: () => 0 });
+    const extraTools = new Map([[paid.name, paid as never]]);
+    const ctx = { runId, runStepId: step.id, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "SUPERVISED" as const, stopOnApproval: true, sequential: true, spend, extraTools };
+    const call = (more = {}) => inTenant(() => executeTool(paid.name, { q: "same" }, { ...ctx, ...more } as never));
+    const card = async () => { const r = await call(); expect(r).toMatchObject({ status: "PENDING_APPROVAL" }); return (await db.approval.findUniqueOrThrow({ where: { id: r.approvalId! } })); };
+    const again = () => db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    // The newer, ordinary card; before it two yeses of the same action, not used. One of them falls.
+    const open = await card();
+    await again();
+    const meta = open.metadata as Record<string, unknown>;
+    const earlier = async (who: string) => db.approval.create({ data: { ...buildApprovalStamp({ tenantId: seed.tenantId, runId, type: "SPEND", toolName: paid.name, input: meta.input, amountUsd: 0.01 }),
+      runId, type: "SPEND", description: "paid", metadata: meta as never, ...await yesColumns(who, null), decidedAt: new Date(open.createdAt.getTime() - 1000) } });
+    const gone = await person(), stays = await earlier(await person()), falls = await earlier(gone);
+    expect([stays.actionHash, falls.actionHash]).toEqual([open.actionHash, open.actionHash]);
+    await lose(gone, "removed");
+    expect(await call({ replayApproved: true, replayApprovalId: falls.id })).toMatchObject({ status: "PENDING_APPROVAL", approvalId: open.id });
+    expect((await db.approval.findUniqueOrThrow({ where: { id: open.id } })).metadata).toMatchObject({ insteadOf: [falls.id] });
+    await db.approval.update({ where: { id: open.id }, data: await yesColumns(await person(), null) });
+    await again();
+    const ids = [stays.id, open.id];
+    const messages: Msg[] = [{ role: "user", content: "task" }, { role: "assistant", content: "x", toolCalls: ids.map((id) => ({ id, name: paid.name, input: { q: "same" } })) },
+      ...ids.map((id): Msg => ({ role: "tool", toolCallId: id, content: JSON.stringify({ error: approvalPauseText(id) }) }))];
+    const r = await inTenant(() => runApprovedPausedCalls({ runId, runStepId: step.id, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "SUPERVISED",
+      messages: messages as never, approvalIds: ids, allowedToolNames: [], extraTools, spend }));
+    expect(Object.fromEntries(r.outcomes.map((o) => [o.approvalId, o.state]))).toEqual({ [stays.id]: "NOT_RUN", [open.id]: "RAN" });
+    expect(acted).toHaveBeenCalledTimes(1);
+  });
+
   it.each(LOSSES)("a paid call, %s: nothing is reserved", async (loss) => {
     const { reserveAndConsume, createPaidSpend } = await import("../../modules/approval/paid-spend");
     const { buildApprovalStamp } = await import("../../modules/approval/exact-action");
