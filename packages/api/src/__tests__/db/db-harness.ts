@@ -98,7 +98,7 @@ export async function acquireRealQueueLock(redisUrl: string, ttlMs = 120_000, wa
   return async () => {
     clearInterval(renew);
     try {
-      if ((await r.get(key)) === token) await r.del(key);
+      await r.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, key, token);
     } finally {
       r.disconnect();
     }
