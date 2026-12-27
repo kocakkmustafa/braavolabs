@@ -23,12 +23,13 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   RUN_LIMIT_TOO_SMALL: { key: "limitTooSmall", money: ["limitUsd", "callUsd", "leftUsd", "neededUsd"] },
   MONTH_LIMIT_REACHED: { key: "monthLimit" },
   RUN_BUDGET_NO_ROOM: { key: "monthLimit" },
-  JOB_BUDGET_EXHAUSTED: { key: "budgetUsed" },
+  JOB_BUDGET_EXHAUSTED: { key: "budgetUsed", detail: true },
+  JOB_LIMIT_USED: { key: "jobLimit", detail: true },
   RUN_BUDGET_EXHAUSTED: { key: "budgetUsed" },
   ACTION_OVER_BUDGET: { key: "budgetUsed" },
   RUN_COST_SHARE: { key: "costShare", money: ["costUsd", "budgetUsd"], count: ["percent"] },
-  CONNECTOR_CAP_REACHED: { key: "connectorCap" },
-  BUDGET_INVALID: { key: "budgetInvalid" },
+  CONNECTOR_CAP_REACHED: { key: "connectorCap", detail: true },
+  BUDGET_INVALID: { key: "budgetInvalid", detail: true },
   // Try again later
   SPEND_BUDGET_UNREADABLE: { key: "unreadable" },
   RUN_BUDGET_UNREADABLE: { key: "unreadable" },
@@ -36,7 +37,7 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   SPEND_UNAVAILABLE: { key: "unreadable" },
   // Change a key, a model or a company
   OWN_KEY_NEEDED: { key: "key" },
-  MEMBER_KEY_NEEDED: { key: "key" },
+  MEMBER_KEY_NEEDED: { key: "memberKey" },
   SPEND_PRICE_UNKNOWN: { key: "price" },
   TEAM_MODEL_DENIED: { key: "team" },
   SPEND_COMPANY_NEEDED: { key: "company" },
@@ -49,7 +50,7 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   STOPPED_BY_SUPPORT: { key: "support" },
   // The run itself
   STEP_FAILURES: { key: "failures", count: ["count"] },
-  RUN_TIMED_OUT: { key: "timedOut" },
+  RUN_TIMED_OUT: { key: "timedOut", detail: true },
   RUN_STOPPED: { key: "stopped" },
   RUN_CHANGED: { key: "changed" },
   STEP_ATTEMPT_SUPERSEDED: { key: "changed" },
@@ -65,12 +66,20 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   SPEND_OUTCOME_UNKNOWN: { key: "outcomeUnknown", detail: true },
 };
 
+/** A job stops at its money, or at its time, steps, tokens or retries: only the first is "raise the budget". */
+const sentenceOf = ({ code, params }: ErrorReason): Sentence | undefined =>
+  code === "JOB_BUDGET_EXHAUSTED" && params.limit !== "usd" ? SENTENCES.JOB_LIMIT_USED : Object.hasOwn(SENTENCES, code) ? SENTENCES[code] : undefined;
+
 /** Texts this app already had: a reached limit, a used-up ceiling, a lost cost limit. Said of the call, not of the run. */
 function ownSentence({ code, params }: ErrorReason, t: Say): string | null {
   if (code === "RUN_LOOP_LIMIT") return t("app.runCost.loopLimitReached");
   if (code === "cost-limit-not-enforced") return t("app.runCost.limitLost");
   if (code !== "SPEND_STOPPED") return null;
-  const said = t("app.runCost.stepLimitReached");
+  return withScope(t("app.runCost.stepLimitReached"), params, t);
+}
+
+/** The sentence and whose limit it is, when the server says that. */
+function withScope(said: string, params: ErrorReason["params"], t: Say): string {
   const scope = String(params.scope ?? "");
   return ["tenant", "company", "project", "agent", "run", "job"].includes(scope) ? `${said}${said.endsWith("。") ? "" : " "}${t(`app.runCost.limitOf.${scope}`)}` : said;
 }
@@ -79,8 +88,9 @@ function ownSentence({ code, params }: ErrorReason, t: Say): string | null {
 export function refusalSentence(reason: ErrorReason, t: Say, locale: string): string | null {
   const own = ownSentence(reason, t);
   if (own) return own;
-  if (!Object.hasOwn(SENTENCES, reason.code)) return null;
-  const { key, money = [], count = [], name = [] } = SENTENCES[reason.code]!;
+  const sentence = sentenceOf(reason);
+  if (!sentence) return null;
+  const { key, money = [], count = [], name = [] } = sentence;
   const values: Record<string, string> = {};
   for (const field of [...money, ...count, ...name]) {
     const value = reason.params[field];
@@ -88,7 +98,8 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
     // An amount is never rounded to less than the server wrote: a limit "of at least" would then be too small.
     values[field] = typeof value === "string" ? value : money.includes(field) ? formatCurrency(value, "USD", locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : formatNumber(value, locale);
   }
-  return t(`surface.refusal.${key}`, values);
+  const said = t(`surface.refusal.${key}`, values);
+  return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
 }
 
 export type Said = { said: string; detail: string | null };
@@ -105,10 +116,10 @@ export function saidRefusal(kind: "run" | "step" | "tool" | "note", text: string
     if (old !== text) return { said: old, detail: null };
   }
   const known = readReason(reason);
-  if (known === undefined) return { said: text, detail: null };
+  if (known === undefined) return { said: kind === "tool" ? stepErrorText(text, t) : text, detail: null };
   const sentence = known && refusalSentence(known, t, locale);
   if (!sentence) return { said: t("surface.refusal.general"), detail: text };
-  if (SENTENCES[known.code]?.detail) return { said: sentence, detail: text };
+  if (sentenceOf(known)?.detail) return { said: sentence, detail: text };
   // The server may add a sentence of its own behind the refusal in a note.
   const refusal = `Step failed: ${stepError}`;
   const rest = kind === "note" && stepError && text.startsWith(refusal) ? text.slice(refusal.length).trim() : "";

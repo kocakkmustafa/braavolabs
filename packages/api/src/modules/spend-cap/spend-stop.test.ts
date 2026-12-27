@@ -61,7 +61,7 @@ describe("MAL-04 p spend stop", () => {
 
   it("error handler: another spend refusal is no spend stop; it has its own code (refusal-reason.test.ts)", () => {
     const res = handle(new SpendBlocked("platform-off"));
-    expect(res.statusCode).toBe(409);
+    expect(res.statusCode).toBe(422);
     expect(res.body.code).toBe("OWN_KEY_NEEDED");
     expect(handle(new AppError(409, "x", undefined, "BUDGET_CHANGED")).body.code).toBe("BUDGET_CHANGED");
   });

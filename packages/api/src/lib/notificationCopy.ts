@@ -53,9 +53,13 @@ export function governanceReasonCopy(result: {
       return typeof details.count === "number" && typeof details.target === "string" ? { key: "riskReason.spam", parameters: { count: details.count, target: details.target } } : undefined;
     case "brand_violation_stop":
       return typeof details.pattern === "string" ? { key: "riskReason.brand", parameters: { pattern: details.pattern } } : undefined;
-    case "hard_stop":
+    case "hard_stop": {
       if (typeof details.monthLimit === "string" && details.monthLimit !== "unreadable") return { key: "riskReason.month", parameters: {} };
-      return { key: HARD_STOP_COPY[refusalReason(result.reason)?.code ?? ""] ?? "riskReason.manual", parameters: {} };
+      const said = refusalReason(result.reason);
+      // "The budget is used up" is said of money only, not of time, steps, tokens or retries.
+      if (said?.code === "JOB_BUDGET_EXHAUSTED" && said.params.limit !== "usd") return { key: "riskReason.manual", parameters: {} };
+      return { key: HARD_STOP_COPY[said?.code ?? ""] ?? "riskReason.manual", parameters: {} };
+    }
     default:
       return undefined;
   }

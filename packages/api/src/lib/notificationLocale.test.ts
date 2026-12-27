@@ -52,7 +52,7 @@ describe("complete notification catalogue contracts", () => {
     expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "project" } }, 0.8)).toEqual({ key: "riskReason.month", parameters: {} });
     expect(governanceReasonCopy({ stopType: "hard_stop", details: { monthLimit: "unreadable" } }, 0.8)).toEqual({ key: "riskReason.manual", parameters: {} });
     for (const [reason, key] of [["Monthly spend could not be read; run stopped (fail-closed)", "unreadable"], ["Stop state could not be read", "unreadable"], ["Job budget is invalid; run stopped (fail-closed)", "unreadable"],
-      ["Global stop is engaged (company)", "globalStop"], ['Agent "Ada" is locked', "agentLock"], ["This work was stopped by support", "supportStop"], ["Job budget exhausted (usd: 2 of 1)", "jobBudget"], ["Run was manually stopped by governance policy", "manual"]]) {
+      ["Global stop is engaged (company)", "globalStop"], ['Agent "Ada" is locked', "agentLock"], ["This work was stopped by support", "supportStop"], ["Job budget exhausted (usd: 2 of 1)", "jobBudget"], ["Job budget exhausted (time: 9 of 8; usd: 2 of 1)", "jobBudget"], ["Job budget exhausted (time: 9 of 8)", "manual"], ["Run was manually stopped by governance policy", "manual"]]) {
       expect(governanceReasonCopy({ stopType: "hard_stop", reason }, 0.8)).toEqual({ key: `riskReason.${key}`, parameters: {} });
     }
     expect(governanceReasonCopy({ stopType: "cost_anomaly_stop", details: {} }, 0.8)).toBeUndefined();

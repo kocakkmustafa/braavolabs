@@ -43,13 +43,13 @@ const SPEND: Readonly<Record<string, string>> = {
   "invalid turn": "CALL_NOT_SENT",
   "invalid bound": "CALL_NOT_SENT",
   "tenant mismatch": "CALL_NOT_SENT",
-  "unverified checkpoint": "CALL_NOT_SENT",
-  "unverified turn": "CALL_NOT_SENT",
   "expired permit": "CALL_NOT_SENT",
   stopped: "CALL_NOT_SENT",
-  forbidden: "CALL_NOT_SENT",
   incomplete: "CALL_NOT_SENT",
-  // After the send, or used on both sides of it.
+  // After the send, or used on both sides of it. The first three also refuse a repeated step whose earlier call may have left.
+  "unverified checkpoint": "SPEND_OUTCOME_UNKNOWN",
+  "unverified turn": "SPEND_OUTCOME_UNKNOWN",
+  forbidden: "SPEND_OUTCOME_UNKNOWN",
   unavailable: "SPEND_OUTCOME_UNKNOWN",
   "invalid context": "SPEND_OUTCOME_UNKNOWN",
   "pending receipt": "SPEND_OUTCOME_UNKNOWN",
@@ -79,6 +79,13 @@ function spendReason(reason: string): RefusalReason | null {
   return [limitUsd, callUsd, leftUsd, neededUsd].every(Number.isFinite) ? say("RUN_LIMIT_TOO_SMALL", { limitUsd, callUsd, leftUsd, neededUsd }) : null;
 }
 
+/** Which limit of a job is used up: the money when it is among them, else the only one named; none = the text does not say one. */
+function jobLimit(list: string | undefined): RefusalParams {
+  const named = [...(list ?? "").matchAll(/(?:^|; )(usd|tokens|steps|time|retries): /g)].map(m => m[1]!);
+  const limit = named.includes("usd") ? "usd" : named.length === 1 ? named[0]! : null;
+  return limit ? { limit } : {};
+}
+
 type Rule = readonly [text: RegExp, code: string, params?: (found: RegExpExecArray) => RefusalParams];
 
 /** Whole texts of the run, its governance stops, the global Stop and the refusals of a tool call. */
@@ -89,7 +96,7 @@ const RULES: readonly Rule[] = [
     m => ({ scope: m[1] === "account" ? "tenant" : m[1]! })],
   [/^Monthly spend could not be read; run stopped \(fail-closed\)$/, "SPEND_BUDGET_UNREADABLE"],
   [/^(?:the monthly spend|the spend record of this run|what is left of this connector's spend cap) could not be read; the action was not run$/, "SPEND_BUDGET_UNREADABLE"],
-  [/^Job budget (?:exhausted(?: \(.+\))?|exceeded)$/, "JOB_BUDGET_EXHAUSTED"],
+  [/^Job budget (?:exhausted(?: \((.+)\))?|exceeded)$/, "JOB_BUDGET_EXHAUSTED", m => jobLimit(m[1])],
   [/^Job budget is invalid; run (?:stopped|not restarted) \(fail-closed\)$/, "BUDGET_INVALID"],
   [/^Invalid budget: /, "BUDGET_INVALID"],
   [/^Run budget exhausted(?: before step execution| before paid replay| after paid replay|; step rerun refused)$/, "RUN_BUDGET_EXHAUSTED"],
@@ -129,6 +136,10 @@ const RULES: readonly Rule[] = [
   [/^The approval time could not be checked\. The action was not run\.$/, "ACTION_NOT_RUN"],
   [/^Approval is no longer valid for "[^"]*" \(expired, already used or changed\); the action was not run$/, "ACTION_NOT_RUN"],
   [/^(?:Run stopped before dispatch|Task dispatch unavailable); the action was not started$/, "ACTION_NOT_RUN"],
+  [/^Connector "[^"]*" has spent money without a spend cap\. Set a cap on Settings → Marketplace\.$/, "ACTION_NOT_RUN"],
+  [/^is a paid tool and does not run on this path \(it needs a governed pipeline run with an approval and a budget share\)$/, "ACTION_NOT_RUN"],
+  [/^requires spend approval and cannot run outside a governed pipeline run$/, "ACTION_NOT_RUN"],
+  [/^Deferred: .+; "[^"]*" was not started$/, "ACTION_NOT_RUN"],
   // Phone calls: all of these are thrown before the provider is dialled (voice.service.ts)
   [/^Voice agent calls are temporarily unavailable\.$/, "VOICE_AGENT_DISABLED"],
   [/^Voice agent is disabled$/, "VOICE_AGENT_INACTIVE"],
@@ -168,7 +179,9 @@ export function noteReasonField(step: { reasoning?: unknown; error?: unknown }):
   const { reasoning, error } = step;
   if (typeof reasoning !== "string") return {};
   if (typeof error === "string" && error && reasoning.startsWith(`Step failed: ${error}`)) return { noteReason: refusalReason(error) };
-  return /^(?:Step failed|Stopped before its next call): /.test(reasoning) ? { noteReason: refusalReason(reasoning) } : {};
+  // Without that error it may be an agent's own note: only a text of ours gets a field.
+  const known = /^(?:Step failed|Stopped before its next call): /.test(reasoning) ? refusalReason(reasoning) : null;
+  return known ? { noteReason: known } : {};
 }
 
 type StepRow = { reasoning?: unknown; error?: unknown; toolCalls?: readonly { error?: unknown }[] };
@@ -187,6 +200,7 @@ export function withRiskReason<T extends { details?: unknown }>(row: T): T & { e
 
 /**
  * HTTP status of a spend refusal that no route answered itself. A call that may have been paid stays a 500, as it was: a client
- * must not read it as "refused, nothing happened".
+ * must not read it as "refused, nothing happened". The others are a 422, not a 409: clients read a 409 of these routes as "the draft
+ * is used up" or "the conversation is closed".
  */
-export const spendRefusalStatus = (code: string): 409 | 500 => code === "SPEND_OUTCOME_UNKNOWN" ? 500 : 409;
+export const spendRefusalStatus = (code: string): 422 | 500 => code === "SPEND_OUTCOME_UNKNOWN" ? 500 : 422;

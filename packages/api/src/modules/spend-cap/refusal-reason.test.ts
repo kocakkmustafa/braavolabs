@@ -94,8 +94,8 @@ describe("every refusal text has a code, read from the sources", () => {
 
   it("a paid tool call that was refused before it ran", () => {
     const refused = everyLiteral.filter(text =>
-      /(?:; the (?:action|paid call) was not (?:run|started)(?: and its approval is unspent)?|a paid call is not run without one|paid calls\/min for "7"|per-tenant spend cap \(\$7\)\. Raise.*)$/.test(text));
-    expect(new Set(refused).size).toBeGreaterThanOrEqual(30);
+      /(?:; the (?:action|paid call) was not (?:run|started)(?: and its approval is unspent)?|a paid call is not run without one|paid calls\/min for "7"|per-tenant spend cap \(\$7\)\. Raise.*|without a spend cap\. Set a cap.*|does not run on this path .*|cannot run outside a governed pipeline run|; "7" was not started)$/.test(text));
+    expect(new Set(refused).size).toBeGreaterThanOrEqual(34);
     const spoken = refused.map(text => text.replace("limit of the 7", "limit of the project"));
     expect(unmapped(spoken)).toEqual([]);
     expect(new Set(spoken.map(code))).toEqual(new Set(["ACTION_NOT_RUN", "ACTION_OVER_BUDGET", "CONNECTOR_CAP_REACHED", "MONTH_LIMIT_REACHED", "SPEND_BUDGET_UNREADABLE", "SPEND_HALTED"]));
@@ -113,7 +113,7 @@ describe("every refusal text has a code, read from the sources", () => {
 
 describe("what a code says about money", () => {
   it("never calls a call unsent when it may have been paid", () => {
-    for (const reason of ["pending receipt", "overrun", "provider mismatch", "model mismatch", "unavailable", "duplicate", "conflict", "cancelled", "unknown", "invalid context", "loop duplicate", "loop conflict"]) {
+    for (const reason of ["pending receipt", "overrun", "provider mismatch", "model mismatch", "unavailable", "duplicate", "conflict", "cancelled", "unknown", "invalid context", "forbidden", "unverified checkpoint", "unverified turn", "loop duplicate", "loop conflict"]) {
       expect(code(blocked(reason)), reason).toBe("SPEND_OUTCOME_UNKNOWN");
     }
     expect(code("Paid action already requested. Check the external result before retrying.")).toBe("SPEND_OUTCOME_UNKNOWN");
@@ -136,6 +136,9 @@ describe("what a code says about money", () => {
     expect(refusalReason("Global stop is engaged (tenant); step rerun refused (scope_stop_engaged)")).toEqual({ code: "SCOPE_STOPPED", params: { scope: "tenant" } });
     expect(refusalReason("Run timed out after 1801s (limit: 1800s).")).toEqual({ code: "RUN_TIMED_OUT", params: { seconds: 1801, limitSeconds: 1800 } });
     expect(refusalReason('Tool "send_email": the monthly spend limit of the account does not cover it; the action was not run')).toEqual({ code: "MONTH_LIMIT_REACHED", params: { scope: "tenant" } });
+    for (const [list, params] of [["usd: 2 of 1", { limit: "usd" }], ["steps: 4 of 3; usd: 2 of 1", { limit: "usd" }], ["time: 9 of 8", { limit: "time" }], ["time: 9 of 8; steps: 4 of 3", {}]] as const) {
+      expect(refusalReason(`Job budget exhausted (${list})`)).toEqual({ code: "JOB_BUDGET_EXHAUSTED", params });
+    }
     expect(refusalReason("All 3 candidate provider(s) failed in multi-model compare: openai/x (no)")).toEqual({ code: "COMPARE_ALL_FAILED", params: { count: 3 } });
   });
 });
@@ -153,7 +156,7 @@ describe("the field beside the old text", () => {
     expect(said).toMatchObject(row);
     expect(said).toMatchObject({ errorReason: { code: "SPEND_STOPPED" }, noteReason: { code: "SPEND_STOPPED", params: { scope: "agent" } } });
     expect(said.toolCalls).toEqual([{ id: "t", error: null }, { id: "u", error: "no", errorReason: null }]);
-    expect(noteReasonField({ reasoning: "I read the report.", error: null })).toEqual({});
+    for (const own of ["I read the report.", "Step failed: the page was empty, so I used the other one."]) expect(noteReasonField({ reasoning: own, error: null })).toEqual({});
     expect(noteReasonField({ reasoning: "Stopped before its next call: Stop state could not be read", error: null })).toEqual({ noteReason: { code: "STOP_UNREADABLE", params: {} } });
   });
 
@@ -171,9 +174,9 @@ describe("the error handler", () => {
     return { status: res.statusCode, body: res.body };
   };
 
-  it("a spend refusal before the call is a 409 with a code; one that may have been paid stays a 500", () => {
+  it("a spend refusal before the call is a 422 with a code; one that may have been paid stays a 500", () => {
     const price = { code: "SPEND_PRICE_UNKNOWN", params: {} };
-    expect(answer(new Error(blocked("price-unknown")))).toEqual({ status: 409, body: { error: blocked("price-unknown"), code: price.code, errorReason: price } });
+    expect(answer(new Error(blocked("price-unknown")))).toEqual({ status: 422, body: { error: blocked("price-unknown"), code: price.code, errorReason: price } });
     const open = { code: "SPEND_OUTCOME_UNKNOWN", params: {} };
     for (const reason of ["overrun", "unavailable", "pending receipt"]) {
       expect(answer(new Error(blocked(reason)))).toEqual({ status: 500, body: { error: "Internal server error", requestId: "r", code: open.code, errorReason: open } });
@@ -185,6 +188,12 @@ describe("the error handler", () => {
     expect(answer(new AppError(409, "Voice agent is disabled"))).toEqual({ status: 409, body: { error: "Voice agent is disabled", details: undefined, code: "VOICE_AGENT_INACTIVE", errorReason: { code: "VOICE_AGENT_INACTIVE", params: {} } } });
     expect(answer(new AppError(400, "Invalid budget: x", { a: 1 }, "OLD")).body).toMatchObject({ details: { a: 1 }, code: "OLD", errorReason: { code: "BUDGET_INVALID" } });
     expect(answer(new AppError(404, "Run not found")).body).toEqual({ error: "Run not found", details: undefined });
+  });
+
+  it("a run that is not started for a limit says whose limit it is", () => {
+    const reached = answer(new AppError(402, "Spend limit reached", { scope: "project" }, "SPEND_STOPPED"));
+    expect(reached).toEqual({ status: 402, body: { error: "Spend limit reached", details: { scope: "project" }, code: "SPEND_STOPPED", errorReason: { code: "SPEND_STOPPED", params: { scope: "project" } } } });
+    expect(answer(new AppError(402, "Spend limit reached", { scope: "x" }, "SPEND_STOPPED")).body).not.toHaveProperty("errorReason.code");
   });
 
   it("a global Stop keeps its answer", () => {

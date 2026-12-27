@@ -6,7 +6,7 @@ import { isRetiredRefusal } from "../lib/retired-models";
 import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
 import { refusalReason, spendRefusalStatus } from "../modules/spend-cap/refusal-reason";
-import { isSpendBlocked, SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
+import { isSpendBlocked, SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScope, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
 export class AppError extends Error {
   constructor(
@@ -59,7 +59,12 @@ export function errorHandler(
   _next: NextFunction,
 ) {
   // What was refused, in a code and values: beside the old text, for a client that says it in its own words.
-  const errorReason = refusalReason(err?.message);
+  let errorReason = refusalReason(err?.message);
+  // The start of a run says "Spend limit reached" and names the limit in its details.
+  if (!errorReason && err instanceof AppError && err.code === SPEND_STOPPED) {
+    const scope = spendStopScope((err.details as { scope?: unknown } | undefined)?.scope);
+    if (scope) errorReason = { code: SPEND_STOPPED, params: { scope } };
+  }
   if (err instanceof AppError) {
     const code = err.code ?? errorReason?.code;
     res.status(err.statusCode).json({
@@ -89,9 +94,9 @@ export function errorHandler(
 
   // Every other spend refusal: a code instead of a bare 500. One that may have cost money stays a 500, so nobody reads it as "nothing happened".
   const refused = isSpendBlocked(err) ? errorReason : null;
-  if (refused && spendRefusalStatus(refused.code) === 409) {
+  if (refused && spendRefusalStatus(refused.code) === 422) {
     logger.warn({ err, path: req.path, method: req.method, requestId: req.id }, "Spend refused");
-    res.status(409).json({ error: err.message, code: refused.code, errorReason: refused });
+    res.status(422).json({ error: err.message, code: refused.code, errorReason: refused });
     return;
   }
 

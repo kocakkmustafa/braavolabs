@@ -3937,18 +3937,20 @@
       "limitTooSmall": "La limite de cette exécution, {limitUsd}, est trop basse. Cet appel peut coûter jusqu’à {callUsd} et il reste {leftUsd} pour lui. Fixez la limite à au moins {neededUsd}.",
       "monthLimit": "La limite de dépenses mensuelle ne laisse pas de marge pour cela. Relevez la limite ou attendez le mois prochain.",
       "budgetUsed": "Ce qui reste du budget ne suffit pas pour cela. Augmentez le budget, puis relancez.",
+      "jobLimit": "Une limite fixée pour cette tâche est épuisée, elle n’a donc pas continué. Vérifiez les limites de la tâche, puis relancez.",
       "costShare": "Cette exécution a coûté {costUsd}. C’est plus de {percent} % de son budget de {budgetUsd} ; elle a donc été arrêtée.",
       "connectorCap": "Le plafond de dépenses de ce connecteur est atteint ; cette action n’a donc pas été exécutée. Relevez le plafond dans les paramètres de la place de marché.",
       "budgetInvalid": "Le budget n’est pas valide. Corrigez-le, puis réessayez.",
       "unreadable": "Une limite de dépenses ou un réglage d’arrêt n’a pas pu être vérifié ; l’opération ne s’est donc pas poursuivie. Réessayez plus tard.",
       "key": "Il faut pour cela votre propre clé de fournisseur. Ajoutez-en une dans les paramètres ou vérifiez celle qui s’y trouve.",
+      "memberKey": "La clé de fournisseur personnelle nécessaire à cet appel n’a pas pu être utilisée ici. Vérifiez la clé dans les paramètres ou demandez à la personne à qui elle appartient.",
       "price": "Le prix de ce modèle n’est pas connu ; aucune limite de dépenses ne peut donc être respectée avec lui. Choisissez un autre modèle.",
       "team": "Les règles de votre équipe n’autorisent pas ce modèle. Choisissez-en un autre ou demandez à un administrateur.",
       "company": "Il faut pour cela une entreprise active. Choisissez-en une, puis réessayez.",
-      "costWaiting": "Le coût d’un appel précédent n’est pas connu. Les appels payants attendent qu’un administrateur l’indique.",
-      "halted": "Les appels payants sont arrêtés pour cet espace de travail. Un administrateur peut contacter le support.",
-      "globalStop": "L’arrêt global est activé. Un administrateur peut le lever ; relancez ensuite.",
-      "agentLocked": "L’agent « {agent} » est verrouillé. Un administrateur peut le déverrouiller ; relancez ensuite.",
+      "costWaiting": "Le coût d’un appel précédent n’était pas connu, cet appel payant a donc attendu. S’il manque encore, un administrateur peut l’indiquer.",
+      "halted": "Les appels payants étaient arrêtés pour cet espace de travail. S’ils le sont encore, un administrateur peut contacter le support.",
+      "globalStop": "L’arrêt global était activé, cela n’a donc pas continué. S’il l’est encore, un administrateur peut le lever.",
+      "agentLocked": "L’agent « {agent} » était verrouillé, cela n’a donc pas continué. S’il l’est encore, un administrateur peut le déverrouiller.",
       "support": "Ce travail a été arrêté par le support. Contactez le support pour continuer.",
       "failures": "L’exécution a été arrêtée après {count} étapes échouées d’affilée. Consultez leurs erreurs avant de relancer.",
       "timedOut": "L’exécution a atteint sa limite de temps et a été arrêtée.",
@@ -3958,7 +3960,7 @@
       "callNotSent": "Un contrôle de sécurité a refusé cet appel avant son envoi.",
       "callNotPlaced": "Aucun appel téléphonique n’a été passé.",
       "outcomeUnknown": "On ne sait pas avec certitude comment cet appel s’est terminé ni ce qu’il a coûté. Il a peut-être déjà été facturé. Vérifiez auprès du fournisseur avant de réessayer.",
-      "general": "Une erreur a été signalée. Message du serveur :"
+      "general": "Message du serveur :"
     }
   },
   "dataCopy": {

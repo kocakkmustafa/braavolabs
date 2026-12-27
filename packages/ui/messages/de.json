@@ -3937,18 +3937,20 @@
       "limitTooSmall": "Das Limit dieses Laufs, {limitUsd}, ist zu niedrig. Dieser Aufruf kann bis zu {callUsd} kosten, und dafür sind noch {leftUsd} übrig. Setzen Sie das Limit auf mindestens {neededUsd}.",
       "monthLimit": "Das monatliche Ausgabenlimit lässt dafür keinen Spielraum. Erhöhen Sie das Limit oder warten Sie auf den nächsten Monat.",
       "budgetUsed": "Der Rest des Budgets reicht dafür nicht aus. Erhöhen Sie das Budget und starten Sie erneut.",
+      "jobLimit": "Ein für diese Aufgabe festgelegtes Limit ist aufgebraucht, daher ging es nicht weiter. Prüfen Sie die Limits der Aufgabe und starten Sie erneut.",
       "costShare": "Dieser Lauf hat {costUsd} gekostet. Das sind mehr als {percent} % seines Budgets von {budgetUsd}, deshalb wurde er gestoppt.",
       "connectorCap": "Die Ausgabengrenze dieses Konnektors ist erreicht, deshalb wurde diese Aktion nicht ausgeführt. Erhöhen Sie die Grenze in den Marktplatz-Einstellungen.",
       "budgetInvalid": "Das Budget ist ungültig. Korrigieren Sie es und versuchen Sie es erneut.",
       "unreadable": "Ein Ausgabenlimit oder eine Stopp-Einstellung konnte nicht geprüft werden, deshalb ging es hier nicht weiter. Versuchen Sie es später erneut.",
       "key": "Dafür ist ein eigener Anbieterschlüssel nötig. Fügen Sie in den Einstellungen einen hinzu oder prüfen Sie den vorhandenen.",
+      "memberKey": "Der persönliche Anbieterschlüssel, den dieser Aufruf braucht, konnte hier nicht verwendet werden. Prüfen Sie den Schlüssel in den Einstellungen oder fragen Sie die Person, der er gehört.",
       "price": "Der Preis dieses Modells ist nicht bekannt, deshalb lässt sich damit kein Ausgabenlimit einhalten. Wählen Sie ein anderes Modell.",
       "team": "Die Regeln Ihres Teams erlauben dieses Modell nicht. Wählen Sie ein anderes oder fragen Sie einen Admin.",
       "company": "Dafür ist ein aktives Unternehmen nötig. Wählen Sie eines aus und versuchen Sie es erneut.",
-      "costWaiting": "Die Kosten eines früheren Aufrufs sind nicht bekannt. Kostenpflichtige Aufrufe warten, bis ein Admin sie einträgt.",
-      "halted": "Kostenpflichtige Aufrufe sind für diesen Arbeitsbereich gestoppt. Ein Admin kann sich an den Support wenden.",
-      "globalStop": "Der globale Stopp ist aktiv. Ein Admin kann ihn aufheben; starten Sie danach erneut.",
-      "agentLocked": "Der Agent „{agent}“ ist gesperrt. Ein Admin kann ihn entsperren; starten Sie danach erneut.",
+      "costWaiting": "Die Kosten eines früheren Aufrufs waren nicht bekannt, daher hat dieser kostenpflichtige Aufruf gewartet. Fehlen sie noch, kann ein Admin sie eintragen.",
+      "halted": "Kostenpflichtige Aufrufe waren für diesen Arbeitsbereich gestoppt. Sind sie es noch, kann sich ein Admin an den Support wenden.",
+      "globalStop": "Der globale Stopp war aktiv, daher ging es nicht weiter. Ist er noch aktiv, kann ein Admin ihn aufheben.",
+      "agentLocked": "Der Agent „{agent}“ war gesperrt, daher ging es nicht weiter. Ist er noch gesperrt, kann ein Admin ihn entsperren.",
       "support": "Diese Arbeit wurde vom Support gestoppt. Wenden Sie sich an den Support, um weiterzumachen.",
       "failures": "Der Lauf wurde nach {count} fehlgeschlagenen Schritten in Folge gestoppt. Sehen Sie sich deren Fehler an, bevor Sie erneut starten.",
       "timedOut": "Der Lauf hat sein Zeitlimit erreicht und wurde gestoppt.",
@@ -3958,7 +3960,7 @@
       "callNotSent": "Eine Sicherheitsprüfung hat diesen Aufruf abgelehnt, bevor er gesendet wurde.",
       "callNotPlaced": "Es wurde kein Anruf getätigt.",
       "outcomeUnknown": "Es ist nicht sicher, wie dieser Aufruf ausging oder was er gekostet hat. Er wurde möglicherweise bereits berechnet. Prüfen Sie das beim Anbieter, bevor Sie es erneut versuchen.",
-      "general": "Ein Fehler wurde gemeldet. Die Meldung des Servers:"
+      "general": "Die Meldung des Servers:"
     }
   },
   "dataCopy": {

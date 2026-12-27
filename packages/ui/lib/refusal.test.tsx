@@ -57,11 +57,21 @@ describe("a refusal in words", () => {
     expect(open).not.toMatch(/not (?:run|sent|charged)|nothing/i);
   });
 
+  it("only a job that is out of money is told to raise the budget; a limit is named with its owner", () => {
+    const t = say("en");
+    expect(refusalSentence({ code: "JOB_BUDGET_EXHAUSTED", params: { limit: "usd" } }, t, "en")).toContain("Raise the budget");
+    for (const params of [{ limit: "time" }, {}] as Record<string, string>[]) {
+      expect(refusalSentence({ code: "JOB_BUDGET_EXHAUSTED", params }, t, "en")).not.toMatch(/budget/i);
+      expect(saidRefusal("run", "Job budget exhausted (time: 9 of 8)", { code: "JOB_BUDGET_EXHAUSTED", params }, t, "en").detail).toContain("time: 9 of 8");
+    }
+    expect(refusalSentence({ code: "MONTH_LIMIT_REACHED", params: { scope: "agent" } }, t, "en")).toContain("limit of the agent");
+  });
+
   it("a missing value gives no broken sentence", () => {
     const t = say("en");
     expect(refusalSentence({ code: "RUN_LIMIT_TOO_SMALL", params: { limitUsd: 1 } }, t, "en")).toBeNull();
     expect(refusalSentence({ code: "toString", params: {} }, t, "en")).toBeNull();
-    expect(saidRefusal("run", "raw", { code: "AGENT_LOCKED" }, t, "en")).toEqual({ said: "An error was reported. The server’s message:", detail: "raw" });
+    expect(saidRefusal("run", "raw", { code: "AGENT_LOCKED" }, t, "en")).toEqual({ said: "The server’s message:", detail: "raw" });
     for (const odd of [5, "x", [], {}, { code: 3 }]) expect(readReason(odd)).toBeNull();
   });
 });
@@ -76,7 +86,7 @@ describe("a stored text of a run", () => {
     expect(saidRefusal("run", "Step failed: Provider spend blocked: company", { code: "SPEND_STOPPED", params: { scope: "company" } }, t, "en").said).toBe("This run stopped because a spending limit was reached. It is the limit of the company.");
   });
   it("an unknown text is a general sentence with the text as a detail", () => {
-    expect(saidRefusal("step", "ECONNRESET", null, t, "en")).toEqual({ said: "An error was reported. The server’s message:", detail: "ECONNRESET" });
+    expect(saidRefusal("step", "ECONNRESET", null, t, "en")).toEqual({ said: "The server’s message:", detail: "ECONNRESET" });
   });
   it("a sentence that covers several reasons shows which one; what the server added to a note is not lost", () => {
     expect(saidRefusal("tool", "x; the action was not run", { code: "ACTION_NOT_RUN", params: {} }, t, "en")).toEqual({ said: "This action was not run.", detail: "x; the action was not run" });
@@ -98,6 +108,18 @@ describe("a refused request", () => {
     expect(failure({ status: 409, code: "RUN_COST_SHARE", errorReason: { code: "RUN_COST_SHARE", params } })).toContain("$1.25");
     expect(failure({ status: 500, code: "SPEND_OUTCOME_UNKNOWN" })).toContain("not certain");
   });
+  it("a stop whose state could not be read is not called a stop that is on", () => {
+    expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "STOP_UNREADABLE", params: {} } })).toBe(messages("en").surface.refusal.unreadable);
+    expect(failure({ status: 409, code: "SCOPE_STOPPED", errorReason: { code: "SCOPE_STOPPED", params: {} } })).toBe(messages("en").surface.error.stopped);
+  });
+  it("a refused draft of an agent says why; its description is not blamed", async () => {
+    const { requestDraft } = await import("./ux-agents/agents");
+    const { AgentPanel } = await import("../components/start/AgentPanel");
+    const refused = (over: object) => requestDraft({ draft: async () => { throw Object.assign(new Error("x"), over); }, confirm: async () => null }, "Reads the sales mail every morning");
+    const show = async (over: object) => renderToStaticMarkup(<AgentPanel state={await refused(over)} t={say("en") as never} agentsHref="/" onDraft={() => undefined} onCreate={() => undefined} onCancel={() => undefined} />);
+    expect(await show({ status: 422, code: "SPEND_PRICE_UNKNOWN", errorReason: { code: "SPEND_PRICE_UNKNOWN", params: {} } })).toContain("The price of this model is not known");
+    expect(await show({ status: 422, code: "SPEND_PRICE_UNKNOWN" })).toContain(messages("en").app.agents.error.generic);
+  });
   it("every other failure keeps its sentence", () => {
     expect(failure({ status: 403 })).toBe(messages("en").surface.error.forbidden);
     expect(failure({ status: 401, code: "TEAM_MODEL_DENIED" })).toBe(messages("en").surface.error.session);
@@ -114,6 +136,6 @@ describe("the panel of a failed job", () => {
       toolCalls: [{ id: "t", toolName: "x", status: "FAILED", error: "ECONNRESET", errorReason: null }] }] });
     const Panel = KaputPanel as React.ComponentType<any>;
     const html = renderToStaticMarkup(<Panel load={{ status: "ready", kaput }} full t={say("en")} locale="en" onRetry={() => undefined} />);
-    for (const text of ["The monthly spend limit leaves no room", "Monthly spend limit reached", "The price of this model is not known", "An error was reported", "ECONNRESET"]) expect(html).toContain(text);
+    for (const text of ["The monthly spend limit leaves no room", "Monthly spend limit reached", "The price of this model is not known", "The server’s message:", "ECONNRESET"]) expect(html).toContain(text);
   });
 });
