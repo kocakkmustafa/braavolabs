@@ -1,3 +1,4 @@
+import { paidOnce } from "../../middleware/paid-once";
 import { memberCompany, memberCompanyIds } from "../../lib/company-scope";
 /**
  * Web research router.
@@ -54,7 +55,7 @@ const startSchema = z.object({
   multiModel: z.boolean().optional(),
 });
 
-researchRouter.post("/", startLimiter, async (req, res, next) => {
+researchRouter.post("/", paidOnce("research.start", { idsOnly: true }), startLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = startSchema.parse(req.body);
@@ -119,7 +120,7 @@ researchRouter.get("/compare/options", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-researchRouter.post(["/compare", "/compare/selected"], compareLimiter, async (req, res, next) => {
+researchRouter.post(["/compare", "/compare/selected"], paidOnce("research.compare", { idsOnly: true }), compareLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body = compareSchema.parse(req.body);
@@ -206,7 +207,7 @@ const cascadeError = (err: unknown) => {
   return new AppError(status, message, undefined, code);
 };
 
-researchRouter.post("/cascade", cascadeLimiter, async (req, res, next) => {
+researchRouter.post("/cascade", paidOnce("research.cascade"), cascadeLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof cascadeSchema> & { conversationId?: string } =
@@ -251,7 +252,7 @@ const selectedCascadeSchema = cascadeSchema.extend({
   secondOpinion: z.literal(false).optional(),
 }).strict();
 
-researchRouter.post("/cascade/selected", cascadeLimiter, async (req, res, next) => {
+researchRouter.post("/cascade/selected", paidOnce("research.cascade"), cascadeLimiter, async (req, res, next) => {
   try {
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): this asks a model
     const body: z.infer<typeof selectedCascadeSchema> & { conversationId?: string } =

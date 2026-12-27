@@ -103,6 +103,18 @@ d("an outgoing call is placed and counted once", () => {
     await expect(dial(id)).resolves.toMatchObject({ status: "ringing" });
   });
 
+  it("V8 a message that comes late does not open an ended call again", async () => {
+    const { id } = await agent(null);
+    const providerCallId = `call-${randomUUID()}`;
+    const started = () => runWithTenant(a.tenantId, () => voice.recordInboundCall({ voiceAgentId: id, callerNumber: TO, providerCallId }));
+    await started();
+    for (const status of ["COMPLETED", "FAILED"] as const) {
+      await runWithTenant(a.tenantId, () => voice.finalizeCall({ providerCallId, status, durationSeconds: 42 }));
+      expect(await started()).toMatchObject({ status });
+      expect(await db.voiceCall.findUnique({ where: { providerCallId } })).toMatchObject({ status, durationSeconds: 42 });
+    }
+  });
+
   it("V7 a voice agent is not tied to an agent of another company", async () => {
     const { voiceRouter } = await import("../../modules/voice/voice.router");
     const layer = (voiceRouter as Router as unknown as { stack: Array<{ route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (...x: unknown[]) => Promise<void> }> } }> })

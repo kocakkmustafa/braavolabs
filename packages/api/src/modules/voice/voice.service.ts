@@ -140,8 +140,8 @@ export async function placeOutboundCall(req: OutboundCallRequest): Promise<Outbo
     prompt: req.prompt,
     disclosure: legal.voiceDisclosure,
   }).catch(async (err: unknown) => {
-    // Refused by the egress rules before it was sent: no call was placed, so it
-    // does not use up the hour. If this fails the slot expires on its own.
+    // Refused by the egress rules, or the provider's key could not be used, before it was sent: no call was
+    // placed, so it does not use up the hour. If this fails the slot expires on its own.
     if (quota && isDeniedBeforeSend(err)) await redis.zrem(quota.key, quota.slot).catch(() => undefined);
     if (err instanceof AppError || isDeniedBeforeSend(err)) throw err;
     // Sent, but no answer came back: the phone may be ringing. A second call would be paid too.
@@ -220,7 +220,8 @@ export async function recordInboundCall(input: {
       providerCallId: input.providerCallId,
       startedAt: new Date(),
     },
-    update: { status: "RINGING" },
+    // Events do not arrive in order: a late "started" must not make an ended call ring again.
+    update: {},
   });
   return call;
 }

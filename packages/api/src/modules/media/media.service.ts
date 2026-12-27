@@ -40,16 +40,24 @@ const TTS_MAX_BYTES = 8 * 1024 * 1024;
  * AppError(402) fırlatır — sistem cüzdanı fallback'i YOK, trial YOK.
  */
 export async function getTenantMediaKey(tenantId: string, provider: MediaProvider): Promise<string> {
-  const row = await prisma.mediaProviderKey.findUnique({
-    where: { tenantId_provider: { tenantId, provider } },
-  });
-  if (!row) {
+  let key: string | null;
+  try {
+    const row = await prisma.mediaProviderKey.findUnique({
+      where: { tenantId_provider: { tenantId, provider } },
+    });
+    key = row && decryptForTenant(row.encryptedApiKey, tenantId);
+  } catch (err) {
+    logger.error({ err, tenantId, provider }, "Media provider key could not be read");
+    // Before anything was sent: it cost nothing, and is recorded so.
+    throw deniedBeforeSend(new AppError(500, `The stored ${provider} key could not be read. Nothing was sent. Save the key again if this stays.`));
+  }
+  if (key === null) {
     throw deniedBeforeSend(new AppError(
       402,
       `No ${provider} API key configured — media generation is BYOK-only (add your key under /media/keys)`,
     ));
   }
-  return decryptForTenant(row.encryptedApiKey, tenantId);
+  return key;
 }
 
 // Provider failures may echo private prompts and credentials. Do not read
