@@ -220,6 +220,7 @@ d("a paid request that arrives again is not paid again", () => {
 
   it("P9 the server stopped in the middle: the person hears that it may have been paid", async () => {
     timing.silentMs = 50;
+    timing.waitMs = 100;
     let finish = () => {};
     work.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
     const once = randomUUID();
@@ -273,6 +274,35 @@ d("a paid request that arrives again is not paid again", () => {
     expect(log).not.toContain(text);
     expect(log).not.toContain(once);
     for (const key of await redis.keys("paid-once:result:*")) expect(await redis.get(key)).not.toContain(text);
+  });
+
+  it("P14 a full Redis, or one that lost its data, does not make running work look interrupted", async () => {
+    timing.silentMs = 50;
+    timing.waitMs = 100;
+    let finish = () => {};
+    work.mockImplementationOnce(() => new Promise<void>(done => { finish = done; }));
+    const once = randomUUID();
+    const full = vi.spyOn(redis, "set").mockRejectedValue(new Error("OOM command not allowed"));
+    const first = send("/own/text", { text: "x" }, { once });
+    try {
+      await vi.waitFor(() => expect(paid).toHaveBeenCalledTimes(1));
+      await new Promise(done => setTimeout(done, 80));
+      expect((await send("/own/text", { text: "x" }, { once })).body.code).toBe("REQUEST_RUNNING");
+    } finally { full.mockRestore(); }
+    timing.waitMs = 600;
+    setTimeout(() => void redis.keys("paid-once:running:*").then(() => redis.set(`paid-once:running:${rowOf}`, "1", "EX", 60)), 200);
+    const { id: rowOf } = await db.activityLog.findFirstOrThrow({ where: { tenantId: a.tenantId, action: "paid.request" }, orderBy: { createdAt: "desc" } });
+    expect((await send("/own/text", { text: "x" }, { once })).body.code).toBe("REQUEST_RUNNING");
+    finish();
+    await first;
+  });
+
+  it("P15 every answer that belongs to the id says so, a refusal from before it does not", async () => {
+    const once = randomUUID();
+    const mark = async (body: unknown, id: string) => (await send("/own/text", body, { once: id })).headers.get("idempotency-replayed");
+    expect([await mark({ fail: 422 }, once), await mark({ fail: 422 }, once)]).toEqual(["false", "true"]);
+    expect(await mark({ text: "y" }, once)).toBeNull(); // another content: not its answer
+    expect(await mark({ text: "x" }, "no-id")).toBeNull();
   });
 
   it("P13 Redis away: the work is done once and the repeat pays nothing", async () => {

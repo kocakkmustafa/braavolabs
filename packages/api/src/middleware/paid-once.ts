@@ -8,10 +8,11 @@
  *   the work starts, `paid.request.end` with the outcome. They hold hashes and the outcome, no text of the request.
  * - The id counts only for the same content (address and body). Address and body are hashed together with the id, which is
  *   random and not stored, so the row says nothing about the text.
- * - The answer itself is kept encrypted in Redis for `KEEP_SECONDS`. Large ones (speech) share a few fixed places, so they can
- *   never fill Redis: one that was displaced is reported as done and no longer held, it is not made again.
+ * - The answer itself is kept encrypted in Redis for `KEEP_SECONDS`. Those over `SMALL` (speech) share a few fixed places, so
+ *   they do not pile up there: one that was displaced is reported as done and no longer held, it is not made again.
  * - `idsOnly`: the answer holds no content, only ids. It then stays with the outcome and outlives Redis.
- * - A process that dies in the middle stops its sign of life. The outcome is then unknown, it may have been paid, and the
+ * - A process that dies in the middle stops its sign of life. When that stays away for longer than the time between two signs,
+ *   and Redis takes writes (a full one loses the signs of work that goes on), the outcome is unknown: it may have been paid, and the
  *   person decides with a new press.
  *
  * The id is in the address, not in a header or the body: older servers ignore it, bodies that refuse unknown fields stay as
@@ -38,7 +39,7 @@ export const PAID_ONCE_CODE = {
 export const PAID_ONCE_ACTION = { start: "paid.request", end: "paid.request.end" } as const;
 
 const KEEP_SECONDS = 15 * 60;
-const SMALL = 256 * 1024;
+const SMALL = 64 * 1024;
 const LARGE = 12 * 1024 * 1024;
 const LARGE_PLACES = 4;
 const REDIS_MS = 1_500;
@@ -47,6 +48,9 @@ const BEAT_SECONDS = 60;
 const LONGEST_MS = 30 * 60 * 1000;
 /** How long a repeat waits for the first answer before it is told to ask again. Changed only by tests. */
 export const paidOnceTiming = { waitMs: 20_000, pollMs: 500, silentMs: BEAT_SECONDS * 1000 };
+
+/** On every answer that belongs to the id: "false" on the first one, "true" when it is given again. */
+const ANSWERED_HEADER = "Idempotency-Replayed";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const sha256 = (parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -117,7 +121,7 @@ function lead(press: Press, res: Response, idsOnly: boolean): void {
   const timer = setInterval(() => {
     if (Date.now() - startedAt > LONGEST_MS) clearInterval(timer);
     else beat();
-  }, (BEAT_SECONDS * 1000) / 3);
+  }, (BEAT_SECONDS * 1000) / 4);
   timer.unref();
 
   let settled = false;
@@ -139,6 +143,8 @@ function lead(press: Press, res: Response, idsOnly: boolean): void {
     const text = JSON.stringify(body);
     void settle(status, body, text).finally(() => {
       res.status(status);
+      // The client gives the id up on this mark, whatever the answer says: from now on the id only repeats it.
+      res.set(ANSWERED_HEADER, "false");
       send(body);
     });
     return res;
@@ -157,6 +163,9 @@ async function outcomeOf(press: Press): Promise<Outcome | null> {
 
 const refuse = (code: string, message: string) => new AppError(409, message, undefined, code);
 
+/** A full Redis still answers reads, but no sign of life gets in. */
+const takesWrites = (press: Press) => inTime(redis.set(`${runningKey(press.id)}:probe`, "1", "EX", 1)).then(() => true, () => false);
+
 /** A repeat: waits for the first answer and gives it, and never starts anything. */
 async function follow(press: Press, res: Response): Promise<void> {
   const first = await prisma.activityLog.findFirst({
@@ -166,12 +175,13 @@ async function follow(press: Press, res: Response): Promise<void> {
     throw refuse(PAID_ONCE_CODE.reused, "This request id was already used for something else. Nothing was started.");
   }
   const deadline = Date.now() + paidOnceTiming.waitMs;
+  let seenAlive = false;
   for (;;) {
     let outcome = await outcomeOf(press);
     if (!outcome && Date.now() - first!.createdAt.getTime() > paidOnceTiming.silentMs) {
       // An unreadable Redis is no proof that the work ended.
-      const alive = await inTime(redis.exists(runningKey(press.id))).catch(() => 1);
-      if (!alive) {
+      seenAlive ||= !!await inTime(redis.exists(runningKey(press.id))).catch(() => 1);
+      if (!seenAlive && Date.now() >= deadline && await takesWrites(press)) {
         outcome = await outcomeOf(press); // It may have ended between the two reads.
         if (!outcome) throw refuse(PAID_ONCE_CODE.unknown, "The first request was interrupted. It may have been paid. Start again only if you want to pay for a new one.");
       }
@@ -180,7 +190,7 @@ async function follow(press: Press, res: Response): Promise<void> {
       const text = await held(press) ?? outcome.body;
       if (text === undefined) throw refuse(PAID_ONCE_CODE.gone, "This request was already carried out and paid. Its answer is no longer held. Start again only if you want to pay for a new one.");
       res.set("Cache-Control", "private, no-store");
-      res.set("Idempotency-Replayed", "true");
+      res.set(ANSWERED_HEADER, "true");
       res.status(outcome.status).type("application/json").send(text);
       return;
     }

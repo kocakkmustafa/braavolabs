@@ -46,7 +46,7 @@ interface FetchOptions extends RequestInit {
 }
 
 export class ApiRequestError extends Error {
-  /** The answer the server gave to an earlier request of the same press. */
+  /** The server has written this answer down under the id of the press. */
   replayed = false;
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
@@ -189,7 +189,7 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
   const error = new ApiRequestError(res.status, detail, typeof body?.code === "string" ? body.code : undefined, typeof body?.error === "string" ? body.error : undefined, closedPass,
     typeof body?.code === "string" && body.code.startsWith("cost-consent-") ? body.details?.quote : undefined,
     body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
-  error.replayed = res.headers?.get("Idempotency-Replayed") === "true";
+  error.replayed = (res.headers?.get("Idempotency-Replayed") ?? null) !== null;
   throw error;
 }
 

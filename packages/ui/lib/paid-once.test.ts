@@ -72,6 +72,24 @@ describe("one press is paid once", () => {
     expect(d).not.toBe(a);
   });
 
+  it("a press that never arrived: the refusal the server wrote down for the next one ends the id, so a yes to the cost is a new request", async () => {
+    const asked = new Response(JSON.stringify({ error: "Approve the cost", code: "cost-consent-required" }), { status: 409, headers: { "Idempotency-Replayed": "false" } });
+    fixture.fetch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(asked).mockImplementation(async () => answer(200, {}));
+    await expect(draft("unsent")).rejects.toThrow();
+    await expect(draft("unsent")).rejects.toMatchObject({ status: 409 });
+    await draft("unsent");
+    const [first, again, next] = once();
+    expect(again).toBe(first);
+    expect(next).not.toBe(first);
+  });
+
+  it.each([408, 499])("a proxy that gave up waiting (%i) is no answer", async status => {
+    fixture.fetch.mockResolvedValueOnce(answer(status, {})).mockImplementation(async () => answer(200, {}));
+    await expect(draft("unsent")).rejects.toThrow();
+    await draft("unsent");
+    expect(new Set(once()).size).toBe(1);
+  });
+
   it("a start whose answer was lost after the yes to its cost limit: pressed again, it is the same start", async () => {
     fixture.fetch.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(answer(200, { id: "run" }, true));
     await expect(api.triggerRun("old", "p", {}, { quoteId: "q", upperBoundUsd: null })).rejects.toThrow();
