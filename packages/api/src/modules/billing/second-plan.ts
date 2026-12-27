@@ -23,23 +23,32 @@ export async function stripeAnswer(config: StripeConfig, ids: StripeIds): Promis
   }
 }
 
-async function paysHere(tenantId: string): Promise<boolean> {
+/** "pays": a plan that has a place to change or end it. "unplaced": one only our support can place, maybe long over. */
+async function paysHere(tenantId: string): Promise<"pays" | "unplaced" | null> {
   const projection = await getEntitlementProjection(tenantId);
-  if (projection.effectiveTier !== null || projection.hasManualReview) return true;
+  if (projection.effectiveTier !== null) return "pays";
   // Two subscriptions of which one is not the plan in force; what we cannot name is asked below and at Stripe.
-  if (teamSeatsEnabled() && (await readSeats(tenantId)).pays === "recorded") return true;
+  if (teamSeatsEnabled() && (await readSeats(tenantId)).pays === "recorded") return "pays";
   const beside = await besidePlan(tenantId);
-  if (beside.unrecordedPlan || beside.paymentRetry || beside.storePlanPaused) return true;
-  return !beside.reviewsEnded && await hasPendingManualReviewCases(tenantId);
+  if (beside.paymentRetry || beside.storePlanPaused) return "pays";
+  const unplaced = projection.hasManualReview || beside.unrecordedPlan || (!beside.reviewsEnded && await hasPendingManualReviewCases(tenantId));
+  return unplaced ? "unplaced" : null;
 }
 
-/** Throws unless a new subscription is the only one. What we cannot find out is not sold. */
-export async function refuseSecondPlan(config: StripeConfig, tenantId: string, ids: StripeIds): Promise<void> {
+/**
+ * Throws unless a new subscription is the only one. What we cannot find out is not sold. `customerGone`: the customer on
+ * record cannot buy (Stripe's test mode), a new one is needed.
+ */
+export async function refuseSecondPlan(config: StripeConfig, tenantId: string, ids: StripeIds): Promise<{ customerGone: boolean }> {
   const paid = () => new AppError(409, "This workspace already pays for a plan. Change or end that plan where it was bought.", undefined, "PLAN_ALREADY_PAID");
-  if (await paysHere(tenantId)) throw paid();
+  const unchecked = (status: 409 | 503) =>
+    new AppError(status, "We could not check whether this workspace already pays for a plan, so nothing was sold.", undefined, "PLAN_NOT_CHECKED");
+  const here = await paysHere(tenantId);
+  if (here === "pays") throw paid();
+  // Asking again does not help here, so it is no 503.
+  if (here === "unplaced") throw unchecked(409);
   const answer = await stripeAnswer(config, ids);
   if (answer.state === "found" && isRunningSubscription(answer.subscription)) throw paid();
-  if (answer.state === "unread" || answer.state === "unknown") {
-    throw new AppError(503, "We could not check whether this workspace already pays for a plan, so nothing was sold.", undefined, "PLAN_NOT_CHECKED");
-  }
+  if (answer.state === "unread" || answer.state === "unknown") throw unchecked(503);
+  return { customerGone: answer.state === "none" && answer.customerGone === true };
 }

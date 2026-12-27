@@ -255,7 +255,8 @@ authedRouter.get("/subscription", async (req, res, next) => {
     if (!tenant) throw new AppError(404, "Tenant not found");
 
     // Our own outbound rules refusing the read throws: "no subscription" would be false.
-    const answer = !tenant.stripeSubscriptionId ? null
+    // A customer without a subscription on record may have paid just now, and the notice is still on its way.
+    const answer = !tenant.stripeSubscriptionId && !tenant.stripeCustomerId ? null
       : env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET ? await stripeAnswer(getStripeConfig(), tenant) : { state: "unread" as const };
     const subscription = answer?.state === "found" ? answer.subscription : null;
 
@@ -270,7 +271,7 @@ authedRouter.get("/subscription", async (req, res, next) => {
             cancelAtPeriodEnd: subscription.cancel_at_period_end,
           }
         : null,
-      // Additive: there is a subscription on record and Stripe did not answer about it, which is not "none".
+      // Additive: there may be a subscription and Stripe did not answer about it, which is not "none".
       ...(answer?.state === "unread" || answer?.state === "unknown" ? { subscriptionUnread: true } : {}),
       // Additive: Stripe answered and does not know the subscription; asking again does not help, a person has to look.
       ...(answer?.state === "unknown" ? { subscriptionUnknown: true } : {}),
@@ -305,7 +306,7 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
     if (!tenant) throw new AppError(404, "Tenant not found");
 
     // A second subscription beside one that runs, here or in a store, would be paid twice.
-    await refuseSecondPlan(config, tenant.id, tenant);
+    const { customerGone } = await refuseSecondPlan(config, tenant.id, tenant);
 
     // The current schema has no inactive-membership marker, so tenant users
     // are the canonical local active-seat proxy for this migration. Never
@@ -317,7 +318,7 @@ authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req
       : 1;
 
     // Create Stripe customer if needed
-    let customerId = tenant.stripeCustomerId;
+    let customerId = customerGone ? null : tenant.stripeCustomerId;
     if (!customerId) {
       customerId = await createCustomer(
         config,

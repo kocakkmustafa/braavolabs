@@ -113,8 +113,8 @@ export const isRunningSubscription = (subscription: Pick<Stripe.Subscription, "s
 
 export type SubscriptionAnswer =
   | { state: "found"; subscription: Stripe.Subscription }
-  /** Proven: this customer has no subscription here that takes money. */
-  | { state: "none" }
+  /** Proven: this customer has no subscription here that takes money. `customerGone`: it is of the test mode, no checkout works with it. */
+  | { state: "none"; customerGone?: true }
   /** Stripe does not know the ids we have. That can also mean that our key belongs to another account or mode. */
   | { state: "unknown" }
   /** No answer; asking again can help. */
@@ -159,7 +159,7 @@ export async function askSubscription(
     if (isStripeEgressRefusal(err)) throw err;
     if (!isMissing(err)) return { state: "unread" };
     if (ended) return { state: "found", subscription: ended };
-    return { state: isTestObject(err) && (test || !ids.subscriptionId) ? "none" : "unknown" };
+    return isTestObject(err) && (test || !ids.subscriptionId) ? { state: "none", customerGone: true } : { state: "unknown" };
   }
 }
 

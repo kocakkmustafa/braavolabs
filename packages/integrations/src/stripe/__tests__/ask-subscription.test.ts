@@ -69,7 +69,8 @@ it("a key that knows neither the subscription nor the customer proves nothing", 
 it("ids of Stripe's test mode never took real money", async () => {
   subscription = missing("subscription", TEST_OBJECT);
   list = missing("customer", TEST_OBJECT);
-  expect(await ask()).toEqual({ state: "none" });
+  expect(await ask()).toEqual({ state: "none", customerGone: true });
+  expect(await ask({ subscriptionId: null })).toEqual({ state: "none", customerGone: true });
   expect(await ask({ customerId: null })).toEqual({ state: "none" });
   // Only one of the two is of the test mode: not proven.
   subscription = missing("subscription");

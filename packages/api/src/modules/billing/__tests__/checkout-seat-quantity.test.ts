@@ -72,7 +72,7 @@ vi.mock("../entitlement-mapping", () => ({
 }));
 
 // Read from the database (iap-beside-plan.db.test.ts); here the workspace pays nowhere yet.
-vi.mock("../second-plan", () => ({ refuseSecondPlan: vi.fn(), stripeAnswer: vi.fn() }));
+vi.mock("../second-plan", () => ({ refuseSecondPlan: async () => ({ customerGone: false }), stripeAnswer: vi.fn() }));
 
 import { billingRouter } from "../router";
 

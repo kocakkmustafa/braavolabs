@@ -8,10 +8,9 @@ export type FailureKind = "session" | "forbidden" | "network" | "rateLimit" | "t
 export class LocalizedUiError extends Error {}
 
 /** Classify the envelope, never return an opaque provider/server message to UI. */
-export function classifyFailure(error: unknown): FailureKind | "planUnchecked" {
+export function classifyFailure(error: unknown): FailureKind {
   if (!error || typeof error !== "object") return "generic";
   const record = error as { status?: unknown; name?: unknown; code?: unknown; message?: unknown };
-  if (record.code === "PLAN_NOT_CHECKED") return "planUnchecked";
   if (record.code === "SCOPE_STOPPED") return "stopped";
   if (record.status === 401 || record.name === "SessionChangedError") return "session";
   if (record.code === "SEAT_REQUIRED") return "seat"; // EK4-04
@@ -30,6 +29,8 @@ export function useLocalizedFailure() {
   const copy = useTranslations("surface.error");
   return (error: unknown, fallback?: string): string => {
     if (error instanceof LocalizedUiError) return error.message;
+    // A sale is refused with its own sentence, not with "generic".
+    if ((error as { code?: unknown } | null)?.code === "PLAN_NOT_CHECKED") return copy("planUnchecked");
     const kind = classifyFailure(error);
     return kind === "generic" ? (fallback ?? copy("generic")) : copy(kind);
   };

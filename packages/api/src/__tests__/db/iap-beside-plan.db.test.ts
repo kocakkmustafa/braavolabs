@@ -15,7 +15,7 @@ bindEnvToTestDb();
 const DAY = 86_400_000;
 const PRODUCT = "com.braavolabs.individual.monthly";
 const BUNDLE = "com.example.plan";
-type Answer = { state: "found"; subscription: Record<string, unknown> } | { state: "none" | "unknown" | "unread" };
+type Answer = { state: "found"; subscription: Record<string, unknown> } | { state: "none"; customerGone?: true } | { state: "unknown" | "unread" };
 const stripe = vi.hoisted(() => ({ answer: { state: "none" } as Answer, checkouts: 0, asked: [] as object[] }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(), 
@@ -212,6 +212,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect((await w.call("GET", "/billing/subscription")).body).not.toHaveProperty("subscriptionUnread");
     stripe.answer = { state: "unread" };
     expect((await (await workspace()).call("GET", "/billing/subscription")).body).not.toHaveProperty("subscriptionUnread");
+    // Paid on the web a moment ago, the notice is late: the customer is asked about, so the phone sells nothing beside it.
+    const late = await workspace({ stripeCustomerId: `cus_${randomUUID()}` });
+    expect((await late.call("GET", "/billing/subscription")).body).toMatchObject({ subscription: null, subscriptionUnread: true });
+    stripe.answer = { state: "found", subscription: { id: "sub_y", status: "active", current_period_end: 1, cancel_at_period_end: false } };
+    expect((await late.call("GET", "/billing/subscription")).body).toMatchObject({ subscription: { status: "active" } });
   });
 
   it("a subscription Stripe no longer has is none; one it cannot place needs a person", async () => {
@@ -269,11 +274,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
         await w.bought(status, ended, { provider: "google" });
         expect(await w.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(refused);
       }
+      // Nobody knows where to end these: the answer sends to support instead.
+      const unplaced = { status: 409, body: { code: "PLAN_NOT_CHECKED" } };
       const old = await workspace({ plan: "MANUAL_REVIEW", legacyPlan: "BUSINESS" });
-      expect(await old.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(refused);
+      expect(await old.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(unplaced);
       const review = await workspace();
       await review.review(randomUUID());
-      expect(await review.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(refused);
+      expect(await review.call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject(unplaced);
       expect([stripe.asked, stripe.checkouts]).toEqual([[], 0]);
 
       // Stripe is asked last, by the customer too: a subscription whose notice never came is found.
@@ -291,6 +298,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       for (const answer of [found("canceled"), { state: "none" } as const]) { stripe.answer = answer; expect((await buy()).status).toBe(200); }
       expect(await (await workspace()).call("POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 200 });
       expect(stripe.checkouts).toBe(3);
+      // A customer of Stripe's test mode cannot pay: a new one is made.
+      const testMode = await workspace({ stripeCustomerId: `cus_${randomUUID()}` });
+      const before = (await db.tenant.findUniqueOrThrow({ where: { id: testMode.tenantId } })).stripeCustomerId;
+      stripe.answer = { state: "none", customerGone: true };
+      expect((await testMode.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(200);
+      expect((await db.tenant.findUniqueOrThrow({ where: { id: testMode.tenantId } })).stripeCustomerId).not.toBe(before);
+      stripe.answer = { state: "none" };
       stripe.asked = [];
     }
   });
