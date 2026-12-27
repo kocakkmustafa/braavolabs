@@ -25,6 +25,7 @@ vi.mock("../../../lib/db", () => ({
   prisma: {
     runStep: { findFirst: async () => ({ transcript: {} }), updateMany: async () => ({ count: 1 }) },
     approval: {
+      count: async () => 0, // no newer card for the same action
       findFirst: async () => ({ metadata: { toolName: "ad_spend" } }),
       create: (...a: unknown[]) => approvalCreate(...a),
       findMany: (...a: unknown[]) => approvalFindMany(...a),

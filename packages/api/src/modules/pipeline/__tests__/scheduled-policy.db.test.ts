@@ -15,6 +15,8 @@ vi.mock("../../../lib/queue", () => ({
   runQueue: { add }, createWorker: (name: string, fn: (job: unknown) => Promise<void>) => workers.set(name, fn),
   scheduleQueue: { getJobSchedulers: schedules, upsertJobScheduler: vi.fn(), removeJobScheduler: vi.fn() },
 }));
+const push = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../../../services/push", async original => ({ ...await original<object>(), notifyUser: push }));
 vi.mock("../../billing/metering", () => ({ claimQuota: quota, incrementMeter: vi.fn(), checkQuota: vi.fn() }));
 bindEnvToTestDb();
 
@@ -112,6 +114,12 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds admin policy and bot
     const paused = await feed();
     expect(paused).toMatchObject({ enabled: false, pauseReason: "consecutive_failures" });
     expect(paused.scheduleRevision).not.toBe(initial.scheduleRevision);
+    // Only a person starts it again: the members of its company are told once per pause, nobody else is.
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push).toHaveBeenLastCalledWith(userId, "risk", expect.objectContaining({
+      data: { kind: "company", id: companyId, pipelineId },
+      localized: { title: "push.schedulePausedTitle", body: "push.schedulePausedBody" },
+    }));
     const audits = await db.activityLog.findMany({ where: { tenantId, action: "pipeline.schedule.pause", resourceId: pipelineId } });
     expect(audits).toHaveLength(1);
     expect(audits[0].details).toMatchObject({ companyId, scheduleRevision: paused.scheduleRevision, threshold: 2 });
@@ -136,12 +144,14 @@ it.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("binds admin policy and bot
     await fire("pipeline-schedules", { name: "scheduled-run", data: { pipelineId }, timestamp: Date.now(), opts: { delay: 0 } });
     expect(quota).not.toHaveBeenCalled();
     expect(await feed()).toMatchObject({ enabled: false, pauseReason: "consecutive_failures" });
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2));
     await modify({ name: "edited" });
     expect(await feed()).toMatchObject({ enabled: false, pauseReason: null });
     await post("resume");
     const last = await fail();
     await fire("pipeline-runs", { data: { runId: last.id, tenantId } });
     expect((await feed()).pauseReason).toBe("consecutive_failures");
+    await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(3));
     const other = await db.company.create({ data: { tenantId, name: "Other", slug: randomUUID(), status: "ACTIVE" } });
     await db.companyMember.create({ data: { tenantId, userId, companyId: other.id, role: "MEMBER" } });
     const extra = await db.pipeline.create({ data: {

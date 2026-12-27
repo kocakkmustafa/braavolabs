@@ -1,6 +1,7 @@
 /**
  * EK4-04: the settings of Team seats. TEAM_SEATS is off unless it is exactly "true"; while it is off no seat row
- * is read or written, no store seat call is made and every seat route answers 404.
+ * is read or written, no store seat call is made and every seat route answers 404. The one exception: a seat the App
+ * Store took back (applyAppleUnclaim) is written down, because Apple does not say it again.
  * TEAM_SEAT_MONTHLY_USD has no default: without it no price is shown anywhere. It never charges anything.
  * TEAM_SINGLE_SEAT_SINCE (a date, no default): a store purchase without a seat number that became Team on or after
  * it is one seat. Earlier ones keep an unknown number: nobody loses a seat. config/env.ts refuses to start with
