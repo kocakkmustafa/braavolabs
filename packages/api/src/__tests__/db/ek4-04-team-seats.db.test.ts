@@ -31,7 +31,7 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
   },
   getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
   askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
-  createCustomer: async () => "cus_checkout",
+  createCustomer: async () => `cus_${randomUUID()}`,
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
 vi.mock("../../modules/billing/iap/jws", async (original) => ({
@@ -859,6 +859,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect(await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
     expect(stripe.checkout).toEqual([]);
     const free = await team();
+    stripe.subscription = null;
+    await db.tenant.update({ where: { id: free.seed.tenantId }, data: { plan: "FREE" } });
     expect((await call(free.a, "DELETE", "/users/me", { confirm: "DELETE" })).status).toBe(200);
     expect((await call(free.owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
     expect(stripe.checkout).toEqual([3]);
