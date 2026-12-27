@@ -1,4 +1,5 @@
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
+import { notifySchedulePaused } from "./schedule-pause-notice";
 import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { closeLapsedAnchors, draftAnchorPrefix, executionAnchorPrefix, nonExecutableRun, proposalPrefix } from "../run/anchor-run";
@@ -82,15 +83,21 @@ export type ScheduledFailurePolicy = (
  * schedule. Disabled pipelines are already rejected at fire time. */
 export async function stopForScheduledFailures(scope: ScheduledScope, policy: ScheduledFailurePolicy): Promise<boolean> {
   if (policy === currentSchedulePolicy) {
-    return tenantTx(async tx => {
+    const told: PausedHere = {};
+    const stop = await tenantTx(async tx => {
       await lockSchedule(tx, scope);
-      return reconcileSchedule(tx, scope, policy);
+      return reconcileSchedule(tx, scope, policy, told);
     }, { isolationLevel: "ReadCommitted" });
+    if (told.paused) void notifySchedulePaused(scope);
+    return stop;
   }
   return tenantTx(tx => reconcileSchedule(tx, scope, policy), { isolationLevel: "Serializable" });
 }
 
-async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledScope, policy: ScheduledFailurePolicy) {
+/** Set by the transaction that switched the schedule off; the caller tells people after its commit. */
+type PausedHere = { paused?: boolean };
+
+async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledScope, policy: ScheduledFailurePolicy, told?: PausedHere) {
   const { tenantId, companyId, pipelineId } = scope;
   const active = {
     id: pipelineId, companyId, company: { tenantId, status: "ACTIVE" },
@@ -128,6 +135,7 @@ async function reconcileSchedule(tx: Prisma.TransactionClient, scope: ScheduledS
     }, data: { enabled: false },
   });
   if (paused.count === 1) {
+    if (told && rule.revision) told.paused = true;
     const binding = rule.revision ? await recordFailurePause(tx, scope, rule.revision) : {};
     await tx.activityLog.create({ data: {
       tenantId, actor: "system", action: "pipeline.schedule.pause", resource: "pipeline",
@@ -1695,6 +1703,7 @@ export async function processScheduledTick(
   const bound = await scheduleSession(scope);
   // Configured workers, and every digest, lock and recheck before admission. The quota claim
   // and run insert roll back together. Redis is never called under this lock.
+  const told: PausedHere = {};
   const admitLocked = () => tenantTx(async tx => {
     if (bound) await holdScheduleOwner(tx, scope, bound);
     // SOH-09 b: digests of one company queue on one lock, taken before the pipeline's own.
@@ -1715,7 +1724,7 @@ export async function processScheduledTick(
         NOT: { id: { startsWith: draftAnchorPrefix } } },
       select: { id: true },
     });
-    if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy))) return null;
+    if (overlap || await waitingForMilestone(tx, scope.tenantId, pipelineId) || (underPolicy && await reconcileSchedule(tx, scope, policy, told))) return null;
     // Frequency, company cap and remaining room again, now that no other digest of this company can be admitted.
     const decided = isDigest ? await digestAdmission(tx, scope) : null;
     if (decided?.kind === "skip") return { skip: decided };
@@ -1737,6 +1746,7 @@ export async function processScheduledTick(
     const claim = await claimQuota(scope.tenantId, "runs");
     return { claim, run: claim.claimed ? await prisma.run.create({ data }) : null };
   })();
+  if (told.paused) void notifySchedulePaused(scope);
   if (!admitted) {
     // The slot is used up: a digest that lost it under the lock (another run, an edit, a pause) leaves a record too.
     if (isDigest) await logTickSkip(scope.tenantId, pipelineId, "admission_lost", { slotMs });

@@ -45,6 +45,7 @@ const run = (assertResumeClaim?: () => Promise<void>, allowedToolNames: unknown 
   runApprovedPausedCalls({
     assertResumeClaim,
     claimStartedAt: claimedAt, runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a", allowedToolNames, approvalIds: [APPROVAL_ID],
+    ...(h.mcp ? { extraTools: new Map([["mcp_demo_send", { name: "mcp_demo_send" } as never]]) } : {}),
     messages: [{ role: "user", content: "go" }, { role: "tool", toolCallId: "c1", content: JSON.stringify({ error: approvalPauseText(APPROVAL_ID) }) }] as never,
   });
 const UNKNOWN_RES = { output: {}, status: "FAILED", durationMs: 1, error: "the provider did not answer in time", outcomeUnknown: true, toolCallId: "tc-1" };
