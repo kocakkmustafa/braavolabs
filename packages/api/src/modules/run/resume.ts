@@ -49,17 +49,13 @@ export async function resumeToRunning(
     throw new AlreadyRunningError();
   }
   if (first.ok) await askForBudget(tx, { tenantId, runId }, first.from);
-  if ("runToolCompletion" in tx) {
-    const db = tx as import("@prisma/client").Prisma.TransactionClient;
-    const where = {tenantId,runId,reason:"repeated_tool",resumed:false};
-    if (await db.runToolCompletion.findFirst({where})) {
-      if (process.env.RUN_TOOL_LOOP !== "true" || !opts.explicit || !first.ok || first.from !== "PAUSED" ||
-          await db.runStep.count({where:{runId,status:"RUNNING",run:{pipeline:{company:{tenantId}}}}}) ||
-          await db.runToolCompletion.count({where:{tenantId,runId,sequence:null}}))
-        throw new AppError(409,"Wait for tool checkpoints and resume explicitly", undefined, RUN_NOT_READY);
-      await db.runToolCompletion.updateMany({where,data:{resumed:true}});
-    }
-  }
+  await leaveToolPause(tx, runId, tenantId, async (db) => {
+    if (!opts.explicit || !first.ok || first.from !== "PAUSED") return false;
+    // A step beside the paused one may still be at work. A call that a dead worker never finished belongs to a step that is not
+    // running any more, so it holds nothing. With the switch off this is a paused run like any other.
+    return process.env.RUN_TOOL_LOOP !== "true" ||
+      !await db.runStep.count({ where: { runId, status: "RUNNING", run: { pipeline: { company: { tenantId } } } } });
+  });
   if (isJobStateDualWriteEnabled()) {
     // A failed run that another provider takes over is going again: the end of its last try goes, as in /retry.
     // Read here, under the row lock of the write above: what the route read before may be older than that end.
@@ -68,6 +64,21 @@ export async function resumeToRunning(
     if (cleared && first.ok) return { from: first.from, cleared };
   }
   return { from: first.ok ? first.from : "PAUSED" };
+}
+
+/**
+ * GOZ-03: the pause of the repeated tool guard ends when a person starts the run again, whatever the switch says now: left open it
+ * would refuse the first tool of the run, now or once the switch is on again. Inside the transaction that moved the run.
+ */
+export async function leaveToolPause(
+  tx: unknown, runId: string, tenantId: string, allowed: (db: import("@prisma/client").Prisma.TransactionClient) => Promise<boolean> = async () => true,
+): Promise<void> {
+  if (!("runToolCompletion" in (tx as object))) return;
+  const db = tx as import("@prisma/client").Prisma.TransactionClient;
+  const where = { tenantId, runId, reason: "repeated_tool", resumed: false };
+  if (!await db.runToolCompletion.findFirst({ where })) return;
+  if (!await allowed(db)) throw new AppError(409, "Wait for tool checkpoints and resume explicitly", undefined, RUN_NOT_READY);
+  await db.runToolCompletion.updateMany({ where, data: { resumed: true } });
 }
 
 /**
