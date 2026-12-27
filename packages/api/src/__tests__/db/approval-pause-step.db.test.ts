@@ -60,7 +60,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     db = makeClient();
     await db.$connect();
     seed = await seedTenant(db, "pausestep");
-    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_q", "paid_q_limited"], autonomy: "AUTONOMOUS" } });
+    await db.agent.create({ data: { id: randomUUID(), companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: ["paid_q", "paid_q_limited", "paid_keep_1", "paid_keep_2", "paid_keep_3", "paid_keep_4", "paid_keep_4true"], autonomy: "AUTONOMOUS" } });
     ({ executeStep } = await import("../../modules/pipeline/executor"));
     ({ ApprovalPauseInterrupt } = await import("../../modules/agent/claude"));
   });
@@ -908,6 +908,90 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       expect(paidHandler).toHaveBeenCalledTimes(1);
       expect(await db.approval.count({ where: { runId } })).toBe(1);
       expect(guidanceOf(loopMock.mock.calls[2][0] as LoopParams)).not.toMatch(/not in the checkpoint/i);
+    });
+
+    // F8-RETURNS, 2026-12-27: the yes to a postponed action was forgotten when the step then waited for another question.
+    describe("a postponed yes is not forgotten", () => {
+      const limitedTool = (name: string) => ({ ...paidTool, name, meta: { ...paidTool.meta, rateLimit: 1 } });
+      /** The step has asked for `first`, got its yes, found the limit full and then asks a second question. */
+      async function postponedThenAsks(runId: string, first: ReturnType<typeof limitedTool>, second: { name: string; input: unknown }) {
+        const { executeTool } = await import("../../modules/agent/tool-executor");
+        const { approvalPauseText } = await import("../../modules/agent/approval-pause");
+        const same = second.name === first.name;
+        const firstId = await realFirstLeg(runId, first);
+        const other = { ...paidTool, name: second.name };
+        const tools = same ? [first] : [first, other];
+        connectorTools.list = tools;
+        await approve(firstId);
+        const [row] = await stepRows(runId);
+        const filler = await db.toolCall.create({ data: { runStepId: row.id, toolName: first.name, input: {} as never, status: "COMPLETED" } });
+        let secondId = "";
+        loopMock.mockImplementationOnce(async (p: LoopParams) => {
+          await db.toolCall.deleteMany({ where: { id: filler.id } }); // the minute passes while the model works
+          if (same) await db.approval.updateMany({ where: { id: firstId, tenantId: seed.tenantId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+          const ctx = { ...(p.govContext as Govern), extraTools: new Map(tools.map((t) => [t.name, t as never])) };
+          const res = await executeTool(second.name, second.input, ctx as never);
+          secondId = res.approvalId as string;
+          const messages = [...p.resumeMessages!,
+            { role: "assistant", content: "another", toolCalls: [{ id: "c2", name: second.name, argumentsJson: JSON.stringify(second.input) }] },
+            { role: "tool", toolCallId: "c2", content: JSON.stringify({ error: approvalPauseText(secondId) }) }];
+          await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(messages, 0.5) as never } });
+          throw new ApprovalPauseInterrupt(runId, [secondId], 0.1, []);
+        });
+        expect((await step(runId)).status).toBe("INTERRUPTED");
+        expect(paidHandler).not.toHaveBeenCalled();
+        expect(secondId).toBeTruthy();
+        expect(secondId).not.toBe(firstId);
+        return { firstId, secondId };
+      }
+
+      it("the step then waits for another question: after that yes BOTH actions run, each exactly once", async () => {
+        process.env.EXACT_ACTION_APPROVAL = "true";
+        const runId = await seedRun(db, seed, "RUNNING");
+        const { firstId, secondId } = await postponedThenAsks(runId, limitedTool("paid_keep_1"), { name: "paid_keep_2", input: { q: "b" } });
+        await approve(secondId);
+        loopMock.mockResolvedValueOnce(DONE);
+        expect((await step(runId)).status).toBe("COMPLETED");
+        expect(paidHandler.mock.calls.map((c) => (c[0] as { q: string }).q).sort()).toEqual(["a", "b"]);
+        const g = guidanceOf(loopMock.mock.calls[2][0] as LoopParams);
+        for (const id of [firstId, secondId]) expect(g).toContain(`(approval ${id}): APPROVED and ALREADY RUN`);
+        expect(await db.approval.count({ where: { runId, consumedAt: null } })).toBe(0);
+      });
+
+      it("its time ran out and the same action was asked for again: only the newer yes runs, once", async () => {
+        process.env.EXACT_ACTION_APPROVAL = "true";
+        const runId = await seedRun(db, seed, "RUNNING");
+        const { firstId, secondId } = await postponedThenAsks(runId, limitedTool("paid_keep_3"), { name: "paid_keep_3", input: { q: "a" } });
+        // the older yes is good again: it must still not count beside the newer one
+        await db.approval.updateMany({ where: { id: firstId, tenantId: seed.tenantId }, data: { expiresAt: new Date(Date.now() + 600_000) } });
+        await approve(secondId);
+        loopMock.mockResolvedValueOnce(DONE);
+        const done = await step(runId);
+        expect(done.status).toBe("COMPLETED");
+        expect(paidHandler).toHaveBeenCalledTimes(1);
+        expect(done.reasoning).not.toMatch(/was not done/);
+        expect((await db.approval.findFirstOrThrow({ where: { id: secondId, tenantId: seed.tenantId } })).consumedAt).not.toBeNull();
+      });
+
+      it.each([["off", undefined], ["on", "true"]])("the model never comes back to it (RUN_TASK_EFFECTS %s): the step says what was not done and why", async (_l, effects) => {
+        process.env.EXACT_ACTION_APPROVAL = "true";
+        if (effects) process.env.RUN_TASK_EFFECTS = effects;
+        try {
+          const runId = await seedRun(db, seed, "RUNNING");
+          const tool = limitedTool(`paid_keep_4${effects ?? ""}`);
+          const id = await realFirstLeg(runId, tool);
+          await approve(id);
+          const [row] = await stepRows(runId);
+          await db.toolCall.create({ data: { runStepId: row.id, toolName: tool.name, input: {} as never, status: "COMPLETED" } });
+          loopMock.mockResolvedValueOnce(DONE);
+          const done = await step(runId);
+          expect(paidHandler).not.toHaveBeenCalled();
+          expect(done.status).toBe(effects ? "FAILED" : "COMPLETED");
+          const [after] = await stepRows(runId);
+          expect(after.reasoning).toContain(`"${tool.name}" was approved but was not done`);
+          expect(after.reasoning).toContain("Rate limit exceeded");
+        } finally { delete process.env.RUN_TASK_EFFECTS; }
+      });
     });
 
     it("text consistency: 'no record' says ONE thing ('may have run, outcome unknown'), never also 'not run'; a recorded FAILED is given in the error field", async () => {

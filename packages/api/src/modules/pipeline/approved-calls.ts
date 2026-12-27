@@ -45,6 +45,8 @@ export interface ReplayOutcome {
   askAgain?: true;
   /** RAN only: false when the result is not in the checkpoint's tool message. */
   resultKept?: false;
+  /** Nothing was spent and the call may still run later: the step has to keep this approval when it waits again. */
+  mayRunLater?: true;
 }
 
 export interface RunApprovedPausedCallsArgs {
@@ -113,6 +115,42 @@ function pausedToolMessageIndex(messages: readonly ChatMessage[], approvalId: st
       return false;
     }
   });
+}
+
+const ASKED_AGAIN = "the same action was asked for again later, and that newer answer counts";
+
+/** The same action has a newer card, opened after this yes: two yes for one action must not run it twice. */
+async function askedAgain(row: { id: string; runId: string; actionHash: string | null; decidedAt: Date | null }, tenantId: string): Promise<boolean> {
+  if (!row.actionHash || !row.decidedAt) return false;
+  return await prisma.approval.count({
+    where: { runId: row.runId, tenantId, actionHash: row.actionHash, id: { not: row.id }, createdAt: { gt: row.decidedAt } },
+  }) > 0;
+}
+
+/**
+ * The approved actions of this step that were not done: approved, never used, and not asked for again since. Read when the step waits
+ * again (they stay with it) and when it ends (the person is told). An unreadable state keeps them: nothing runs by that.
+ */
+export async function approvedNotDone(outcomes: readonly ReplayOutcome[], runId: string, tenantId: string): Promise<ReplayOutcome[]> {
+  const open = outcomes.filter((o) => o.state === "DEFERRED" || (o.state === "NOT_RUN" && !o.mayHaveRun && !o.notSent));
+  if (open.length === 0) return [];
+  try {
+    const rows = await prisma.approval.findMany({
+      where: { id: { in: open.map((o) => o.approvalId) }, runId, tenantId, type: "SPEND", status: "APPROVED", consumedAt: null },
+      select: { id: true, runId: true, actionHash: true, decidedAt: true },
+    });
+    const left = new Set<string>();
+    for (const row of rows) if (!await askedAgain(row, tenantId)) left.add(row.id);
+    return open.filter((o) => left.has(o.approvalId));
+  } catch (err) {
+    logger.warn({ runId, err }, "approved call: could not read which approved actions are still open");
+    return open.filter((o) => o.mayRunLater);
+  }
+}
+
+/** What the step says about them, for the person who gave the yes. */
+export function notDoneText(open: readonly ReplayOutcome[]): string {
+  return open.map((o) => `The action "${o.toolName ?? "tool call"}" was approved but was not done: ${o.error ?? "it could not be started"}. Nothing was sent.`).join(" ");
 }
 
 export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): Promise<{ messages: ChatMessage[]; outcomes: ReplayOutcome[] }> {
@@ -189,8 +227,10 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // these messages, so a step cut and re-parked afterwards must still FIND the approved call on the next resume
     // (`pausedToolMessageIndex` recognises the marker); otherwise "not in the checkpoint" and the approved action would be lost.
     const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false, notSent = false, askAgain = false) => {
-      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(askAgain ? { askAgain: true as const } : {}) };
+      const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(askAgain ? { askAgain: true as const } : {}), ...(transient && idx >= 0 ? { mayRunLater: true as const } : {}) };
       if (idx >= 0) {
+        // RUN_TASK_EFFECTS: the step does not end COMPLETED without an action a person allowed.
+        if (transient && process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
         const content = toolMessageContent(outcome, output, row.type === "INPUT");
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
         await persist();
@@ -271,9 +311,13 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     // fault) is reported NOT_RUN / outcome unknown / do not repeat, so the model is never left with the stale "call it again, it
     // will run once" guidance for a call that already ran, and the calls that did run keep their outcome and usage ids.
     try {
+      if (await askedAgain(row, tenantId)) {
+        messages[idx] = { ...messages[idx], refused: undefined };
+        await finish("NOT_RUN", ASKED_AGAIN, undefined, idx, undefined, false, false, true);
+        continue;
+      }
       const run = await prisma.run.findFirst({ where: { id: runId, ...runScope }, select: { status: true } });
       if (run?.status !== "RUNNING") {
-        if (process.env.RUN_TASK_EFFECTS === "true") messages[idx] = { ...messages[idx], refused: "later" };
         await finish("NOT_RUN", `the run is ${run?.status ?? "unknown"}, not running`, undefined, idx, undefined, true);
         continue;
       }
