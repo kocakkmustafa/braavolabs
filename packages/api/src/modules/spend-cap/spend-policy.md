@@ -581,8 +581,9 @@ budgets.
 5. **Media and voice** (`media.service.ts`) use the tenant's own keys but are
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
-   to the next link or downgrade to prompt tools; a step mixing priced and
-   unpriced/local turns breaks the settled-prefix check on resume; CASCADE and
+   to the next link or downgrade to prompt tools; a step with an
+   answered turn of unknown price breaks the settled-prefix check on resume (turns
+   sent while the cap was off do not: the saved checkpoint stands beyond them); CASCADE and
    compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
    Deepseek-reasoner output may exceed max tokens (overrun halt).
@@ -595,10 +596,9 @@ budgets.
    and company budgets are checked. When the run that started the session has a
    task, project or agent budget of its own, the call is refused (`run-budget`),
    because that budget is measured per run and cannot see it.
-10. **Period read cost**: the outside ledger reads all period run ids and
-   sums holds per 5,000-id chunk on every metered turn; a very large tenant
-   (≈100k runs/month) pays ≈80 aggregate queries per turn. Correct and fail
-   closed on timeout; a materialized period total would remove it.
+10. **Period read cost**: every metered turn compares the month's run and step
+   costs with their own settled holds, one statement for each scope
+   (`lib/uncovered-cost.ts`). A materialized period total would remove it.
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
 

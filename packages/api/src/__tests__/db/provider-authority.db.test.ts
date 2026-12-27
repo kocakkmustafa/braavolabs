@@ -48,12 +48,20 @@ async function setup(mode: Mode = {}) {
   const providerAuthority = tenantKeyProviderAuthority();
   const provider = mode.provider ?? "DEEPSEEK";
   const model = mode.model ?? "deepseek-chat";
-  const attempt = () => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+  const attempt = (claim = claimAt, resume = false) => runWithoutTenant("worker:pipeline-runs", () => runProviderAgentLoop({
+    ...(resume ? { resumeMessages: [{ role: "user" as const, content: "go on" }] } : {}),
     systemPrompt: "test", userMessage: "hello", toolNames: [], tenantId, maxTurns: 1, maxTokens: 20_000, budgetUsd: 1,
-    govContext: { tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claimAt, providerAuthority },
+    govContext: { tenantId, companyId, runId, runStepId: step.id, claimStartedAt: claim, providerAuthority },
   }, { provider, model, apiKey: "synthetic", ...(mode.baseUrl ? { baseUrl: mode.baseUrl } : {}) }, { source: mode.source ?? "byok-default" }));
   return {
     db, seed, tenantId, runId, attempt,
+    /** A pause and a resume: a later claim of the step that stands at `turn`. */
+    async resume(turn: number, later: number) {
+      const claim = new Date(claimAt.getTime() + later);
+      await db.runStep.update({ where: { id: step.id }, data: { startedAt: claim, transcript: { turn } } });
+      return attempt(claim, true);
+    },
+    stepId: step.id,
     holds: () => db.spendHold.findMany({ where: { tenantId } }),
     events: (action: string) => db.activityLog.findMany({ where: { tenantId, action } }),
     dispose: async () => { await dropTenants(db, [tenantId]); await db.$disconnect(); },
@@ -154,6 +162,48 @@ describe.skipIf(!hasTestDb)("MAL-01 tenant-key provider authority (founder spend
       // The provider may have charged: the hold stays open at its worst case, never settled as zero.
       const [hold] = await f.holds();
       expect(hold).toMatchObject({ state: "open", actual: null });
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  // SH-MONEY: the cap is switched while runs wait. A turn without any reservation was sent while it was off (every governed
+  // send reserves first), so the step goes on; what it cost is in the run and step cost.
+  it("goes on with a step that waited while the cap was switched on, off and on again", async () => {
+    const f = await setup();
+    try {
+      dispatch.mockReset().mockImplementation(reply());
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+      await f.resume(2, 10); // turns 0 and 1 without the cap
+      await f.resume(3, 20); // turn 2 was reserved
+      expect(await f.holds()).toHaveLength(2);
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      await f.resume(4, 30); // turn 4 goes out without the cap
+      expect(await f.holds()).toHaveLength(2);
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+      vi.stubEnv("RUN_LOOP_BUDGET", "true");
+      vi.stubEnv("RUN_MAX_TURNS", "9");
+      vi.stubEnv("RUN_MAX_AGENT_MESSAGES", "9");
+      await f.resume(5, 40);
+      expect(await f.holds()).toHaveLength(3);
+      expect((await f.holds()).every(h => h.state === "settled")).toBe(true);
+      expect(dispatch).toHaveBeenCalledTimes(4);
+      // Still never a turn a second time: a checkpoint that stands before a reserved turn, or the same turn again.
+      for (const turn of [0, 2, 3, 5]) await expect(f.resume(turn, 50 + turn)).rejects.toThrow(/unverified checkpoint/);
+      expect(dispatch).toHaveBeenCalledTimes(4);
+    } finally { vi.unstubAllEnvs(); await f.dispose(); }
+  }, 30000);
+
+  it.each(["an open reservation", "an answered call of unknown price"])("does not go on after %s", async what => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    const f = await setup();
+    try {
+      if (what === "an open reservation") {
+        dispatch.mockReset().mockImplementation(reply("deepseek-chat", 503));
+        await expect(f.attempt()).rejects.toThrow(/spend blocked/i);
+      } else await f.db.activityLog.create({ data: { tenantId: f.tenantId, actor: "system", resource: "run", resourceId: f.runId,
+        action: "model.cost.unknown", details: { runStepId: f.stepId } } });
+      dispatch.mockReset().mockImplementation(reply());
+      await expect(f.resume(2, 10)).rejects.toThrow(/unverified checkpoint/);
+      expect(dispatch).not.toHaveBeenCalled();
     } finally { vi.unstubAllEnvs(); await f.dispose(); }
   }, 30000);
 
