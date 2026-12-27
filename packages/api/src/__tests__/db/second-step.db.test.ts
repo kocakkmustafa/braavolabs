@@ -531,4 +531,19 @@ describe.skipIf(!hasTestDb || !redisUrl)("the second step of a sign-in over HTTP
     expect((await signIn(g.person)).status).toBe(403);
     expect((await call("GET", "/auth/security", r.body.token)).body.signOutEverywhere).toBe(false);
   });
+
+  it("a sign-in begun before a switch changed can be finished after it, also when the sign-out switch went off", async () => {
+    const g = await guarded();
+    expect((await call("POST", "/auth/sign-out-everywhere", g.session.token)).status).toBeLessThan(300);
+    vi.stubEnv("SIGN_OUT_EVERYWHERE", "false"); // the number of the person stays raised
+    const first = await signIn(g.person);
+    expect(first.status).toBe(403);
+    vi.stubEnv("SECOND_STEP_SIGN_IN", "false");
+    expect((await step(first.body.details.secondStepHandle, now(g.appKey))).status).toBe(404);
+    vi.stubEnv("SECOND_STEP_SIGN_IN", "true");
+    vi.stubEnv("SIGN_OUT_EVERYWHERE", "true");
+    const done = await step(first.body.details.secondStepHandle, now(g.appKey));
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(await me(done.body)).toBe(200);
+  });
 });

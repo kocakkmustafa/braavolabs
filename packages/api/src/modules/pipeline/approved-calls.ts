@@ -77,7 +77,7 @@ export interface RunApprovedPausedCallsArgs {
 const NOT_RUN_SUFFIX = "Do not repeat it without asking the user.";
 const asRecord = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
-function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown): string {
+function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHaveRun?: true; notSent?: true; askAgain?: true }, output: unknown, answered = false): string {
   switch (outcome.state) {
     case "RAN":
       return JSON.stringify(output ?? {});
@@ -94,6 +94,8 @@ function toolMessageContent(outcome: { state: ReplayState; error?: string; mayHa
         // ONE meaning: the approval was used, no result was recorded: it may have run and the outcome is unknown
         return JSON.stringify({ error: `The approved action may have run (its approval was already used), but its result was not recorded; the outcome is unknown. ${NOT_RUN_SUFFIX}` });
       }
+      // A question, not an action: what the answer means stands in the note after the results (buildApprovalResumeGuidance).
+      if (answered) return JSON.stringify({ error: "This call asked a person, who has answered. The platform ran nothing for it. What the answer means stands in the messages below." });
       if (outcome.askAgain) return JSON.stringify({ error: "The approved action was not started, because the run was waiting. Its approval is used. Call it again with exactly the same input; a person is asked again." });
       return JSON.stringify({ error: `The approved action was not run by the platform: ${outcome.error ?? "not runnable"}.${outcome.notSent ? "" : " Its outcome may be unknown."} ${NOT_RUN_SUFFIX}` });
   }
@@ -189,7 +191,7 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
     const finish = async (state: ReplayState, error: string | undefined, output: unknown, idx: number, toolCallId?: string, transient = false, mayHaveRun = false, notSent = false, askAgain = false) => {
       const outcome: ReplayOutcome = { approvalId, toolName, state, ...(error ? { error } : {}), ...(toolCallId ? { toolCallId } : {}), ...(mayHaveRun ? { mayHaveRun: true as const } : {}), ...(notSent ? { notSent: true as const } : {}), ...(askAgain ? { askAgain: true as const } : {}) };
       if (idx >= 0) {
-        const content = toolMessageContent(outcome, output);
+        const content = toolMessageContent(outcome, output, row.type === "INPUT");
         messages[idx] = { ...messages[idx], content: transient ? JSON.stringify({ ...(JSON.parse(content) as Record<string, unknown>), replayableApprovalId: approvalId }) : content };
         await persist();
       }

@@ -41,6 +41,10 @@ export const CONFIRM_MS = 10 * 60_000;
 /** Jobs one process may be creating at once; see createTelegramJob. */
 export const MAX_STARTING = 2;
 let starting = 0;
+/** The messages this process is making a job of. The row itself is locked only after the person and their phone were checked. */
+const underWay = new Map<string, number>();
+const messageKey = (tenantId: string, updateId: string) => JSON.stringify([tenantId, updateId]);
+export const startsNow = (tenantId: string, updateId: string) => underWay.has(messageKey(tenantId, updateId));
 
 /** What became of a consumed update; stored once in telegram_updates.outcome. */
 export type TelegramOutcome = "authority_refused" | "started" | "start_replayed" | "start_refused" | "start_ambiguous";
@@ -72,6 +76,9 @@ export interface TelegramJobAuthority {
 /** Rolls back the refused yes to a waiting question: the start said no, or it is not what the person was shown any more. */
 export class StartRefused extends Error {}
 
+/** Nothing was tried: this process is already creating as many jobs as it may. */
+export class NotTried extends Error {}
+
 /** The key of the one run a message can make. */
 export const telegramRunKey = (botId: string, updateId: string) =>
   "telegram:" + createHash("sha256").update(JSON.stringify([botId, updateId])).digest("hex");
@@ -81,8 +88,10 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
   if (!tenantId || !source || !id.safeParse(updateId).success) return false;
   // Each creation holds one connection while jobs/start needs others. Refuse
   // before take, so a busy process never spends a consent on a starved start.
-  if (starting >= MAX_STARTING) return false;
+  if (starting >= MAX_STARTING) throw new NotTried();
   starting++;
+  const key = messageKey(tenantId, updateId);
+  underWay.set(key, (underWay.get(key) ?? 0) + 1);
   try {
     return await source.transaction(async tx => {
       const began = Date.now();
@@ -98,6 +107,8 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
     return false;
   } finally {
     starting--;
+    const others = underWay.get(key)! - 1;
+    if (others) underWay.set(key, others); else underWay.delete(key);
   }
 }
 

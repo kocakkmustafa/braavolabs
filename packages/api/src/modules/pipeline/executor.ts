@@ -1405,8 +1405,9 @@ export async function executeStep(
     // error-swallowing (B6.2): opening a ledger must NEVER re-throw and un-do
     // the FAILED marking above (a throw would let BullMQ attempts:2 re-run the
     // step). The step stays FAILED regardless of the handoff outcome.
-    // A signed step never moves to a model its reviewers did not see (EKP-08 w).
-    if (isHandoffTriggerEligible(err) && !hasOrderedReview(stepDef)) {
+    // A signed step never moves to a model its reviewers did not see (EKP-08 w). An attempt that was put aside offers nothing: the
+    // run a person started again does the step itself, and an offer would stop it.
+    if (isHandoffTriggerEligible(err) && !hasOrderedReview(stepDef) && !startedAgain) {
       try {
         await maybeOpenAutoHandoff(runId, err);
       } catch (handoffErr) {

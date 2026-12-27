@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   mcp: false,
+  type: "SPEND",
   existingExecution: undefined as unknown,
   updateMany: vi.fn(),
   checkpoint: vi.fn().mockResolvedValue({ count: 1 }),
@@ -20,7 +21,7 @@ const APPROVAL_ID = "apr-1";
 vi.mock("../../../lib/db", () => ({
   prisma: {
     approval: {
-      findMany: async () => [{ id: APPROVAL_ID, status: "APPROVED", type: "SPEND", consumedAt: h.mcp && h.existingExecution ? new Date(0) : null, metadata: { execution: h.existingExecution, toolName: h.mcp ? "mcp_demo_send" : "generate_image", input: { companyId: "c", prompt: "p" } } }],
+      findMany: async () => [{ id: APPROVAL_ID, status: "APPROVED", type: h.type, consumedAt: h.mcp && h.existingExecution ? new Date(0) : null, metadata: { execution: h.existingExecution, toolName: h.mcp ? "mcp_demo_send" : "generate_image", input: { companyId: "c", prompt: "p" } } }],
       findFirst: async () => ({ metadata: { toolName: "generate_image", ...(h.existingExecution ? { execution: h.existingExecution } : {}) } }),
       updateMany: (...a: unknown[]) => h.updateMany(...a),
     },
@@ -52,6 +53,7 @@ const recordedState = () => (h.updateMany.mock.calls[0]?.[0] as { data: { metada
 beforeEach(() => {
   vi.clearAllMocks();
   h.mcp = false;
+  h.type = "SPEND";
   h.existingExecution = undefined;
   h.execResult = { ...UNKNOWN_RES };
 });
@@ -71,6 +73,18 @@ describe("approved replay checks the current agent tool list", () => {
     expect(recordedState()).toBe("NOT_RUN");
     expect(h.activityCreate.mock.calls[0][0].data.action).toBe("approval.run_skipped");
     expect(out.messages.find(m => m.role === "tool")!.content).not.toContain("replayableApprovalId");
+  });
+});
+
+describe("a question a person answered", () => {
+  it("runs nothing, and its result does not say that something may have happened or that it must not be asked again", async () => {
+    h.type = "INPUT";
+    const out = await run();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(out.outcomes[0].state).toBe("NOT_RUN");
+    const { content } = out.messages.find(m => m.role === "tool")!;
+    expect(content).toContain("answered");
+    expect(content).not.toMatch(/may be unknown|Do not repeat/);
   });
 });
 
