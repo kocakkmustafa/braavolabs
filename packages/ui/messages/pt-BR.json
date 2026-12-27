@@ -127,6 +127,7 @@
       "refreshErrorBody": "A lista abaixo pode estar desatualizada. Tente novamente.",
       "retryLoad": "Tentar novamente",
       "reading": {
+        "askedAgain": "Isto já tinha sido aprovado, mas a pessoa, ou o dispositivo que ela usou, não pode mais aprovar aqui. Nada foi feito, por isso a pergunta é feita de novo.",
         "makeReplay": "O Make repete isto com os dados antigos na versão atual do cenário.",
         "target": "Destino completo",
         "agentText": "Texto do agente",

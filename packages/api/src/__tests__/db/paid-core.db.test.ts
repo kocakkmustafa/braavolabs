@@ -17,7 +17,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
@@ -100,7 +100,7 @@ d("paid-call execution core on a real database", () => {
     const id = o.id ?? randomUUID();
     await db.approval.create({
       data: {
-        id, runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", description: "g",
+        id, runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, forSeed), description: "g",
         metadata: { toolName: t.name, input } as never,
         nonce: randomUUID(), actionHash, decidedAt: new Date(Date.now() - (o.decidedAgoMs ?? 1000)), expiresAt: new Date(Date.now() + 600 * MIN),
       },
@@ -183,7 +183,7 @@ d("paid-call execution core on a real database", () => {
       const opened = await call(t, input);
       expect(opened.status).toBe("PENDING_APPROVAL");
       const approvalId = opened.approvalId as string;
-      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       const crashing = { ...spendFor(), charge: () => { throw new Error("simulated crash after commit"); } };
       await expect(call(t, input, { replayApproved: true, replayApprovalId: approvalId, spend: crashing })).rejects.toThrow(/simulated crash/);
@@ -211,7 +211,7 @@ d("paid-call execution core on a real database", () => {
       const input = { n: 8 };
       const opened = await call(tool, input);
       const approvalId = opened.approvalId as string;
-      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       const messages = [
         { role: "user", content: "task" },
@@ -294,14 +294,14 @@ d("paid-call execution core on a real database", () => {
       for (let n = 0; n < 3; n++) {
         const actionHash = computeActionHash({ tenantId: other.tenantId, runId: otherRunId, type: "SPEND", toolName: tool.name, input: { n }, amountUsd: 0.01 });
         const id = randomUUID();
-        await db.approval.create({ data: { id, runId: otherRunId, tenantId: other.tenantId, type: "SPEND", status: "APPROVED", description: "g", nonce: randomUUID(), actionHash, decidedAt: new Date(), expiresAt: new Date(Date.now() + 600 * MIN) } });
+        await db.approval.create({ data: { id, runId: otherRunId, tenantId: other.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, other), description: "g", nonce: randomUUID(), actionHash, decidedAt: new Date(), expiresAt: new Date(Date.now() + 600 * MIN) } });
         expect((await call(tool, { n }, { replayApproved: true, replayApprovalId: id }, other)).status, `B call ${n + 1}`).toBe("COMPLETED");
       }
       expect(await spendRows(other.tenantId, otherRunId)).toHaveLength(3);
       // and B's fourth is refused by B's own counter
       const h4 = computeActionHash({ tenantId: other.tenantId, runId: otherRunId, type: "SPEND", toolName: tool.name, input: { n: 9 }, amountUsd: 0.01 });
       const id4 = randomUUID();
-      await db.approval.create({ data: { id: id4, runId: otherRunId, tenantId: other.tenantId, type: "SPEND", status: "APPROVED", description: "g", nonce: randomUUID(), actionHash: h4, decidedAt: new Date(), expiresAt: new Date(Date.now() + 600 * MIN) } });
+      await db.approval.create({ data: { id: id4, runId: otherRunId, tenantId: other.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, other), description: "g", nonce: randomUUID(), actionHash: h4, decidedAt: new Date(), expiresAt: new Date(Date.now() + 600 * MIN) } });
       expect((await call(tool, { n: 9 }, { replayApproved: true, replayApprovalId: id4 }, other)).paidRefused).toBe(true);
     });
     it("the limit is per tool: a second tool of the same tenant has its own counter", async () => {
@@ -352,7 +352,7 @@ d("paid-call execution core on a real database", () => {
       const b = await call(tool, { n: 2 });
       expect(a.approvalId).not.toBe(b.approvalId);
       expect(await db.approval.count({ where: { runId, tenantId: seed.tenantId, status: "PENDING" } })).toBe(2);
-      await db.approval.update({ where: { id: a.approvalId as string, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: a.approvalId as string, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       expect((await call(tool, { n: 1 }, { replayApproved: true, replayApprovalId: a.approvalId })).status).toBe("COMPLETED");
       const again = await call(tool, { n: 1 });
@@ -372,7 +372,7 @@ d("paid-call execution core on a real database", () => {
       const input = { n: 11 };
       const opened = await call(tool, input);
       const approvalId = opened.approvalId as string;
-      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: approvalId, ...viaRun(seed.tenantId) }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
       const messages = [
         { role: "user", content: "task" },

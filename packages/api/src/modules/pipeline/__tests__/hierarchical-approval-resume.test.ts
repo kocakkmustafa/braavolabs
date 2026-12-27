@@ -10,6 +10,8 @@
  * approver UI, the decide endpoint (it flips the approval row; the test does the same by hand).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 vi.mock("../../../config/env", () => ({ env: { LLM_PROVIDER: "api", ANTHROPIC_API_KEY: "k", CLAUDE_MODEL: "m", OFFLINE_MODE: false } }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));

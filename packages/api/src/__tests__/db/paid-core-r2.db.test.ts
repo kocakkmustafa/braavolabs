@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
@@ -94,7 +94,7 @@ d("paid-call execution core on a real database", () => {
     const id = o.id ?? randomUUID();
     await db.approval.create({
       data: {
-        id, runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", description: "g",
+        id, runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, forSeed), description: "g",
         metadata: { toolName: t.name, input } as never,
         nonce: randomUUID(), actionHash, decidedAt: new Date(Date.now() - (o.decidedAgoMs ?? 1000)), expiresAt: new Date(Date.now() + 600 * MIN),
       },

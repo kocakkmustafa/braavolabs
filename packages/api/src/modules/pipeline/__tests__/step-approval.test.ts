@@ -3,6 +3,8 @@
  * Approval tablosu bellekte (exact-action tüketimi gerçek koddur).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 type Row = Record<string, any>;
 const h = vi.hoisted(() => ({

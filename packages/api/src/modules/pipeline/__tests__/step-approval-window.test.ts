@@ -8,6 +8,8 @@
  * The Approval table is in memory; the exact-action consumption is the real code.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 type Row = Record<string, any>;
 const h = vi.hoisted(() => ({ approvals: [] as Row[], seq: 0 }));

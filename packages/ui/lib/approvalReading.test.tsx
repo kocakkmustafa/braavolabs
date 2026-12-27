@@ -42,6 +42,21 @@ describe("OTO-03: Make repeats an old execution on the scenario of today", () =>
   });
 });
 
+describe("SH-RIGHTS2: asked again because the earlier yes fell with the right to give it", () => {
+  it("every web approval says why; a reason it does not know is not guessed", () => {
+    const draw = (a: any) => [renderToStaticMarkup(<ApprovalReading approval={a} t={t} />),
+      renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />),
+      renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when={null} busy={false} error={null} onDecide={() => {}} onClose={() => {}} />)];
+    for (const html of draw(row({ askedAgain: "approver_right_lost" }))) expect(html).toContain("app.approvals.reading.askedAgain");
+    for (const other of [row(), row({ askedAgain: "something_new" })]) for (const html of draw(other)) expect(html).not.toContain("askedAgain");
+  });
+  it("in every language, each in its own words", () => {
+    const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../messages/${l}.json`), "utf8")).app.approvals.reading.askedAgain as string);
+    for (const text of said) expect(text.length).toBeGreaterThan(20);
+    expect(new Set(said).size).toBe(locales.length);
+  });
+});
+
 describe("OTO-02: a card that waits", () => {
   const date = "2026-12-30T00:00:00Z";
   const inbox = (a: any) => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />);

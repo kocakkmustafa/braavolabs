@@ -18,6 +18,7 @@
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import type { prisma } from "../../lib/db";
 import { parseJobBudget } from "../run/job-budget";
+import type { RightReader } from "./decider-right";
 import { consumeGrant, type ExpectedGrant, type GrantClient, type GrantRejection } from "./exact-action";
 
 /** Longest the reservation transaction waits for a lock (run lock, tenant+tool lock): 5 s, then a temporary refusal ("not run"), nothing written. */
@@ -419,12 +420,13 @@ export interface SpendWriter extends SpendReader {
     create(args: any): PromiseLike<{ id: string }>;
   };
 }
-export interface SpendTx extends SpendWriter {
+export interface SpendTx extends Omit<RightReader, "activityLog"> {
+  activityLog: SpendWriter["activityLog"] & RightReader["activityLog"];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   $executeRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   $queryRaw(strings: TemplateStringsArray, ...values: any[]): PromiseLike<unknown>;
-  /** PR-4a: the grant is spent in the same transaction (`consumeGrant` needs findMany + updateMany). */
+  /** PR-4a: the grant is spent in the same transaction (`consumeGrant` needs findMany + updateMany, and reads who decided). */
   approval: GrantClient["approval"];
 }
 export interface SpendDeps {
@@ -609,7 +611,7 @@ export type ReserveConsumeResult =
   /** Refused INSIDE the transaction: nothing was written, the grant is intact; the caller reports "not run" (temporary). */
   | { ok: false; kind: "refused"; gate: PaidGate | "record"; error: string }
   /** The grant could not be spent (none, used, expired, outside the 30-minute window, changed): nothing was written. */
-  | { ok: false; kind: "grant"; reason: GrantRejection };
+  | { ok: false; kind: "grant"; reason: GrantRejection; lapsed?: string[] };
 
 /**
  * BRA-227 PR-4a (A1/A2/A3): ONE transaction (READ COMMITTED), in this FIXED order:
@@ -673,7 +675,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
       release = a.spend.holdLoopShare(a.estimateMicros);
       // the paid path ALWAYS applies the 30-minute window (not tied to any flag)
       const grant = await consumeGrant(tx, a.expected, now, { useWindow: true, ...(a.grantApprovalId !== undefined ? { approvalId: a.grantApprovalId } : {}) });
-      if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason };
+      if (!grant.ok) return { ok: false as const, kind: "grant" as const, reason: grant.reason, ...(grant.lapsed ? { lapsed: grant.lapsed } : {}) };
       // A uniqueness conflict rolls back the grant CAS and the spend together.
       if (a.effectKey) {
         await tx.$executeRaw`INSERT INTO task_effects (tenant_id, run_id, effect_key)

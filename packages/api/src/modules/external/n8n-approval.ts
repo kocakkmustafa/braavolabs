@@ -120,6 +120,7 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
   const { tenantTx } = await import("../../lib/db");
   const { memberCompany } = await import("../../lib/company-scope");
   const { claimControlIn } = await import("../../lib/task-effects");
+  const { deciderStands } = await import("../approval/decider-right");
   const { grantClockIn } = await import("../approval/grant-clock");
   const { lockApproval, lockRun } = await import("../run/lock");
   const { tenantId, userId } = actor;
@@ -132,6 +133,11 @@ export async function spendControl(row: Row, actor: { userId: string; tenantId: 
     const now = await grantClockIn(tx);
     const where = { id: row.id, runId: row.runId, tenantId, status: "APPROVED" as const,
       type: "EXTERNAL_CONTROL" as const, decidedBy: userId };
+    // A yes falls with the right to give it, for every platform: nothing is sent, and the agent may ask again.
+    const decided = await tx.approval.findFirst({ where, select: { decidedBy: true, decidedAt: true, decidedChannel: true, decidedClientId: true } });
+    if (decided && !await deciderStands(tx, decided, { tenantId, runId: row.runId })) {
+      throw new Error("Control no longer available: the person who approved it may no longer approve");
+    }
     const claim = await tx.approval.updateMany({
       where: {
         ...where, consumedAt: null,

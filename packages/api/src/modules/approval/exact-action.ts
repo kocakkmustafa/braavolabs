@@ -23,6 +23,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { approvalsWait } from "./wait-switch";
+import { closeFallen, deciderStands, type Decided, type RightReader } from "./decider-right";
 import { hasGate } from "./open-gate";
 
 /** Only the literal string "true" enables exact-action approvals. */
@@ -156,9 +157,10 @@ export type GrantRejection =
   | "expired"
   | "expired_use_window" // A3: decided more than GRANT_USE_WINDOW_MS ago (the call must be asked again)
   | "decision_time_invalid" // A3: decision time empty / unreadable / too far in the future
+  | "decider_lost_right" // the person who said yes may not say it any more (decider-right.ts): asked again
   | "no_grant"; // nothing matched at all
 
-export interface GrantRow {
+export interface GrantRow extends Decided {
   runId: string;
   tenantId: string | null;
   status: string;
@@ -166,8 +168,6 @@ export interface GrantRow {
   actionHash: string | null;
   expiresAt: Date | null;
   consumedAt: Date | null;
-  /** When the human decided (A3). Empty / unreadable refuses. */
-  decidedAt?: Date | null;
   /** Waited without an end (APPROVALS_WAIT): its yes is always bound to the use window. */
   openEnded?: boolean;
 }
@@ -230,7 +230,7 @@ export function evaluateGrant(
  * and a test fake all fit. Args are loosely typed on purpose; callers build them
  * inline in this file only.
  */
-export interface GrantClient {
+export interface GrantClient extends RightReader {
   approval: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     findMany(args: any): PromiseLike<Array<GrantRow & { id: string }>>;
@@ -252,13 +252,16 @@ export class GrantClockUnavailable extends Error {}
  * scalar compare-and-set (`id` + `nonce` + still APPROVED + not consumed), so
  * two concurrent callers can never both win the same grant. Callers run the
  * side effect only when `ok`.
+ *
+ * `lapsed` names the yeses of people who may not give them any more. The caller
+ * closes them (`closeFallen`) in the transaction that asks again.
  */
 export async function consumeGrant(
   client: GrantClient,
   expected: ExpectedGrant,
   clock: Date | (() => Promise<Date>),
   opts: { approvalId?: string; useWindow: boolean },
-): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection }> {
+): Promise<{ ok: true; approvalId: string } | { ok: false; reason: GrantRejection; lapsed?: string[] }> {
   assertWindowOption(opts); // before any database read
   // A4: a replay names ITS OWN approval. Then only that row is looked at (by id, tenant and run) and `evaluateGrant` judges it
   // against the action hash: an id that belongs to a grant for another action is refused, never swapped for another grant.
@@ -291,10 +294,15 @@ export async function consumeGrant(
   }
 
   let lastReason: GrantRejection = "no_grant";
+  const lapsed: string[] = [];
   for (const row of candidates) {
     const verdict = evaluateGrant(row, expected, now, { useWindow: opts.useWindow });
     if (!verdict.ok) {
       lastReason = verdict.reason;
+      continue;
+    }
+    if (!await deciderStands(client, row, expected)) {
+      lapsed.push(row.id);
       continue;
     }
     // Scalar-only where: the CAS must be a single atomic UPDATE.
@@ -305,9 +313,14 @@ export async function consumeGrant(
       // Paid reservations pass a fixed transaction timestamp for both checks and writes.
       data: { consumedAt: typeof clock === "function" ? new Date() : now },
     });
-    if (claim.count === 1) return { ok: true, approvalId: row.id };
+    if (claim.count === 1) {
+      // Another person's yes for the same action is used: the fallen one must not wait for its giver to come back.
+      if (lapsed.length) await closeFallen(client as unknown as Prisma.TransactionClient, expected, lapsed);
+      return { ok: true, approvalId: row.id };
+    }
     lastReason = "already_consumed";
   }
+  if (lapsed.length) return { ok: false, reason: "decider_lost_right", lapsed };
   return { ok: false, reason: lastReason };
 }
 
@@ -316,7 +329,7 @@ export async function consumeGrant(
  * approval id: that approval row). It does NOT judge the grant (no clock, no window): the authoritative check is `consumeGrant`
  * inside the reservation transaction. It only decides whether that transaction is worth opening (no candidate → card / replay refused).
  */
-export async function hasGrantCandidate(client: GrantClient, expected: ExpectedGrant, approvalId?: string): Promise<boolean> {
+export async function hasGrantCandidate(client: Pick<GrantClient, "approval">, expected: ExpectedGrant, approvalId?: string): Promise<boolean> {
   if (approvalId?.startsWith("p16_")) return false;
   const rows = await client.approval.findMany({
     where:

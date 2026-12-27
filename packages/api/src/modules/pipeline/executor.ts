@@ -1022,6 +1022,11 @@ export async function executeStep(
           ...(extraTools ? { extraTools } : {}),
         });
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
+        // The run waits for a person again, so the step does too, on this row. The other approvals stay named: what was decided on them is told then.
+        if (replay.askedAgain.length > 0) {
+          const now = new Map(replay.askedAgain.map((a) => [a.from, a.to]));
+          throw new ApprovalPauseInterrupt(run.id, resumed.approvalIds.map((id) => now.get(id) ?? id), 0);
+        }
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.askAgain ? { askAgain: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));

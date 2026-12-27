@@ -1,6 +1,6 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
 import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
-import { contentCut, escapeTexts, externalControl, hiddenFields, outsideAsk, ownContent, type ReadableApproval } from "../../lib/approvalReading";
+import { contentCut, escapeTexts, externalControl, hiddenFields, outsideAsk, ownContent, yesFell, type ReadableApproval } from "../../lib/approvalReading";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
 const text: React.CSSProperties = { margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--color-on-surface)" };
@@ -16,10 +16,12 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
   const onlyNo = onlyNoOf(approval as { id?: unknown; onlyNo?: string });
   const replay = isMakeReplay(approval);
   const outside = outsideAsk(approval);
-  if (!outside && !target && !agentText && !hidden && !cut && !replay) return null;
+  const again = yesFell(approval);
+  if (!again && !outside && !target && !agentText && !hidden && !cut && !replay) return null;
   const say = (key: string, values?: Record<string, string | number>) => t(`app.approvals.reading.${key}`, values);
   return (
     <div data-testid="approval-reading" style={{ display: "grid", gap: 8, margin: "10px 0" }}>
+      {again && <p role="note" data-testid="approval-asked-again" style={note}>{say("askedAgain")}</p>}
       {outside && (
         <div data-testid="approval-outside" style={{ display: "grid", gap: 6 }}>
           <p role="note" style={note}>{say("outsideBy", { program: outside.program, platform: outside.platform })}</p>

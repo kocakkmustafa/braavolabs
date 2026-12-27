@@ -127,6 +127,7 @@
       "refreshErrorBody": "Aşağıdaki liste güncel olmayabilir. Yeniden dene.",
       "retryLoad": "Yeniden dene",
       "reading": {
+        "askedAgain": "Bu daha önce onaylandı, ama onaylayan kişinin ya da kullandığı cihazın artık burada onay verme hakkı yok. Hiçbir şey yapılmadı, bu yüzden yeniden soruluyor.",
         "makeReplay": "Make bunu eski verilerle, senaryonun bugünkü sürümünde tekrarlar.",
         "target": "Hedefin tamamı",
         "agentText": "Ajanın yazdığı metin",

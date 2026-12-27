@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { PARK_WAIT } from "../../modules/pipeline/approval-resume";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -154,7 +154,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     });
     const first = await step(runId);
     expect(first.toolCallIds).toEqual([]); // the leg's calls are counted when the step completes (the row is the whole step)
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     loopMock.mockResolvedValueOnce({ finalContent: "done", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
     const done = await step(runId);
     expect(done.status).toBe("COMPLETED");
@@ -181,7 +181,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       throw new ApprovalPauseInterrupt(runId, [ap.id], 0.4, turns);
     });
     await step(runId);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     // the resumed leg runs ONE governed call through the REAL executeTool: that row is written by the executor and carries its id
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       const res = await executeTool("resume_log_probe", {}, p.govContext as never);
@@ -207,7 +207,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
     const [paused] = await stepRows(runId);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
 
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       expect(p.govContext.runStepId).toBe(paused.id); // the loop's checkpoint writes target the same row
@@ -244,7 +244,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       const asks = () => db.approval.findMany({ where: { runId, status: "PENDING" } });
       expect((await gated(runId)).status).toBe("INTERRUPTED");
       const [card] = await asks();
-      await db.approval.update({ where: { id: card!.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) } });
+      await db.approval.update({ where: { id: card!.id }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) } });
       await goOn();
       const inside = await mkApproval(runId, "PENDING");
       loopMock.mockImplementationOnce(async (p: LoopParams) => {
@@ -254,7 +254,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       expect((await gated(runId)).status).toBe("INTERRUPTED");
       const days = new Date(Date.now() - 3 * 24 * 60 * 60_000);
       await db.approval.update({ where: { id: card!.id }, data: { decidedAt: days, consumedAt: days, expiresAt: days } });
-      await db.approval.update({ where: { id: inside.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: inside.id }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       // The step was edited meanwhile, or a person starts it over: that is another yes.
       for (const again of [() => gated(runId, "two"), () => gated(runId, "one", { rerunOf: randomUUID() })]) {
         await goOn();
@@ -282,7 +282,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1 } });
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.8);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "buyer" } });
     await db.agent.update({ where: { id: agent.id, companyId: seed.companyId }, data: { model: "claude-sonnet-5-5", modelMode: "CASCADE" as never } });
     try {
@@ -385,7 +385,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       const [parked] = await stepRows(runId);
       expect(parked.status).toBe("PENDING");
       expect(parked.output).toMatchObject({ approvalPause: { approvalIds: [ap.id] } });
-      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
       const late = await step(runId);
       expect(late.status).toBe("COMPLETED");
@@ -406,7 +406,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       loopMock.mockReset();
       expect((await step(runId)).status).toBe("INTERRUPTED");
       expect(loopMock).not.toHaveBeenCalled();
-      await db.approval.update({ where: { id: b.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: b.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       loopMock.mockResolvedValue({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
       expect((await step(runId)).status).toBe("COMPLETED");
       expect(loopMock).toHaveBeenCalledTimes(1);
@@ -422,7 +422,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
       const runId = await seedRun(db, seed, "RUNNING");
       const ap = await mkApproval(runId, "PENDING");
       await pauseFirstLeg(runId, ap.id, 0.4);
-      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       return { runId, ap };
     }
     /** `recoveryGeneration` = run.retryCount that recoverCrashedRun('resumed') returned; undefined = an ordinary (not recovered) delivery. */
@@ -541,7 +541,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     loopMock.mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 150)); // the resumed leg takes a moment: the second worker arrives while it runs
       return { finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 1 };
@@ -578,7 +578,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const a1 = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, a1.id, 0.3);
-    await db.approval.update({ where: { id: a1.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } }); // decided after the park
+    await db.approval.update({ where: { id: a1.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } }); // decided after the park
     const a2 = await mkApproval(runId, "PENDING");
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
       await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES, 0.2) as never } });
@@ -600,7 +600,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
 
     // the resumed leg is cut at a turn boundary by /pause (no handoff ledger): the loop has just persisted its checkpoint
@@ -640,7 +640,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     loopMock.mockImplementationOnce(async () => { throw new HandoffInterrupt(runId, "PAUSED", randomUUID(), 0.1); });
     const cut = await step(runId);
     expect(cut.status).toBe("INTERRUPTED");
@@ -656,7 +656,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
     const cutOnce = (note: string, checkpointCost: number, legCost: number) =>
       loopMock.mockImplementationOnce(async (p: LoopParams) => {
@@ -743,7 +743,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     }
     // what the /decide handler does: the approval becomes APPROVED and the run goes back to RUNNING (the real gate had parked it in WAITING_APPROVAL)
     const approve = async (id: string) => {
-      await db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.updateMany({ where: { approvals: { some: { id } }, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
     };
     const guidanceOf = (p: LoopParams) => String(p.resumeMessages!.at(-1)!.content);
@@ -957,7 +957,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [row] = await stepRows(runId);
     await db.runStep.update({ where: { id: row.id, ...tenantRun(runId) }, data: { status: "RUNNING", startedAt: new Date(), output: buildResumeClaimMarker(new Date(), "job-1#0", [ap.id], 0) as never } });
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
@@ -984,7 +984,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [row] = await stepRows(runId);
     await db.runStep.update({ where: { id: row.id, ...tenantRun(runId) }, data: { status: "RUNNING", startedAt: new Date(), output: buildResumeClaimMarker(new Date(), "job-1#0", [ap.id], 0) as never } });
     loopMock.mockImplementationOnce(async (p: LoopParams) => {
@@ -1004,7 +1004,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
     await db.runStep.update({ where: { id: paused.id }, data: { transcript: { messages: "garbage" } as never } });
 
@@ -1025,7 +1025,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", nonce: "n-1", actionHash: "v1:test", expiresAt: new Date(Date.now() + 600_000), decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), nonce: "n-1", actionHash: "v1:test", expiresAt: new Date(Date.now() + 600_000), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
     await db.runStep.update({ where: { id: paused.id }, data: { transcript: { messages: "garbage" } as never } });
     loopMock.mockResolvedValueOnce({ finalContent: "fresh", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
@@ -1041,7 +1041,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
     const marker = paused.output;
     await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", output: Prisma.DbNull } }); // the original worker is still finishing its turn
@@ -1059,7 +1059,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     const runId = await seedRun(db, seed, "RUNNING");
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.4);
-    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const [paused] = await stepRows(runId);
     await db.runStep.update({ where: { id: paused.id }, data: { status: "RUNNING", output: Prisma.DbNull } });
     loopMock.mockResolvedValueOnce({ finalContent: "fresh", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
@@ -1095,7 +1095,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
   // #391 Y-1/Y-2: the decision still queued its own job, so two live executors could carry one run, and the resume ignored the run's
   // state). Invariant kept: the original worker PARKS and leaves; the decision's own job resumes the step.
   describe("A: the approval was decided before the original worker parked (no in-process resume)", () => {
-    const decide = (id: string, status: "APPROVED" | "REJECTED") => db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status, decidedAt: new Date() } });
+    const decide = async (id: string, status: "APPROVED" | "REJECTED") => db.approval.update({ where: { id, tenantId: seed.tenantId }, data: { status, decidedBy: await decider(db, seed), decidedAt: new Date() } });
     /** First leg whose approval(s) get decided WHILE the loop is still running (before the interrupt is thrown). */
     async function pauseWithEarlyDecision(runId: string, ids: string[], decideFn: () => Promise<unknown>, cost = 0.4) {
       loopMock.mockImplementationOnce(async (p: LoopParams) => {

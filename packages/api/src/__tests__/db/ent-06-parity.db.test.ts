@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -196,7 +196,7 @@ d("ENT-06: budget and approval parity for MCP and public API work", () => {
     expect(Number(card.amountUsd)).toBe(CAP_USD);
     expect(card.type).toBe("SPEND");
     expect(wire.calls).toHaveLength(0);
-    await db.approval.update({ where: { id: card.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: card.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
     const replay = async () => inTenant(() => runApprovedPausedCalls({
       runId: r.runId, runStepId: r.stepId, tenantId: seed.tenantId, companyId: seed.companyId, autonomy: "AUTONOMOUS",
@@ -264,7 +264,7 @@ d("ENT-06: budget and approval parity for MCP and public API work", () => {
       TIERS.paid = true;
       const card = await executeTool(mcpName(), {}, ctxOf(r, tools, spend));
       expect(card.status, card.error).toBe("PENDING_APPROVAL");
-      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
       TIERS.paid = false;
       const replay = await executeTool(mcpName(), {}, ctxOf(r, tools, spend, { replayApproved: true, replayApprovalId: card.approvalId }));
@@ -282,7 +282,7 @@ d("ENT-06: budget and approval parity for MCP and public API work", () => {
       const { spend } = await shareOf(r);
       const card = await executeTool(mcpName(), {}, ctxOf(r, tools, spend));
       expect(card.status, card.error).toBe("PENDING_APPROVAL");
-      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id: card.approvalId!, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
       runs.push({ r, spend, approvalId: card.approvalId! });
     }

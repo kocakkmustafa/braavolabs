@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, signedWith } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -171,11 +171,12 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
       await import("../../modules/approval/scoped-policy");
     const { listSitePermissions } = await import("../../modules/approval/site-inventory");
     const actor = { tenantId: seed.tenantId, userId };
-    await db.user.update({ where: { id: userId }, data: { role: "MEMBER" } });
+    await db.user.update({ where: { id: userId }, data: { role: "ADMIN" } });
+    const signed = await signedWith(db, actor, "desktop");
     const scopeFor = async (runId: string) => {
       const target = { ...actor, companyId: seed.companyId, agentId, runId, planVersion: 1 };
       return { ...target, authorizationRevision: await transact(tx => observePermissionRole(tx, target)),
-        policyRevision: (await epoch())!, role: "MEMBER", toolName: "browser.read", origin: "https://example.org",
+        policyRevision: (await epoch())!, role: "ADMIN", toolName: "browser.read", origin: "https://example.org",
         mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
     };
     const runId = await seedRun(db, seed, "RUNNING");
@@ -183,12 +184,11 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
     const scope = await scopeFor(runId);
     const selection = { duration: "always", surface: "desktop", actionHash: "v1:" + "3".repeat(64), expiresAt: Date.now() + 60_000 };
     const { id } = await db.approval.create({ data: { ...buildApprovalStamp(permissionAction(scope, selection)), runId,
-      type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: userId, decidedAt: new Date(),
-      decidedChannel: "desktop", decidedClientId: "computer-1" } });
+      type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: userId, decidedAt: new Date(), ...signed } });
     expect(await transact(tx => claimPermission(tx, scope, selection, id))).toBe(true);
     expect(await db.scopedPermission.findUniqueOrThrow({ where: { decisionId: id } })).toMatchObject({
       companyId: seed.companyId, agentId, toolName: "browser.read", origin: "https://example.org",
-      policyEpoch: BigInt(scope.policyRevision), decidedChannel: "desktop", clientId: "computer-1",
+      policyEpoch: BigInt(scope.policyRevision), decidedChannel: "desktop", clientId: signed.decidedClientId,
     });
 
     // The decision cascades away with its run; the permission is still restored and usable elsewhere.
@@ -224,21 +224,21 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
       const { listSitePermissions } = await import("../../modules/approval/site-inventory");
       const ids = [randomUUID(), randomUUID()] as const;
       for (const id of ids) {
-        await db.user.create({ data: { id, tenantId: seed.tenantId, email: `${id}@example.invalid`, role: "MEMBER", emailVerifiedAt: new Date() } });
+        await db.user.create({ data: { id, tenantId: seed.tenantId, email: `${id}@example.invalid`, role: "ADMIN", emailVerifiedAt: new Date() } });
         await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: "MEMBER" } });
       }
       const runId = await seedRun(db, seed, "RUNNING");
       const decide = async (id: string, duration = "always") => {
         const target = { tenantId: seed.tenantId, userId: id, companyId: seed.companyId, agentId, runId, planVersion: 1 };
         const scope = { ...target, authorizationRevision: await transact(tx => policy.observePermissionRole(tx, target)),
-          policyRevision: (await epoch())!, role: "MEMBER", toolName: "browser.read", origin: "https://example.org",
+          policyRevision: (await epoch())!, role: "ADMIN", toolName: "browser.read", origin: "https://example.org",
           mode: "auto", baseline: "inherit", restriction: "inherit", costMicros: 0, thresholdMicros: 1 };
         const selection = { duration, surface: "desktop", actionHash: "v1:" + "3".repeat(64), expiresAt: Date.now() + 600_000 };
+        const signed = await signedWith(db, { tenantId: seed.tenantId, userId: id }, "desktop");
         // The database clock, like the decide route.
         const [{ now }] = await db.$queryRaw<[{ now: Date }]>`SELECT clock_timestamp() AS now`;
         const row = await db.approval.create({ data: { ...buildApprovalStamp(policy.permissionAction(scope, selection)), runId,
-          type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: id, decidedAt: now,
-          decidedChannel: "desktop", decidedClientId: "computer-1" } });
+          type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: id, decidedAt: now, ...signed } });
         return { scope, id: row.id, claim: () => transact(tx => policy.claimPermission(tx, scope, selection, row.id)) };
       };
       const save = async (id: string) => {
@@ -270,6 +270,18 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
       const a3 = await save(a);
       expect(await works(a3)).toBe(true); // a new grant works again
       expect(await listed(a)).toEqual([a3.id]);
+    });
+
+    it("falls with the key it was given with: the answer that waits, and the saved permission", async () => {
+      const { a, b, decide, save, works } = await people();
+      const [saved, waiting, theirs] = [await save(a), await decide(a), await save(b)];
+      expect(await works(saved)).toBe(true);
+      await db.executorCredential.updateMany({ where: { tenantId: seed.tenantId, userId: a }, data: { revokedAt: new Date() } });
+      expect(await waiting.claim()).toBe(false);
+      expect(await db.approval.findUniqueOrThrow({ where: { id: waiting.id } })).toMatchObject({ consumedAt: null });
+      expect([await works(saved), await works(theirs)]).toEqual([false, true]);
+      const again = await save(a); // answered on a computer that is still connected
+      expect(await works(again)).toBe(true);
     });
 
     it("refuses a permission decided before the revoke and claimed after it", async () => {

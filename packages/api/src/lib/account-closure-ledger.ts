@@ -11,7 +11,7 @@ export function accountClosureEnabled(): boolean {
 }
 
 type LedgerRow = { id: string; action: string; resourceId: string | null; details: unknown };
-type LedgerReader = { activityLog: { findMany(args: any): Promise<LedgerRow[]> } };
+export type LedgerReader = { activityLog: { findMany(args: any): Promise<LedgerRow[]> } };
 
 /** Ids of the closed accounts of a tenant; none, and no read, while the switch is off. */
 export async function closedUserIds(db: LedgerReader, tenantId: string): Promise<string[]> {

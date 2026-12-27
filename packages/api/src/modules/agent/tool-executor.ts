@@ -62,6 +62,7 @@ import {
   type ExactAction,
 } from "../approval/exact-action";
 import { approvalsWait, waitingColumns } from "../approval/wait-switch";
+import { askedAgainMark, closeFallen } from "../approval/decider-right";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
 import { openCard, waitIn } from "../run/open-card";
@@ -1155,6 +1156,8 @@ export async function executeTool(
     // hashes differently, so an old approval cannot authorise it.
     let exactStamp: ReturnType<typeof waitingStamp> | undefined;
     let grantConsumed = false;
+    /** The yes of a person who may no longer give it: not used, closed with the card that asks again (approval/decider-right.ts). */
+    let fallen: string[] = [];
     let monthOf: MonthOf | null = null;
     // ONY-07: the logical step of a paid call the model makes (a replay names its own approval instead)
     let paidStep: { key: string; ids: string[] } | undefined;
@@ -1322,6 +1325,8 @@ export async function executeTool(
             } else {
               // the grant cannot be spent (used, expired, outside the use window, changed): model path asks again, replay is refused below
               logger.warn({ toolName, runId: context.runId, reason: reserved.reason }, "Paid call: the grant could not be spent");
+              fallen = reserved.lapsed ?? [];
+              if (fallen.length && context.runStepId) paidStep ??= await paidStepRows(context.tenantId, context.runId, context.runStepId);
               exactStamp = waitingStamp(action);
             }
           } else {
@@ -1344,6 +1349,7 @@ export async function executeTool(
             });
             logger.info({ toolName, approvalId: grant.approvalId }, "Exact-action grant consumed — tool may run");
           } else {
+            fallen = grant.lapsed ?? [];
             exactStamp = waitingStamp(action);
           }
         }
@@ -1391,7 +1397,7 @@ export async function executeTool(
       paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false };
     }
 
-    if (!grantConsumed && context.replayApproved) {
+    if (!grantConsumed && context.replayApproved && !fallen.length) {
       return {
         output: null,
         status: "FAILED",
@@ -1423,12 +1429,14 @@ export async function executeTool(
             ...(paidTool && !context.hierarchical && context.runStepId ? { paidAgentStep: context.runStepId } : {}),
             riskLevel: meta?.riskLevel,
             ...(money ? { reversible: false } : {}),
+            ...askedAgainMark(fallen),
           } as any,
           status: "PENDING" as const,
           ...waitingColumns(),
           ...(exactStamp ?? {}),
         };
       const runId = context.runId as string;
+      const place = { tenantId: context.tenantId, runId };
       let approval: { id: string } | null;
       if (paidTool && exactStamp) {
         // PR-4a (A6): under a lock keyed by the action digest and the step, an existing PENDING card for the same action is returned instead of a
@@ -1437,15 +1445,20 @@ export async function executeTool(
         const made = await tenantTx(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('paid-card'), hashtext(${paidStep ? `${exactStamp.actionHash}:${paidStep.key}` : exactStamp.actionHash}))`;
           const again = await tx.approval.findFirst({ where: pendingCardWhere(context.tenantId, context.runId as string, exactStamp.actionHash, paidStep?.ids), select: { id: true } });
-          if (again) return { id: again.id, created: false as const };
+          if (again && !fallen.length) return { id: again.id, created: false as const };
           if (!await waitIn(tx, runId, context.tenantId)) return null;
+          await closeFallen(tx, place, fallen);
+          if (again) return { id: again.id, created: false as const };
           const row = await tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
           return { id: row.id, created: true as const };
         });
         if (made && !made.created) return { output: null, status: "PENDING_APPROVAL", durationMs: Date.now() - start, approvalId: made.id };
         approval = made;
       } else {
-        approval = await openCard(runId, context.tenantId, (tx) => tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } }));
+        approval = await openCard(runId, context.tenantId, async (tx) => {
+          await closeFallen(tx, place, fallen);
+          return tx.approval.create({ data: { ...cardData, tenantId: context.tenantId } });
+        });
       }
 
       // The run waits from the same moment on, so the next step-group iteration in the runner sees a non-RUNNING status and exits

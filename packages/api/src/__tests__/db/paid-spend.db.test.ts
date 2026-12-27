@@ -12,7 +12,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
@@ -84,7 +84,7 @@ d("paid-call budget share on a real database", () => {
     const actionHash = computeActionHash({ tenantId: forSeed.tenantId, runId: forRun, type: "SPEND", toolName: tool.name, input, amountUsd: est });
     await db.approval.create({
       data: {
-        id: randomUUID(), runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", description: "g",
+        id: randomUUID(), runId: forRun, tenantId: forSeed.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, forSeed), description: "g",
         nonce: randomUUID(), actionHash, decidedAt: new Date(), expiresAt: new Date(Date.now() + 600_000),
       },
     });
@@ -331,7 +331,7 @@ d("paid-call budget share on a real database", () => {
     const approvalId = randomUUID();
     await db.approval.create({
       data: {
-        id: approvalId, runId, tenantId: seed.tenantId, type: "SPEND", status: "APPROVED", description: "g", decidedAt: new Date(),
+        id: approvalId, runId, tenantId: seed.tenantId, type: "SPEND", status: "APPROVED", decidedBy: await decider(db, seed), description: "g", decidedAt: new Date(),
         nonce: randomUUID(), actionHash: computeActionHash({ tenantId: seed.tenantId, runId, type: "SPEND", toolName: tool.name, input: { n: 1 }, amountUsd: 0.6 }),
         expiresAt: new Date(Date.now() + 600_000), metadata: { toolName: tool.name, input: { n: 1 } } as never,
       },

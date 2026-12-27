@@ -11,7 +11,7 @@ import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
 import { PARK_WAIT } from "../../modules/pipeline/approval-resume";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -105,7 +105,7 @@ d("B8: a replayed paid amount is never lost when the resumed leg is cut without 
     });
     const first = await step(runId);
     expect(first.status).toBe("INTERRUPTED");
-    await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
     return runId;
   }

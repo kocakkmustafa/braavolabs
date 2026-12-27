@@ -127,6 +127,7 @@
       "refreshErrorBody": "La liste ci-dessous est peut-être obsolète. Réessayez.",
       "retryLoad": "Réessayer",
       "reading": {
+        "askedAgain": "Ceci avait déjà été approuvé, mais la personne, ou l’appareil qu’elle a utilisé, n’est plus autorisée à approuver ici. Rien n’a été fait ; la question est donc posée à nouveau.",
         "makeReplay": "Make répète ceci avec les anciennes données sur la version actuelle du scénario.",
         "target": "Cible complète",
         "agentText": "Texte de l’agent",

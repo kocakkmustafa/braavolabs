@@ -127,6 +127,7 @@
       "refreshErrorBody": "The list below may be out of date. Try again.",
       "retryLoad": "Try again",
       "reading": {
+        "askedAgain": "This was approved before, but the person, or the device they used, may no longer approve here. Nothing was done, so it is asked again.",
         "makeReplay": "Make repeats this with the old data on today's version of the scenario.",
         "target": "Full target",
         "agentText": "Text from the agent",

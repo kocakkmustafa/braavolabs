@@ -10,6 +10,8 @@
  * (hiyerarşik checkpoint'ten sürme, elle adım yeniden koşma) görülür.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 const approvalCreate = vi.hoisted(() => vi.fn());
 const approvalRead = vi.hoisted(() => vi.fn());

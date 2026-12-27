@@ -9,6 +9,8 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { computeActionHash, consumeGrant, evaluateGrant, type GrantRow } from "../exact-action";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../decider-right", async (original) => ({ ...await original<typeof import("../decider-right")>(), deciderStands: async () => true }));
 
 const MIN = 60_000;
 const NOW = new Date("2026-12-06T12:00:00.000Z");

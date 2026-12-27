@@ -7,7 +7,8 @@
  *  - the single source of the input is what the human APPROVED (approval.metadata.input, written by the gate); the model's own
  *    later text never changes it; tenant scope is re-injected by executeTool itself;
  *  - the call goes through the SAME governed `executeTool` (atomic single-use grant, injected tenant scope, call log); the only
- *    difference is `replayApproved`: it may spend an existing grant but never opens a new approval;
+ *    difference is `replayApproved`: it may spend an existing grant and opens a new approval only when the person who gave
+ *    the yes may not give it any more (`askedAgain`): the step then waits again;
  *  - approvals are replayed in id order; one failing call does not stop the others, and each tool message says which failed;
  *  - a full rate limit DEFERS: not run, grant NOT consumed, recorded on the approval and in the activity log, the model may
  *    still repeat the call with the same input (milestone M stays available);
@@ -22,7 +23,8 @@ import { logger } from "../../lib/logger";
 import type { ChatMessage } from "../../services/ai-client";
 import { executeTool, toolRateLimitError } from "../agent/tool-executor";
 import { getTool, type ToolDefinition } from "../agent/registry";
-import { approvalIdFromPauseError } from "../agent/approval-pause";
+import { approvalIdFromPauseError, approvalPauseText } from "../agent/approval-pause";
+import { deciderStands } from "../approval/decider-right";
 import { outsideActionSaved } from "../run/run-owner";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import type { PaidSpend } from "../approval/paid-spend";
@@ -46,6 +48,9 @@ export interface ReplayOutcome {
   /** RAN only: false when the result is not in the checkpoint's tool message. */
   resultKept?: false;
 }
+
+/** The yes of `from` fell with the right of its giver (approval/decider-right.ts): the run waits for `to`, and the step with it. */
+export interface AskedAgain { from: string; to: string }
 
 export interface RunApprovedPausedCallsArgs {
   runId: string;
@@ -115,18 +120,24 @@ function pausedToolMessageIndex(messages: readonly ChatMessage[], approvalId: st
   });
 }
 
-export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): Promise<{ messages: ChatMessage[]; outcomes: ReplayOutcome[] }> {
+export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): Promise<{ messages: ChatMessage[]; outcomes: ReplayOutcome[]; askedAgain: AskedAgain[] }> {
   const { runId, runStepId, tenantId, companyId } = args;
   const runScope = { pipeline: { company: { tenantId } } };
   const messages: ChatMessage[] = args.messages.map((m) => ({ ...m }));
   const outcomes: ReplayOutcome[] = [];
+  const askedAgain: AskedAgain[] = [];
 
   const rows = await prisma.approval.findMany({
     where: { id: { in: [...args.approvalIds] }, runId, run: runScope },
     orderBy: { id: "asc" },
   });
   const byId = new Map(rows.map((r) => [r.id, r]));
-  const ordered = [...new Set(args.approvalIds)].sort();
+  // Those whose yes fell come last: the first of them makes the run wait, and a good yes would run out meanwhile.
+  const fallen = new Set<string>();
+  for (const r of rows) {
+    if (r.status === "APPROVED" && !r.consumedAt && !await deciderStands(prisma, r, { tenantId, runId })) fallen.add(r.id);
+  }
+  const ordered = [...new Set(args.approvalIds)].sort((a, b) => Number(fallen.has(a)) - Number(fallen.has(b)) || (a < b ? -1 : 1));
 
   const record = async (approvalId: string, outcome: ReplayOutcome, recordOnApproval: boolean) => {
     outcomes.push(outcome);
@@ -319,7 +330,12 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
         else if (res.paidRefused) await finish("NOT_RUN", res.error ?? "the paid call was refused", undefined, idx, undefined, !res.paidRefusedPermanent); // permanent (no budget share): final, no replayable marker (r3 M3) // refused BEFORE the grant was spent: not run, approval intact (r2 N3)
         else if (res.rateLimited) await finish("DEFERRED", res.error ?? "rate limit", undefined, idx, undefined, true); // refused BEFORE the grant was spent (md.18 (13))
         else if (res.status === "COMPLETED") await finish("RAN", undefined, res.output, idx, res.toolCallId);
-        else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
+        else if (res.status === "PENDING_APPROVAL" && res.approvalId) {
+          // Not done and asked again: the call stands in the checkpoint as one that waits, for the new card.
+          messages[idx] = { ...messages[idx], content: JSON.stringify({ error: approvalPauseText(res.approvalId) }) };
+          await persist();
+          askedAgain.push({ from: approvalId, to: res.approvalId });
+        } else if (res.status === "PENDING_APPROVAL") await finish("NOT_RUN", "the call asked for a new approval", undefined, idx);
         // The run was paused before the approval was spent: it is still good, and the next pass runs the action.
         else if (waited && await stillUnused()) await finish("NOT_RUN", res.error, undefined, idx, res.toolCallId, true);
         else if (waited) await finish("NOT_RUN", (res.error ?? "refused") + ". Nothing was sent; a new request needs a new approval", undefined, idx, res.toolCallId, false, false, true, true);
@@ -337,5 +353,5 @@ export async function runApprovedPausedCalls(args: RunApprovedPausedCallsArgs): 
       await finish("NOT_RUN", "its state could not be confirmed after an internal error", undefined, idx, undefined, true);
     }
   }
-  return { messages, outcomes };
+  return { messages, outcomes, askedAgain };
 }

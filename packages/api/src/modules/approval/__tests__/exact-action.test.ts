@@ -18,6 +18,8 @@ import {
   type ExactAction,
   type GrantRow,
 } from "../exact-action";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../decider-right", async (original) => ({ ...await original<typeof import("../decider-right")>(), deciderStands: async () => true }));
 
 const NOW = new Date("2026-11-08T12:00:00Z");
 const base: ExactAction = {
