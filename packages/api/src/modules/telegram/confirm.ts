@@ -9,7 +9,7 @@ import { grantClockIn } from "../approval/grant-clock";
 import { approvalsWait } from "../approval/wait-switch";
 import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { limitLockWaits } from "./job-store";
-import { CONFIRM_MS, StartRefused } from "./jobs";
+import { CONFIRM_MS, NotTried, StartRefused, startsFull } from "./jobs";
 import { holdAgents, holdOwner } from "./ownership";
 import { linkStands, livePhoneSession } from "./phone-session";
 
@@ -93,6 +93,7 @@ export async function pendingTelegram(botId: string, pairing: AuthorityTransacti
  * Writes the single consent of one waiting message; the update id, or null for
  * every refusal. Repeating the same confirmation before the consent is consumed
  * returns the same consent, so a start refused as busy can be tried again.
+ * Throws NotTried and stores nothing when this process cannot start a job now: the next yes may be to a new plan.
  */
 export async function confirmTelegramJob(
   botId: string, pairing: AuthorityTransaction, actor: Scope, body: unknown,
@@ -101,7 +102,9 @@ export async function confirmTelegramJob(
   if (!parsed.success || currentTenantId() !== actor.tenantId) return null;
   return tenantTx(async tx => {
     await limitLockWaits(tx);
-    return giveConsent(tx, botId, pairing, actor, parsed.data);
+    const given = await giveConsent(tx, botId, pairing, actor, parsed.data);
+    if (given && startsFull()) throw new NotTried();
+    return given;
   });
 }
 

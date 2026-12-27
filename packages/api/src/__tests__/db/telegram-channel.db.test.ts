@@ -151,9 +151,9 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
   const say = (chatId: number, text: string) => answer(update(chatId, text, { date: Math.floor(Date.now() / 1000) }));
   const stored = (s: Seeded) => db.telegramUpdate.findMany({ where: { tenantId: s.tenantId }, orderBy: { receivedAt: "asc" } });
 
-  async function call(s: Pick<Seeded, "tenantId" | "userId" | "handle">, path: string, body: unknown = {}, handle = s.handle, prefix = "/t", method = "POST") {
+  async function call(s: Pick<Seeded, "tenantId" | "userId" | "handle">, path: string, body: unknown = {}, handle = s.handle, prefix = "/t", method = "POST", more: Record<string, string> = {}) {
     const res = await fetch(base + prefix + path, { method, ...(method === "POST" ? { body: JSON.stringify(body) } : {}), headers: {
-      "content-type": "application/json", "x-forwarded-proto": "https", ...(handle ? { "x-braavo-pairing-handle": handle } : {}),
+      "content-type": "application/json", "x-forwarded-proto": "https", ...(handle ? { "x-braavo-pairing-handle": handle } : {}), ...more,
       authorization: "Bearer " + jwt.sign({ tenantId: s.tenantId, userId: s.userId, role: "OWNER" }, process.env.JWT_SECRET!) } });
     return { status: res.status, body: await res.json() as Record<string, unknown> };
   }
@@ -391,22 +391,34 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     expect(await outcome(s, updateId)).toBe("start_refused");
   });
 
-  it("a confirmation refused as busy starts its job on a second try", async () => {
+  it.each([true, false])("a confirmation refused as busy leaves one question (the phone keeps it: %s)", async keeps => {
     const seeds = [await seed(), await seed(), await seed()];
     const ids: string[] = [];
     for (const s of seeds) ids.push(await waitingJob(s));
     let release!: () => void;
     const held = new Promise<void>(r => { release = r; });
     start.mockImplementation(async () => { await held; return 201; });
-    const confirm = (i: number) => call(seeds[i], "/confirm", confirmation(seeds[i], ids[i]));
+    const confirm = (i: number, change: object = {}) => call(seeds[i], "/confirm", confirmation(seeds[i], ids[i], change), undefined, undefined, undefined,
+      keeps ? { "x-braavo-keeps-question": "1" } : {});
     const running = [confirm(0), confirm(1)];
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2), { timeout: 4_000 });
     const busy = await confirm(2);
     release();
     expect((await Promise.all(running)).map(a => a.status)).toEqual([201, 201]);
+    expect(await consents(seeds[2])).toEqual([]);
+    if (!keeps) {
+      // An older phone drops the card and says "ask again": the first question must not start a second job later.
+      expect(busy).toEqual({ status: 422, body: { status: "NOT_STARTED" } });
+      expect(await outcome(seeds[2], ids[2])).toBe("start_refused");
+      expect((await call(seeds[2], "/pending")).body.jobs).toEqual([]);
+      expect((await confirm(2)).status).toBe(404);
+      expect(start).toHaveBeenCalledTimes(2);
+      return;
+    }
     expect(busy).toEqual({ status: 422, body: { status: "NOT_STARTED", open: true } });
     expect(await outcome(seeds[2], ids[2])).toBeNull();
-    expect((await confirm(2)).status).toBe(201);
+    // Nothing was stored, so the next yes may be to the plan as it is then.
+    expect((await confirm(2, { planHash: "v1:" + "e".repeat(64) })).status).toBe(201);
     expect(start).toHaveBeenCalledTimes(3);
   });
 

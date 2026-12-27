@@ -72,6 +72,28 @@ export async function untried<T>(botId: string, actor: Scope, updateId: string, 
   });
 }
 
+/** Sent with /confirm by a phone that leaves the card of a question where it is when the answer is `open: true`. */
+export const keepsQuestionHeader = "x-braavo-keeps-question";
+
+/** Ends a question whose yes was not tried, for a phone that does not keep it. False: a run may exist, or it ended meanwhile. */
+export async function endUntried(botId: string, actor: Scope, updateId: string): Promise<boolean> {
+  const { tenantId, userId } = actor;
+  return tenantTx(async tx => {
+    await limitLockWaits(tx);
+    const now = await grantClockIn(tx);
+    const ended = await tx.telegramUpdate.updateMany({ where: { ...open(botId, actor, now), ...waitingJob(actor), updateId },
+      data: { consumedAt: now } });
+    if (ended.count !== 1) return false;
+    const made = await tx.run.findFirst({ where: { tenantId, idempotencyKey: telegramRunKey(botId, updateId) }, select: { id: true } });
+    await tx.telegramUpdate.updateMany({ where: { tenantId, botId, updateId, outcome: null }, data: { outcome: made ? "start_replayed" : "start_refused" } });
+    await tx.telegramJobConsent.updateMany({ where: { tenantId, botId, updateId, consumedAt: null, revokedAt: null }, data: { revokedAt: now } });
+    if (made) return false;
+    await tx.activityLog.create({ data: { tenantId, actor: userId, action: "telegram.job_not_started",
+      resource: "telegram_update", resourceId: updateId, details: { phoneSessionId: actor.sessionId } } });
+    return true;
+  });
+}
+
 /**
  * The no: ends the question at any age, whoever owns the company now. "declined" also for a repeated one; "started" when
  * an earlier yes made the job and its answer was lost; null when there is nothing to decline.

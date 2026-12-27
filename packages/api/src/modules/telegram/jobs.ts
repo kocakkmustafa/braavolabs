@@ -41,6 +41,7 @@ export const CONFIRM_MS = 10 * 60_000;
 /** Jobs one process may be creating at once; see createTelegramJob. */
 export const MAX_STARTING = 2;
 let starting = 0;
+export const startsFull = () => starting >= MAX_STARTING;
 /** The messages this process is making a job of. The row itself is locked only after the person and their phone were checked. */
 const underWay = new Map<string, number>();
 const messageKey = (tenantId: string, updateId: string) => JSON.stringify([tenantId, updateId]);
@@ -88,7 +89,7 @@ export async function createTelegramJob(source: TelegramJobAuthority | undefined
   if (!tenantId || !source || !id.safeParse(updateId).success) return false;
   // Each creation holds one connection while jobs/start needs others. Refuse
   // before take, so a busy process never spends a consent on a starved start.
-  if (starting >= MAX_STARTING) throw new NotTried();
+  if (startsFull()) throw new NotTried();
   starting++;
   const key = messageKey(tenantId, updateId);
   underWay.set(key, (underWay.get(key) ?? 0) + 1);
