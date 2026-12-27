@@ -76,7 +76,8 @@ d("md.18 (13)/(14): approvals are never burned by a refused or broken execution"
     await db.$connect();
     seed = await seedTenant(db, "r2bfault");
     userId = randomUUID();
-    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN" } });
+    await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "ADMIN",
+      companyMemberships: { create: { tenantId: seed.tenantId, companyId: seed.companyId } } } });
     agentId = randomUUID();
     await db.agent.create({ data: { id: agentId, companyId: seed.companyId, name: "Buyer", role: "buyer", systemPrompt: "sys", tools: [], autonomy: "AUTONOMOUS" } });
     ({ executeTool: executeToolFn } = await import("../../modules/agent/tool-executor"));

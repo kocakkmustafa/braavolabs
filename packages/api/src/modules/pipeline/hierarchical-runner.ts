@@ -55,6 +55,7 @@ import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
 import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
+import { CLOSED_RIGHT_LOST } from "../approval/decider-right";
 
 interface DelegationContext {
   runId: string;
@@ -216,6 +217,8 @@ export async function buildResumeGuidance(runId: string, tenantId: string, stepR
       if (typeof meta?.questionAgentId !== "string" || a.status !== "APPROVED" || typeof meta.note !== "string") return "";
       return `- [Human-in-the-loop answer]: ${JSON.stringify(meta.note.slice(0, 4000))}`;
     }
+    // This yes fell with the right of its giver; the card that asked again stands in this list by itself.
+    if ((a.metadata as { closedBy?: unknown } | null)?.closedBy === CLOSED_RIGHT_LOST) return "";
     const tool = String((a.metadata as { toolName?: unknown } | null)?.toolName ?? "a tool").slice(0, 80);
     if (a.consumedAt) return `- ${tool}: approval already used. Do not repeat this call.`;
     if (a.status === "APPROVED") return `- ${tool}: APPROVED. Call it again with exactly the same input to run it once.`;

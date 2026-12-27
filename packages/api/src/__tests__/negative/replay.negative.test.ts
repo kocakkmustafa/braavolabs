@@ -4,8 +4,10 @@
  * approval authorises ONE concrete action once. Complements consume-grant.db
  * (real Postgres races) and exact-action(-gate).test (mocked CAS).
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { computeActionHash, consumeGrant, buildApprovalStamp, type ExactAction, type GrantClient } from "../../modules/approval/exact-action";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../modules/approval/decider-right", async (original) => ({ ...await original<typeof import("../../modules/approval/decider-right")>(), deciderStands: async () => true }));
 
 type Row = { id: string; runId: string; tenantId: string | null; status: string; nonce: string | null; actionHash: string | null; expiresAt: Date | null; consumedAt: Date | null; decidedAt: Date };
 

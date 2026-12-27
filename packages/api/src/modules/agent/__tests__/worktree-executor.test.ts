@@ -5,6 +5,8 @@ import { buildApprovalStamp } from "../../approval/exact-action";
 import { join } from "node:path";
 import { applyWorktreePlan as execute, type ApplyOptions } from "../worktree-executor";
 import { planWorktree, type PatchInput } from "../worktree-planner";
+// Who may still decide is not the matter here: decider-right.test.ts and db/approver-right-lost.db.test.ts.
+vi.mock("../../approval/decider-right", async (original) => ({ ...await original<typeof import("../../approval/decider-right")>(), deciderStands: async () => true }));
 
 let base: string;
 let root: string;

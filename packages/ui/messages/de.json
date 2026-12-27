@@ -127,6 +127,7 @@
       "refreshErrorBody": "Die Liste unten ist möglicherweise veraltet. Versuche es erneut.",
       "retryLoad": "Erneut versuchen",
       "reading": {
+        "askedAgain": "Das wurde schon genehmigt, aber die Person oder das Gerät, mit dem sie es getan hat, darf hier nicht mehr genehmigen. Es wurde nichts ausgeführt, deshalb wird noch einmal gefragt.",
         "makeReplay": "Make wiederholt dies mit den alten Daten in der heutigen Version des Szenarios.",
         "target": "Vollständiges Ziel",
         "agentText": "Text des Agenten",

@@ -106,6 +106,8 @@ describe("run provenance rules", () => {
     const f = facts();
     const metadata = { toolName: "browser.read", scopedPermissionQuestion: { authority: { userId: OWNER } } };
     for (const status of ["PENDING", "REJECTED"]) f.run.approvals.push({ status, type: "INPUT", decidedBy: null, metadata });
+    // A yes that fell with its giver's right was asked again; the new question is the one that counts.
+    f.run.approvals.push({ status: "EXPIRED", type: "SPEND", decidedBy: "gone", metadata: { closedBy: "system:right_lost" } });
     expect(runProvenance(f, at(13))).toEqual(JSON.parse(vector.statement));
     // The key counts only on an INPUT approval, and an agent's own question is a gate.
     for (const gate of [{ type: "SPEND", metadata }, { type: "INPUT", metadata: { toolName: "ask_user" } }, { type: "INPUT", metadata: null }]) {

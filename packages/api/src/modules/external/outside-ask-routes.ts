@@ -96,14 +96,14 @@ outsideAskRouter.post(
       if (await overLimit(`connection:${flow.connectionId}`, PER_CONNECTION)) throw new AppError(429, "Too many calls for this connection");
       const input = parsed(req.body);
       await runWithTenant(flow.tenantId, async () => {
-        if (input.op !== "ask") return send(res, 200, await (input.op === "answer" ? answer : withdraw)(flow, input.request), secret);
-        const { state, created } = await ask(flow, input);
+        if (input.op === "withdraw") return send(res, 200, await withdraw(flow, input.request), secret);
+        const { state, created } = input.op === "ask" ? await ask(flow, input) : await answer(flow, input.request);
         // The words of the program are not in the message on the lock screen.
         if (created) {
           void notifyTenantUsers(flow.tenantId, "approval", { title: "Approval needed", body: `An outside program asks: ${created.label}`,
             data: { kind: "approval", id: created.approvalId } }).catch(() => {});
         }
-        send(res, created ? 201 : 200, state, secret);
+        send(res, created && input.op === "ask" ? 201 : 200, state, secret);
       });
     } catch (err) { next(err); }
   },

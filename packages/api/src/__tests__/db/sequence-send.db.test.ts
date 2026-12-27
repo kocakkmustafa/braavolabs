@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, decider } from "./db-harness";
 
 bindEnvToTestDb();
 const REDIS = process.env.TEST_REDIS_URL;
@@ -389,7 +389,7 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
       expect(renamed.artifact).toMatchObject({ body: "“asked for news”", cut: true, changed: true });
       await db.contact.update({ where: { id: t.contact.id }, data: { name: "Lead" } });
     }
-    await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: approval.id }, data: { status: "APPROVED", decidedBy: await decider(db, t), decidedAt: new Date() } });
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
 
     const done = await call({ replayApproved: true, replayApprovalId: approval.id });

@@ -20,6 +20,7 @@ import { createHash, type KeyObject } from "node:crypto";
 import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { yesFell } from "../approval/decider-right";
 import { isPermissionQuestion, permissionAsker } from "../approval/open-gate";
 import type { EvidencePack } from "../run/evidence-pack";
 import { loadEvidencePack } from "../run/load-evidence-pack";
@@ -148,7 +149,7 @@ export function runProvenance(f: ProvenanceFacts, now: Date): RunProvenance {
       !run.steps.length || run.steps.some((s) => s.status !== "COMPLETED")) refuse("run_not_successful");
   if (run.resultStatus === "UNVERIFIED" && !run.nothingToCheck) refuse("no_machine_check");
   if (run.trigger !== "manual") refuse("run_not_manual");
-  if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a))) refuse("approvals_open");
+  if (run.approvals.some((a) => a.status !== "APPROVED" && !isPermissionQuestion(a) && !yesFell(a))) refuse("approvals_open");
 
   const { ownerUserId: owner, deliveryApprovedById: reviewer, deliveryApprovedAt: reviewedAt } = run;
   if (!owner || !reviewer || !reviewedAt) return refuse("not_reviewed");

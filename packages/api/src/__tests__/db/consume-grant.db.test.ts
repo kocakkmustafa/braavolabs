@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { consumeGrant, computeActionHash, generateNonce, type GrantClient } from "../../modules/approval/exact-action";
-import { barrier, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { barrier, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 const d = hasTestDb ? describe : describe.skip;
 
@@ -45,6 +45,7 @@ d("consumeGrant race (real Postgres)", () => {
         tenantId: seed.tenantId,
         nonce: generateNonce(),
         actionHash,
+        decidedBy: await decider(db, seed),
         decidedAt: new Date(Date.now() + decidedAtOffsetMs),
         expiresAt: new Date(Date.now() + 60_000),
       },
@@ -59,6 +60,7 @@ d("consumeGrant race (real Postgres)", () => {
       Array.from({ length: n }, () =>
         db.$transaction(async (tx) => {
           const client: GrantClient = {
+            ...tx as GrantClient,
             approval: {
               findMany: async (args) => {
                 const rows = await tx.approval.findMany(args);

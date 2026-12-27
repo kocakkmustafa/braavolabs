@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -239,7 +239,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       wire.turns = [['{"to":"a"}', '!{"to":"b"}']];
       expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
       const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId } });
-      await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
+      await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedBy: await decider(db, s), decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
       await s.set({ status: "RUNNING", state: null });
       // The two calls run side by side: the refused one saw either the unknown first try or already the waiting run.
       expect(await s.work()).toMatchObject({ status: "FAILED", reasoning: expect.stringMatching(/outcome unknown|not started/) });
@@ -681,7 +681,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       const s = await setup("RUNNING");
       const yes = async () => {
         const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId, status: "PENDING" } });
-        await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
+        await db.approval.update({ where: { id: card.id }, data: { status: "APPROVED", decidedBy: await decider(db, s), decidedAt: new Date(), expiresAt: new Date(Date.now() + 3_600_000) } });
         await s.set({ status: "RUNNING", state: null });
         return card.id;
       };

@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
+import { askedAgainMark, closeFallen, deciderStands, yesFell } from "../approval/decider-right";
 import { computeActionHash, generateNonce, type ExactAction } from "../approval/exact-action";
 import { grantClockIn } from "../approval/grant-clock";
 import { approvalsWait, waitingColumns } from "../approval/wait-switch";
@@ -64,7 +65,8 @@ const askAction = (tenantId: string, companyId: string, runId: string, ask: Stor
   tenantId, runId, type: OUTSIDE_ASK, toolName: "outside_ask", input: { companyId, ...ask }, amountUsd: null,
 });
 
-const ASK_SELECT = { id: true, runId: true, status: true, metadata: true, expiresAt: true, decidedAt: true, openEnded: true } as const;
+const ASK_SELECT = { id: true, runId: true, status: true, metadata: true, expiresAt: true, decidedAt: true, openEnded: true,
+  description: true, consumedAt: true, decidedBy: true, decidedChannel: true, decidedClientId: true } as const;
 type AskRow = Prisma.ApprovalGetPayload<{ select: typeof ASK_SELECT }>;
 
 async function findAsk(tx: Tx, f: Flow, request: string): Promise<{ row: AskRow; ask: StoredAsk } | null> {
@@ -79,8 +81,7 @@ async function findAsk(tx: Tx, f: Flow, request: string): Promise<{ row: AskRow;
 
 function stateOf(row: AskRow, request: string, now: Date): AskState {
   const closedBy = (row.metadata as { closedBy?: unknown } | null)?.closedBy;
-  // The sweep has not closed it yet. One without a time of its own (APPROVALS_WAIT) waits until a person decides.
-  const over = row.status === "PENDING" && (row.expiresAt ? row.expiresAt <= now : !row.openEnded);
+  const over = row.status === "PENDING" && ended(row, now); // the sweep has not closed it yet
   const status = row.status === "APPROVED" ? "approved"
     : over || row.status === "EXPIRED" || closedBy === "system:expiry" ? "expired"
       : row.status === "PENDING" ? "waiting"
@@ -110,6 +111,72 @@ async function container(tx: Tx, f: Flow, label: string): Promise<string> {
 export const mayAsk = async (tenantId: string, companyId: string): Promise<boolean> =>
   (await checkScopeLatch({ pipeline: { pipelineType: "SEQUENTIAL", managerAgentId: null, steps: [] }, steps: [] }, tenantId, companyId)).allowed;
 
+/** The run that holds one ask. It waits and never executes. */
+async function waitingRun(tx: Tx, f: Flow, ask: StoredAsk, now: Date): Promise<{ id: string }> {
+  const pipelineId = await container(tx, f, ask.program);
+  return tx.run.create({
+    data: {
+      pipelineId, status: "WAITING_APPROVAL", ...(isJobStateDualWriteEnabled() ? { state: "NEEDS_APPROVAL" as const } : {}),
+      trigger: OUTSIDE_TRIGGER, input: { source: "outside_ask" }, tenantId: f.tenantId, workspaceId: f.companyId,
+      idempotencyKey: runKey(f, ask.request), startedAt: now,
+    },
+    select: { id: true },
+  });
+}
+
+/** Past the end the program set. One without a time of its own (APPROVALS_WAIT) waits until a person decides. */
+const ended = (row: AskRow, now: Date): boolean => (row.expiresAt ? row.expiresAt <= now : !row.openEnded);
+
+async function handOut(tx: Tx, row: AskRow, own: { tenantId: string; runId: string }, now: Date): Promise<void> {
+  const { count } = await tx.approval.updateMany({ where: { id: row.id, ...own, status: "APPROVED", consumedAt: null }, data: { consumedAt: now } });
+  if (count !== 1) throw new AppError(409, "The ask changed, try again");
+}
+
+/**
+ * The state the program gets. An approved ask is used when the program is told: from then on it stays approved, the
+ * program may have acted on it. Until then the yes falls with the right of the person who gave it (approval/decider-right.ts)
+ * and the same question is a new card, with the end the first one had. While a Stop holds the company the fallen yes is
+ * closed at once and nothing is asked: the first call after the Stop asks.
+ */
+async function tell(tx: Tx, f: Flow, request: string, known: { row: AskRow; ask: StoredAsk }, now: Date, mayAskNow: boolean): Promise<Asked> {
+  const as = (row: AskRow, created: Asked["created"] = null): Asked => ({ state: stateOf(row, request, now), created });
+  const settled = (row: AskRow) => !yesFell(row) && (row.status !== "APPROVED" || row.consumedAt !== null);
+  if (settled(known.row)) return as(known.row);
+  await lockApproval(tx, known.row.id, f.tenantId);
+  // Read again behind the lock: another call may have told it, or asked again.
+  const { row, ask } = await findAsk(tx, f, request) ?? known;
+  if (row.id !== known.row.id) return tell(tx, f, request, { row, ask }, now, mayAskNow); // another card by now: its own lock
+  if (settled(row)) return as(row);
+  const own = { tenantId: f.tenantId, runId: row.runId };
+  if (!yesFell(row)) {
+    if (await deciderStands(tx, row, own)) {
+      await handOut(tx, row, own, now);
+      return as(row);
+    }
+    await closeFallen(tx, own, [row.id]); // for good, also when nothing can be asked now: the right may come back, this yes does not
+  }
+  if (ended(row, now)) return as({ ...row, status: "EXPIRED" });
+  if (!mayAskNow) return { state: { ...stateOf(row, request, now), status: "waiting", decidedAt: null }, created: null };
+  // The request finds its run by this key: the old run gives it up, the new one takes it.
+  await tx.run.updateMany({ where: { id: row.runId, tenantId: f.tenantId }, data: { idempotencyKey: `${runKey(f, request)}:${row.id}` } });
+  const run = await waitingRun(tx, f, ask, now);
+  const card = await tx.approval.create({
+    data: {
+      runId: run.id, type: OUTSIDE_ASK, status: "PENDING", description: row.description,
+      // Only what was asked: a note of the first person stays on the first card.
+      metadata: { outsideAsk: (row.metadata as Prisma.JsonObject).outsideAsk!, ...("binding" in (row.metadata as object) ? { binding: (row.metadata as Prisma.JsonObject).binding! } : {}), ...askedAgainMark([row.id]) },
+      tenantId: f.tenantId, nonce: generateNonce(), actionHash: computeActionHash(askAction(f.tenantId, f.companyId, run.id, ask)),
+      expiresAt: row.expiresAt, openEnded: row.openEnded,
+    },
+    select: ASK_SELECT,
+  });
+  await tx.activityLog.create({ data: {
+    tenantId: f.tenantId, actor: "system", action: "approval.requested", resource: "approval", resourceId: card.id,
+    details: { runId: run.id, companyId: f.companyId, outside: true, connectionId: f.connectionId, insteadOf: row.id },
+  } });
+  return as(card, { approvalId: card.id, label: ask.program });
+}
+
 export type Asked = { state: AskState; created: null | { approvalId: string; label: string } };
 
 /** Writes the ask, or finds the one this request already made. Call it bound to the tenant. */
@@ -129,7 +196,7 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
     const known = await findAsk(tx, f, input.request);
     if (known) {
       if (known.ask.textHash !== textHash) throw new AppError(409, "This request was already asked with another text");
-      return { state: stateOf(known.row, input.request, now), created: null };
+      return tell(tx, f, input.request, known, now, open);
     }
     // An ask that slips in beside a new Stop gets no yes: the decision looks again (approval/router.ts).
     if (!open) throw new AppError(409, "Work of this company is stopped");
@@ -144,15 +211,7 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
     const stored: StoredAsk = {
       connectionId: f.connectionId, request: input.request, program: shownLabel(conn.label), platform: conn.platform, text, textHash,
     };
-    const pipelineId = await container(tx, f, stored.program);
-    const run = await tx.run.create({
-      data: {
-        pipelineId, status: "WAITING_APPROVAL", ...(isJobStateDualWriteEnabled() ? { state: "NEEDS_APPROVAL" as const } : {}),
-        trigger: OUTSIDE_TRIGGER, input: { source: "outside_ask" }, tenantId: f.tenantId, workspaceId: f.companyId,
-        idempotencyKey: runKey(f, input.request), startedAt: now,
-      },
-      select: { id: true },
-    });
+    const run = await waitingRun(tx, f, stored, now);
     const row = await tx.approval.create({
       data: {
         runId: run.id, type: OUTSIDE_ASK, status: "PENDING", description: describeAsk(stored), // How the connection stood when it asked: a card that waits for days outlives an edit of it.
@@ -172,12 +231,13 @@ export async function ask(f: Flow, input: { request: string; text: string; expir
   });
 }
 
-/** The state of an ask. Reading it changes nothing. */
-export async function answer(f: Flow, request: string): Promise<AskState> {
+/** The state of an ask. Reading it again gives the same (see `tell`). */
+export async function answer(f: Flow, request: string): Promise<Asked> {
+  const open = await mayAsk(f.tenantId, f.companyId);
   return tenantTx(async (tx) => {
     const found = await findAsk(tx, f, request);
     if (!found) throw new AppError(404, "Unknown request");
-    return stateOf(found.row, request, await grantClockIn(tx));
+    return tell(tx, f, request, found, await grantClockIn(tx), open);
   });
 }
 
@@ -190,10 +250,14 @@ export async function withdraw(f: Flow, request: string): Promise<AskState> {
     await lockApproval(tx, first.row.id, f.tenantId);
     const { row } = await findAsk(tx, f, request) ?? first;
     const now = await grantClockIn(tx);
-    if (stateOf(row, request, now).status !== "waiting") return stateOf(row, request, now);
+    // A yes nobody was told of: the program hears of it here, unless the person may not give it any more. Then the ask is taken back.
+    const unread = row.status === "APPROVED" && !row.consumedAt, own = { tenantId: f.tenantId, runId: row.runId };
+    const fell = (yesFell(row) && !ended(row, now)) || (unread && !await deciderStands(tx, row, own));
+    if (unread && !fell) await handOut(tx, row, own, now);
+    if (!fell && stateOf(row, request, now).status !== "waiting") return stateOf(row, request, now);
     const metadata = { ...(row.metadata as Prisma.JsonObject), closedBy: WITHDRAWN };
     const closed = await tx.approval.updateMany({
-      where: { id: row.id, tenantId: f.tenantId, status: "PENDING" }, data: { status: "REJECTED", decidedAt: now, metadata },
+      where: { id: row.id, tenantId: f.tenantId, status: row.status, consumedAt: null }, data: { status: "REJECTED", decidedAt: now, metadata },
     });
     if (closed.count !== 1) throw new AppError(409, "The ask changed, try again");
     // One a person paused ends too, nothing is left that it waits for. One that is over stays as it is.

@@ -22,7 +22,7 @@ import { nonExecutableRun } from "../run/anchor-run";
 import { lockApproval, lockRun } from "../run/lock";
 import { canonicalize, computeActionHash, GRANT_USE_WINDOW_MS } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
-import { APPROVAL_LIST_SELECT } from "./list-select";
+import { APPROVAL_LIST_SELECT, askedAgainOf } from "./list-select";
 import { computerOwner, isPermissionQuestion } from "./open-gate";
 import { presentApprovals } from "./present";
 import { cardNow, stepAgentsNow } from "./step-card";
@@ -181,7 +181,7 @@ export async function openCard(actor: Actor, id: string, seen?: string) {
       !["CANCELLED", "COMPLETED", "FAILED"].includes(row.run.status);
     if (refreshed) {
       const { waitingStamp } = await import("./exact-action");
-      const metadata = { ...card.metadata as Prisma.InputJsonObject, [ANEW]: true };
+      const metadata = { ...card.metadata as Prisma.InputJsonObject, ...askedAgainOf(row), [ANEW]: true };
       await tx.approval.updateMany({ where: mark, data: { ...card, metadata, ...waitingStamp(action) } });
       await log("approval.refreshed");
     }

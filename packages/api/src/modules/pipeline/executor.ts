@@ -52,7 +52,7 @@ import {
   toolNameOfApproval,
   type PausedApprovalView,
 } from "./approval-resume";
-import { approvedNotDone, notDoneText, runApprovedPausedCalls, type ReplayOutcome } from "./approved-calls";
+import { approvedNotDone, followAskedAgain, notDoneText, runApprovedPausedCalls, type ReplayOutcome } from "./approved-calls";
 import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
@@ -277,7 +277,7 @@ async function claimPausedStepRow(
       // "not decided yet, do not call it" and could finish the step without the action; the later approval then restores that
       // step as COMPLETED and the human-approved action never runs. The decision of THAT approval enqueues its own job.
       const pending = await prisma.approval.count({
-        where: { id: { in: readApprovalPauseMarker(row.output)!.approvalIds }, runId, tenantId, status: "PENDING" },
+        where: { id: { in: (await followAskedAgain({ runId, tenantId, approvalIds: readApprovalPauseMarker(row.output)!.approvalIds, messages: [] })).approvalIds }, runId, tenantId, status: "PENDING" },
       });
       if (pending > 0) {
         logger.info({ runId, stepIndex, runStepId: row.id, pending }, "Paused row still has an undecided approval — standing down (that decision resumes it)");
@@ -307,7 +307,9 @@ async function claimPausedStepRow(
   }
   // a taken-over row is RUNNING and its output is the dead worker's claim (it carries the approval ids)
   const marker = takenOver ?? readApprovalPauseMarker(row.output)!;
-  const messages = readCheckpointMessages(row.transcript);
+  let messages = readCheckpointMessages(row.transcript);
+  const parkedWith = marker.approvalIds;
+  if (messages) ({ approvalIds: marker.approvalIds, messages } = await followAskedAgain({ runId, tenantId, approvalIds: marker.approvalIds, messages }));
   if (!messages) {
     if (process.env.RUN_TOOL_LOOP === "true") throw new ResumeClaimError(false);
     const closed = await prisma.runStep.updateMany({
@@ -332,10 +334,14 @@ async function claimPausedStepRow(
   }
   let claimedAt = takeoverAt ?? new Date();
   if (!takenOver) {
+    // Asked again since it was parked: the claim names the new cards, so the messages it leaves behind have to name them too.
+    // A worker that takes over from this one would not find its call in them otherwise.
+    const followed = parkedWith.some((id) => !marker.approvalIds.includes(id));
     claimedAt = new Date();
     const claimed = await ownedWrite(runId, (db) => db.runStep.updateMany({
       where: { id: row!.id, status: "PENDING", ...tenantScope },
-      data: { status: "RUNNING", startedAt: claimedAt, ...(claimsHold(delivery) ? { rerunClaim: claimedAt } : {}), reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue },
+      data: { status: "RUNNING", startedAt: claimedAt, ...(claimsHold(delivery) ? { rerunClaim: claimedAt } : {}), reasoning: "", error: null, output: buildResumeClaimMarker(claimedAt, delivery.workerId, marker.approvalIds, delivery.recoveryGeneration ?? delivery.currentGeneration ?? 0) as unknown as Prisma.InputJsonValue,
+        ...(followed ? { transcript: { ...row!.transcript as Prisma.JsonObject, messages } as unknown as Prisma.InputJsonValue } : {}) },
     }));
     if (claimed.count !== 1) return { kind: "lost" };
   }
@@ -1026,6 +1032,11 @@ export async function executeStep(
         });
         replayed = replay.outcomes;
         for (const o of replay.outcomes) if (o.toolCallId) replayToolCallIds.push(o.toolCallId);
+        // The run waits for a person again, so the step does too, on this row. The other approvals stay named: what was decided on them is told then.
+        if (replay.askedAgain.length > 0) {
+          const now = new Map(replay.askedAgain.map((a) => [a.from, a.to]));
+          throw new ApprovalPauseInterrupt(run.id, resumed.approvalIds.map((id) => now.get(id) ?? id), 0);
+        }
         if (replay.outcomes.length > 0) {
           const exec = new Map(replay.outcomes.map((o) => [o.approvalId, { state: o.state, ...(o.error ? { error: o.error } : {}), ...(o.mayHaveRun ? { mayHaveRun: true } : {}), ...(o.notSent ? { notSent: true } : {}), ...(o.askAgain ? { askAgain: true } : {}), ...(o.resultKept === false ? { resultKept: false } : {}) }]));
           const views = resumed.approvalViews.map((v) => (exec.has(v.id) ? { ...v, execution: exec.get(v.id) } : v));

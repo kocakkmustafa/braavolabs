@@ -20,6 +20,7 @@
  */
 import { nonExecutableRun } from "../run/anchor-run";
 import { createHash } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { notifyTenantUsers } from "../../services/push";
@@ -34,6 +35,7 @@ import {
   waitingStamp,
   type ExactAction,
 } from "../approval/exact-action";
+import { askedAgainMark, closeFallen } from "../approval/decider-right";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { approvalsWait } from "../approval/wait-switch";
 import { readApprovalPauseMarker, readCheckpointMessages } from "./approval-resume";
@@ -147,7 +149,7 @@ export function stepCard(input: Pick<StepGateInput, "stepIndex" | "stepName" | "
       tool: typeof c.tool === "string" ? c.tool : null,
       risk: typeof c.risk === "string" ? c.risk : null,
       needsApproval: !isExplicitlyOff(c.needsApproval),
-    } as never,
+    } satisfies Prisma.InputJsonObject,
   };
 }
 
@@ -203,9 +205,11 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 
   if (approvalsWait() && !input.delivery?.rerunOf && await parkedAfterYes(input, actionHash)) return { proceed: true, gated: true, resumeOnly: true };
 
+  const { description, metadata } = stepCard(input);
   // One transaction with the run's wait (openCard). An open card for the same action is used again: putting the step back in the queue
   // makes no second one.
   const card = await openCard(input.runId, input.tenantId, async (tx) => {
+    await closeFallen(tx, input, grant.lapsed ?? []);
     const open = await tx.approval.findFirst({
       where: { runId: input.runId, tenantId: input.tenantId, actionHash, status: "PENDING" }, select: { id: true },
     });
@@ -215,7 +219,8 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
         runId: input.runId,
         type: "SPEND",
         amountUsd: null as never,
-        ...stepCard(input),
+        description,
+        metadata: { ...metadata, ...askedAgainMark(grant.lapsed) },
         status: "PENDING",
         ...waitingStamp(action),
         tenantId: input.tenantId,

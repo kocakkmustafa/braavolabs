@@ -10,7 +10,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 const subject = "a".repeat(64);
@@ -115,7 +115,7 @@ describe.skipIf(!hasTestDb)("ENT-06 b paid tools on the pinned MCP path", () => 
       return inTenant(() => executeToolRaw(toolName, input, context as Parameters<typeof executeToolRaw>[2]));
     };
     const approve = async (id: string) => {
-      await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedAt: new Date() } });
+      await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
       await db.run.update({ where: { id: run.id }, data: { status: "RUNNING" } });
     };
     const rows = (action: string) => db.activityLog.findMany({ where: { tenantId, resourceId: run.id, action } });

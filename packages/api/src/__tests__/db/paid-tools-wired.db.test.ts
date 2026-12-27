@@ -13,7 +13,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, o
 import { PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, TEST_DB_URL, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, TEST_DB_URL, type Seed, decider } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -131,7 +131,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     ({ runId: r.runId, runStepId: r.stepId, companyId: seed.companyId, tenantId: seed.tenantId, autonomy: "AUTONOMOUS", sequential: true, spend: spendOf(), ...over }) as never;
   const withCompany = (n: Name) => ({ ...inputOf(n), companyId: seed.companyId });
   const approve = async (approvalId: string, runId: string) => {
-    await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedAt: new Date() } });
+    await db.approval.update({ where: { id: approvalId, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
   };
   const replay = (r: { runId: string; stepId: string }, approvalId: string, name: Name, over: Record<string, unknown> = {}) =>

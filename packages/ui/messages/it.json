@@ -127,6 +127,7 @@
       "refreshErrorBody": "L'elenco qui sotto potrebbe non essere aggiornato. Riprova.",
       "retryLoad": "Riprova",
       "reading": {
+        "askedAgain": "Era già stato approvato, ma la persona, o il dispositivo che ha usato, non può più approvare qui. Non è stato fatto nulla, quindi viene chiesto di nuovo.",
         "makeReplay": "Make lo ripete con i vecchi dati sulla versione attuale dello scenario.",
         "target": "Destinazione completa",
         "agentText": "Testo dell’agente",

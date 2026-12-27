@@ -26,6 +26,7 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { notifyTenantUsers } from "../../services/push";
 import { canonicalize, computeActionHash, consumeGrant, isExactActionApprovalEnabled, waitingStamp, type ExactAction } from "../approval/exact-action";
+import { askedAgainMark, closeFallen } from "../approval/decider-right";
 import { grantClockIn } from "../approval/grant-clock";
 import { approvalsWait } from "../approval/wait-switch";
 import { nonExecutableRun } from "../run/anchor-run";
@@ -200,11 +201,12 @@ async function openOrAsk(tx: Prisma.TransactionClient, action: ExactAction, stor
     return { kind: "open" };
   }
 
+  await closeFallen(tx, action, grant.lapsed ?? []);
   const open = await tx.approval.findFirst({ where: { ...mine, status: "PENDING" }, select: { id: true } });
   if (!open) {
     const card = await tx.approval.create({ data: {
       runId, type: "SPEND", status: "PENDING", description: title,
-      metadata,
+      metadata: { ...metadata, ...askedAgainMark(grant.lapsed) },
       ...waitingStamp(action),
     } });
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.requested", resource: "run_step", details: { ...details, approvalId: card.id } } });

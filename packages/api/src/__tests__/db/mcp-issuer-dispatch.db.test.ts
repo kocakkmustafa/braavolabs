@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, decider } from "./db-harness";
 import { installIssuerRole, issuerTransaction } from "./mcp-issuer-role";
 
 const send = vi.hoisted(() => vi.fn());
@@ -109,7 +109,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("MCP issuer to dispat
         const ask = await call(tool, q);
         expect(ask).toMatchObject({ status: "PENDING_APPROVAL" });
         expect(provider.calls).toHaveLength(before);
-        await db.approval.update({ where: { id: ask.approvalId!, run: { tenantId } }, data: { status: "APPROVED", decidedAt: new Date() } });
+        await db.approval.update({ where: { id: ask.approvalId!, run: { tenantId } }, data: { status: "APPROVED", decidedBy: await decider(db, { tenantId, companyId }), decidedAt: new Date() } });
         await running();
         return ask.approvalId!;
       };

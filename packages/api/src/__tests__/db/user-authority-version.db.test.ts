@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, signedWith } from "./db-harness";
 
 bindEnvToTestDb();
 const redisUrl = process.env.TEST_REDIS_URL;
@@ -70,12 +70,13 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
       policyRevision: await inTenant((tx) => m.policy.currentPolicyRevision(tx)),
       toolName: "browser.read", origin: "https://example.org", mode: "auto", baseline: "inherit",
       restriction: "inherit", costMicros: 0, thresholdMicros: 1 });
+    const signed = await signedWith(db, { tenantId, userId }, "desktop");
     const scope = await question();
     async function answer(asked = scope, duration: "always" | "once" = "always") {
       const choice = { duration, surface: "desktop", actionHash: `v1:${"1".repeat(64)}`, expiresAt: Date.now() + 600_000 };
       const { id } = await db.approval.create({ data: { ...m.exact.buildApprovalStamp(m.policy.permissionAction(asked, choice)),
         runId, type: "INPUT", status: "APPROVED", description: "Synthetic", decidedBy: userId, decidedAt: new Date(),
-        decidedChannel: "desktop", decidedClientId: "client-1" } });
+        ...signed } });
       return { id, claim: (as = asked) => inTenant((tx) => m.policy.claimPermission(tx, as, choice, id)) };
     }
     const standing = await answer();
@@ -134,16 +135,16 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
       expect(await (await p.answer(now, duration)).claim()).toBe(true);
     });
 
-  it.each(["true", "false"])("closing the account ends all of it (signing out everywhere: %s)", async (on) => {
+  it.each([["true", "MEMBER"], ["false", "MEMBER"], ["true", "ADMIN"], ["false", "ADMIN"]] as const)("closing the account ends all of it (signing out everywhere: %s, %s)", async (on, role) => {
     vi.stubEnv("SIGN_OUT_EVERYWHERE", on);
     vi.stubEnv("ACCOUNT_CLOSURE", "true");
-    // A plain member: no write of the role hides that the closure itself counts.
-    const p = await person("MEMBER");
+    // A plain member: no write of the role hides that the closure itself counts. A member cannot say yes, so only the administrator has a stored permission.
+    const p = await person(role, role === "ADMIN");
     const { closeAccount } = await import("../../modules/user/account-closure");
     await m.context.runWithTenant(p.tenantId, () =>
       closeAccount({ userId: p.userId, tenantId: p.tenantId }, { reference: "SUP-1", adminId: randomUUID() }));
     vi.stubEnv("ACCOUNT_CLOSURE", "false");
-    expect(await p.row()).toMatchObject({ authorityVersion: 1, tokenVersion: on === "true" ? 1 : 0 });
+    if (role === "MEMBER") expect(await p.row()).toMatchObject({ authorityVersion: 1, tokenVersion: on === "true" ? 1 : 0 });
     expect(await p.holds()).toBe(false);
     expect(await p.claimWaiting()).toBe(false);
     expect(await p.bound()).toBe(false);
@@ -213,6 +214,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("what ends the stored permissions of a 
       const p = await person();
       const before = (await p.row()).authorityVersion!;
       if (change.tenantId) await db.companyMember.deleteMany({ where: { userId: p.userId } });
+      await db.executorCredential.deleteMany({ where: { userId: p.userId } }); // it is tied to the person and the workspace
       const after = await db.user.update({ where: { id: p.userId }, data: change });
       expect(after.authorityVersion).toBe(before + 1);
       expect(await p.holds()).toBe(false);
