@@ -1,12 +1,12 @@
 /** GUV-01: finishing a sign-in with the second step, and switching it on and off (docs/sign-in-security.md). */
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import type { AuthPayload } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import {
   checkCode, halfSignIn, openAppKey, sealAppKey, signInAgain, stepOf, stillTheSame, takeHandle, useCode, wrongCode,
-  type Account, type GoodCode, type Step,
+  type Account, type GoodCode, type NewLink, type Step,
 } from "../../lib/second-step";
 import { endSessionsData } from "../../lib/session-version";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -32,6 +32,21 @@ function log(tx: Prisma.TransactionClient, { userId, tenantId }: Account, action
   });
 }
 
+const PROVIDER = { googleId: "google", githubId: "github", appleId: "apple", oidcSubject: "company" } as const;
+
+/** The first proof was for this address and an open place: when either changed since, the sign-in starts again. */
+async function writeLink(tx: Prisma.TransactionClient, { userId, tenantId }: Account, { field, subject, email, avatarUrl }: NewLink): Promise<void> {
+  const { count } = await tx.user.updateMany({
+    where: { id: userId, tenantId, email, OR: [{ [field]: null }, { [field]: subject }] },
+    data: { [field]: subject, ...(avatarUrl ? { avatarUrl } : {}) },
+  }).catch((err: unknown) => {
+    // Meanwhile it belongs to another person.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") throw signInAgain();
+    throw err;
+  });
+  if (count !== 1) throw signInAgain();
+}
+
 /** The handle of a half-finished sign-in and a code: the answer of an ordinary sign-in. */
 export async function passSecondStep(handle: string, code: string) {
   const half = await halfSignIn(handle);
@@ -43,7 +58,8 @@ export async function passSecondStep(handle: string, code: string) {
     if (!await takeHandle(handle)) throw signInAgain();
     await tenantTx(async (tx) => {
       if (!await useCode(tx, step, good)) throw signInAgain();
-      await log(tx, half, "passed", { by: good.by });
+      await log(tx, half, "passed", { by: good.by, ...(half.link ? { linked: PROVIDER[half.link.field] } : {}) });
+      if (half.link) await writeLink(tx, half, half.link);
     });
     const { userId, tenantId } = half;
     const { email, name, role, tokenVersion } = step.user;
