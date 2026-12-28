@@ -3843,6 +3843,23 @@ test("BRA-112 compose: migrations run as `aicos` until OWNER_DATABASE_URL names 
   assert.equal(lines.length, 1);
 });
 
+test("BRA-112 migration step: an address of aicos_owner without system scope is refused before anything is applied", () => {
+  const script = readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8");
+  const command = script.match(/^run_candidate_migration\(\) \{[\s\S]*?sh -eu -c \\\n\s+'([^']+)'/m)[1];
+  assert.match(command, /; cd \/app\/packages\/db; exec npx prisma migrate deploy$/);
+  const run = (url) => spawnSync("sh", ["-eu", "-c", command.replace(/cd \/app.*$/, 'echo "$DATABASE_URL"')],
+    { encoding: "utf8", env: { PATH: process.env.PATH, MIGRATE_DATABASE_URL: url } });
+  const base = (role) => `postgresql://${role}:x@postgres:5432/aicos_prod?schema=public`;
+  for (const url of [base("aicos"), `${base("aicos_owner")}&options=-c%20app.system_scope%3Don`]) {
+    assert.equal(run(url).stdout, `${url}\n`);
+    assert.equal(run(url).status, 0);
+  }
+  const refused = run(base("aicos_owner"));
+  assert.equal(refused.status, 64);
+  assert.equal(refused.stdout, "");
+  assert.notEqual(run("").status, 0);
+});
+
 test("BRA-117 compose: worker memory does not exceed the API's, health check is not HTTP, stop grace covers the drain", () => {
   const worker = serviceBlock("worker");
   const api = serviceBlock("api");

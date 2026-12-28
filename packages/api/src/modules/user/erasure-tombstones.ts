@@ -121,7 +121,7 @@ export interface ReapplyClient {
  * not delete at all. Under the restricted runtime role that DELETE therefore
  * matches 0 rows without an error, and an erased account would silently come
  * back. The restore script passes `client` connected as the schema owner
- * (MIGRATE_DATABASE_URL), which is exempt. Whatever the connection, the matches
+ * (MIGRATE_DATABASE_URL), whom that policy does not bind. Whatever the connection, the matches
  * are counted first and a short delete is an error, never a silent 0.
  */
 export async function reapplyErasures(

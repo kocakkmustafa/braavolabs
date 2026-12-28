@@ -79,14 +79,14 @@ changes nothing when it does not get it; then try again.
 4. `rls-force.sql`, also with `-X -1 -v ON_ERROR_STOP=1`.
 5. `OWNER_DATABASE_URL` in the host `.env`: the address of `MIGRATE_DATABASE_URL` with the new role and its password, **and with
    `&options=-c%20app.system_scope%3Don` at the end**. Without that option a data change in a migration (`UPDATE`, `DELETE`,
-   `INSERT ... SELECT`) finds no rows and the migration still ends as applied. Schema changes, indexes and the validation of
+   `INSERT ... SELECT`) finds no rows and the migration still ends as applied; the deploy script refuses such an address. Schema changes, indexes and the validation of
    a foreign key do not depend on it.
 6. Read back: `rls-owner-state.sql` names no owner but `aicos_owner`, `aicos_owner_ordinary=true`, and `tables_behind_switch`
    and `forced` are the same number (59 when this was written), `functions_with_full_view=2`. `SELECT count(*) FROM companies` as `aicos_owner` gives 0,
    and all of them with the option. `/health` is ok; one sign-in, one webhook, one schedule, one approval of a paired phone.
 
 Back, in this order: take `OWNER_DATABASE_URL` out; `rls-force-back.sql`; `rls-owner.sql` with `-v new_owner=aicos`;
-`ALTER ROLE aicos_owner NOLOGIN;`. `rls-owner-state.sql` then gives the output of step 1 again, except that the role exists. No
+`ALTER ROLE aicos_owner NOLOGIN;`. `rls-owner-state.sql` then gives the output of step 1 again, except that the role exists, with rights that reach no row. No
 row changes in either direction.
 
 From then on:
@@ -96,6 +96,8 @@ From then on:
   something from a missing row instead of refusing (`retain_ledger_row`, `bump_permission_epoch`); `rls-force.sql` gives these
   two the full view, so that a retained record stays retained. A migration that replaces one of them, or adds another definer
   function of this kind, needs `rls-force.sql` again, or the same two settings in its own text.
+- `ent-07-intake-inventory` and `connector-run-inventory` refuse an address with `options`: give them `INVENTORY_DATABASE_URL`, the
+  same address without them. They declare system scope themselves.
 - `app-role-setup.sql` refuses while the schema belongs to `aicos_owner`: hand back, run it, hand over again.
 - What a superuser creates belongs to the superuser (a grants script with a function in it, a migration without
   `OWNER_DATABASE_URL`). Run `rls-owner.sql` again. After a migration that adds a table behind the switch run `rls-force.sql`
