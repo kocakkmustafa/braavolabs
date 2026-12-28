@@ -45,7 +45,7 @@ machine was too busy to name the difference.
 |---|---|
 | `runs(status, created_at)` | measured again on 2026-12-28, see below: not used in ordinary operation |
 | `memory_items(company_id, status, updated_at DESC, id DESC)` | would serve the memory list (6,199 pages to 5), which a person opens now and then; every recall changes `updated_at`, and one index of that kind is enough |
-| `tenant_connectors(connector_id)` | measured on 2026-12-28, see below: the unique index of the table already answers |
+| `tenant_connectors(connector_id)` | measured on 2026-12-28, see below: a walk through the unique index of the table is enough at this size |
 | other foreign keys to users, agents, companies and connectors | one read of a small table for a rare deletion; not measured |
 
 `runs(pipeline_id)`, `tool_calls(tool_name)` and `memory_items(company_id)` are covered by the new indexes now: each is the first
@@ -69,7 +69,7 @@ the whole operation. On PostgreSQL 18 the same plans and nearly the same pages.
 | | the same, large tenant | 19.5 | 14.6 | 96,228 | 20,304 |
 | `skill_reports(version_id)` | open reports on the page of a skill (`skills-registry/skills.router.ts`) | 1.1 | 0.6 | 960 | 25 |
 | | close the reports of a version | 1.5 | 1.0 | 955 | 6 |
-| | delete a package with three versions | 3.7 | 1.2 | 958 for each version | 12 |
+| | delete a package with three versions (foreign key; no route does it today) | 3.7 | 1.2 | 958 for each version | 12 |
 | `media_assets(company_id)` | delete a company, 50,000 images | 35.5 | 34.8 | 911 | 288 |
 | | the same, 500,000 images | 22.4 | 5.9 | | |
 
@@ -81,7 +81,7 @@ Not taken, with their numbers:
 | Candidate | Measurement |
 |---|---|
 | `runs(status, created_at)` | the search for waiting runs (`run/pending-sweeper.ts`) keeps `runs(status)`: 40 pages and under 0.1 ms with 20 waiting runs, still not used with 200. It is used from about 2,000 waiting runs on and saves 1 ms there, 20 ms at 20,000, once per sweep; for that every run would write 6 MB more of index per 200,000 |
-| `tenant_connectors(connector_id)` | the deletion of a connector finds its installs through `(tenant_id, connector_id, profile)`: 108 pages, 0.09 ms; with the index 62 pages, 0.02 ms; the whole deletion 1.7 and 1.4 ms |
+| `tenant_connectors(connector_id)` | the deletion of a connector finds its installs by walking the whole index `(tenant_id, connector_id, profile)`, which grows with all installs: 108 pages, 0.09 ms; with the index 62 pages, 0.02 ms; the whole deletion 1.7 and 1.4 ms |
 
 Cost: 2 MB together on this data. 20,000 inserted approvals took 0.33 s with their index and 0.27 s without.
 
@@ -170,4 +170,4 @@ file took it as well. The tables were empty.
 
 Tried before on 2026-12-26 with the Prisma of this repository and PostgreSQL 18 on small made-up tables: the limits of an earlier file were in force in a
 later one; an open transaction stopped the build after 3 s (P3018) and left it `INVALID`; without the drop the next run was green and
-the index still `INVALID`. Not tried: the 30 s limit on a large table, and PostgreSQL 16.
+the index still `INVALID`. Not tried: the 30 s limit on a large table, and PostgreSQL 16 for the first nine (the three of 2026-12-28 were tried on it, see their section).
