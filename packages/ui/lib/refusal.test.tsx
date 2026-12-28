@@ -176,6 +176,11 @@ describe("the answer a Stop left behind", () => {
     for (const text of [own.stoppedAnswer, "gpt-oss-120b", own.stoppedAnswerNote, "It is &lt;b&gt;42&lt;/b&gt;."]) expect(html).toContain(text.replace(/'/g, "&#x27;"));
     expect(html).toContain('dir="auto"');
   });
+  it.each(locales)("%s says of a failed further model that it failed, not that the work was stopped", locale => {
+    const html = show({ status: "FAILED", output: { stoppedAnswer: { ...output.stoppedAnswer, failed: true } } }, false, locale), own = messages(locale).surface.refusal;
+    for (const text of [own.stoppedAnswer, own.failedAnswerNote, "It is &lt;b&gt;42&lt;/b&gt;."]) expect(html).toContain(text.replace(/'/g, "&#x27;"));
+    expect(html).not.toContain(own.stoppedAnswerNote.replace(/'/g, "&#x27;"));
+  });
   it("only where the step has no result: not while the run goes on, nor of a step that ended well", () => {
     expect(show({ status: "FAILED", output }, true)).toContain("42");
     expect(show({ status: "PENDING", output }, true)).toBe("");

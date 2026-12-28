@@ -114,15 +114,16 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
   return reason.code === "MONTH_LIMIT_REACHED" ? withScope(said, reason.params, t) : said;
 }
 
-export type StoppedAnswer = { text: string; model: string | null };
+/** `failed`: the next model failed; otherwise the work was stopped. */
+export type StoppedAnswer = { text: string; model: string | null; failed: boolean };
 
-/** The answer of an earlier model that a Stop left behind (api `modules/pipeline/stopped-answer.ts`). Only of a step without a result:
+/** The answer of an earlier model that a Stop or a failed further model left behind (api `modules/pipeline/stopped-answer.ts`). Only of a step without a result:
  * a step that waits in a running run is asked again, and a finished one has its own result. */
 export function readStoppedAnswer(step: { status: string; output?: unknown }, live: boolean): StoppedAnswer | null {
   if (step.status !== "FAILED" && (step.status !== "PENDING" || live)) return null;
-  const kept = (step.output as { stoppedAnswer?: { text?: unknown; model?: unknown } | null } | null | undefined)?.stoppedAnswer;
+  const kept = (step.output as { stoppedAnswer?: { text?: unknown; model?: unknown; failed?: unknown } | null } | null | undefined)?.stoppedAnswer;
   if (typeof kept?.text !== "string" || !kept.text.trim()) return null;
-  return { text: kept.text, model: typeof kept.model === "string" && kept.model ? kept.model : null };
+  return { text: kept.text, model: typeof kept.model === "string" && kept.model ? kept.model : null, failed: kept.failed === true };
 }
 
 export type Said = { said: string; detail: string | null };

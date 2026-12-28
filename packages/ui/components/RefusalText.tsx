@@ -13,14 +13,14 @@ export function RefusalText({ kind, text, reason, stepError, t }: { kind: "run" 
   return <SaidText {...saidRefusal(kind, text, reason, t as Say, locale, stepError)} />;
 }
 
-/** The answer that was already paid for when a Stop ended the step, marked as what it is. */
+/** The answer that was already paid for when a Stop or a failed further model ended the step, marked as what it is. */
 export function StoppedAnswerText({ step, live, t }: { step: { status: string; output?: unknown }; live: boolean; t: unknown }) {
   const answer = readStoppedAnswer(step, live), say = t as Say;
   if (!answer) return null;
   return (
     <section className="px-4 pb-4">
       <h4 className="bv-micro mb-2">{say("surface.refusal.stoppedAnswer")}{answer.model && <> · <bdi>{answer.model}</bdi></>}</h4>
-      <p className="text-xs mb-2" style={{ color: "var(--color-on-surface-variant)", lineHeight: 1.6 }}>{say("surface.refusal.stoppedAnswerNote")}</p>
+      <p className="text-xs mb-2" style={{ color: "var(--color-on-surface-variant)", lineHeight: 1.6 }}>{say(`surface.refusal.${answer.failed ? "failedAnswerNote" : "stoppedAnswerNote"}`)}</p>
       <div
         dir="auto"
         className="text-sm rounded-xl p-3 whitespace-pre-wrap"

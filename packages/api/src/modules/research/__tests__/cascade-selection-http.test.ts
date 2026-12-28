@@ -6,13 +6,15 @@ import express from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
-import { currentTenantContext } from "../../../lib/tenant-context";
+import { randomUUID } from "node:crypto";
+import { currentTenantContext, runWithTenant } from "../../../lib/tenant-context";
 
 // lib/encryption reads process.env.ENCRYPTION_KEY at call time (not the mocked env module);
 // set the same synthetic key here so the suite does not depend on CI-provided variables.
 vi.hoisted(() => { process.env.ENCRYPTION_KEY = "cascade-http-synthetic-encryption-key-at-least-32"; });
 const m = vi.hoisted(() => ({member: vi.fn(), configs: vi.fn(), company: vi.fn(), session: vi.fn(),
-  research: vi.fn(), compare: vi.fn(), run: vi.fn(), incr: vi.fn(), expire: vi.fn()}));
+  research: vi.fn(), compare: vi.fn(), run: vi.fn(), incr: vi.fn(), expire: vi.fn(),
+  held: new Map<string, string>(), log: new Map<string, {id: string; details: unknown; createdAt: Date}>()}));
 vi.mock("../../../config/env", () => ({env: {
   JWT_SECRET: "cascade-http-synthetic-jwt-secret-at-least-32",
   ENCRYPTION_KEY: "cascade-http-synthetic-encryption-key-at-least-32",
@@ -21,14 +23,29 @@ vi.mock("../../../config/env", () => ({env: {
 vi.mock("../../../lib/db", () => ({prisma: {
   user: {findFirst: m.member}, userAIConfig: {findMany: m.configs},
   company: {findFirst: m.company}, webResearchSession: {findFirst: m.session},
+  activityLog: {
+    createMany: async ({data: [entry]}: {data: {id: string; details: unknown}[]}) => {
+      if (!entry || m.log.has(entry.id)) return {count: 0};
+      m.log.set(entry.id, {...entry, createdAt: new Date()}); return {count: 1};
+    },
+    create: async ({data}: {data: {id: string; details: unknown}}) => {m.log.set(data.id, {...data, createdAt: new Date()}); return {id: data.id};},
+    findFirst: async ({where}: {where: {id: string}}) => m.log.get(where.id) ?? null,
+  },
 }}));
-vi.mock("../../../lib/redis", () => ({redis: {incr: m.incr, expire: m.expire}}));
+vi.mock("../../../lib/redis", () => ({redis: {incr: m.incr, expire: m.expire,
+  set: async (name: string, value: string) => {m.held.set(name, value); return "OK";},
+  get: async (name: string) => m.held.get(name) ?? null,
+  exists: async (name: string) => m.held.has(name) ? 1 : 0,
+  del: async (name: string) => m.held.delete(name) ? 1 : 0}}));
 vi.mock("../../../lib/logger", () => ({logger: {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}}));
 vi.mock("../../agent/claude", () => ({runAgentLoop: m.run}));
 vi.mock("../research.service", () => ({startResearch: m.research, startCompare: m.compare}));
 import { researchRouter } from "../research.router";
-import { runTenantSelectedCascade } from "../cascade.service";
+import { runTenantCascade, runTenantSelectedCascade } from "../cascade.service";
+import { SpendBlocked } from "../../../lib/provider-reservation";
+import { TeamModelDenied } from "../../../services/team-model-policy";
 import { AppError, errorHandler } from "../../../middleware/error";
+import { LATER_MODEL_FAILED } from "../../pipeline/stopped-answer";
 import { ScopeStopError } from "../../pipeline/scope-stop-guard";
 import { encryptForTenant } from "../../../lib/encryption";
 import { env } from "../../../config/env";
@@ -61,7 +78,7 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>(resolve => server?.listening ? server.close(() => resolve()) : resolve()));
 beforeEach(() => {
-  vi.clearAllMocks(); env.OFFLINE_MODE = false;
+  vi.clearAllMocks(); m.held.clear(); m.log.clear(); env.OFFLINE_MODE = false;
   m.member.mockImplementation(async ({where, select}) => {
     expect(currentTenantContext()).toEqual({kind: "tenant", tenantId: where.tenantId});
     expect(select).toEqual({id: true, tenantId: true, role: true});
@@ -279,10 +296,13 @@ describe("HTTP validation and shared legacy boundaries", () => {
   });
 });
 
-describe("a Stop at a later model", () => {
+describe("a Stop or a fault at a later model", () => {
   const LOW = "I cannot answer that, insufficient information.";
   /** Each model in its order: a text is its answer, an error ends its call. */
-  const ask = async (...calls: (string | Error)[]) => {
+  const SECOND = "Perhaps it is the second one, I am not sure about that.";
+  const ask = (...calls: (string | Error)[]) => askAt("/cascade", ...calls);
+  const askAt = async (path: string, ...calls: (string | Error)[]) => {
+    m.run.mockClear();
     m.configs.mockResolvedValue([row("ZHIPU", "glm-4.7-flash"), row("CEREBRAS", "gpt-oss-120b", 1), row("ANTHROPIC", "claude-opus-4", 2)]);
     let i = 0;
     m.run.mockImplementation(async config => {
@@ -290,7 +310,7 @@ describe("a Stop at a later model", () => {
       if (typeof next !== "string") throw next;
       return completion(config.aiConfigOverride.provider, config.aiConfigOverride.model, next);
     });
-    const result = await request("/cascade", {prompt: payload.prompt});
+    const result = await request(path, {prompt: payload.prompt});
     expect(m.run).toHaveBeenCalledTimes(calls.length);
     return {...result, asked: m.run.mock.calls.map(([config]) => config.aiConfigOverride.provider as string)};
   };
@@ -310,5 +330,74 @@ describe("a Stop at a later model", () => {
     expect(result.status).toBe(409);
     expect(result.body).not.toHaveProperty("stoppedAnswer");
     expect(result.body.errorReason.params).not.toHaveProperty("mayHaveCost");
+  });
+  it("of a later model that fails by an ordinary fault: the paid answer, the failure in plain words, and that it may have cost money", async () => {
+    const result = await ask(LOW, new Error("synthetic-private-diagnostic"));
+    expect(result.status).toBe(500);
+    expect(result.body).toMatchObject({error: LATER_MODEL_FAILED, stoppedAnswer: {text: LOW, provider: result.asked[0], model: expect.any(String), failed: true}});
+    expect(result.body.error).toMatch(/failed.*may have cost money/);
+    expect(result.body).not.toHaveProperty("answer");
+    expect(JSON.stringify(result.body)).not.toContain("synthetic-private-diagnostic");
+  });
+  it("of a failed third model: the better one of the two paid answers", async () => {
+    const result = await ask(LOW, SECOND, new Error("fetch failed"));
+    expect(result.body.stoppedAnswer).toMatchObject({text: expect.any(String), provider: result.asked[1], failed: true});
+  });
+  it("an error of a later model that looks like a fault of the request is not told as one", async () => {
+    for (const err of [new SyntaxError("Unexpected end of JSON input"), new Error("CORS"), Object.assign(new Error("x"), {type: "entity.too.large"})]) {
+      expect(await ask(LOW, err)).toMatchObject({status: 500, body: {error: LATER_MODEL_FAILED, stoppedAnswer: {text: LOW, failed: true}}});
+    }
+  });
+  it("a later model that is no longer offered keeps its sentence and code, and the paid answer goes along", async () => {
+    const error = retiredModelMessage("OPENAI", "gpt-4o");
+    const result = await ask(LOW, Object.assign(new Error(error), {name: "ProviderHttpError", provider: "OPENAI", model: "gpt-4o"}));
+    expect(result).toMatchObject({status: 400, body: {error, code: "MODEL_NOT_OFFERED", stoppedAnswer: {text: LOW, failed: true}}});
+  });
+  it("a fault of the first model, or after an empty first answer, stays the plain failure it was", async () => {
+    for (const calls of [[new Error("fetch failed")], ["  ", new Error("fetch failed")]]) {
+      const result = await ask(...calls);
+      expect(result.status).toBe(500); expect(result.body).toEqual({error: "Internal server error"});
+    }
+  });
+  it("a refusal of a later model with a reason of its own stays as it was", async () => {
+    const team = await ask(LOW, new TeamModelDenied());
+    expect(team.status).toBe(403);
+    expect(team.body).toEqual({error: "Team model policy denied dispatch", code: "TEAM_MODEL_DENIED", errorReason: {code: "TEAM_MODEL_DENIED", params: {mayHaveCost: 1}}});
+    const closed = await ask(LOW, new AppError(409, "Conversation is closed"));
+    expect(closed.status).toBe(409); expect(closed.body).toEqual({error: "Conversation is closed"});
+  });
+  it("a limit that refuses a later model is no fault: under the cap the question ends well with the paid answer", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    try {
+      const result = await ask(LOW, new SpendBlocked("tenant"));
+      expect(result).toMatchObject({status: 200, body: {answer: LOW, stoppedReason: "budget-cap", totalCostUsd: 0.0123, attempts: [{costUsd: 0.0123}]}});
+      expect(result.body).not.toHaveProperty("stoppedAnswer");
+    } finally {vi.unstubAllEnvs();}
+  });
+  it("a used-up budget of the question asks no further model and ends well", async () => {
+    m.configs.mockResolvedValue([row("ZHIPU", "glm-4.7-flash"), row("ANTHROPIC", "claude-opus-4", 1)]);
+    m.run.mockImplementation(async config => completion(config.aiConfigOverride.provider, config.aiConfigOverride.model, LOW));
+    expect(await request("/cascade", {prompt: payload.prompt, budgetUsdCap: 0.01})).toMatchObject({status: 200, body: {answer: LOW, stoppedReason: "budget-cap"}});
+    expect(m.run).toHaveBeenCalledOnce();
+  });
+  it("the same press again gets the same answer and asks no model a second time", async () => {
+    const path = `/cascade?once=${randomUUID()}`;
+    const first = await askAt(path, LOW, new Error("fetch failed"));
+    expect(first).toMatchObject({status: 500, body: {stoppedAnswer: {text: LOW, failed: true}}});
+    const again = await request(path, {prompt: payload.prompt});
+    expect([again.status, again.body]).toEqual([first.status, first.body]);
+    expect(m.run).toHaveBeenCalledTimes(2);
+    // On record is only that it failed, not the text of the answer.
+    expect(JSON.stringify([...m.log.values()])).not.toContain(LOW);
+  });
+  it("each call is recorded once as before: the paid one settled, the failed one told as failed", async () => {
+    m.configs.mockResolvedValue([row("ZHIPU", "glm-4.7-flash"), row("ANTHROPIC", "claude-opus-4", 1)]);
+    m.run.mockResolvedValueOnce(completion("ZHIPU", "glm-4.7-flash", LOW)).mockRejectedValueOnce(new Error("fetch failed"));
+    const calls = {open: vi.fn(async (provider: string) => provider), settle: vi.fn(async () => {}), failed: vi.fn(async () => {})};
+    const err = await runWithTenant(TENANT, () => runTenantCascade(TENANT, payload.prompt, {calls})).catch((e: unknown) => e);
+    expect((err as Error).message).toBe("fetch failed");
+    expect(calls.open.mock.calls.map(([provider]) => provider)).toEqual(["ZHIPU", "ANTHROPIC"]);
+    expect(calls.settle.mock.calls).toEqual([["ZHIPU", expect.objectContaining({inputTokens: 1, outputTokens: 1})]]);
+    expect(calls.failed.mock.calls).toEqual([["ANTHROPIC", err]]);
   });
 });

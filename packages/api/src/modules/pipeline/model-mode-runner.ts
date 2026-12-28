@@ -195,7 +195,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     if (allow.reason) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
 
     const strong = await runLoop({ ...loopParams, model: strongModel, budgetUsd: allow.usd }).catch((err: unknown) => {
-      // The first answer is paid for: a Stop at the second model must not lose it.
+      // The first answer is paid for: a Stop or a fault at the second model must not lose it.
       throw keepAnswer(err, { text: cheap.finalContent ?? "", provider: clip(cheap.provider), model: clip(cheap.model ?? cheapModel) });
     });
     const merged: AgentLoopResult = {
