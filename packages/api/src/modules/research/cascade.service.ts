@@ -51,7 +51,9 @@
  *
  * Failure handling: a per-candidate dial failure (network error, revoked
  * key, rate limit) is NOT caught here — it propagates out of `runCascade`
- * and the whole cascade call fails. Silently degrading a dial failure into
+ * and the whole cascade call fails. When an earlier model had already
+ * answered, that paid answer travels beside the error, marked as such
+ * (pipeline/stopped-answer.ts); it is never the result. Silently degrading a dial failure into
  * "confidence 0, cost 0" would let a broken cheap-tier key masquerade as a
  * legitimate low-confidence answer instead of surfacing the real error; the
  * router below turns it into a normal error response.
@@ -313,7 +315,7 @@ async function runCascadeWithLinks(
 
   const { sessionId = randomUUID(), ...scope } = opts.scope ?? {};
   let effectiveReasoningEffort: ModelSelection["reasoningEffort"];
-  // The best answer so far, chosen like the cascade chooses its result: a Stop at a later model must not lose it.
+  // The best answer so far, chosen like the cascade chooses its result: a Stop or a fault at a later model must not lose it.
   let best: (StoppedAnswer & { confidence: number }) | undefined;
   const run: CascadeRunner = async (model) => {
     const link = linkByModelId.get(model.id);

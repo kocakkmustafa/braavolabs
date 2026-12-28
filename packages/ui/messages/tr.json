@@ -3969,6 +3969,7 @@
       "handoff": "Kararınız kaydedildi, ancak devir tamamlanmadı. Çalıştırmayı yeniden başlatmadan önce durumuna bakın.",
       "stoppedAnswer": "Daha önce sorulan modelin yanıtı",
       "stoppedAnswerNote": "İş, sonraki model yanıt vermeden durduruldu. Bu yalnızca daha önce sorulan bir modelin yanıtıdır. Eksik ya da yanlış olabilir ve ücretli olmuş olabilir.",
+      "failedAnswerNote": "Sonraki model yanıt veremedi. Bu yalnızca daha önce sorulan bir modelin yanıtıdır. Eksik ya da yanlış olabilir ve ücretli olmuş olabilir.",
       "general": "Sunucunun iletisi:"
     }
   },

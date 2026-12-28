@@ -5,7 +5,7 @@ import { logger } from "../lib/logger";
 import { isRetiredRefusal } from "../lib/retired-models";
 import { SECOND_STEP_REQUIRED, secondStepMessageFor } from "../lib/second-step-copy";
 import { ScopeStopError } from "../modules/pipeline/scope-stop-guard";
-import { stoppedAnswerField } from "../modules/pipeline/stopped-answer";
+import { keptAnswer, LATER_MODEL_FAILED, stoppedAnswerField } from "../modules/pipeline/stopped-answer";
 import { spendRefusalStatus, thrownReason } from "../modules/spend-cap/refusal-reason";
 import { isSpendBlocked, SPEND_STOPPED, SPEND_STOPPED_STATUS, spendStopScope, spendStopScopeOfError } from "../modules/spend-cap/spend-stop";
 
@@ -105,7 +105,14 @@ export function errorHandler(
 
   // The workspace's own choice of a model that its provider has ended: the person can change it.
   if (isRetiredRefusal(err)) {
-    res.status(400).json({ error: err.message, code: "MODEL_NOT_OFFERED" });
+    res.status(400).json({ error: err.message, code: "MODEL_NOT_OFFERED", ...stoppedAnswerField(err) });
+    return;
+  }
+
+  // A later model failed and an earlier one had answered: its paid answer goes along. Still a 500, the question did not succeed.
+  if (keptAnswer(err)) {
+    logger.error({ err, path: req.path, method: req.method, requestId: req.id }, "A later model failed");
+    res.status(500).json({ error: LATER_MODEL_FAILED, requestId: req.id, ...stoppedAnswerField(err) });
     return;
   }
 

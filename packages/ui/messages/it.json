@@ -3969,6 +3969,7 @@
       "handoff": "La tua decisione è stata salvata, ma il passaggio non è stato completato. Guarda lo stato dell’esecuzione prima di avviarla di nuovo.",
       "stoppedAnswer": "Risposta di un modello precedente",
       "stoppedAnswerNote": "Il lavoro è stato fermato prima che un altro modello rispondesse. Questa è solo la risposta di un modello interrogato prima. Può essere incompleta o errata e potrebbe essere costata denaro.",
+      "failedAnswerNote": "Un altro modello non è riuscito a rispondere. Questa è solo la risposta di un modello interrogato prima. Può essere incompleta o errata e potrebbe essere costata denaro.",
       "general": "Messaggio del server:"
     }
   },

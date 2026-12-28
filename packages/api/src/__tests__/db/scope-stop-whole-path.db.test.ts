@@ -11,7 +11,7 @@
  *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
  *   S7  a run ended by a hard stop whose step still works: the Stop ends that step too, the run keeps its own reason
  *   S8  a Stop pressed several times pushes once
- *   S9  a Stop between the two models of a cascade: no second call, the first answer is kept with the step
+ *   S9  a Stop between the two models of a cascade: no second call, the first answer is kept with the step; also when the second fails
  *   H   the hard stop of one run, with the switch OFF: no further turn, its own end stays, its approvals end with it
  */
 import { randomUUID } from "node:crypto";
@@ -463,6 +463,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       wire.answer = "";
       wire.during = undefined;
       vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
       await db.agent.update({ where: { id: agentId }, data: { tools: [TOOL], model: before, modelMode: null, modelModeConfig: Prisma.DbNull } });
     });
     const kept = { stoppedAnswer: { text: FIRST, provider: "CEREBRAS", model: "gpt-oss-120b" } };
@@ -486,6 +487,27 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       const read = await call("GET", `/runs/${over.id}`);
       expect(read.body.steps[0].output).toEqual(kept);
       expect(Number(over.steps[0].costUsd)).toBeGreaterThan(0); // what the first answer cost stays counted
+    }, LONG);
+
+    it.each([
+      ["the spend limits off", "false", "gpt-oss-120b", "zai-glm-4.7", []],
+      // Only a model with a list price is held: an answered call is settled, a failed one stays held at its maximum.
+      ["the spend limits on, a list price for the first", "true", "gpt-oss-120b", "zai-glm-4.7", [{ model: "gpt-oss-120b", state: "settled" }]],
+      ["the spend limits on, a list price for the second", "true", "zai-glm-4.7", "gpt-oss-120b", [{ model: "gpt-oss-120b", state: "open" }]],
+    ] as const)("the second model fails, %s: the step fails as before, and the first answer is handed over marked as that", async (_name, cap, first, second, held) => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+      await db.agent.update({ where: { id: agentId }, data: { model: second, modelModeConfig: { cheapModel: first } } });
+      wire.during = async () => { if (wire.calls > 1) throw new Error("socket hang up"); };
+      const over = await ended(await startRun());
+      const failed = { stoppedAnswer: { text: FIRST, provider: "CEREBRAS", model: first, failed: true } };
+      expect(over).toMatchObject({ status: "FAILED", steps: [{ status: "FAILED", output: failed }] });
+      expect(over.steps).toHaveLength(1);
+      expect(wire.calls).toBe(2);
+      const holds = await db.spendHold.findMany({ where: { tenantId: seed.tenantId, runId: over.id }, select: { model: true, state: true }, orderBy: { model: "asc" } });
+      expect(holds).toEqual(held);
+      expect((await call("GET", `/runs/${over.id}`)).body.steps[0].output).toEqual(failed);
+      expect(Number(over.steps[0].costUsd)).toBeGreaterThan(0);
+      expect(JSON.stringify(over.output)).not.toContain(FIRST); // never the result of the run
     }, LONG);
 
     it("a hard stop of the run does the same", async () => {

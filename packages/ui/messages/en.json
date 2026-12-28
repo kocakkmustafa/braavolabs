@@ -3969,6 +3969,7 @@
       "handoff": "Your decision was saved, but the takeover was not completed. Look at the state of the run before you start it again.",
       "stoppedAnswer": "Answer of an earlier model",
       "stoppedAnswerNote": "The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
+      "failedAnswerNote": "A further model failed to answer. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
       "general": "The server’s message:"
     }
   },
