@@ -267,6 +267,7 @@ STRIPE_WEBHOOK_SECRET TENANT_CONTEXT_FAIL_CLOSED TIKTOK_CLIENT_KEY TIKTOK_CLIENT
 /** Every other newly passed name, whatever its default is. Each needs a reason why it is no switch. */
 const NOT_A_SWITCH = {
   PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
+  OWNER_DATABASE_URL: "the address of the owner of the schema, not an on/off switch; empty keeps the address of today",
   RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
   EXECUTOR_DISPATCH_KEY: "a key, used only with EXECUTOR_CONTRACT", EXECUTOR_DISPATCH_KID: "the name of that key",
   TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
