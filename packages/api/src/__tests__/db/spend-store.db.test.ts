@@ -433,21 +433,27 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
       const transcript = (turn: number) => f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimStartedAt, transcript: { turn } } });
       await transcript(0);
       await expect(base()).resolves.toBe(0);
-      const unpriced = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
-        action: "model.cost.unknown", details: { runStepId: stepId } } });
-      await expect(base()).rejects.toThrow("unverified checkpoint");
-      // A send that failed on the company's key is on record and does not end the step; one that ended it does.
-      const mark = (details: object) => f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: stepId, ...details } } });
-      await mark({ answered: false, stepContinues: true });
+      // A request of unknown price: these records are never changed or removed, so each stand is written once.
+      const mark = (db: typeof f.db, tenant: string, run: string, details: object) => db.activityLog.create({ data: { tenantId: tenant,
+        actor: "system", resource: "run", resourceId: run, action: "model.cost.unknown", details } });
+      // A send that failed on the company's key is on record and does not end the step; nor does one of another step.
+      await mark(f.db, tenantId, runId, { runStepId: stepId, answered: false, stepContinues: true });
       await expect(base()).resolves.toBe(0);
-      const answered = await f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
-        action: "model.cost.unknown", details: { runStepId: stepId } } });
-      await expect(base()).rejects.toThrow("unverified checkpoint");
-      await f.db.activityLog.delete({ where: { id: answered.id } });
-      await mark({ answered: false });
-      await expect(base()).rejects.toThrow("unverified checkpoint");
-      await f.db.activityLog.update({ where: { id: unpriced.id }, data: { details: { runStepId: randomUUID() } } });
+      await mark(f.db, tenantId, runId, { runStepId: randomUUID() });
       await expect(base()).resolves.toBe(0);
+      // One that was answered, or that ended the step, does, also beside one that did not.
+      for (const records of [[{}], [{ answered: false }], [{ answered: false, stepContinues: true }, {}]]) {
+        const g = await setup();
+        try {
+          const a = g.admissions[0];
+          const startedAt = new Date(a.claimAt.getTime() + 10);
+          await g.db.runStep.update({ where: { id: a.stepId }, data: { startedAt, transcript: { turn: 0 } } });
+          const stand = () => runWithTenant(g.tenantId, () => resumedTurnBase({ tenantId: g.tenantId, runId: a.runId, runStepId: a.stepId, claimStartedAt: startedAt }));
+          await expect(stand()).resolves.toBe(0);
+          for (const details of records) await mark(g.db, g.tenantId, a.runId, { runStepId: a.stepId, ...details });
+          await expect(stand()).rejects.toThrow("unverified checkpoint");
+        } finally { await g.dispose(); }
+      }
       await transcript(-1);
       await expect(base()).rejects.toThrow("unverified checkpoint");
       await f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimAt } });

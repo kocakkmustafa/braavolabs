@@ -36,6 +36,9 @@ describe.skipIf(!hasTestDb || !redisUrl)("BRA-067 — account deletion over HTTP
     const { errorHandler } = await import("../../middleware/error");
     const { redis } = await import("../../lib/redis");
     const { parseLedger } = await import("../../modules/user/erasure-tombstones");
+    // Only the per-address counter of this route: other files count in the same Redis at the same time.
+    const counted = await redis.keys("rl:refresh:*");
+    if (counted.length) await redis.del(...counted);
     const app = express();
     app.use(express.json());
     app.use("/api/v1/users", userRouter);

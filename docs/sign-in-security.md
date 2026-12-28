@@ -97,6 +97,11 @@ not count: a new `token_version` and nothing else. The events below that must co
 2. The handle and a code give the same answer as an ordinary sign-in. The handle works once.
 3. A closed account is told so only after the step, so the pass is no way around it.
 
+- **A new provider or company account** that arrives with the address of somebody with the second step is not linked by the
+  address. It waits in the record of the handle, and the right code links it, in the write that uses the code up. Until then
+  nothing of the person changes. When the address changed, another account of that provider was linked, or the new one
+  belongs to somebody else by then, nothing is linked, the code stays good and the sign-in starts again. The answer to the client is the same as at every
+  other sign-in. The log line of the step names the provider (`linked`).
 - **Codes:** six digits, 30 seconds, one step of clock drift each way. A code works once: the last used step is stored
   and only a later one is accepted, in one conditional write.
 - **Tries:** counted before the code is looked at. 5 for a handle, 5 in 15 minutes and 20 a day for an account. The

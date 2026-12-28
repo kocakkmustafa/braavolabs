@@ -137,6 +137,17 @@ export async function seedTenant(db: PrismaClient, label: string): Promise<Seed>
   return { tenantId, companyId: company.id, pipelineId: pipeline.id };
 }
 
+/**
+ * Takes spend records out of a test's way so that it can go on as if they had never been written. The database refuses this to
+ * everybody (20261228010000); only the superuser of a throw-away database can put its triggers aside, for this one transaction.
+ */
+export async function forgetSpend(db: PrismaClient, table: "activity_log" | "run_model_costs", column: "id" | "run_id" | "resource_id", value: string): Promise<void> {
+  await db.$transaction([
+    db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+    db.$executeRawUnsafe(`DELETE FROM ${table} WHERE ${column}::text = $1`, value),
+  ]);
+}
+
 const deciders = new Map<string, Promise<string>>();
 /** The person a stored yes names (`decidedBy`): an administrator who is a member of the workspace. A yes without one is not used. One per workspace. */
 export function decider(db: PrismaClient, { tenantId, companyId }: Pick<Seed, "tenantId" | "companyId">): Promise<string> {

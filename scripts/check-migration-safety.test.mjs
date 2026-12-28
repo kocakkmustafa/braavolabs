@@ -23,6 +23,7 @@ test("a migration with both timeouts first and plain additive DDL is green", () 
 test("a BEFORE TRUNCATE event is safe but a following TRUNCATE still requires approval", () => {
   const guard = TIMEOUTS + "CREATE TRIGGER immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON audit.events FOR EACH STATEMENT EXECUTE FUNCTION audit.deny();";
   assert.deepEqual(checkSql(guard), []);
+  assert.deepEqual(checkSql(guard.replace("CREATE TRIGGER", "CREATE OR REPLACE TRIGGER")), []);
   assert.ok(rules(guard + " TRUNCATE audit.events;").includes("data-loss"));
   assert.ok(rules(guard + " DELETE FROM audit.events;").includes("data-loss"));
 });
