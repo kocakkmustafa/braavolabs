@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 vi.mock("../../../config/env", () => ({ env: { NODE_ENV: "test" } }));
 vi.mock("../../../lib/db", () => ({ prisma: {} }));
-import { SpendBlocked } from "../../../lib/provider-reservation";
+import { SpendBlocked, SpendWaits } from "../../../lib/provider-reservation";
 import { AppError } from "../../../middleware/error";
 import { ProviderHttpError } from "../../../services/ai-client";
 import { isHandoffTriggerEligible, ProviderExhaustedError } from "../../../services/provider-chain";
@@ -52,7 +52,7 @@ describe("the answer a Stop or a fault leaves behind", () => {
     }
   });
   it("a refusal that says its own reason keeps none and stays as it was", async () => {
-    for (const err of [new SpendBlocked("tenant"), new SpendBlocked("overrun"), new PlatformSpendOff(), new TeamModelDenied(), new AppError(409, "Conversation is closed"),
+    for (const err of [new SpendBlocked("tenant"), new SpendBlocked("overrun"), new SpendBlocked("a reason without words"), new SpendWaits("PAUSED"), new PlatformSpendOff(), new TeamModelDenied(), new AppError(409, "Conversation is closed"),
       new ActionRefusedError("A tool call of this step was not started, so the step was stopped."), new Error("Job budget exhausted")]) {
       expect(await cascade(err)).toEqual({});
       expect(err).not.toHaveProperty("mayHaveCost");
