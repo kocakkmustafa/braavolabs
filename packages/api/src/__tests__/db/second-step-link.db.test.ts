@@ -140,7 +140,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("a new provider and the second step", (
     vi.stubEnv("SECOND_STEP_SIGN_IN", "true");
     const { redis } = await import("../../lib/redis");
     // Only the per-address counters of these routes: other files count in the same Redis at the same time.
-    const keys = (await Promise.all(["rl:auth:second-step*", "rl:auth:*xchange*"].map((k) => redis.keys(k)))).flat();
+    // The exchange of a provider's code is counted with the refresh.
+    const keys = (await Promise.all(["rl:auth:second-step*", "rl:refresh:*"].map((k) => redis.keys(k)))).flat();
     if (keys.length) await redis.del(...keys);
   });
   afterAll(async () => {
