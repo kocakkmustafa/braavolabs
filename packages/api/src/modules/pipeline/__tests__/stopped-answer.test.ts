@@ -1,8 +1,17 @@
-/** A Stop at the second model of a cascade keeps the first answer, which is paid for; nothing else keeps one. */
+/** A Stop or a fault at the second model of a cascade keeps the first answer, which is paid for; nothing else keeps one. */
 import { describe, expect, it, vi } from "vitest";
-import { HandoffInterrupt } from "../../agent/claude";
+vi.mock("../../../config/env", () => ({ env: { NODE_ENV: "test" } }));
+vi.mock("../../../lib/db", () => ({ prisma: {} }));
+import { SpendBlocked } from "../../../lib/provider-reservation";
+import { AppError } from "../../../middleware/error";
+import { ProviderHttpError } from "../../../services/ai-client";
+import { isHandoffTriggerEligible, ProviderExhaustedError } from "../../../services/provider-chain";
+import { TeamModelDenied } from "../../../services/team-model-policy";
+import { ActionRefusedError } from "../../agent/action-refused";
+import { ApprovalPauseInterrupt, HandoffInterrupt } from "../../agent/claude";
 import { ResumeClaimError } from "../../agent/resume-claim";
 import { thrownReason } from "../../spend-cap/refusal-reason";
+import { PlatformSpendOff } from "../../spend-cap/route-policy";
 import { runStepWithModelMode } from "../model-mode-runner";
 import { ScopeStopError } from "../scope-stop-guard";
 import { keepAnswer, stoppedAnswerField } from "../stopped-answer";
@@ -26,7 +35,7 @@ async function cascade(err: unknown, finalContent = FIRST) {
 const kept = { stoppedAnswer: { text: FIRST, provider: "ANTHROPIC", model: "claude-haiku-5-5" } };
 const interrupt = (runStatus: string, handoffLedgerId: string | null = null) => new HandoffInterrupt("run", runStatus, handoffLedgerId);
 
-describe("the answer a Stop leaves behind", () => {
+describe("the answer a Stop or a fault leaves behind", () => {
   it("a Stop at the second model keeps the first answer and says that it may have cost money", async () => {
     const stop = new ScopeStopError("Global stop is engaged (company)");
     expect(await cascade(stop)).toEqual(kept);
@@ -36,8 +45,41 @@ describe("the answer a Stop leaves behind", () => {
   it.each(["CANCELLED", "FAILED"])("a run that is %s keeps it too", async status => {
     expect(await cascade(interrupt(status))).toEqual(kept);
   });
-  it("a pause, a handoff, a lost claim and any other failure keep none", async () => {
-    for (const err of [interrupt("PAUSED"), interrupt("CANCELLED", "ledger"), new ResumeClaimError(false), new Error("ECONNRESET")]) expect(await cascade(err)).toEqual({});
+  it("a pause, a handoff and a lost claim keep none", async () => {
+    for (const err of [interrupt("PAUSED"), interrupt("RUNNING"), interrupt("CANCELLED", "ledger"), new ApprovalPauseInterrupt("run", ["a"]), new ResumeClaimError(false), new ResumeClaimError(true)]) {
+      expect(await cascade(err)).toEqual({});
+      expect(err).not.toHaveProperty("mayHaveCost");
+    }
+  });
+  it("a refusal that says its own reason keeps none and stays as it was", async () => {
+    for (const err of [new SpendBlocked("tenant"), new SpendBlocked("overrun"), new PlatformSpendOff(), new TeamModelDenied(), new AppError(409, "Conversation is closed"),
+      new ActionRefusedError("A tool call of this step was not started, so the step was stopped."), new Error("Job budget exhausted")]) {
+      expect(await cascade(err)).toEqual({});
+      expect(err).not.toHaveProperty("mayHaveCost");
+    }
+  });
+  it("a failed second model keeps it, marked as a failure and not as a Stop", async () => {
+    const http = (status: number) => new ProviderHttpError("ANTHROPIC", STRONG, status);
+    for (const err of [new Error("ECONNRESET"), new TypeError("fetch failed"), new DOMException("The operation was aborted due to timeout", "TimeoutError"), http(500),
+      ProviderExhaustedError.wrap("TRANSIENT", "ANTHROPIC", STRONG, http(529)), new SyntaxError("Unexpected end of JSON input")]) {
+      const { message, name } = err;
+      expect(await cascade(err)).toEqual({ stoppedAnswer: { ...kept.stoppedAnswer, failed: true } });
+      expect([err.message, err.name]).toEqual([message, name]);
+      expect(JSON.stringify(Object.entries(err))).not.toContain(FIRST);
+    }
+    // The offer to go on with another provider reads the same error.
+    const exhausted = ProviderExhaustedError.wrap("FAILOVER", "ANTHROPIC", STRONG, http(402));
+    await cascade(exhausted);
+    expect(isHandoffTriggerEligible(exhausted)).toBe(true);
+  });
+  it("an empty first answer before a failed second model keeps none", async () => {
+    expect(await cascade(new Error("ECONNRESET"), " \n")).toEqual({});
+  });
+  it("what is thrown and is no error is given back as it came", () => {
+    for (const odd of ["x", 5, null, undefined, {}]) {
+      expect(keepAnswer(odd, kept.stoppedAnswer)).toBe(odd);
+      expect(stoppedAnswerField(odd)).toEqual({});
+    }
   });
   it("an empty first answer is no answer", () => {
     for (const answer of [undefined, { text: " \n", provider: null, model: null }]) {

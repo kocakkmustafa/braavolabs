@@ -3969,6 +3969,7 @@
       "handoff": "Keputusan Anda disimpan, tetapi pengambilalihan tidak selesai. Lihat status proses sebelum memulainya lagi.",
       "stoppedAnswer": "Jawaban dari model sebelumnya",
       "stoppedAnswerNote": "Pekerjaan dihentikan sebelum model berikutnya menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
+      "failedAnswerNote": "Model berikutnya gagal menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",
       "general": "Pesan server:"
     }
   },

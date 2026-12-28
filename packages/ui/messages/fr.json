@@ -3969,6 +3969,7 @@
       "handoff": "Votre décision a été enregistrée, mais la reprise n’a pas abouti. Regardez l’état de l’exécution avant de la relancer.",
       "stoppedAnswer": "Réponse d’un modèle précédent",
       "stoppedAnswerNote": "Le travail a été arrêté avant qu’un autre modèle ait répondu. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",
+      "failedAnswerNote": "Un autre modèle n’a pas pu répondre. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",
       "general": "Message du serveur :"
     }
   },

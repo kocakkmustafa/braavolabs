@@ -11,7 +11,7 @@
  *   S6  the same as S3 while the run waits for the approval of another step: no further model call, the wait stays
  *   S7  a run ended by a hard stop whose step still works: the Stop ends that step too, the run keeps its own reason
  *   S8  a Stop pressed several times pushes once
- *   S9  a Stop between the two models of a cascade: no second call, the first answer is kept with the step
+ *   S9  a Stop between the two models of a cascade: no second call, the first answer is kept with the step; also when the second fails
  *   H   the hard stop of one run, with the switch OFF: no further turn, its own end stays, its approvals end with it
  */
 import { randomUUID } from "node:crypto";
@@ -486,6 +486,17 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
       const read = await call("GET", `/runs/${over.id}`);
       expect(read.body.steps[0].output).toEqual(kept);
       expect(Number(over.steps[0].costUsd)).toBeGreaterThan(0); // what the first answer cost stays counted
+    }, LONG);
+
+    it("the second model fails: the step fails as before, and the first answer is handed over marked as that", async () => {
+      wire.during = async () => { if (wire.calls > 1) throw new Error("socket hang up"); };
+      const over = await ended(await startRun());
+      const failed = { stoppedAnswer: { ...kept.stoppedAnswer, failed: true } };
+      expect(over).toMatchObject({ status: "FAILED", steps: [{ status: "FAILED", output: failed }] });
+      expect(over.steps).toHaveLength(1);
+      expect((await call("GET", `/runs/${over.id}`)).body.steps[0].output).toEqual(failed);
+      expect(Number(over.steps[0].costUsd)).toBeGreaterThan(0);
+      expect(JSON.stringify(over.output)).not.toContain(FIRST); // never the result of the run
     }, LONG);
 
     it("a hard stop of the run does the same", async () => {
