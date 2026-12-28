@@ -416,4 +416,5 @@ name, `docker system prune`, deleting the lock file, a `psql` call without `-d`.
 - Restore test of an off-site object, and the real database size, for a real RTO.
 - A dump taken by a non-superuser owner fails on `FORCE`d tables (`pg_dump` runs with
   row security off): once `FORCE` is enabled, keep the backup role a superuser or a
-  `BYPASSRLS` role.
+  `BYPASSRLS` role. A restored database belongs to the role that restored it: where the schema had been handed to `aicos_owner`,
+  the hand-over is done again (`packages/db/docs/rls-phase2.md`, "The owner's connection").

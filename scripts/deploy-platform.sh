@@ -1402,9 +1402,11 @@ verify_candidate_running() {
   fi
 }
 
+# As `aicos_owner` a data change finds no rows unless the address declares system scope, and still counts as applied
+# (packages/db/docs/rls-phase2.md, "The owner's connection"): refused here, before the first statement.
 run_candidate_migration() {
   compose run --rm --no-deps api sh -eu -c \
-    'test -n "${MIGRATE_DATABASE_URL:-}"; export DATABASE_URL="$MIGRATE_DATABASE_URL"; cd /app/packages/db; exec npx prisma migrate deploy'
+    'test -n "${MIGRATE_DATABASE_URL:-}"; case "$MIGRATE_DATABASE_URL" in *options=-c%20app.system_scope%3Don*) ;; *://aicos_owner[:@]*) echo "migration address of aicos_owner without app.system_scope" >&2; exit 64 ;; esac; export DATABASE_URL="$MIGRATE_DATABASE_URL"; cd /app/packages/db; exec npx prisma migrate deploy'
 }
 
 # Mandatory pre-migration logical backup (BRA-123). The dump lives under
