@@ -54,13 +54,19 @@ export type Step = NonNullable<Awaited<ReturnType<typeof stepOf>>>;
 const stateOf = (step: Step, tokenVersion: number | null | undefined) =>
   digest(step.user.passwordHash, tokenVersion ?? 0, step.confirmedAt?.getTime() ?? null);
 
-/** Throws the question while the account has a second step. The session number is the one of the first proof. */
-export async function askSecondStep(who: Account & { tokenVersion?: number | null }): Promise<void> {
+/** An account at a provider that is new to the person. It waits with the handle and is written only by the code. */
+export type NewLink = { field: "googleId" | "githubId" | "appleId" | "oidcSubject"; subject: string; email: string; avatarUrl: string | null };
+
+/**
+ * Throws the question while the account has a second step. The session number is the one of the first proof. Who comes in
+ * through a new provider account asks here before anything of the person changes, and hands over the link.
+ */
+export async function askSecondStep(who: Account & { tokenVersion?: number | null }, link?: NewLink): Promise<void> {
   if (!secondStepEnabled()) return;
   const step = await runWithTenant(who.tenantId, () => stepOf(who));
   if (!step?.confirmedAt) return;
   const handle = randomBytes(32).toString("hex");
-  const record: Half = { userId: who.userId, tenantId: who.tenantId, state: stateOf(step, who.tokenVersion) };
+  const record: Half = { userId: who.userId, tenantId: who.tenantId, state: stateOf(step, who.tokenVersion), ...(link ? { link } : {}) };
   try {
     await redis.set(handleKey(handle), JSON.stringify(record), "EX", HANDLE_SECONDS);
   } catch {
@@ -72,7 +78,7 @@ export async function askSecondStep(who: Account & { tokenVersion?: number | nul
 export const secondStepRequired = (handle: string) =>
   new AppError(403, secondStepMessage("en"), { secondStepHandle: handle }, SECOND_STEP_REQUIRED);
 
-type Half = Account & { state: string };
+export type Half = Account & { state: string; link?: NewLink };
 /** Not the handle itself. Only the one-time code of a web sign-in through a provider holds it, for a minute. */
 const handleKey = (handle: string) => `second-step:half:${digest(handle)}`;
 
