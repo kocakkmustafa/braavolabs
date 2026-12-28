@@ -127,7 +127,7 @@ describe("erasure tombstones", () => {
     const tx = { $queryRaw: due, $executeRaw: (s: TemplateStringsArray) => { seen.push(s.join("?").trim().split(" ").slice(0, 3).join(" ")); return Promise.resolve(1); } };
     const client = { $transaction: async (fn: (t: unknown) => Promise<unknown>) => fn(tx) };
     await reapplyErasures({ now, client: client as never });
-    expect(seen).toEqual(["DELETE FROM tenants", "DELETE FROM users", "DELETE FROM erasure_tombstones"]);
+    expect(seen).toEqual(["SELECT set_config('app.system_scope', 'on',", "DELETE FROM tenants", "DELETE FROM users", "DELETE FROM erasure_tombstones"]);
     // Rows outside the cascade go in the same transaction, for the matched ids only.
     expect(detached.user.mock.calls).toEqual([[tx, "marked"]]);
     expect(detached.tenant.mock.calls).toEqual([[tx, "due-0"]]);

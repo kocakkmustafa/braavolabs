@@ -105,7 +105,8 @@ docker exec -i aicos-api node packages/api/dist/scripts/ent-07-intake-inventory.
 ```
 
 Connection: `INVENTORY_DATABASE_URL`, else `MIGRATE_DATABASE_URL` (the schema owner, set in the
-API container), else `DATABASE_URL`. Use the owner. As `aicos_app` it sees every tenant only
+API container), else `DATABASE_URL`. Use the owner. When `MIGRATE_DATABASE_URL` carries `options` (an owner
+`aicos_owner`), set `INVENTORY_DATABASE_URL` to the same address without them: the script adds its own. As `aicos_app` it sees every tenant only
 while the companies/pipelines/activity_log policies stay fail-open with no tenant bound (true
 today); a `WARNING ... not visible` line means some rows were hidden: rerun as the owner. The
 URL must point at Postgres directly (not through a transaction-mode pooler, which may reject the
