@@ -32,10 +32,20 @@ function isStop(err: unknown): err is Error {
  * import this one. */
 const NO_FAULT: ReadonlySet<string> = new Set(["HandoffInterrupt", "ApprovalPauseInterrupt", "ActionRefusedError", "AppError"]);
 
+/** Refusals that stand for a fault of the send: a governed send gives its caller no provider error. */
+const converted = new WeakSet<object>();
+
 /** The next model did not answer: its provider, the network, a time limit or a fault of ours. A pause, a lost claim, and a refusal that
  * has a status or a reason of its own (a limit, a team rule, a closed conversation) are no fault. */
 function isFault(err: unknown): err is Error {
-  return err instanceof Error && !(err instanceof ResumeClaimError) && !NO_FAULT.has(err.name) && !isSpendBlocked(err) && !thrownReason(err);
+  if (!(err instanceof Error) || err instanceof ResumeClaimError) return false;
+  return converted.has(err) || (!NO_FAULT.has(err.name) && !isSpendBlocked(err) && !thrownReason(err));
+}
+
+/** Gives the refusal back, and remembers when what it stands for was a fault. */
+export function standsFor<E extends Error>(refusal: E, cause: unknown): E {
+  if (isFault(cause)) converted.add(refusal);
+  return refusal;
 }
 
 /** Gives the error back. An empty answer, and every error that is neither a Stop nor a fault, stays as it was. */

@@ -2,6 +2,7 @@ import type { Sight } from "./sight";
 import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy";
 import { refuseStoppedWork } from "../governance/stopped-work";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
+import { standsFor } from "../pipeline/stopped-answer";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { requireSignedModels, type SignedModels } from "../pipeline/ordered-review-content";
@@ -1654,7 +1655,7 @@ async function runProviderAgentLoopInner(
             // step: no provider failover and no handoff to a company key. The sentence names only the model; the step ends
             // with it, as every refusal of a model does.
             if (!memberKey || isRetiredRefusal(err)) throw err;
-            throw new SpendBlocked("unavailable");
+            throw standsFor(new SpendBlocked("unavailable"), err);
           });
         } else {
           const pa = govContext.providerAuthority;
@@ -1674,7 +1675,7 @@ async function runProviderAgentLoopInner(
             return posted.result;
           } catch (err) {
             if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked || isRetiredRefusal(err)) throw err;
-            throw new SpendBlocked("unavailable");
+            throw standsFor(new SpendBlocked("unavailable"), err);
           }
         }
       }

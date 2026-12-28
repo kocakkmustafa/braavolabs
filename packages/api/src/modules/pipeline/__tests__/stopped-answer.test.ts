@@ -14,7 +14,7 @@ import { thrownReason } from "../../spend-cap/refusal-reason";
 import { PlatformSpendOff } from "../../spend-cap/route-policy";
 import { runStepWithModelMode } from "../model-mode-runner";
 import { ScopeStopError } from "../scope-stop-guard";
-import { keepAnswer, stoppedAnswerField } from "../stopped-answer";
+import { keepAnswer, standsFor, stoppedAnswerField } from "../stopped-answer";
 
 const STRONG = "claude-sonnet-5-5";
 const FIRST = "I cannot answer that, insufficient information.";
@@ -56,6 +56,15 @@ describe("the answer a Stop or a fault leaves behind", () => {
       new ActionRefusedError("A tool call of this step was not started, so the step was stopped."), new Error("Job budget exhausted")]) {
       expect(await cascade(err)).toEqual({});
       expect(err).not.toHaveProperty("mayHaveCost");
+    }
+  });
+  it("a refusal that stands for a failed send keeps it like the failure; one that stands for a refusal or a Stop, or for nothing, keeps none", async () => {
+    const blocked = () => new SpendBlocked("unavailable");
+    const failed = standsFor(blocked(), new ProviderHttpError("ANTHROPIC", STRONG, 503));
+    expect(await cascade(failed)).toEqual({ stoppedAnswer: { ...kept.stoppedAnswer, failed: true } });
+    expect(failed).toMatchObject({ message: "Provider spend blocked: unavailable", mayHaveCost: true });
+    for (const err of [blocked(), standsFor(blocked(), new TeamModelDenied()), standsFor(blocked(), new ScopeStopError("stopped")), standsFor(blocked(), new ApprovalPauseInterrupt("run", ["a"]))]) {
+      expect(await cascade(err)).toEqual({});
     }
   });
   it("a failed second model keeps it, marked as a failure and not as a Stop", async () => {
