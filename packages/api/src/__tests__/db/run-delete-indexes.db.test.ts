@@ -35,4 +35,17 @@ describe.skipIf(!url)("indexes behind deleted runs, steps and memory items", () 
       "tool_calls_tool_name_created_at_idx",
     ]);
   });
+
+  it("a deleted person or company and a reported skill version find their rows by a valid index", async () => {
+    const rows = await db.$queryRaw<{ name: string; definition: string }[]>`
+      SELECT c.relname::text AS name, regexp_replace(pg_get_indexdef(i.indexrelid), '^.* ON public\\.', '') AS definition
+      FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+      WHERE i.indisvalid AND c.relname IN ('approvals_decided_by_idx', 'media_assets_company_id_idx', 'skill_reports_version_id_idx')
+      ORDER BY 1`;
+    expect(rows).toEqual([
+      { name: "approvals_decided_by_idx", definition: "approvals USING btree (decided_by)" },
+      { name: "media_assets_company_id_idx", definition: "media_assets USING btree (company_id)" },
+      { name: "skill_reports_version_id_idx", definition: "skill_reports USING btree (version_id)" },
+    ]);
+  });
 });

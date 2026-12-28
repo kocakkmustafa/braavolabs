@@ -171,6 +171,7 @@ model MediaAsset {
 
   @@index([tenantId])
   @@index([expiresAt])
+  @@index([companyId])
   @@map("media_assets")
 }
 
@@ -945,6 +946,7 @@ model Approval {
   @@index([runId])
   @@index([status])
   @@index([runId, actionHash])
+  @@index([decidedBy])
   @@map("approvals")
 }
 
@@ -2664,6 +2666,7 @@ model SkillReport {
   version SkillVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
+  @@index([versionId])
   @@map("skill_reports")
 }
 
