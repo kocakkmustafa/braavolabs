@@ -27,11 +27,11 @@ COMMIT;
 
 BEGIN;
 CREATE OR REPLACE TRIGGER spend_record_no_update BEFORE UPDATE ON activity_log FOR EACH ROW
-  WHEN (OLD.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|mcp\.cost|budget\.(session\.)?overrun)(\.|$)'
-     OR NEW.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|mcp\.cost|budget\.(session\.)?overrun)(\.|$)')
+  WHEN (OLD.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|run_step\.lost_claim|mcp\.cost|budget\.(session\.)?overrun)(\.|$)'
+     OR NEW.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|run_step\.lost_claim|mcp\.cost|budget\.(session\.)?overrun)(\.|$)')
   EXECUTE FUNCTION refuse_spend_change();
 CREATE OR REPLACE TRIGGER spend_record_retained BEFORE DELETE ON activity_log FOR EACH ROW
-  WHEN (OLD.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|mcp\.cost|budget\.(session\.)?overrun)(\.|$)')
+  WHEN (OLD.action ~ '^(tool\.spend|model\.(spend|hold|cost|receipt|endpoint\.call)|session\.(hold|call\.cost-unknown)|usage\.report|run_step\.lost_claim|mcp\.cost|budget\.(session\.)?overrun)(\.|$)')
   EXECUTE FUNCTION retain_ledger_row();
 CREATE OR REPLACE TRIGGER spend_record_no_truncate BEFORE TRUNCATE ON activity_log
   FOR EACH STATEMENT EXECUTE FUNCTION refuse_spend_change();

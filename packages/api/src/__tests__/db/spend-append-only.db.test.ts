@@ -18,9 +18,10 @@ const SPEND = ["tool.spend", "tool.spend.result", "tool.spend.adjust", "model.sp
   "model.receipt.tokens", "mcp.cost.unrecorded", "mcp.cost.unpriced", "mcp.cost.over_estimate", "budget.overrun",
   "session.hold.reserve", "session.hold.settle", "session.hold.cancel", "session.hold.settled-worst-case", "session.hold.reported",
   "session.hold.superseded", "session.call.cost-unknown", "budget.session.overrun", "usage.report.record", "usage.report.settle",
-  "usage.report.bound", "usage.report.correct", "usage.report.refused", "model.endpoint.call"];
+  "usage.report.bound", "usage.report.correct", "usage.report.refused", "model.endpoint.call",
+  "model.hold.identity-mismatch", "model.hold.settled-worst-case", "run_step.lost_claim"];
 /** Look alike, are none: they stay as free as before. */
-const OTHER = ["tool.spendx", "model.costly", "Tool.spend", "x.tool.spend", "billing.refunded", "company.budget.update", "session.holder", "usage.reported", "budget.agent.warn"];
+const OTHER = ["tool.spendx", "model.costly", "Tool.spend", "x.tool.spend", "billing.refunded", "company.budget.update", "session.holder", "usage.reported", "budget.agent.warn", "run_step.lost_claims", "run_step.started"];
 
 describe.skipIf(!hasTestDb)("spend records are append-only in the database", () => {
   let owner: PrismaClient;
@@ -70,7 +71,7 @@ describe.skipIf(!hasTestDb)("spend records are append-only in the database", () 
     const t = await fresh();
     for (const { db } of clients) for (const action of OTHER) {
       const row = await add(db, t, action);
-      await expect(db.activityLog.update({ where: { id: row.id }, data: { action: "tool.spend" } })).rejects.toThrow(CHANGED);
+      for (const spend of SPEND) await expect(db.activityLog.update({ where: { id: row.id }, data: { action: spend } }), spend).rejects.toThrow(CHANGED);
       await db.activityLog.update({ where: { id: row.id }, data: { actor: "changed" } });
       await db.activityLog.delete({ where: { id: row.id } });
     }
