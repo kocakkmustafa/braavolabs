@@ -176,7 +176,7 @@ function scanStatement(s, { top, created, freshTargets }) {
   // A BEFORE trigger listens for the event. Remove only that event keyword,
   // keeping any remaining destructive statement visible to the gate.
   const commands = s.replace(
-    /^(CREATE\s+TRIGGER\s+\w+\s+BEFORE\s+(?:(?:UPDATE|INSERT|DELETE)\s+OR\s+)*)TRUNCATE(?=\s+ON\s+)/i,
+    /^(CREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\w+\s+BEFORE\s+(?:(?:UPDATE|INSERT|DELETE)\s+OR\s+)*)TRUNCATE(?=\s+ON\s+)/i,
     "$1",
   );
   if (/\bDELETE\s+FROM\b/i.test(s) || /\bTRUNCATE\b/i.test(commands) || /\bDROP\s+(?:TABLE|SCHEMA)\b/i.test(s)) {

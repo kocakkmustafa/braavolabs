@@ -18,6 +18,9 @@ it.skipIf(!hasTestDb || !redisUrl)("EKP-10: removal follows the company, even ac
   const { errorHandler } = await import("../../middleware/error");
   const { redis } = await import("../../lib/redis");
   const { prisma } = await import("../../lib/db");
+  // Only the per-address counter of this route: other files count in the same Redis at the same time.
+  const counted = await redis.keys("rl:refresh:*");
+  if (counted.length) await redis.del(...counted);
   const db = makeClient();
   const app = express();
   app.use(express.json());

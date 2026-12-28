@@ -17,7 +17,7 @@ import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvalPauseText } from "../../modules/agent/approval-pause";
 import { acquireRealQueueLock, bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 
@@ -84,21 +84,6 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
       return new Response(JSON.stringify({ data: [{ url: "https://img.example.invalid/x.png" }] }), { status: 200 });
     });
     db = makeClient();
-    seed = await seedTenant(db, "ony07p");
-    const { tenantId, companyId, pipelineId } = seed;
-    userId = randomUUID();
-    await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: userId + "@example.invalid" } });
-    await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
-    const { encryptForTenant } = await import("../../lib/encryption");
-    await db.integration.create({ data: { companyId, provider: "OPENAI", status: "ACTIVE", credentials: encryptForTenant(JSON.stringify({ apiKey: "synthetic-only" }), tenantId) } });
-    for (const role of Object.keys(LIMITS) as Role[]) {
-      ({ id: agents[role] } = await db.agent.create({ data: { companyId, name: role, role, systemPrompt: "t", tools: [TOOL], autonomy: "AUTONOMOUS" } }));
-      await setLimit(role, LIMITS[role]);
-    }
-    await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [
-      { name: "one", agentRole: "alpha", order: 0 }, { name: "two", agentRole: "beta", order: 0 },
-    ] } });
-
     const { pipelineRouter } = await import("../../modules/pipeline/router");
     const { approvalRouter } = await import("../../modules/approval/router");
     const { errorHandler } = await import("../../middleware/error");
@@ -124,7 +109,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
       await before(step.agentId === agents.alpha ? "alpha" : "beta", runId);
       const share = gov.spendBudget as { limitMicros: number | null; seedMicros: number };
       const spend = createPaidSpend({ ...share, loopLlmMicros: () => 0, onCharge: () => {} });
-      const input = { companyId, prompt: "a cat", size: "1024x1024" };
+      const input = { companyId: seed.companyId, prompt: "a cat", size: "1024x1024" };
       const out = await executeTool(TOOL, input, { ...(gov as object), spend } as never);
       if (out.status !== "PENDING_APPROVAL") return { ...done, finalContent: out.error ?? "ran" };
       const error = approvalPauseText(out.approvalId);
@@ -142,7 +127,6 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
   afterAll(async () => {
     await closeWorkers?.().catch(() => undefined);
     await new Promise(done => server ? server.close(done) : done(undefined));
-    if (seed) await dropTenants(db, [seed.tenantId]);
     await db.$disconnect();
     await releaseLock?.();
     vi.unstubAllGlobals();
@@ -150,9 +134,23 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
   }, LONG);
   beforeEach(async () => {
     provider.mockClear();
-    // an empty per-minute counter for every test
-    await db.activityLog.updateMany({ where: { tenantId: seed.tenantId, action: "tool.spend" }, data: { createdAt: new Date(Date.now() - 120_000) } });
+    // Spend rows go only with their tenant: a tenant of its own gives every test an empty counter per minute.
+    seed = await seedTenant(db, "ony07p");
+    const { tenantId, companyId, pipelineId } = seed;
+    userId = randomUUID();
+    await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: userId + "@example.invalid" } });
+    await db.companyMember.create({ data: { tenantId, companyId, userId, role: "OWNER" } });
+    const { encryptForTenant } = await import("../../lib/encryption");
+    await db.integration.create({ data: { companyId, provider: "OPENAI", status: "ACTIVE", credentials: encryptForTenant(JSON.stringify({ apiKey: "synthetic-only" }), tenantId) } });
+    for (const role of Object.keys(LIMITS) as Role[]) {
+      ({ id: agents[role] } = await db.agent.create({ data: { companyId, name: role, role, systemPrompt: "t", tools: [TOOL], autonomy: "AUTONOMOUS" } }));
+      await setLimit(role, LIMITS[role]);
+    }
+    await db.pipeline.update({ where: { id: pipelineId }, data: { steps: [
+      { name: "one", agentRole: "alpha", order: 0 }, { name: "two", agentRole: "beta", order: 0 },
+    ] } });
   });
+  afterEach(() => dropTenants(db, [seed.tenantId]));
 
   async function setLimit(role: Role, usd: number) {
     await db.agent.update({ where: { id: agents[role] }, data: { monthlyBudgetUsd: usd } });
@@ -221,6 +219,10 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
   }, LONG);
 
   it("P2 the second step asks when the run already waits for the first card: still its own card", async () => {
+    before = async () => undefined;
+    const earlier = await start();
+    await bothRunOnce(earlier, await twoCards(earlier));
+    provider.mockClear();
     before = async (role, runId) => { if (role === "beta") await waitFor(async () => (await runOf(runId)).status === "WAITING_APPROVAL", "the first card"); };
     const runId = await start();
     const cards = await twoCards(runId);

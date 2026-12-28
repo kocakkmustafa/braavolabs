@@ -732,6 +732,9 @@ async function resolveGoogleIdentity(payload: TokenPayload | undefined) {
       throw new AppError(401, "Sign in to your existing account before linking Google");
     }
     if (!user.googleId) {
+      // With a second step the code links it, not the address (docs/sign-in-security.md).
+      await askSecondStep({ userId: user.id, tenantId: user.tenantId, tokenVersion: user.tokenVersion },
+        { field: "googleId", subject: googleId, email, avatarUrl: payload.picture ?? null });
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({
@@ -1078,6 +1081,9 @@ async function resolveVerifiedProviderIdentity(
       throw new AppError(401, `Sign in to your existing account before linking ${provider}`);
     }
     if (!user[idField]) {
+      // As for Google: with a second step the code links it.
+      await askSecondStep({ userId: user.id, tenantId: user.tenantId, tokenVersion: user.tokenVersion },
+        { field: idField, subject: providerUserId, email, avatarUrl });
       const emailVerifiedAt = user.emailVerifiedAt ?? new Date();
       await purgePushStateOfUnverifiedAccount(user);
       const linked = await prisma.user.updateMany({

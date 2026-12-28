@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, forgetSpend, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 
 vi.mock("../../pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 bindEnvToTestDb();
@@ -108,11 +108,11 @@ describe.skipIf(!hasTestDb)("work-session totals", () => {
       // A repeated token row drops the tokens, never doubles them.
       const repeat = await ledger(runB.id, "model.receipt.tokens", { callId: b1.callId, runStepId: stepB.id, inputTokens: 25, outputTokens: 2 });
       expect(await totals()).toEqual({ ...matched, tokens: null });
-      await db.activityLog.delete({ where: { id: repeat.id } });
+      await forgetSpend(db, "activity_log", "id", repeat.id);
       // A hold closed by the worst-case sweep is an estimate, not a receipt.
       const swept = await ledger(runB.id, "model.hold.settled-worst-case", { callId: b1.callId, runStepId: stepB.id });
       expect(await totals()).toMatchObject({ status: "unknown", reason: "estimated", totalMicroUsd: null });
-      await db.activityLog.delete({ where: { id: swept.id } });
+      await forgetSpend(db, "activity_log", "id", swept.id);
       expect(await totals()).toEqual(matched);
       // A second posting for a counted call is a mismatch (the ledger writes one per settlement).
       await ledger(runB.id, "model.spend", { callId: b1.callId, runStepId: stepB.id, actualMicros: "250" });

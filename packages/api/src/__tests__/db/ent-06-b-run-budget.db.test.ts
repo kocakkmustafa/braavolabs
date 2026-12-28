@@ -16,7 +16,7 @@ import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed, forgetSpend } from "./db-harness";
 
 bindEnvToTestDb();
 const wire = vi.hoisted(() => vi.fn());
@@ -623,7 +623,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       // a bill of another agent does not prove that nobody else took part in the deleted run
       await settledNow(gone, randomUUID(), 1, other.id);
       expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
-      await db.activityLog.delete({ where: { id: bad.id } });
+      await forgetSpend(db, "activity_log", "id", bad.id);
       expect(await room()).toBe(20);
       const run = await old({ updatedAt: now });
       await step(run.id, 0, last, { agentId: other.id });
@@ -844,7 +844,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "PENDING" }, data: { status: "CANCELLED" } });
     const unpriced = await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", action: "model.cost.unknown", resource: "run", resourceId: run.id } });
     expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "model_cost_unknown" } });
-    await db.activityLog.delete({ where: { id: unpriced.id } });
+    await forgetSpend(db, "activity_log", "id", unpriced.id);
     await db.usageReport.create({ data: { ...report, callId: randomUUID(), costMicros: null } });
     expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "client_cost_unknown" } });
   });

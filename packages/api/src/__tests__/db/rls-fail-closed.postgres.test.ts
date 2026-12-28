@@ -77,6 +77,10 @@ describe.skipIf(!harness?.hasRuntimeRoleDb)("row security, fail-closed", () => {
   });
 
   it("a person signs up, signs in and stays signed in over the real routes", async () => {
+    const { redis } = await import("../../lib/redis");
+    // Only the per-address counters of these routes: other files count in the same Redis at the same time.
+    const counted = (await Promise.all(["rl:register:*", "rl:auth:login:*", "rl:refresh:*"].map((k) => redis.keys(k)))).flat();
+    if (counted.length) await redis.del(...counted);
     const app = express();
     app.use(express.json());
     app.use("/auth", (await import("../../modules/auth/auth.router")).authRouter);
