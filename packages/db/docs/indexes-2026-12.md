@@ -1,6 +1,6 @@
-# Nine indexes with a measured gain (GUV-05)
+# Twelve indexes with a measured gain (GUV-05)
 
-Migrations `20261225100000` to `20261225100800`. Each index names the query it serves; one that showed no gain stayed out.
+Nine in the migrations `20261225100000` to `20261225100800`, three more in `20261228020100` to `20261228020300` (their own section). Each index names the query it serves; one that showed no gain stayed out.
 
 ## How it was measured
 
@@ -43,14 +43,51 @@ machine was too busy to name the difference.
 
 | Candidate | Why |
 |---|---|
-| `runs(status, created_at)` | the search for stuck runs keeps using `runs(status)` when this one is there too |
+| `runs(status, created_at)` | measured again on 2026-12-28, see below: not used in ordinary operation |
 | `memory_items(company_id, status, updated_at DESC, id DESC)` | would serve the memory list (6,199 pages to 5), which a person opens now and then; every recall changes `updated_at`, and one index of that kind is enough |
-| `approvals(decided_by)` | read when a user is deleted or exports the personal data, once each, 2,800 pages |
-| `tenant_connectors(connector_id)`, `media_assets(company_id)`, `skill_reports(version_id)` and other foreign keys to users, agents, companies and connectors | one read of a small table for a rare deletion; not measured |
+| `tenant_connectors(connector_id)` | measured on 2026-12-28, see below: the unique index of the table already answers |
+| other foreign keys to users, agents, companies and connectors | one read of a small table for a rare deletion; not measured |
 
 `runs(pipeline_id)`, `tool_calls(tool_name)` and `memory_items(company_id)` are covered by the new indexes now: each is the first
 column of one of them. They stay: dropping an index is a separate step, after the new ones were seen in use. The ninth has a price: a recall
 changes `last_used_at` of up to ten items, and each change now writes the index.
+
+## Three more, measured on 2026-12-28
+
+Migrations `20261228020100` to `20261228020300`, with their own limits file `20261228020000_index_build_limits_2` directly before them: what the next sections
+say about the nine and `20261225090000` holds for these three and that file in the same way.
+
+PostgreSQL 16 (the major version of `ENV/compose.prod.yaml`) with made-up rows: 200 tenants (one with 10 % of the runs), 1,000 people,
+1,000 companies, 200,000 runs, 200,000 approvals (four of five decided by a person), 6,000 connector installs, 50,000 images, 20,000 reports on
+6,000 skill versions. Queries, medians and page counts as above; the page counts are those of the statement on the table itself, the time is
+the whole operation. On PostgreSQL 18 the same plans and nearly the same pages.
+
+| Index | Query | ms before | after | pages before | after |
+|---|---|---|---|---|---|
+| `approvals(decided_by)` | delete a person (`user/user.router.ts`) | 28.9 | 4.2 | 13,678 | 4,249 |
+| | decisions of a person for the export (`user/personal-export.ts`), small tenant | 4.4 | 1.5 | 4,434 | 906 |
+| | the same, large tenant | 19.5 | 14.6 | 96,228 | 20,304 |
+| `skill_reports(version_id)` | open reports on the page of a skill (`skills-registry/skills.router.ts`) | 1.1 | 0.6 | 960 | 25 |
+| | close the reports of a version | 1.5 | 1.0 | 955 | 6 |
+| | delete a package with three versions | 3.7 | 1.2 | 958 for each version | 12 |
+| `media_assets(company_id)` | delete a company, 50,000 images | 35.5 | 34.8 | 911 | 288 |
+| | the same, 500,000 images | 22.4 | 5.9 | | |
+
+The two rows of `media_assets` are two runs and compare only within a row; the second ran without the plans being written. With 50,000 images the
+gain is not seen in the whole deletion, with ten times as many it is: the read grows with the images of all customers.
+
+Not taken, with their numbers:
+
+| Candidate | Measurement |
+|---|---|
+| `runs(status, created_at)` | the search for waiting runs (`run/pending-sweeper.ts`) keeps `runs(status)`: 40 pages and under 0.1 ms with 20 waiting runs, still not used with 200. It is used from about 2,000 waiting runs on and saves 1 ms there, 20 ms at 20,000, once per sweep; for that every run would write 6 MB more of index per 200,000 |
+| `tenant_connectors(connector_id)` | the deletion of a connector finds its installs through `(tenant_id, connector_id, profile)`: 108 pages, 0.09 ms; with the index 62 pages, 0.02 ms; the whole deletion 1.7 and 1.4 ms |
+
+Cost: 2 MB together on this data. 20,000 inserted approvals took 0.33 s with their index and 0.27 s without.
+
+Tried on 2026-12-28 with the real files on that filled PostgreSQL 16, in one run behind a file that sets 3 s and 30 s, while another transaction
+was open for 12 s: the first build waited for it, all three finished within 11 s and are valid. Approvals and reports were written all the
+time; the slowest round of two writes took 61 ms, the start of `psql` included.
 
 ## How it is built on a filled table
 
