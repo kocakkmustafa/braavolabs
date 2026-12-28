@@ -82,7 +82,7 @@ changes nothing when it does not get it; then try again.
    `INSERT ... SELECT`) finds no rows and the migration still ends as applied. Schema changes, indexes and the validation of
    a foreign key do not depend on it.
 6. Read back: `rls-owner-state.sql` names no owner but `aicos_owner`, `aicos_owner_ordinary=true`, and `tables_behind_switch`
-   and `forced` are the same number (59 when this was written). `SELECT count(*) FROM companies` as `aicos_owner` gives 0,
+   and `forced` are the same number (59 when this was written), `functions_with_full_view=2`. `SELECT count(*) FROM companies` as `aicos_owner` gives 0,
    and all of them with the option. `/health` is ok; one sign-in, one webhook, one schedule, one approval of a paired phone.
 
 Back, in this order: take `OWNER_DATABASE_URL` out; `rls-force-back.sql`; `rls-owner.sql` with `-v new_owner=aicos`;
@@ -92,7 +92,10 @@ row changes in either direction.
 From then on:
 
 - Hand work as the superuser that changes connectors, budgets or permissions fires definer functions of `aicos_owner`. Bind a
-  tenant or `SET LOCAL app.system_scope = 'on'` first, otherwise the function finds no row and refuses.
+  tenant or `SET LOCAL app.system_scope = 'on'` first, otherwise the function finds no row and refuses. Two functions conclude
+  something from a missing row instead of refusing (`retain_ledger_row`, `bump_permission_epoch`); `rls-force.sql` gives these
+  two the full view, so that a retained record stays retained. A migration that replaces one of them, or adds another definer
+  function of this kind, needs `rls-force.sql` again, or the same two settings in its own text.
 - `app-role-setup.sql` refuses while the schema belongs to `aicos_owner`: hand back, run it, hand over again.
 - What a superuser creates belongs to the superuser (a grants script with a function in it, a migration without
   `OWNER_DATABASE_URL`). Run `rls-owner.sql` again. After a migration that adds a table behind the switch run `rls-force.sql`

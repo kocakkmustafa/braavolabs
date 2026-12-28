@@ -83,6 +83,24 @@ describe.skipIf(!harness?.hasRuntimeRoleDb || !ownerUrl)("row security for the o
     }
   });
 
+  it("a retained record stays retained and the permission counter moves, also when nothing was declared", async () => {
+    await root.$executeRaw`INSERT INTO webhook_credentials (tenant_id, company_id, kind, slot, sealed, set_by)
+      VALUES (${a.tenantId}, ${a.companyId}, 'intake_source', 'probe', ${randomUUID()}, 'test')`;
+    const kept = () => root.$queryRaw<unknown[]>`SELECT id FROM webhook_credentials WHERE tenant_id = ${a.tenantId}`;
+    await expect(owner.$executeRaw`DELETE FROM webhook_credentials WHERE tenant_id = ${a.tenantId}`).rejects.toThrow(/retained ledger row/);
+    expect(await kept()).toHaveLength(1);
+
+    await root.$executeRaw`INSERT INTO permission_policy_epochs (tenant_id, epoch, updated_at) VALUES (${a.tenantId}, 1, now()) ON CONFLICT DO NOTHING`;
+    const epoch = async () => (await root.$queryRaw<Array<{ epoch: bigint }>>`
+      SELECT epoch FROM permission_policy_epochs WHERE tenant_id = ${a.tenantId}`)[0]!.epoch;
+    const before = await epoch();
+    await root.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.rls_fail_closed', 'on', true), set_config('app.system_scope', '', true)`;
+      await tx.agent.create({ data: { companyId: a.companyId, name: "probe", role: "probe", systemPrompt: "" } });
+    });
+    expect(await epoch()).toBeGreaterThan(before);
+  });
+
   it("the erasures that are applied again after a restore reach the person also over this connection", async () => {
     const { reapplyErasures, subjectHash } = await import("../../modules/user/erasure-tombstones");
     const id = `owner-erased-${randomUUID()}`;

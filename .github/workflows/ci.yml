@@ -567,7 +567,7 @@ jobs:
           echo "ALTER ROLE aicos_owner LOGIN PASSWORD '$OWNER_PW'" | psql "$OWNER_URL" -X -q -v ON_ERROR_STOP=1
           state
           pnpm --filter @ai-company-os/api exec vitest run rls-owner.postgres app-role.db pairing-executor.db run-owner.db paid-core.db spend-store.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-owner-tests.json"
-          node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-owner-tests.json" rls-owner.postgres.test.ts:5 app-role.db.test.ts:1 pairing-executor.db.test.ts:1 run-owner.db.test.ts:1 paid-core.db.test.ts:1 spend-store.db.test.ts:1
+          node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-owner-tests.json" rls-owner.postgres.test.ts:6 app-role.db.test.ts:1 pairing-executor.db.test.ts:1 run-owner.db.test.ts:1 paid-core.db.test.ts:1 spend-store.db.test.ts:1
           psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-force-back.sql
           psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -v new_owner=aicos -f packages/db/scripts/rls-owner.sql
           state | diff -u "$RUNNER_TEMP/owner-before.txt" -

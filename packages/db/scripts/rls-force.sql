@@ -17,3 +17,11 @@ BEGIN
     EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', t);
   END LOOP;
 END $$;
+
+-- Two definer functions of triggers draw a conclusion from a row they do not find: retain_ledger_row() lets a retained record go
+-- when its run, user or workspace is gone, bump_permission_epoch() counts nothing for an agent without a company. They keep the
+-- full view they have under an owner without FORCE, whoever fires them. They only read these tables, and return no row of them.
+ALTER FUNCTION public.retain_ledger_row() SET app.system_scope = 'on';
+ALTER FUNCTION public.retain_ledger_row() SET app.tenant_id = '';
+ALTER FUNCTION public.bump_permission_epoch() SET app.system_scope = 'on';
+ALTER FUNCTION public.bump_permission_epoch() SET app.tenant_id = '';

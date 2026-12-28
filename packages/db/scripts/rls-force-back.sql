@@ -14,3 +14,8 @@ BEGIN
     EXECUTE format('ALTER TABLE public.%I NO FORCE ROW LEVEL SECURITY', t);
   END LOOP;
 END $$;
+
+ALTER FUNCTION public.retain_ledger_row() RESET app.system_scope;
+ALTER FUNCTION public.retain_ledger_row() RESET app.tenant_id;
+ALTER FUNCTION public.bump_permission_epoch() RESET app.system_scope;
+ALTER FUNCTION public.bump_permission_epoch() RESET app.tenant_id;

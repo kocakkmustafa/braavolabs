@@ -19,6 +19,9 @@ SELECT 'tables_behind_switch=' || count(*) || ':forced=' || count(*) FILTER (WHE
   FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
    AND EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname AND strpos(p.qual, 'rls_open()') > 0)
 UNION ALL
+SELECT 'functions_with_full_view=' || count(*) FROM pg_proc
+ WHERE pronamespace = 'public'::regnamespace AND proconfig @> ARRAY['app.system_scope=on', 'app.tenant_id=']
+UNION ALL
 SELECT 'aicos_owner_ordinary=' || coalesce((SELECT NOT (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
        FROM pg_roles WHERE rolname = 'aicos_owner')::text, 'no such role')
 UNION ALL
