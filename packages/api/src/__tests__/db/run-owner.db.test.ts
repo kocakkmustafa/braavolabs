@@ -326,6 +326,79 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect(await steps(runId)).toHaveLength(1);
   }, 60_000);
 
+  /** Two steps side by side, then a report, and what each costs. */
+  const COST = { work: 0.01, more: 0.02, report: 0.04 } as const;
+  const sideBySide = () => setSteps([{ name: "work", order: 0 }, { name: "more", order: 0 }, { name: "report", order: 1 }]);
+  const nameOf = async (gov: Gov) => (await db.runStep.findFirstOrThrow({ where: { id: gov.runStepId, run: { tenantId: seed.tenantId } } })).name as keyof typeof COST;
+  const paid = async (runId: string) => (await steps(runId)).reduce((sum, r) => sum + Number(r.costUsd ?? 0), 0);
+
+  it("a dead worker of a parallel group, then two jobs and two sweeps at once: one worker goes on, what was done stays, every cost counts once", async () => {
+    const runId = await newRun();
+    await sideBySide();
+    expect((await take(runId)).kind).toBe("taken");
+    const row = (name: string, stepIndex: number, data: object) => db.runStep.create({ data: { runId, agentId, stepIndex, name, reasoning: "", startedAt: new Date(), ...data } });
+    const done = await row("work", 0, { status: "COMPLETED", completedAt: new Date(), costUsd: COST.work, output: { text: "done" } });
+    const cut = await row("more", 1, { status: "RUNNING", costUsd: 0.005, transcript: { ...saved, costSoFarUsd: 0.005 } });
+    await patch(runId, { ownerUntil: new Date(Date.now() - 10 * 60_000), costUsd: COST.work });
+    await db.$executeRaw`UPDATE runs SET updated_at = now() AT TIME ZONE 'UTC' - interval '10 minutes' WHERE id = ${runId} AND tenant_id = ${seed.tenantId}`;
+    const worked: string[] = [];
+    loopMock.mockImplementation(async ({ govContext }: LoopArgs) => {
+      const name = await nameOf(govContext);
+      worked.push(name);
+      await callProbe(govContext);
+      await new Promise((r) => setTimeout(r, 500));
+      return answer("done", name === "more" ? 0.015 : COST[name]);
+    });
+    const sweep = () => tenant.runWithoutTenant("test", () => sweeper.sweepAbandonedRuns({ tenantId: seed.tenantId }));
+    const [one, two] = await Promise.all([enqueue(runId), enqueue(runId), sweep(), sweep()]);
+    const run = await waitFor(async () => { const r = await readRun(runId); return r.status === "COMPLETED" && r.ownerUntil === null && r; }, "run COMPLETED");
+    await waitFor(async () => (await Promise.all([one, two].map((id) => queue.runQueue.getJobState(id)))).every((s) => s === "completed"), "both jobs completed");
+    expect(worked).toEqual(["more", "report"]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((await steps(runId)).map((s) => [s.name, s.status])).toEqual([["work", "COMPLETED"], ["more", "COMPLETED"], ["report", "COMPLETED"]]);
+    expect((await steps(runId)).slice(0, 2).map((s) => s.id)).toEqual([done.id, cut.id]);
+    expect(Number(run.costUsd)).toBeCloseTo(COST.work + COST.more + COST.report, 6);
+    expect(await paid(runId)).toBeCloseTo(Number(run.costUsd), 6);
+    expect(run.ownerFence).toBe(2);
+  }, 60_000);
+
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    "two steps side by side wait for a person each, both answered at once (worker gone meanwhile %s, job states %s): each goes on once and every cost counts once", async (gone, states) => {
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      if (states) vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+      const runId = await newRun("PENDING");
+      await sideBySide();
+      const { ApprovalPauseInterrupt } = await import("../../modules/agent/claude");
+      loopMock.mockImplementation(async ({ govContext }: LoopArgs) => {
+        const name = await nameOf(govContext);
+        if (name === "report") return answer("done", COST.report);
+        const result = await executeTool(ASKING, { q: name }, govContext as never);
+        // The turn that asks is paid; the one after the answer costs nothing more here. The real loop saves its turn before it pauses.
+        if (result.status !== "COMPLETED") {
+          await db.runStep.updateMany({ where: { id: govContext.runStepId, run: { tenantId: seed.tenantId } }, data: { transcript: { ...saved, costSoFarUsd: COST[name] } } });
+          throw new ApprovalPauseInterrupt(runId, [result.approvalId!], COST[name], []);
+        }
+        return answer("done", 0);
+      });
+      await enqueue(runId);
+      const idle = async () => { const c = await queue.runQueue.getJobCounts("active", "waiting", "delayed"); return c.active + c.waiting + c.delayed === 0; };
+      const cards = await waitFor(async () => {
+        const rows = await db.approval.findMany({ where: { runId, tenantId: seed.tenantId, status: "PENDING" } });
+        return rows.length === 2 && await idle() && rows;
+      }, "two questions");
+      expect(await paid(runId)).toBeCloseTo(COST.work + COST.more, 6);
+      if (gone) await patch(runId, { ownerFence: { increment: 1 }, ownerUntil: new Date(Date.now() - 10 * 60_000) });
+      await Promise.all(cards.map((c) => decide(c.id, "APPROVED")));
+      const run = await waitFor(async () => { const r = await readRun(runId); return ["COMPLETED", "FAILED"].includes(r.status) && r.ownerUntil === null && r; }, "run over");
+      await waitFor(idle, "every job is over");
+      expect(run).toMatchObject({ status: "COMPLETED", error: null });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect((await steps(runId)).filter((s) => s.status === "COMPLETED").map((s) => s.name).sort()).toEqual(["more", "report", "work"]);
+      expect(Number(run.costUsd)).toBeCloseTo(COST.work + COST.more + COST.report, 6);
+      expect(await paid(runId)).toBeCloseTo(Number(run.costUsd), 6);
+      expect(await db.approval.count({ where: { runId, tenantId: seed.tenantId, consumedAt: { not: null } } })).toBe(2);
+    }, 60_000);
+
   it("a waiting job is not taken for a crashed one: no retry is used up", async () => {
     vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
     const runId = await seedRun(db, seed, "RUNNING", "RUNNING");
