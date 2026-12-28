@@ -9,7 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, forgetSpend } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -83,7 +83,7 @@ describe.skipIf(!hasTestDb)("ONY-07 pending advisory binding", () => {
       const over = await read();
       expect(over).toMatchObject({ restriction: "deny", refusedBy: ["run_budget"], budget: { state: "over", remainingMicros: "900000" }, agentMonth: { usedMicros: "1100000" } });
       expect(over.advisory.flags).toContain("POLICY_DENIED");
-      await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, resourceId: runId } });
+      await forgetSpend(db, "activity_log", "resource_id", runId);
 
       // Another tenant's spend row on the same run id is not counted.
       await db.activityLog.create({ data: {
@@ -136,7 +136,7 @@ describe.skipIf(!hasTestDb)("ONY-07 pending advisory binding", () => {
       expect((await read()).refusedBy).toEqual([]);
       await minute(seed.tenantId);
       expect((await read()).refusedBy).toEqual(["rate_limit"]);
-      await db.activityLog.deleteMany({ where: { resourceId: elsewhere } });
+      await forgetSpend(db, "activity_log", "resource_id", elsewhere);
 
       // Task effect: the same action was already requested in this run; another run's or tenant's does not count.
       const { runEffectKey } = await import("../../lib/task-effects");
@@ -220,7 +220,6 @@ describe.skipIf(!hasTestDb)("ONY-07 pending advisory binding", () => {
       expect(after).toMatchObject({ status: "PENDING", consumedAt: null, decidedBy: null, decidedAt: null });
     } finally {
       process.env = env;
-      await db.activityLog.deleteMany({ where: { tenantId: { in: [seed.tenantId, other.tenantId] } } });
       await dropTenants(db, [seed.tenantId, other.tenantId]);
       await db.$disconnect();
     }
