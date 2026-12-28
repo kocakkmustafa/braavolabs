@@ -156,7 +156,11 @@ export async function reapplyErasures(
     return { ledgerMerged: ledger.length, tenantsDeleted, usersDeleted, tombstonesPurged };
   };
   return runWithoutTenant("maintenance:erasure-reapply", () =>
-    options.client ? options.client.$transaction(run, { timeout: 120_000 }) : tenantTx(run, { timeout: 120_000 }));
+    options.client ? options.client.$transaction(async (tx) => {
+      // An owner that is an ordinary role is held to the tenant policies too (BRA-112): declared here as tenantTx does it.
+      await tx.$executeRaw`SELECT set_config('app.system_scope', 'on', true)`;
+      return run(tx);
+    }, { timeout: 120_000 }) : tenantTx(run, { timeout: 120_000 }));
 }
 
 function assertNothingSkipped(kind: string, due: number, deleted: number): void {

@@ -3836,6 +3836,13 @@ test("BRA-117 compose: worker uses the same database, RLS and queue values as th
   }
 });
 
+test("BRA-112 compose: migrations run as `aicos` until OWNER_DATABASE_URL names another owner, and only the API carries that address", () => {
+  const today = "postgresql://aicos:${POSTGRES_PASSWORD}@postgres:5432/aicos_prod?schema=public";
+  assert.equal(envValue(serviceBlock("api"), "MIGRATE_DATABASE_URL"), "${OWNER_DATABASE_URL:-" + today + "}");
+  const lines = composeText().split("\n").filter((line) => !/^\s*#/.test(line) && line.includes("OWNER_DATABASE_URL"));
+  assert.equal(lines.length, 1);
+});
+
 test("BRA-117 compose: worker memory does not exceed the API's, health check is not HTTP, stop grace covers the drain", () => {
   const worker = serviceBlock("worker");
   const api = serviceBlock("api");

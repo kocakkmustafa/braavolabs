@@ -516,7 +516,7 @@ jobs:
           REDIS_URL: "redis://localhost:6379"
         run: pnpm --filter @ai-company-os/api test:xtenant
       # BRA-112 phase 2 (packages/db/docs/rls-phase2.md): the policies with the fail-closed switch go into this throwaway
-      # database only, and the API runs against it with both switches on. Keep it the last step: everything above tests the
+      # database only, and the API runs against it with both switches on. Keep it after the steps above: they test the
       # shipped policies. The switch comes with the connection.
       - name: Row security fail-closed, as aicos_app with both switches on
         env:
@@ -537,6 +537,40 @@ jobs:
           psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-fail-closed.sql
           pnpm --filter @ai-company-os/api exec vitest run rls-fail-closed.postgres account-deletion.db account-closure.db iap-reverify.db slack-oauth.db telegram-channel.db conversation-sweep.db scheduled-policy.db scope-stop-whole-path.db memory-search.db external-health.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-closed-tests.json"
           node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-closed-tests.json" rls-fail-closed.postgres.test.ts:8 account-deletion.db.test.ts:1 iap-reverify.db.test.ts:1 telegram-channel.db.test.ts:1 scope-stop-whole-path.db.test.ts:1 scheduled-policy.db.test.ts:1 account-closure.db.test.ts:1 slack-oauth.db.test.ts:1 conversation-sweep.db.test.ts:1 memory-search.db.test.ts:1 external-health.db.test.ts:1
+      # The owner of the schema as an ordinary role, held to the tenant policies (rls-phase2.md, "The owner's connection"):
+      # hand over, force, run, and all the way back. After the step above, whose policies it needs; the last one, because it
+      # changes who owns this throwaway database.
+      - name: Row security for the owner of the schema, there and back
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+          TEST_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public&options=-c%20app.system_scope%3Don
+          TEST_RUNTIME_DATABASE_URL: postgresql://aicos_app:${{ env.AICOS_APP_PW }}@localhost:5432/aicos_ci?schema=public&options=-c%20app.rls_fail_closed%3Don
+          DATABASE_URL: postgresql://aicos_app:${{ env.AICOS_APP_PW }}@localhost:5432/aicos_ci?schema=public&options=-c%20app.rls_fail_closed%3Don
+          RLS_BIND_SYSTEM_SCOPE: "true"
+          REQUIRE_RLS_OWNER: "1"
+          REQUIRE_DB_TESTS: "1"
+          REQUIRE_APP_ROLE_TESTS: "1"
+          REDIS_URL: "redis://localhost:6379"
+          TEST_REDIS_URL: "redis://localhost:6379"
+          NODE_ENV: "test"
+        run: |
+          set -euo pipefail
+          OWNER_PW="$(openssl rand -hex 16)"; echo "::add-mask::$OWNER_PW"
+          JWT_SECRET="$(openssl rand -hex 32)"; ENCRYPTION_KEY="$(openssl rand -hex 16)"; export JWT_SECRET ENCRYPTION_KEY
+          export TEST_OWNER_DATABASE_URL="postgresql://aicos_owner:$OWNER_PW@localhost:5432/aicos_ci?schema=public&options=-c%20app.rls_fail_closed%3Don"
+          state() { psql "$OWNER_URL" -X -At -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-owner-state.sql | grep -v '^aicos_owner_ordinary='; }
+          state > "$RUNNER_TEMP/owner-before.txt"
+          for round in 1 2; do
+            psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -v new_owner=aicos_owner -f packages/db/scripts/rls-owner.sql
+            psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-force.sql
+          done
+          echo "ALTER ROLE aicos_owner LOGIN PASSWORD '$OWNER_PW'" | psql "$OWNER_URL" -X -q -v ON_ERROR_STOP=1
+          state
+          pnpm --filter @ai-company-os/api exec vitest run rls-owner.postgres app-role.db pairing-executor.db run-owner.db paid-core.db spend-store.db --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/rls-owner-tests.json"
+          node scripts/require-test-file-passed.mjs "$RUNNER_TEMP/rls-owner-tests.json" rls-owner.postgres.test.ts:5 app-role.db.test.ts:1 pairing-executor.db.test.ts:1 run-owner.db.test.ts:1 paid-core.db.test.ts:1 spend-store.db.test.ts:1
+          psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -f packages/db/scripts/rls-force-back.sql
+          psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -v new_owner=aicos -f packages/db/scripts/rls-owner.sql
+          state | diff -u "$RUNNER_TEMP/owner-before.txt" -
 
   e2e:
     name: E2E (Playwright)

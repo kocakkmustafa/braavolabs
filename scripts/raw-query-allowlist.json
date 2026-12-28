@@ -590,8 +590,8 @@
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",
     "kind": "executeRaw",
-    "count": 5,
-    "reason": "Tombstone insert and erasure deletes (DELETE ... USING) the model API cannot express; run via tenantTx, or via the schema-owner client in the restore script; bound parameters."
+    "count": 6,
+    "reason": "Declares system scope for the transaction; tombstone insert and erasure deletes (DELETE ... USING) the model API cannot express; run via tenantTx, or via the schema-owner client in the restore script; bound parameters."
   },
   {
     "file": "packages/api/src/modules/user/erasure-tombstones.ts",

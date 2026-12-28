@@ -1,12 +1,12 @@
 -- BRA-112, row security phase 2, second step: the owner of a tenant table is held to its policy as well.
 --
--- NOT a migration yet (see rls-fail-closed.sql, which must have run first). Today it changes nothing in production: the owner
--- there is a superuser, which no policy binds, and the API does not connect as the owner. It counts from the day the owner
--- is an ordinary role: then every query of it is narrowed, switch on or off, and pg_dump needs a role with BYPASSRLS.
+-- NOT a migration: a step by hand after rls-owner.sql, in the order of docs/rls-phase2.md ("The owner's connection"). No policy
+-- binds a superuser, so it counts from the moment the owner is an ordinary role: then every query of it is narrowed, and
+-- pg_dump needs a superuser or a role with BYPASSRLS.
 --
 -- Only the tables behind the switch. The tables that are always closed (pairing, spend, permissions) are written by
 -- SECURITY DEFINER functions of the owner that their policies do not name; forcing those would stop these functions.
--- Rollback: the same loop with NO FORCE (docs/rls-phase2.md).
+-- Way back: rls-force-back.sql.
 
 SET LOCAL lock_timeout = '10s';
 
