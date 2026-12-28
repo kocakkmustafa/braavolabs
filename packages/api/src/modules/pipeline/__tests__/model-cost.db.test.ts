@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, forgetSpend } from "../../../__tests__/db/db-harness";
 
 bindEnvToTestDb();
 
@@ -196,7 +196,7 @@ describe.skipIf(!hasTestDb)("run_model_costs", () => {
       causes: { status: "unexplained", unexplainedMicroUsd: "40", modelStatus: "differs" },
     });
     // Right record: the same totals are now covered.
-    await db.runModelCost.deleteMany({ where: { tenantId: seed.tenantId, runId: u.runId } });
+    await forgetSpend(db, "run_model_costs", "run_id", u.runId);
     await db.runModelCost.create({ data: { tenantId: seed.tenantId, runId: u.runId, stepId: u.stepId, model: "m1", costUsd: "0.00004" } });
     expect(await readReceiptUsage(seed.tenantId, u.runId)).toMatchObject({
       coverage: { outsideMicroUsd: "0", covered: true }, causes: { status: "none", modelStatus: "matched" },
