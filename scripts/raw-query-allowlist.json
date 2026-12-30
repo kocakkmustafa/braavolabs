@@ -638,8 +638,8 @@
   {
     "file": "packages/api/src/modules/user/user.router.ts",
     "kind": "queryRaw",
-    "count": 2,
-    "reason": "Tenant and user row `FOR UPDATE` locks for account deletion; inside tenantTx; tenant and user ids are bound parameters."
+    "count": 3,
+    "reason": "Tenant and user row `FOR UPDATE` locks for account deletion, and the provider ids of the locked tenant; inside tenantTx; tenant and user ids are bound parameters."
   },
   {
     "file": "packages/memory/src/consolidation.ts",

@@ -23,6 +23,7 @@ import { appendFile } from "node:fs/promises";
 import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { runWithoutTenant } from "../../lib/tenant-context";
+import { recordSubscriptionEnd } from "../billing/subscription-end";
 import { eraseDetachedTenantData, eraseDetachedUserData } from "./detached-data";
 
 export const TOMBSTONE_RETENTION_DAYS = 37; // 30-day backup rotation + 7-day margin
@@ -140,9 +141,13 @@ export async function reapplyErasures(
     const people = await tx.$queryRaw<Array<{ id: string }>>`SELECT u.id FROM users u
       JOIN erasure_tombstones e ON e.subject_kind = 'user' AND e.subject_hash = encode(sha256(convert_to(u.id, 'UTF8')), 'hex')`;
     for (const { id } of people) await eraseDetachedUserData(tx, id);
-    const tenantsDue = await tx.$queryRaw<Array<{ id: string }>>`SELECT t.id FROM tenants t
+    const tenantsDue = await tx.$queryRaw<Array<{ id: string; stripe_customer_id: string | null; stripe_subscription_id: string | null }>>`SELECT t.id, t.stripe_customer_id, t.stripe_subscription_id FROM tenants t
       JOIN erasure_tombstones e ON e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
-    for (const { id } of tenantsDue) await eraseDetachedTenantData(tx, id);
+    for (const t of tenantsDue) {
+      await eraseDetachedTenantData(tx, t.id);
+      // The backup may be older than the end of the subscription. Asked again by the running server; an ended one counts as done.
+      await recordSubscriptionEnd(tx, t.id, { customerId: t.stripe_customer_id, subscriptionId: t.stripe_subscription_id });
+    }
     const tenantsDeleted = await tx.$executeRaw`DELETE FROM tenants t USING erasure_tombstones e
       WHERE e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;
     assertNothingSkipped("tenants", tenantsDue.length, tenantsDeleted);

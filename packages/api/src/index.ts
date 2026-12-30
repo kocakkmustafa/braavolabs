@@ -115,6 +115,7 @@ import { initStallNotices, stopStallNotices } from "./modules/run/executor-stall
 import { initApprovalResumeSweeper, stopApprovalResumeSweeper } from "./modules/run/approval-resume-sweeper";
 import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billing/iap/reverify-sweeper";
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
+import { initSubscriptionEndSweeper, stopSubscriptionEndSweeper } from "./modules/billing/subscription-end";
 import { initConversationSweep, stopConversationSweep } from "./modules/research/conversation-sweep";
 
 // Import tool registry to trigger tool registration on startup
@@ -470,6 +471,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initBudgetAlertDelivery(); // AJS-03: no-op unless BUDGET_ALERT_DELIVERY=true
   initStallNotices(redis); // BIL-01: no-op unless COMPUTER_STALL_EVENTS=true on top of the executor contract
   initIapReverifySweeper(); // BRA-297a: no-op while IAP_REVERIFY_ENABLED=false (default)
+  initSubscriptionEndSweeper(); // ends web subscriptions of deleted accounts that the provider has not confirmed yet
   initHoldSettlement(); // MAL-01: closes stale open holds at their worst case; with PROVIDER_SPEND_CAP off it only looks while none is open
   initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
 
@@ -546,6 +548,7 @@ process.on("SIGTERM", async () => {
   await stopBudgetAlertDelivery();
   await stopStallNotices();
   stopIapReverifySweeper();
+  stopSubscriptionEndSweeper();
   stopHoldSettlement();
   stopConversationSweep();
   stopExternalPoller();

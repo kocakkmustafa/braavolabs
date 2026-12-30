@@ -276,9 +276,10 @@ describe("ONY-09 d: evidence that nothing left, and the check for the integratio
       [`${stripe}/subscription_items/si_1/usage_records`, "POST"],
       [`${stripe}/subscription_items/si_1/usage_record_summaries?limit=1`, "GET"],
       [`${stripe}/billing_portal/sessions`, "POST"], [`${stripe}/checkout/sessions`, "POST"],
+      [`${stripe}/subscriptions/sub_1`, "DELETE"], [`${stripe}/checkout/sessions?customer=cus_1`, "GET"], [`${stripe}/checkout/sessions/cs_1/expire`, "POST"],
     ] as const) expect(() => check(url, method), url).not.toThrow();
     for (const [url, method] of [
-      [`${stripe}/refunds`, "POST"], [`${stripe}/payouts`, "POST"], [`${stripe}/customers/cus_1`, "DELETE"],
+      [`${stripe}/refunds`, "POST"], [`${stripe}/payouts`, "POST"], [`${stripe}/customers/cus_1`, "DELETE"], [`${stripe}/subscription_items/si_1`, "DELETE"],
       ["http://api.stripe.com:80/v1/customers", "POST"], ["https://api.stripe.com.evil.example:443/v1/customers", "POST"],
       ["https://api.hubapi.com/crm/v3/objects/contacts", "GET"],
     ] as const) expect(() => check(url, method), url).toThrow(EgressDeniedError);

@@ -167,13 +167,13 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
   svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
   // Stripe SDK (packages/integrations stripe/billing.ts): only the resources that adapter uses
-  // (sub-paths included; the API itself calls customers, subscriptions GET, portal and checkout).
+  // (sub-paths included). DELETE ends the subscription of a deleted account; checkout GET finds its open sessions, customers GET its customers.
   svc("billing.stripe.customers", "billing", "https://api.stripe.com", "/v1/customers", ["GET", "POST"]),
-  svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST"]),
+  svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST", "DELETE"]),
   svc("billing.stripe.subscription-items", "billing", "https://api.stripe.com", "/v1/subscription_items", ["GET", "POST"]),
   svc("billing.stripe.invoices", "billing", "https://api.stripe.com", "/v1/invoices", ["GET"]),
   svc("billing.stripe.portal", "billing", "https://api.stripe.com", "/v1/billing_portal/sessions", ["POST"]),
-  svc("billing.stripe.checkout", "billing", "https://api.stripe.com", "/v1/checkout/sessions", ["POST"]),
+  svc("billing.stripe.checkout", "billing", "https://api.stripe.com", "/v1/checkout/sessions", ["GET", "POST"]),
   svc("billing.google","billing", "https://androidpublisher.googleapis.com", "/androidpublisher/v3", ["GET", "POST"]),
 ]);
 
