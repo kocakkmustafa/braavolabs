@@ -135,7 +135,7 @@ export interface SubscriptionIds { subscriptionId: string | null; customerId: st
 export async function askSubscription(
   config: StripeConfig,
   ids: SubscriptionIds,
-  options: Stripe.RequestOptions = {},
+  options?: Stripe.RequestOptions,
 ): Promise<SubscriptionAnswer> {
   const stripe = getStripe(config);
   let ended: Stripe.Subscription | null = null;

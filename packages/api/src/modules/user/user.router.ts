@@ -275,8 +275,7 @@ userRouter.delete("/me", async (req, res, next) => {
     // is deliberate: nobody can join a tenant that is being emptied. The cost
     // is a rare lock wait or deadlock victim, which surfaces as a retryable error.
     const { last: lastUser, tombstones, toEnd } = await tenantTx(async (tx: any) => {
-      const lockedTenant = (await tx.$queryRaw`SELECT id, stripe_customer_id, stripe_subscription_id FROM tenants WHERE id = ${tenantId} FOR UPDATE`) as
-        Array<{ stripe_customer_id?: string | null; stripe_subscription_id?: string | null }>;
+      const lockedTenant = (await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`) as unknown[];
       // Double click / replay: the tenant or the user is already gone -> 404, not 500.
       const stillThere = lockedTenant && lockedTenant.length > 0
         ? ((await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId}`) as unknown[])
@@ -287,7 +286,9 @@ userRouter.delete("/me", async (req, res, next) => {
       });
       const last = siblingCount === 0;
       // Read under the lock: a payment may have been recorded since the request began.
-      const paid = { customerId: lockedTenant[0]?.stripe_customer_id ?? null, subscriptionId: lockedTenant[0]?.stripe_subscription_id ?? null };
+      const [billing] = (await tx.$queryRaw`SELECT stripe_customer_id, stripe_subscription_id FROM tenants WHERE id = ${tenantId}`) as
+        Array<{ stripe_customer_id?: string | null; stripe_subscription_id?: string | null }>;
+      const paid = { customerId: billing?.stripe_customer_id ?? null, subscriptionId: billing?.stripe_subscription_id ?? null };
 
       // Audit BEFORE delete — once the user row is gone, the foreign-key
       // reference would be the only proof and that's brittle. We use

@@ -70,11 +70,18 @@ async function setup(f: ReturnType<typeof fixture>) {
     const detached = await seedDetached(h.owner, company(f.erasedTenant), f.erasedUser, company(f.keptTenant));
     t.onTestFinished(() => detached.drop());
     const neighbours = await detached.neighbours();
+    // The backup may still hold a subscription as running: the order to end it is written again, for the erased tenant only.
+    const [customer, kept] = [`cus_${f.erasedTenant}`, `cus_${f.keptTenant}`];
+    await h.owner.tenant.update({ where: { id: f.erasedTenant }, data: { stripeCustomerId: customer, stripeSubscriptionId: "sub_y43" } });
+    await h.owner.tenant.update({ where: { id: f.keptTenant }, data: { stripeCustomerId: kept } });
+    t.onTestFinished(async () => { await h.owner.subscriptionEnd.deleteMany({ where: { stripeCustomerId: customer } }); });
     const result = await h.reapplyErasures({ now, client: h.owner });
     expect(result.tenantsDeleted).toBeGreaterThanOrEqual(1);
     expect(result.usersDeleted).toBeGreaterThanOrEqual(1);
     expect(await detached.left()).toEqual(detached.erased);
     expect(await detached.neighbours()).toEqual(neighbours);
+    expect(await h.owner.subscriptionEnd.findMany({ where: { stripeCustomerId: { in: [customer, kept] } } }))
+      .toMatchObject([{ stripeCustomerId: customer, stripeSubscriptionId: "sub_y43" }]);
     expect(await h.exists("tenants", f.erasedTenant)).toBe(false);
     expect(await h.exists("users", f.userInErasedTenant)).toBe(false);
     expect(await h.exists("users", f.erasedUser)).toBe(false);
