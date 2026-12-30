@@ -15,10 +15,7 @@ type Tx = Prisma.TransactionClient;
 type At = { tenantId: string; companyId: string; runId: string; runStepId: string; rerun?: RerunStand };
 type Room = { ok: true; start: Date; balances: Balances; ids: { companyId: string; projectId: string; agentId: string } } | { ok: false; error: string };
 
-const UNREAD = "the spending limits could not be read; the action was not run";
-const NAME = { tenant: "monthly spend limit of the account", company: "monthly spend limit of the company", project: "monthly spend limit of the project",
-  agent: "monthly spend limit of the agent", run: "spend limit of the run", job: "spend limit of the job" } as const;
-
+const UNREAD = "the monthly spend could not be read; the action was not run";
 /**
  * Does `needMicros` fit every limit now? `reserve`: the caller writes its row in this same transaction, so the tenant's fence is
  * taken first and kept, as the spend store does. Without it this is only a look ahead (`waiting`: the run may wait for a person).
@@ -55,7 +52,9 @@ export async function connectorRoom(tx: Tx, at: At, needMicros: number | null, h
   if (!balances) return { ok: false, error: UNREAD };
   for (const scope of scopes) {
     const { limit, spent, open } = balances[scope];
-    if (limit !== null && spent + open + BigInt(needMicros) > limit) return { ok: false, error: `the ${NAME[scope]} does not cover it; the action was not run` };
+    if (limit === null || spent + open + BigInt(needMicros) <= limit) continue;
+    return { ok: false, error: scope === "run" || scope === "job" ? "the estimated cost is above the remaining budget; the action was not run"
+      : `the monthly spend limit of the ${scope === "tenant" ? "account" : scope} does not cover it; the action was not run` };
   }
   return { ok: true, start, balances, ids };
 }

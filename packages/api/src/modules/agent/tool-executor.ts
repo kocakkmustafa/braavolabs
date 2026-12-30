@@ -1253,7 +1253,7 @@ export async function executeTool(
         // Under the spend cap the same two places ask every limit of the cap (lib/connector-ceiling.ts).
         const room = underCap ? await import("../../lib/connector-ceiling") : null;
         if (room) {
-          if (!context.runStepId) return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no step in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+          if (!context.runStepId) return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
           const at = { tenantId: context.tenantId, companyId: context.companyId, runId: context.runId, runStepId: context.runStepId, ...(context.rerun ? { rerun: context.rerun } : {}) };
           let found: Extract<Awaited<ReturnType<typeof room.connectorRoom>>, { ok: true }> | undefined;
           monthOf = async (tx, needMicros, reserve) => {
