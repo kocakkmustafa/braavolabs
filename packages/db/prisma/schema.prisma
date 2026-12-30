@@ -2564,6 +2564,21 @@ model ErasureTombstone {
   @@map("erasure_tombstones")
 }
 
+/// Web subscriptions of deleted accounts that still have to be ended at the payment provider (billing/subscription-end.ts).
+/// Outlives the tenant and holds the provider's ids only; the row goes when the end is confirmed. No relation, no RLS.
+model SubscriptionEnd {
+  id                   String   @id @default(cuid())
+  stripeCustomerId     String?  @map("stripe_customer_id")
+  stripeSubscriptionId String?  @map("stripe_subscription_id")
+  attempts             Int      @default(1)
+  nextAttemptAt        DateTime @map("next_attempt_at") @db.Timestamptz(3)
+  lastOutcome          String?  @map("last_outcome")
+  createdAt            DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
+
+  @@index([nextAttemptAt])
+  @@map("subscription_ends")
+}
+
 // ─── Community skill registry (2026-11-02) ─────────────────
 // Signed, immutable skill versions with automatic and human review and a public
 // revocation list. Design: local maintainer notes (outside this repository).

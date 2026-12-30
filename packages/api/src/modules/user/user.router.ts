@@ -11,10 +11,11 @@
  *     (cascades through Company → Agent → Pipeline → Run, ActivityLog,
  *     UsageMeter, AIConfig, AbTest — all `onDelete: Cascade` in schema).
  *   - If the tenant has other members, only the calling user is removed.
- *   - Stripe customer/subscription is NOT deleted here — operator must
- *     cancel via Stripe dashboard. Reason: programmatic delete depends on
- *     billing-state-machine (refund eligibility, audit trail, tax). Logged
- *     so the operator runbook can pick it up.
+ *   - The web subscription of a tenant that is removed is ended at Stripe:
+ *     at once, without a refund (billing/subscription-end.ts). Tried again
+ *     until Stripe confirms it; the erasure never waits for that. The Stripe
+ *     customer record and its invoices stay there. A tenant with other members
+ *     keeps its subscription.
  *   - ActivityLog of the deletion is written FIRST so we keep an audit
  *     trail that the request happened, even after the row vanishes.
  *
@@ -42,6 +43,7 @@ import { buildPersonalExport } from "./personal-export";
 import { MAX_EXPORT_CURSOR_LENGTH } from "./personal-export-cursor";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
 import { eraseDetachedTenantData, eraseDetachedUserData } from "./detached-data";
+import { endSubscriptionNow, recordSubscriptionEnd, type OpenSubscriptionEnd, type SubscriptionCancellation } from "../billing/subscription-end";
 
 export const userRouter = Router();
 // A closed account keeps exactly these rights: download the own data, delete the account.
@@ -241,6 +243,12 @@ const deleteSchema = z.object({
   appleAuthorizationCode: z.string().min(1).max(4096).optional(),
 });
 
+const LAST_MEMBER_NOTE: Record<SubscriptionCancellation, string> = {
+  NONE: "",
+  ENDED: " The web subscription has ended.",
+  PENDING: " The end of the web subscription is not confirmed yet; it is tried again automatically.",
+};
+
 userRouter.delete("/me", async (req, res, next) => {
   try {
     const { appleAuthorizationCode } = deleteSchema.parse(req.body);
@@ -250,7 +258,7 @@ userRouter.delete("/me", async (req, res, next) => {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { role: true, appleId: true, tenant: { select: { plan: true, stripeSubscriptionId: true } } },
+      select: { role: true, appleId: true, tenant: { select: { plan: true } } },
     });
     if (!user) throw new AppError(404, "User not found");
 
@@ -258,16 +266,17 @@ userRouter.delete("/me", async (req, res, next) => {
     // with the tenant row locked, so two members of the same tenant deleting
     // concurrently serialize: the second one sees the first one's commit and
     // (if now alone) removes the tenant instead of leaving it half-erased.
-    // No network call runs inside the transaction (Apple revocation is below;
-    // Stripe cancellation is the operator's runbook).
+    // No network call runs inside the transaction (Apple revocation and the end
+    // of the web subscription are below).
     //
     // Lock choice: FOR UPDATE (not FOR NO KEY UPDATE) conflicts with the FK
     // KEY SHARE lock that inserting a child row (e.g. a new member joining)
     // takes on the tenant, so joins are held until this erasure commits. That
     // is deliberate: nobody can join a tenant that is being emptied. The cost
     // is a rare lock wait or deadlock victim, which surfaces as a retryable error.
-    const { last: lastUser, tombstones } = await tenantTx(async (tx: any) => {
-      const lockedTenant = (await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId} FOR UPDATE`) as unknown[];
+    const { last: lastUser, tombstones, toEnd } = await tenantTx(async (tx: any) => {
+      const lockedTenant = (await tx.$queryRaw`SELECT id, stripe_customer_id, stripe_subscription_id FROM tenants WHERE id = ${tenantId} FOR UPDATE`) as
+        Array<{ stripe_customer_id?: string | null; stripe_subscription_id?: string | null }>;
       // Double click / replay: the tenant or the user is already gone -> 404, not 500.
       const stillThere = lockedTenant && lockedTenant.length > 0
         ? ((await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} AND tenant_id = ${tenantId}`) as unknown[])
@@ -277,6 +286,8 @@ userRouter.delete("/me", async (req, res, next) => {
         where: { tenantId, NOT: { id: userId } },
       });
       const last = siblingCount === 0;
+      // Read under the lock: a payment may have been recorded since the request began.
+      const paid = { customerId: lockedTenant[0]?.stripe_customer_id ?? null, subscriptionId: lockedTenant[0]?.stripe_subscription_id ?? null };
 
       // Audit BEFORE delete — once the user row is gone, the foreign-key
       // reference would be the only proof and that's brittle. We use
@@ -293,7 +304,7 @@ userRouter.delete("/me", async (req, res, next) => {
             role: user.role,
             plan: user.tenant.plan,
             lastUserInTenant: last,
-            stripeSubscriptionId: user.tenant.stripeSubscriptionId ?? null,
+            stripeSubscriptionId: paid.subscriptionId,
             tenantWillBeDeleted: last,
             appleLinked: Boolean(user.appleId),
             requestedAt: new Date().toISOString(),
@@ -312,14 +323,16 @@ userRouter.delete("/me", async (req, res, next) => {
       );
 
       await eraseDetachedUserData(tx, userId);
+      let toEnd: OpenSubscriptionEnd | null = null;
       if (last) {
         // Tenant cascade — Companies, Agents, Pipelines, Runs, RunSteps,
         // ToolCalls, Memory, ActivityLog, UsageMeter, AIConfig, AbTests all
         // go via `onDelete: Cascade`. The audit row written above is a tenant
         // row too, so on this path it is erased with the tenant; it survives
-        // only when other members keep the tenant. Stripe-side cancellation is
-        // the operator's responsibility. Tables without a foreign key to the
-        // tenant are not part of the cascade (detached-data.ts).
+        // only when other members keep the tenant. Tables without a foreign key
+        // to the tenant are not part of the cascade (detached-data.ts).
+        // The order to end the web subscription commits with the deletion, so it is never lost. Other members keep theirs.
+        toEnd = await recordSubscriptionEnd(tx, paid);
         await eraseDetachedTenantData(tx, tenantId);
         await tx.tenant.delete({ where: { id: tenantId } });
       } else {
@@ -329,7 +342,7 @@ userRouter.delete("/me", async (req, res, next) => {
         await tx.user.delete({ where: { id: userId } });
         await memberLeft(tx, tenantId, userId);
       }
-      return { last, tombstones: written };
+      return { last, tombstones: written, toEnd };
     });
     // BRA-532: after commit, every document selection of the erased user ends.
     revokeKnowledgeMember({ tenantId, userId });
@@ -342,6 +355,9 @@ userRouter.delete("/me", async (req, res, next) => {
       { userId, tenantId },
       lastUser ? "DSR: user + last-tenant erased" : "DSR: user erased (tenant kept)",
     );
+
+    // Asked for beside the Apple call; never throws, and answers after a few seconds at the latest.
+    const ending = endSubscriptionNow(toEnd);
 
     // Erasure is complete; Apple revocation is best effort and never undoes it.
     // The outcome is reported explicitly instead of being assumed.
@@ -359,15 +375,19 @@ userRouter.delete("/me", async (req, res, next) => {
     // EK4-04: tells the App Store that the seat is free. Does nothing without Team seats and never fails the erasure.
     if (!lastUser) await syncAppleSeats(tenantId);
 
+    const subscriptionCancellation = await ending;
+
     res.json({
       success: true,
       appleRevocation,
       appleAccessRemovalRequired: appleAccessRemovalRequired(appleRevocation),
       message: lastUser
-        ? "Account and tenant erased. Stripe subscription (if any) must be cancelled manually."
+        ? `Account and tenant erased.${LAST_MEMBER_NOTE[subscriptionCancellation]}`
         : "Account erased. Tenant retained because other members exist.",
       tenantDeleted: lastUser,
-      stripeRequiresManualCancellation: !!user.tenant.stripeSubscriptionId,
+      // NONE: no web subscription was on record here, or other members keep it. PENDING: recorded, and tried again until it is confirmed.
+      subscriptionCancellation,
+      stripeRequiresManualCancellation: subscriptionCancellation === "PENDING",
     });
   } catch (err) { next(err); }
 });

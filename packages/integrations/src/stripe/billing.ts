@@ -125,6 +125,8 @@ const isMissing = (err: unknown) => (err as { code?: unknown } | null)?.code ===
 const isTestObject = (err: unknown) =>
   /exists in test mode, but a live mode key was used/i.test(String((err as { message?: unknown } | null)?.message ?? ""));
 
+export interface SubscriptionIds { subscriptionId: string | null; customerId: string | null }
+
 /**
  * What a workspace pays at Stripe, told apart from "we do not know". An id Stripe no longer has is no proof by itself: a
  * wrong key sees nothing of the real subscriptions either. So the customer is asked too: an account that knows the customer
@@ -132,14 +134,15 @@ const isTestObject = (err: unknown) =>
  */
 export async function askSubscription(
   config: StripeConfig,
-  ids: { subscriptionId: string | null; customerId: string | null },
+  ids: SubscriptionIds,
+  options: Stripe.RequestOptions = {},
 ): Promise<SubscriptionAnswer> {
   const stripe = getStripe(config);
   let ended: Stripe.Subscription | null = null;
   let test = false;
   if (ids.subscriptionId) {
     try {
-      const subscription = await stripe.subscriptions.retrieve(ids.subscriptionId);
+      const subscription = await stripe.subscriptions.retrieve(ids.subscriptionId, {}, options);
       if (isRunningSubscription(subscription) || !ids.customerId) return { state: "found", subscription };
       ended = subscription;
     } catch (err) {
@@ -151,7 +154,7 @@ export async function askSubscription(
   if (!ids.customerId) return { state: ids.subscriptionId && !test ? "unknown" : "none" };
   try {
     // Stripe leaves the cancelled ones out by itself.
-    for await (const subscription of stripe.subscriptions.list({ customer: ids.customerId, limit: 100 })) {
+    for await (const subscription of stripe.subscriptions.list({ customer: ids.customerId, limit: 100 }, options)) {
       if (isRunningSubscription(subscription)) return { state: "found", subscription };
     }
     return ended ? { state: "found", subscription: ended } : { state: "none" };
@@ -161,6 +164,43 @@ export async function askSubscription(
     if (ended) return { state: "found", subscription: ended };
     return isTestObject(err) && (test || !ids.subscriptionId) ? { state: "none", customerGone: true } : { state: "unknown" };
   }
+}
+
+/** Each request of an ending answers or fails by then; the caller repeats the whole of it later. */
+const ENDING: Stripe.RequestOptions = { timeout: 10_000, maxNetworkRetries: 0 };
+const MOST_ENDED_AT_ONCE = 50;
+
+/**
+ * Ends everything this customer still pays, at once: no further invoice, no refund, no credit. An open checkout page is closed
+ * first, or it could start a new subscription afterwards. "ended" only when Stripe proves that nothing runs any more; every
+ * other answer means that it has to be asked for again. Safe to repeat. Throws only when our own outbound rules refuse.
+ */
+export async function endSubscriptions(config: StripeConfig, ids: SubscriptionIds): Promise<"ended" | "unknown" | "unread"> {
+  const { checkout, subscriptions } = getStripe(config);
+  try {
+    if (ids.customerId) {
+      try {
+        for await (const session of checkout.sessions.list({ customer: ids.customerId, status: "open", limit: 100 }, ENDING)) {
+          await checkout.sessions.expire(session.id, {}, ENDING);
+        }
+      } catch (err) {
+        if (!isMissing(err)) throw err; // An unknown customer is judged below.
+      }
+    }
+    for (let i = 0; i < MOST_ENDED_AT_ONCE; i++) {
+      const answer = await askSubscription(config, ids, ENDING);
+      if (answer.state === "unknown" || answer.state === "unread") return answer.state;
+      if (answer.state === "none" || !isRunningSubscription(answer.subscription)) return "ended";
+      try {
+        await subscriptions.cancel(answer.subscription.id, { invoice_now: false, prorate: false }, ENDING);
+      } catch (err) {
+        if (!isMissing(err)) throw err; // Ended by somebody else in between: the next look proves it.
+      }
+    }
+  } catch (err) {
+    if (isStripeEgressRefusal(err)) throw err;
+  }
+  return "unread";
 }
 
 export interface InvoiceChange {
