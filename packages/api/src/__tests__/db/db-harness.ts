@@ -69,6 +69,39 @@ export function makeClient(): PrismaClient {
   return new PrismaClient({ datasources: { db: { url: u.toString() } } });
 }
 
+/** One advisory lock for the schema of the shared database: see changeSchema and whileSchemaStands. */
+const SCHEMA_LOCK = 0x5c4e3a;
+
+/**
+ * DDL on a shared table (a trigger that makes one write fail) has to use this. A DROP or CREATE TRIGGER that waits for a
+ * transaction which wrote or read the table makes every later writer wait behind it, in every other test file too; one with a
+ * `lock_timeout` then fails for a reason that has nothing to do with what it tests.
+ */
+export async function changeSchema(db: PrismaClient, ...statements: string[]): Promise<void> {
+  await db.$transaction([
+    db.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK})`),
+    ...statements.map(sql => db.$executeRawUnsafe(sql)),
+  ]);
+}
+
+/**
+ * For a test that keeps a transaction open while others must still write: until the returned function is called, no
+ * changeSchema of any test file runs. Waits for one that is running now.
+ */
+export async function holdSchema(db: PrismaClient): Promise<() => Promise<void>> {
+  let release!: () => void;
+  let held!: () => void;
+  const released = new Promise<void>(done => { release = done; });
+  const locked = new Promise<void>(done => { held = done; });
+  const holder = db.$transaction(async tx => {
+    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock_shared(${SCHEMA_LOCK})`);
+    held();
+    await released;
+  }, { maxWait: 20_000, timeout: 30_000 });
+  await Promise.race([locked, holder]);
+  return async () => { release(); await holder; };
+}
+
 /**
  * The real BullMQ queue name ("pipeline-runs") is fixed and every test file that starts a worker on it gets its own process
  * (vitest runs files in parallel): two such files at once pick up EACH OTHER's jobs and both go red. A file that drives the

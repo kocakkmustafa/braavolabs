@@ -11,9 +11,9 @@ import type { AddressInfo } from "node:net";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AuthorityTransaction } from "../../lib/device-credential-store";
-import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, makeClient } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasRuntimeRoleDb, hasTestDb, holdSchema, makeClient } from "./db-harness";
 
 const queue = vi.hoisted(() => ({ enqueue: vi.fn(async (_runId: string) => undefined) }));
 vi.mock("../../modules/pipeline/runner", async original => ({ ...await original<object>(), enqueueRun: queue.enqueue }));
@@ -595,6 +595,8 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     });
 
     it("while this process makes its most jobs a yes is told as not tried, but not when a run may exist", async () => {
+      // Starts are held open here while others write: another file's DDL would make those writes give up.
+      onTestFinished(await holdSchema(db));
       const [a, b, idle, made] = [await old(), await old(), await old(), await old()];
       const { telegramRunKey } = await import("../../modules/telegram/jobs");
       const pipeline = await db.pipeline.create({ data: { companyId: made.companyId, name: "P" } });
@@ -620,6 +622,8 @@ d("Telegram intake and phone confirmation (real Postgres)", () => {
     }, 30_000);
 
     it("the same yes again is not told as open while its first one still checks the person", async () => {
+      // Starts are held open here while others write: another file's DDL would make those writes give up.
+      onTestFinished(await holdSchema(db));
       const [a, b] = [await old(), await old()];
       const { shown } = await opened(a);
       let release!: () => void;
