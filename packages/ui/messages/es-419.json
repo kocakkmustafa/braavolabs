@@ -128,6 +128,7 @@
       "retryLoad": "Reintentar",
       "reading": {
         "askedAgain": "Esto ya se había aprobado, pero la persona, o el dispositivo que usó, ya no puede aprobar aquí. No se hizo nada, por eso se pregunta de nuevo.",
+        "outsideBill": "De esto se encarga un servicio externo que cobra por su cuenta. Puede cobrar más de lo que apruebas aquí y, en ese caso, también se puede superar tu límite de gastos.",
         "makeReplay": "Make lo repite con los datos anteriores en la versión actual del escenario.",
         "target": "Destino completo",
         "agentText": "Texto del agente",

@@ -37,7 +37,7 @@ import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUn
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
 import {
-  connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
+  cappedConnectorCallsEnabled, connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
   ungovernedConnectorRefusal,
 } from "./connector-spend";
 import { connectorSpentUsd, livePrice, readConnectorSpend, recordConnectorCost } from "./connector-spend-store";
@@ -236,6 +236,7 @@ export async function executeMcpTool(
     await verifyDispatchSubject(pin, install, creds);
   }
   const secrets = credentialSecrets(install.connector.authMethod, creds);
+  if (priced) (await import("../../lib/tool-call-context")).noteConnectorAsked();
   try {
     const result = await callTool(
       install.connector.mcpServerUrl,
@@ -260,7 +261,8 @@ export async function executeMcpTool(
     // ENT-06: the executor settles the paid record from `costUsd` (min(actual, estimate)); no report keeps the estimate counted.
     // The settlement fields are ours alone: a server-supplied top-level costUsd or status never reaches the spend record.
     const { costUsd: _remoteCost, status: _remoteStatus, ...rest } = scrubbed as typeof scrubbed & { costUsd?: unknown; status?: unknown };
-    const settled = connectorReportedCost(meta) ? { costUsd: Math.min(cost, ceiling) } : {};
+    // Under the provider spend cap the executor gets the whole amount: a bill above the estimate counts in full.
+    const settled = connectorReportedCost(meta) ? { costUsd: cappedConnectorCallsEnabled() ? cost : Math.min(cost, ceiling) } : {};
     if (cost > ceiling) {
       // the run record keeps the estimate; the excess is recorded so it is never silent (the install's spend holds the full amount)
       const { getToolCallContext } = await import("../../lib/tool-call-context");

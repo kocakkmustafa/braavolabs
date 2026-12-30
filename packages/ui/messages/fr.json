@@ -128,6 +128,7 @@
       "retryLoad": "Réessayer",
       "reading": {
         "askedAgain": "Ceci avait déjà été approuvé, mais la personne, ou l’appareil qu’elle a utilisé, n’est plus autorisée à approuver ici. Rien n’a été fait ; la question est donc posée à nouveau.",
+        "outsideBill": "C’est un service externe qui s’en charge et qui facture lui-même. Il peut facturer plus que le montant que vous approuvez ici ; votre limite de dépenses peut alors être dépassée elle aussi.",
         "makeReplay": "Make répète ceci avec les anciennes données sur la version actuelle du scénario.",
         "target": "Cible complète",
         "agentText": "Texte de l’agent",

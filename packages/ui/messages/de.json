@@ -128,6 +128,7 @@
       "retryLoad": "Erneut versuchen",
       "reading": {
         "askedAgain": "Das wurde schon genehmigt, aber die Person oder das Gerät, mit dem sie es getan hat, darf hier nicht mehr genehmigen. Es wurde nichts ausgeführt, deshalb wird noch einmal gefragt.",
+        "outsideBill": "Das erledigt ein externer Dienst, der selbst abrechnet. Er kann mehr berechnen als den Betrag, den du hier genehmigst. Dann kann auch dein Ausgabenlimit überschritten werden.",
         "makeReplay": "Make wiederholt dies mit den alten Daten in der heutigen Version des Szenarios.",
         "target": "Vollständiges Ziel",
         "agentText": "Text des Agenten",

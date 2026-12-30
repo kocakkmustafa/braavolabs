@@ -26,6 +26,8 @@ import {
   SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend, usdToMicros,
 } from "./paid-spend";
 import { currentPolicyRevision } from "./scoped-policy";
+import { cappedConnectorCallsEnabled } from "../marketplace/connector-spend";
+import { connectorRoom } from "../../lib/connector-ceiling";
 
 export const PENDING_ADVISORY_VERSION = "pending-advisory.v1";
 type Tx = Prisma.TransactionClient;
@@ -241,7 +243,9 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
   const refusedBy: Refusal[] = [];
   // A connector's card can only be spent as a single-use grant: with exact approval off the executor refuses the call.
   if (policy === "deny" || (ask && !isExactActionApprovalEnabled())) refusedBy.push("policy");
-  if (paid && (process.env.PROVIDER_SPEND_CAP === "true" || !isExactActionApprovalEnabled())) refusedBy.push("paid_calls_off");
+  // Under the spend cap only a priced connector may be paid (connector-spend.ts, `paidCallClosedByCap`).
+  const underCap = paid && toolName.startsWith("mcp_") && cappedConnectorCallsEnabled();
+  if (paid && ((process.env.PROVIDER_SPEND_CAP === "true" && !underCap) || !isExactActionApprovalEnabled())) refusedBy.push("paid_calls_off");
   if (paid && agentState === "paid_off") refusedBy.push("agent_paid_off");
   if (budget.state === "call_cap") refusedBy.push("call_cap");
   if (budget.state === "over" || budget.state === "unknown") refusedBy.push("run_budget");
@@ -258,6 +262,7 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
     };
     if (state === "unknown" || state === "over") refusedBy.push("agent_month");
   }
+  if (underCap && !(await connectorRoom(tx, { tenantId, companyId, runId: card.run.id, runStepId }, need, { reserve: false, waiting: true })).ok) refusedBy.push("monthly_limit");
   if (monthCheckEnabled() && !(await checkMonth(tx, {
     tenantId, runId: card.run.id, needMicros: need, committedMicros: Math.ceil(seedMicros), reserve: false,
   })).ok) refusedBy.push("monthly_limit");

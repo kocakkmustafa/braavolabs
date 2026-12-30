@@ -128,6 +128,7 @@
       "retryLoad": "Yeniden dene",
       "reading": {
         "askedAgain": "Bu daha önce onaylandı, ama onaylayan kişinin ya da kullandığı cihazın artık burada onay verme hakkı yok. Hiçbir şey yapılmadı, bu yüzden yeniden soruluyor.",
+        "outsideBill": "Bu işi dış bir hizmet yapıyor ve ücretini kendisi alıyor. Burada onayladığından daha fazla ücret alabilir; o zaman harcama sınırın da aşılabilir.",
         "makeReplay": "Make bunu eski verilerle, senaryonun bugünkü sürümünde tekrarlar.",
         "target": "Hedefin tamamı",
         "agentText": "Ajanın yazdığı metin",

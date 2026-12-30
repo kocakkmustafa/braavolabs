@@ -128,6 +128,7 @@
       "retryLoad": "Coba lagi",
       "reading": {
         "askedAgain": "Ini sudah pernah disetujui, tetapi orang tersebut, atau perangkat yang digunakannya, tidak boleh lagi menyetujui di sini. Tidak ada yang dilakukan, jadi ditanyakan lagi.",
+        "outsideBill": "Ini dikerjakan oleh layanan luar yang menagih biayanya sendiri. Layanan itu dapat menagih lebih dari jumlah yang Anda setujui di sini, sehingga batas pengeluaran Anda juga bisa terlampaui.",
         "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
         "target": "Target lengkap",
         "agentText": "Teks dari agen",

@@ -128,6 +128,7 @@
       "retryLoad": "Try again",
       "reading": {
         "askedAgain": "This was approved before, but the person, or the device they used, may no longer approve here. Nothing was done, so it is asked again.",
+        "outsideBill": "An outside service does this and bills for it itself. It can charge more than the amount you approve here, and then your spending limit can be exceeded too.",
         "makeReplay": "Make repeats this with the old data on today's version of the scenario.",
         "target": "Full target",
         "agentText": "Text from the agent",

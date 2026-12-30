@@ -18,6 +18,8 @@ export interface ToolCallContext {
   reservedMicros?: number;
   /** Set by the egress guard when a request of this call goes out (noteRequestLeft). */
   requestLeft?: boolean;
+  /** Set right before a connector is asked to run the action. Until then nothing can have been charged. */
+  connectorAsked?: boolean;
 }
 
 const storage = new AsyncLocalStorage<ToolCallContext>();
@@ -33,6 +35,12 @@ export function runWithToolCallContext<T>(ctx: ToolCallContext, fn: () => T): T 
 export function noteRequestLeft(): void {
   const ctx = storage.getStore();
   if (ctx) ctx.requestLeft = true;
+}
+
+/** Called by the connector path as the last thing before the tool call goes to the outside service. */
+export function noteConnectorAsked(): void {
+  const ctx = storage.getStore();
+  if (ctx) ctx.connectorAsked = true;
 }
 
 /** For a request that only prepares the action (a token refresh): it leaves, but the action itself has not. */

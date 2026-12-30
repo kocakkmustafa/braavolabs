@@ -248,6 +248,11 @@ export interface PaidSpend {
    * subtract what other loops spent, so neither can show or allow more than the safe remainder as of this read.
    */
   noteRecorded(recordedMicros: number, ownWrittenBeforeRead?: number): void;
+  /**
+   * A call that was reserved but not charged yet (a connector under the provider spend cap) has ended: from now on what it really
+   * cost counts for this loop, not the estimate. Until then the written reservation holds the loop's share.
+   */
+  settleReserved(estimateMicros: number, finalMicros: number): void;
   /** seed + loop LLM cost (what is committed WITHOUT this loop's paid charges), micro-dollars. */
   committedMicros(): number;
   /** The limit in micro-dollars, null = unknown. */
@@ -310,6 +315,11 @@ export function createPaidSpend(o: PaidSpendOptions): PaidSpend {
       if (m === null) return;
       charged += m;
       o.onCharge(m);
+    },
+    settleReserved(estimateMicros, finalMicros) {
+      ownWritten += finalMicros - estimateMicros;
+      charged += finalMicros;
+      o.onCharge(finalMicros);
     },
     committedMicros: committed,
     limitMicros: () => o.limitMicros,
@@ -381,6 +391,14 @@ function adjustmentProof(scope: SpendScope, spendId: string, estimate: number, a
 
 /** Only a correction authenticated against its original reservation can lower the budget charge. */
 export function sumRecordedSpend(rows: readonly LogRow[], scope?: SpendScope): { micros: number; count: number } {
+  const { charges, count } = recordedCharges(rows, scope);
+  let micros = charges === null ? Number.MAX_SAFE_INTEGER : 0;
+  for (const amount of charges?.values() ?? []) micros = Math.min(Number.MAX_SAFE_INTEGER, micros + amount);
+  return { micros, count };
+}
+
+/** What counts for each reservation, by the id of its row; `charges` null = the record cannot be added up. */
+export function recordedCharges(rows: readonly LogRow[], scope?: SpendScope): { charges: Map<string, number> | null; count: number } {
   const charges = new Map<string, { estimate: number; amount: number }>();
   let count = 0;
   for (const r of rows) {
@@ -388,7 +406,7 @@ export function sumRecordedSpend(rows: readonly LogRow[], scope?: SpendScope): {
     count++;
     const e = asObj(r.details).estimatedMicros;
     if (!r.id || charges.has(r.id) || typeof e !== "number" || !Number.isSafeInteger(e) || e < 0) {
-      return { micros: Number.MAX_SAFE_INTEGER, count };
+      return { charges: null, count };
     }
     charges.set(r.id, { estimate: e, amount: e });
   }
@@ -403,9 +421,7 @@ export function sumRecordedSpend(rows: readonly LogRow[], scope?: SpendScope): {
       charge.amount = Math.min(charge.amount, actual);
     }
   }
-  let micros = 0;
-  for (const { amount } of charges.values()) micros = Math.min(Number.MAX_SAFE_INTEGER, micros + amount);
-  return { micros, count };
+  return { charges: new Map([...charges].map(([id, { amount }]) => [id, amount])), count };
 }
 
 export interface SpendReader {
@@ -604,7 +620,16 @@ export interface ReserveConsumeArgs {
   install?: (tx: SpendTx) => Promise<string | null>;
   /** The connector install that is paid, written on the spend row. */
   installationId?: string;
+  /**
+   * Under the provider spend cap: the row is marked, so that every limit the cap checks counts it (lib/connector-ceiling.ts).
+   * `periodStart` is the month `month` looked at: when the row would fall into another one, all is decided once more.
+   * `reserved` runs last, in the same transaction.
+   */
+  ceiling?: { periodStart: () => Date | undefined; reserved: (tx: SpendTx, spendId: string) => Promise<void> };
 }
+
+/** The month turned between the look at the limits and the row. Rolled back, nothing written. */
+class PeriodTurned extends Error {}
 
 export type ReserveConsumeResult =
   | { ok: true; spendId: string; approvalId: string }
@@ -623,7 +648,7 @@ export type ReserveConsumeResult =
  * "not run"); a crash after the commit leaves the grant burnt and the estimate counted ("may have run"). The lock order is the same
  * in every caller (run first, then tenant+tool), so two reservations can never wait for each other. Anything unreadable refuses.
  */
-export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs): Promise<ReserveConsumeResult> {
+export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs, again = true): Promise<ReserveConsumeResult> {
   let release: (() => void) | undefined;
   try {
     const result = await deps.tx(async (tx) => {
@@ -646,6 +671,8 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
       if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
         return { ok: false as const, kind: "refused" as const, gate: "record" as const, error: "the database clock could not be read; the action was not run" };
       }
+      const period = a.ceiling?.periodStart();
+      if (period && (now.getUTCFullYear() !== period.getUTCFullYear() || now.getUTCMonth() !== period.getUTCMonth())) throw new PeriodTurned();
       // The per-minute count: this tenant's `tool.spend` rows of THIS tool in the last 60 s (rows are written BEFORE the handler, so an
       // in-flight call counts). Under the tenant+tool lock above, so no concurrent caller can pass the same free slot. `created_at` is a
       // naive UTC timestamp (Prisma writes UTC), so the clock is turned into UTC before comparing, whatever the session time zone is.
@@ -709,15 +736,18 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
             estimatedMicros: a.estimateMicros,
             paidBy: a.paidBy ?? "platform",
             ...(a.installationId ? { installationId: a.installationId } : {}),
+            ...(a.ceiling ? { ceiling: true } : {}),
           },
         },
       });
+      await a.ceiling?.reserved(tx, row.id);
       return { ok: true as const, spendId: row.id, approvalId: grant.approvalId };
       // the locks + re-read design needs READ COMMITTED: a snapshot taken before the locks would hide a row committed while waiting
     }, { isolationLevel: "ReadCommitted" });
     if (result.ok) a.spend.noteWritten(a.estimateMicros); // only once the row is committed
     return result;
-  } catch {
+  } catch (err) {
+    if (err instanceof PeriodTurned && again) return reserveAndConsume(deps, a, false);
     return { ok: false, kind: "refused", gate: "record", error: "the spend could not be recorded; the action was not run" };
   } finally {
     release?.();
@@ -727,7 +757,9 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs):
 /** Result of a call that ran (append-only). Best effort: the reserve row already carries the money. */
 export async function recordSpendResult(
   db: SpendWriter,
-  a: { tenantId: string; runId: string; spendId: string; outcome: SpendOutcome },
+  a: { tenantId: string; runId: string; spendId: string; outcome: SpendOutcome;
+    /** What the outside service says it charged, when that is more than the estimate. It only ever raises what counts. */
+    billedMicros?: number },
 ): Promise<boolean> {
   try {
     await db.activityLog.create({
@@ -737,7 +769,7 @@ export async function recordSpendResult(
         action: SPEND_ACTION.result,
         resource: "run",
         resourceId: a.runId,
-        details: { spendId: a.spendId, runId: a.runId, outcome: a.outcome },
+        details: { spendId: a.spendId, runId: a.runId, outcome: a.outcome, ...(a.billedMicros !== undefined ? { billedMicros: a.billedMicros } : {}) },
       },
     });
     return true;

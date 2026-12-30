@@ -18,6 +18,8 @@ export interface ReadableApproval {
   onlyNo?: string;
   /** The same was approved before, by a person or device that may not approve any more; the server says so and nothing was done. */
   askedAgain?: unknown;
+  metadata?: unknown;
+  amountUsd?: unknown;
 }
 type Artifact = NonNullable<ReadableApproval["artifact"]>;
 
@@ -45,6 +47,13 @@ export function hiddenFields(a: ReadableApproval): { names: string[]; more: numb
   // A field that is shown but not named was counted with the unnamed ones.
   const more = typeof a.details.unlistedFields === "number" ? a.details.unlistedFields - shown.filter((field) => field && !named.includes(field)).length : 0;
   return names.length || more > 0 ? { names, more: Math.max(0, more) } : null;
+}
+
+/** A connector action with a price: an outside service does it and sends the bill, so the approved amount is not a limit for that service. */
+export function outsideBills(a: ReadableApproval): boolean {
+  const tool = isObj(a.metadata) ? a.metadata.toolName : null;
+  // An amount that cannot be read is no reason to leave the sentence out.
+  return typeof tool === "string" && tool.startsWith("mcp_") && a.amountUsd !== null && a.amountUsd !== undefined && Number(a.amountUsd) !== 0;
 }
 
 const cutBehind = (value: unknown, length: number) => typeof value === "string" && value.length > length && value.endsWith("…");

@@ -6,7 +6,7 @@
  * upper bound per call (`estimateCostUsd`: what is left of the cap), says the customer pays (`paidBy: "tenant"`) and is money-touching, so the
  * executor runs it only on the governed path: an exact-action approval grant, the run's budget share, the per-run paid call cap,
  * a spend record before dispatch and settlement from the cost the connector reports. Wherever that path does not exist it is
- * refused: under PROVIDER_SPEND_CAP (unbounded), in hierarchical loops, in ungoverned loops and with EXACT_ACTION_APPROVAL off.
+ * refused: under PROVIDER_SPEND_CAP (unless CAPPED_CONNECTOR_CALLS is on too, see `paidCallClosedByCap`), in hierarchical loops, in ungoverned loops and with EXACT_ACTION_APPROVAL off.
  *
  * An install without a cap is UNPRICED. If one of its calls still reports a cost, that money was spent outside the budget: the
  * cost is recorded and the install is capped at what it has already spent, so every later call is refused until an admin sets a
@@ -20,6 +20,25 @@ export const MCP_COST_CEILING_USD = 100;
 
 export function mcpSpendParityEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.MCP_SPEND_PARITY === "true";
+}
+
+/**
+ * May a priced connector call run under the provider spend cap? CAPPED_CONNECTOR_CALLS (default OFF) counts only together with the
+ * three switches it is built on. Such a call reserves its approved estimate against every limit the cap checks (lib/connector-ceiling.ts).
+ */
+export function cappedConnectorCallsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CAPPED_CONNECTOR_CALLS === "true" && env.PROVIDER_SPEND_CAP === "true" && mcpSpendParityEnabled(env) && isExactActionApprovalEnabled(env);
+}
+
+/**
+ * The one rule for a paid tool under the provider spend cap: closed, except a priced connector the customer pays. The built-in paid
+ * tools (image, video, voice, research) stay closed whatever the switches say. Without the cap this closes nothing.
+ */
+export function paidCallClosedByCap(meta: ToolMeta | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.PROVIDER_SPEND_CAP !== "true") return false;
+  const estimated = typeof meta?.estimateCostUsd === "function";
+  if (!meta?.paidExternalCall && !estimated) return false;
+  return !(estimated && meta?.connector && meta.paidBy === "tenant" && !meta.paidExternalCall && cappedConnectorCallsEnabled(env));
 }
 
 function finitePositive(v: unknown): number | null {
@@ -55,11 +74,11 @@ export function pricedConnectorMeta(base: ToolMeta, price: { ceilingUsd: number;
 
 /**
  * Refusal text when a priced connector call reaches its handler outside the governed paid path, or null. The executor only runs
- * an estimate-declaring tool as paid with EXACT_ACTION_APPROVAL on, and refuses every paid tool under PROVIDER_SPEND_CAP; this
+ * an estimate-declaring tool as paid with EXACT_ACTION_APPROVAL on, and applies `paidCallClosedByCap` under PROVIDER_SPEND_CAP; this
  * check closes the remaining case (both flags off) at the connector itself.
  */
 export function ungovernedConnectorRefusal(env: NodeJS.ProcessEnv = process.env): string | null {
-  if (env.PROVIDER_SPEND_CAP === "true") return "Paid connector tools cannot run under the provider spend cap; the action was not run";
+  if (env.PROVIDER_SPEND_CAP === "true" && !cappedConnectorCallsEnabled(env)) return "Paid connector tools cannot run under the provider spend cap; the action was not run";
   if (!isExactActionApprovalEnabled(env)) return "Paid connector tools need an exact-action approval and a budget share; the action was not run";
   return null;
 }
