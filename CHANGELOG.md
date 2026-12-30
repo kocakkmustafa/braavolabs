@@ -10,7 +10,7 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The
   deletion does not wait for a provider that is away: the order is stored with it and tried again until
-  the end is confirmed. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
+  the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
 
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored

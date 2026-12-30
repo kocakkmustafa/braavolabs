@@ -297,7 +297,7 @@ does not change them.
 | Pending (YENI-14b) | Private and shared catalog entries with nullable `publisher_tenant_id`. Preserve visibility, approval and install or rating updates. | `company_templates`, `connectors` |
 | Pending (YENI-14b) | Cross-tenant referral codes link `referrer_tenant_id` to an optional `referred_tenant_id`. | `referrals` |
 | Exempt | Global benchmark catalog and results | `bench_suites`, `bench_runs` |
-| Exempt | Provider delivery and deduplication records | `stripe_webhook_events`, `iap_webhook_deliveries`, `subscription_ends` |
+| Exempt | Provider delivery and deduplication records | `stripe_webhook_events`, `iap_webhook_deliveries` |
 | Exempt | Erasure markers and push token coordination | `erasure_tombstones`, `push_token_fences` |
 | Exempt | Global skill registry, including reports and revocations | `skill_publishers`, `skill_packages`, `skill_versions`, `skill_reports`, `skill_revocations` |
 

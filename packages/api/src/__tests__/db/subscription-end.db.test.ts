@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harness";
 
 bindEnvToTestDb();
-type Ids = { customerId: string | null; subscriptionId: string | null };
+type Ids = { tenantId: string; customerId: string | null; subscriptionId: string | null };
 const { provider, log } = vi.hoisted(() => ({
   provider: vi.fn(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
 }));
@@ -87,14 +87,16 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
         headers: { "Content-Type": "application/json", "x-tenant": tenantId, "x-user": userId } });
       return { status: res.status, body: await res.json() };
     };
+    /** Everything the provider confirmed right after the deletion waits for one last look, an hour later. */
+    const onlyTheLastLook = async () => expect(await orders()).toMatchObject([{ lastOutcome: "ended" }]);
     const orders = () => db.subscriptionEnd.findMany({ where: { stripeCustomerId: customerId } });
     const exists = async () => await db.tenant.count({ where: { id: tenantId } }) === 1;
-    return { tenantId, customerId, subscriptionId, users, erase, orders, exists };
+    return { tenantId, customerId, subscriptionId, users, erase, orders, onlyTheLastLook, exists };
   }
   const later = (minutes: number) => mod.runSubscriptionEnds(new Date(Date.now() + minutes * MINUTE));
   const asked = (a: { customerId: string }) => provider.mock.calls.filter(([ids]) => ids.customerId === a.customerId).length;
 
-  it("is ended with the account, and nothing about it stays", async () => {
+  it("is ended with the account, and nothing about it stays after one last look", async () => {
     const a = await account();
     provider.mockImplementation(async () => {
       expect(await a.exists()).toBe(false); // the erasure is committed before the provider is asked
@@ -103,7 +105,15 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     });
     expect(await a.erase()).toMatchObject({ status: 200, body: {
       success: true, tenantDeleted: true, subscriptionCancellation: "ENDED", stripeRequiresManualCancellation: false } });
-    expect(provider.mock.calls).toEqual([[{ customerId: a.customerId, subscriptionId: a.subscriptionId }]]);
+    const ids = { tenantId: a.tenantId, customerId: a.customerId, subscriptionId: a.subscriptionId };
+    expect(provider.mock.calls).toEqual([[ids]]);
+    await a.onlyTheLastLook();
+    await later(60);
+    expect(asked(a)).toBe(1);
+    // The provider's search may have been behind: a second customer of the workspace is found now at the latest.
+    provider.mockResolvedValue("ended");
+    await later(70);
+    expect(provider.mock.calls).toEqual([[ids], [ids]]);
     expect(await a.orders()).toEqual([]);
   });
 
@@ -124,8 +134,8 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     expect(await a.exists()).toBe(false);
     const lastOutcome = answer === "throws" ? "unread" : answer;
     const [order] = await a.orders();
-    // Everything that is kept: no tenant, no person.
-    expect(order).toEqual({ id: expect.any(String), stripeCustomerId: a.customerId, stripeSubscriptionId: a.subscriptionId,
+    // Everything that is kept: nothing of a person.
+    expect(order).toEqual({ id: expect.any(String), tenantId: a.tenantId, stripeCustomerId: a.customerId, stripeSubscriptionId: a.subscriptionId,
       attempts: 1, nextAttemptAt: expect.any(Date), lastOutcome, createdAt: expect.any(Date) });
     // The operator sees it, without the provider's ids.
     const told = log.error.mock.calls.filter(([line]) => line?.orderId === order!.id);
@@ -139,22 +149,36 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     expect(await a.orders()).toMatchObject([{ attempts: 2, lastOutcome }]);
     provider.mockResolvedValue("ended");
     await later(30);
+    await a.onlyTheLastLook();
+    await later(70);
     expect(await a.orders()).toEqual([]);
     await later(60 * 24 * 30);
-    expect(asked(a)).toBe(3);
+    expect(asked(a)).toBe(4);
+  });
+
+  it("a checkout page that cannot be closed keeps the order open until the page is over by itself", async () => {
+    const a = await account();
+    provider.mockResolvedValue("pages_open");
+    expect((await a.erase()).body.subscriptionCancellation).toBe("PENDING");
+    for (const hours of [1, 3, 9, 24]) {
+      await later(hours * 60);
+      expect(await a.orders()).toMatchObject([{ lastOutcome: "pages_open" }]);
+    }
+    await later(24 * 60 * 3); // Stripe closes a page after 24 hours, and the look after that found nothing that runs.
+    expect(await a.orders()).toEqual([]);
   });
 
   it("a provider that never answers does not hold the person up", async () => {
     const a = await account();
     let answer!: (v: string) => void;
     provider.mockReturnValue(new Promise(resolve => { answer = resolve; }));
-    const order = await db.subscriptionEnd.create({ data: { stripeCustomerId: a.customerId, nextAttemptAt: new Date(Date.now() + 5 * MINUTE) } });
+    const order = await db.subscriptionEnd.create({ data: { tenantId: a.tenantId, stripeCustomerId: a.customerId, nextAttemptAt: new Date(Date.now() + 5 * MINUTE) } });
     const { runWithTenant } = await import("../../lib/tenant-context");
     expect(await runWithTenant(a.tenantId, () => mod.endSubscriptionNow(order, 50))).toBe("PENDING");
     expect(await a.orders()).toHaveLength(1);
     // The answer that comes late still counts.
     answer("ended");
-    await vi.waitFor(async () => expect(await a.orders()).toEqual([]));
+    await vi.waitFor(a.onlyTheLastLook);
     expect(mod.REQUEST_WAIT_MS).toBeLessThanOrEqual(10_000);
   });
 
@@ -192,7 +216,7 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     const a = await account();
     await db.tenant.update({ where: { id: a.tenantId }, data: { stripeSubscriptionId: null } });
     expect((await a.erase()).body.subscriptionCancellation).toBe("ENDED");
-    expect(provider).toHaveBeenCalledWith({ customerId: a.customerId, subscriptionId: null });
+    expect(provider).toHaveBeenCalledWith({ tenantId: a.tenantId, customerId: a.customerId, subscriptionId: null });
   });
 
   it("payment not configured: the deletion works, and a subscription on record is kept as an open order", async () => {
@@ -206,7 +230,7 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     // Once payment is configured, the open order is worked off.
     Object.assign(env, { STRIPE_SECRET_KEY: "synthetic" });
     await later(6);
-    expect(await a.orders()).toEqual([]);
+    await a.onlyTheLastLook();
   });
 
   it("a workspace that lives on keeps its subscription; the last member ends it", async () => {
@@ -231,7 +255,7 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
     const { tenantTx } = await import("../../lib/db");
     const { runWithTenant } = await import("../../lib/tenant-context");
     await expect(runWithTenant(a.tenantId, () => tenantTx(async tx => {
-      await mod.recordSubscriptionEnd(tx, a);
+      await mod.recordSubscriptionEnd(tx, a.tenantId, a);
       throw new Error("rolled back");
     }))).rejects.toThrow("rolled back");
     expect(await a.orders()).toEqual([]);
@@ -250,6 +274,6 @@ describe.skipIf(!hasTestDb)("the web subscription of a deleted account", () => {
       expect((await db.stripeWebhookEvent.findUniqueOrThrow({ where: { stripeEventId: id } })).processedAt).toBeInstanceOf(Date);
       expect(await a.exists()).toBe(false);
       expect(await db.entitlementEvent.count({ where: { streamId: a.subscriptionId } })).toBe(0);
-      expect(await a.orders()).toEqual([]);
+      await a.onlyTheLastLook();
     });
 });

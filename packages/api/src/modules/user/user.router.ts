@@ -333,7 +333,7 @@ userRouter.delete("/me", async (req, res, next) => {
         // only when other members keep the tenant. Tables without a foreign key
         // to the tenant are not part of the cascade (detached-data.ts).
         // The order to end the web subscription commits with the deletion, so it is never lost. Other members keep theirs.
-        toEnd = await recordSubscriptionEnd(tx, paid);
+        toEnd = await recordSubscriptionEnd(tx, tenantId, paid);
         await eraseDetachedTenantData(tx, tenantId);
         await tx.tenant.delete({ where: { id: tenantId } });
       } else {

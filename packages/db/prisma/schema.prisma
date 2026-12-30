@@ -2565,9 +2565,10 @@ model ErasureTombstone {
 }
 
 /// Web subscriptions of deleted accounts that still have to be ended at the payment provider (billing/subscription-end.ts).
-/// Outlives the tenant and holds the provider's ids only; the row goes when the end is confirmed. No relation, no RLS.
+/// Outlives the tenant, so it has no relation; the row goes when the end is confirmed.
 model SubscriptionEnd {
   id                   String   @id @default(cuid())
+  tenantId             String   @map("tenant_id")
   stripeCustomerId     String?  @map("stripe_customer_id")
   stripeSubscriptionId String?  @map("stripe_subscription_id")
   attempts             Int      @default(1)
@@ -2576,6 +2577,7 @@ model SubscriptionEnd {
   createdAt            DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(3)
 
   @@index([nextAttemptAt])
+  @@index([tenantId])
   @@map("subscription_ends")
 }
 

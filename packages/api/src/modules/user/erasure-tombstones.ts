@@ -146,7 +146,7 @@ export async function reapplyErasures(
     for (const t of tenantsDue) {
       await eraseDetachedTenantData(tx, t.id);
       // The backup may be older than the end of the subscription. Asked again by the running server; an ended one counts as done.
-      await recordSubscriptionEnd(tx, { customerId: t.stripe_customer_id, subscriptionId: t.stripe_subscription_id });
+      await recordSubscriptionEnd(tx, t.id, { customerId: t.stripe_customer_id, subscriptionId: t.stripe_subscription_id });
     }
     const tenantsDeleted = await tx.$executeRaw`DELETE FROM tenants t USING erasure_tombstones e
       WHERE e.subject_kind = 'tenant' AND e.subject_hash = encode(sha256(convert_to(t.id, 'UTF8')), 'hex')`;

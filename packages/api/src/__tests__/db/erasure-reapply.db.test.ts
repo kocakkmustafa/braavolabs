@@ -81,7 +81,7 @@ async function setup(f: ReturnType<typeof fixture>) {
     expect(await detached.left()).toEqual(detached.erased);
     expect(await detached.neighbours()).toEqual(neighbours);
     expect(await h.owner.subscriptionEnd.findMany({ where: { stripeCustomerId: { in: [customer, kept] } } }))
-      .toMatchObject([{ stripeCustomerId: customer, stripeSubscriptionId: "sub_y43" }]);
+      .toMatchObject([{ tenantId: f.erasedTenant, stripeCustomerId: customer, stripeSubscriptionId: "sub_y43" }]);
     expect(await h.exists("tenants", f.erasedTenant)).toBe(false);
     expect(await h.exists("users", f.userInErasedTenant)).toBe(false);
     expect(await h.exists("users", f.erasedUser)).toBe(false);

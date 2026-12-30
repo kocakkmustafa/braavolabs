@@ -10,8 +10,7 @@
     { "table": "skill_reports", "reason": "Global skill registry abuse report keyed by version and reporter user id, no tenant column (packages/db/prisma/schema.prisma:2351)." },
     { "table": "skill_revocations", "reason": "Public skill revocation list, global by design (packages/db/prisma/migrations/20261118300000_skill_registry/migration.sql:1-2)." },
     { "table": "skill_versions", "reason": "Global immutable signed skill versions, reached through the package, no tenant column (packages/db/prisma/schema.prisma:2324)." },
-    { "table": "stripe_webhook_events", "reason": "Provider webhook idempotency log keyed by Stripe event id; no tenant column (packages/db/prisma/schema.prisma:1663)." },
-    { "table": "subscription_ends", "reason": "Open cancellations at the payment provider that must outlive the deleted tenant; provider ids only, no tenant column (packages/db/prisma/migrations/20261230020000_subscription_ends/migration.sql:1-4)." }
+    { "table": "stripe_webhook_events", "reason": "Provider webhook idempotency log keyed by Stripe event id; no tenant column (packages/db/prisma/schema.prisma:1663)." }
   ],
   "pendingPolicy": [
     { "table": "company_templates", "reason": "tenant data; policy migration pending (YENI-14b)" },

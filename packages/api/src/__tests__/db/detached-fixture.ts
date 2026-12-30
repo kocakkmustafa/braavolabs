@@ -19,7 +19,7 @@ export const OUTSIDE_CASCADE: Record<string, string> = {
   google_purchase_aliases: "cascades when owned; the key is empty only for unowned hashes",
   iap_webhook_deliveries: "delivery fingerprints, no tenant id", push_token_fences: "token hashes",
   stripe_webhook_events: "payment provider events, no tenant column",
-  subscription_ends: "open cancellations of deleted accounts, provider ids only, removed when confirmed",
+  subscription_ends: "written by the deletion itself, removed when the provider confirms",
   skill_packages: "public registry", skill_revocations: "public registry", skill_versions: "public registry",
 };
 

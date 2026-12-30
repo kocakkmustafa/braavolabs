@@ -17,7 +17,7 @@ SELECT is(
   ARRAY['bench_runs', 'bench_suites', 'company_templates', 'connectors',
         'erasure_tombstones', 'iap_webhook_deliveries', 'push_token_fences', 'referrals',
         'skill_packages', 'skill_publishers', 'skill_reports', 'skill_revocations',
-        'skill_versions', 'stripe_webhook_events', 'subscription_ends'],
+        'skill_versions', 'stripe_webhook_events'],
   'the set of tables without RLS is exactly the documented list');
 
 -- Anything that carries a tenant or company reference is under RLS.

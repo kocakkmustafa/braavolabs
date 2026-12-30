@@ -168,39 +168,89 @@ export async function askSubscription(
 
 /** Each request of an ending answers or fails by then; the caller repeats the whole of it later. */
 const ENDING: Stripe.RequestOptions = { timeout: 10_000, maxNetworkRetries: 0 };
-const MOST_ENDED_AT_ONCE = 50;
 
 /**
- * Ends everything this customer still pays, at once: no further invoice, no refund, no credit. An open checkout page is closed
- * first, or it could start a new subscription afterwards. "ended" only when Stripe proves that nothing runs any more; every
- * other answer means that it has to be asked for again. Safe to repeat. Throws only when our own outbound rules refuse.
+ * "ended": proven, nothing runs and no page is open. "pages_open": nothing runs, but a checkout page could not be closed; Stripe
+ * closes it by itself 24 hours after it was made. The others mean that something may still run.
  */
-export async function endSubscriptions(config: StripeConfig, ids: SubscriptionIds): Promise<"ended" | "unknown" | "unread"> {
-  const { checkout, subscriptions } = getStripe(config);
+export type EndAnswer = "ended" | "pages_open" | "unknown" | "unread" | "refused";
+/** From the gravest: one customer that is not proven decides for all. */
+const GRAVEST = ["refused", "unread", "unknown", "pages_open", "ended"] as const;
+
+const failure = (err: unknown): "refused" | "unread" => isStripeEgressRefusal(err) ? "refused" : "unread";
+
+/** Runs `end` for each object that is listed, also when one of them fails. An unknown customer has none: that is judged elsewhere. */
+async function endEach<T extends { id: string }>(
+  list: () => AsyncIterable<T>, end: (id: string) => Promise<unknown>,
+): Promise<"refused" | "unread" | null> {
+  let failed: "refused" | "unread" | null = null;
+  const ids: string[] = [];
   try {
-    if (ids.customerId) {
-      try {
-        for await (const session of checkout.sessions.list({ customer: ids.customerId, status: "open", limit: 100 }, ENDING)) {
-          await checkout.sessions.expire(session.id, {}, ENDING);
-        }
-      } catch (err) {
-        if (!isMissing(err)) throw err; // An unknown customer is judged below.
-      }
+    for await (const { id } of list()) ids.push(id); // All first: ending one changes the list.
+  } catch (err) {
+    if (!isMissing(err)) failed = failure(err);
+  }
+  for (const id of ids) {
+    try {
+      await end(id);
+    } catch (err) {
+      if (!isMissing(err)) failed = failure(err);
     }
-    for (let i = 0; i < MOST_ENDED_AT_ONCE; i++) {
-      const answer = await askSubscription(config, ids, ENDING);
-      if (answer.state === "unknown" || answer.state === "unread") return answer.state;
-      if (answer.state === "none" || !isRunningSubscription(answer.subscription)) return "ended";
-      try {
-        await subscriptions.cancel(answer.subscription.id, { invoice_now: false, prorate: false }, ENDING);
-      } catch (err) {
-        if (!isMissing(err)) throw err; // Ended by somebody else in between: the next look proves it.
-      }
+  }
+  return failed;
+}
+
+async function endCustomer(config: StripeConfig, ids: SubscriptionIds): Promise<EndAnswer> {
+  const { checkout, subscriptions } = getStripe(config);
+  const { customerId: customer, subscriptionId } = ids;
+  // First, or an open page could start a new subscription after the look below.
+  const pages = customer && await endEach(
+    () => checkout.sessions.list({ customer, status: "open", limit: 100 }, ENDING),
+    id => checkout.sessions.expire(id, {}, ENDING));
+  const cancel = (id: string) => subscriptions.cancel(id, { invoice_now: false, prorate: false }, ENDING);
+  let failed: "refused" | "unread" | null = null;
+  if (subscriptionId) {
+    failed = await endEach(async function* () {
+      const recorded = await subscriptions.retrieve(subscriptionId, {}, ENDING);
+      if (isRunningSubscription(recorded)) yield recorded;
+    }, cancel);
+  }
+  if (customer) {
+    failed = await endEach(async function* () {
+      for await (const s of subscriptions.list({ customer, limit: 100 }, ENDING)) if (isRunningSubscription(s)) yield s;
+    }, cancel) ?? failed;
+  }
+  try {
+    const now = await askSubscription(config, ids, ENDING);
+    if (now.state === "unknown" || now.state === "unread") return now.state;
+    if (now.state === "found" && isRunningSubscription(now.subscription)) return failed ?? "unread";
+  } catch (err) {
+    return failure(err);
+  }
+  return pages ? "pages_open" : "ended";
+}
+
+/**
+ * Ends everything a workspace that is gone still pays, at once: no further invoice, no refund, no credit. Besides the customer on
+ * record it looks for others that carry the id of the workspace: two checkouts at the same moment make two, and we record one.
+ * Every step is tried, whatever becomes of the others. Safe to repeat, and never throws.
+ * Stripe's search can be behind by a minute, at worst an hour: the caller looks once more after that time.
+ */
+export async function endSubscriptions(config: StripeConfig, ids: SubscriptionIds & { tenantId: string }): Promise<EndAnswer> {
+  const { customers } = getStripe(config);
+  const answers: EndAnswer[] = [await endCustomer(config, ids)];
+  const others: string[] = [];
+  try {
+    const query = `metadata['tenantId']:'${ids.tenantId.replace(/[\\']/g, "\\$&")}'`;
+    for await (const found of customers.search({ query, limit: 100 }, ENDING)) {
+      // Compared again here: a customer of another workspace is never touched.
+      if (found.metadata?.tenantId === ids.tenantId && found.id !== ids.customerId) others.push(found.id);
     }
   } catch (err) {
-    if (isStripeEgressRefusal(err)) throw err;
+    answers.push(failure(err));
   }
-  return "unread";
+  for (const customerId of others) answers.push(await endCustomer(config, { customerId, subscriptionId: null }));
+  return GRAVEST.find(state => answers.includes(state))!;
 }
 
 export interface InvoiceChange {

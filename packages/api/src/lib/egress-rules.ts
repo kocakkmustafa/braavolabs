@@ -167,7 +167,7 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("billing.apple-receipt", "billing", "https://buy.itunes.apple.com", "/verifyReceipt", ["POST"]),
   svc("billing.apple-receipt-sandbox", "billing", "https://sandbox.itunes.apple.com", "/verifyReceipt", ["POST"]),
   // Stripe SDK (packages/integrations stripe/billing.ts): only the resources that adapter uses
-  // (sub-paths included). DELETE ends the subscription of a deleted account; checkout GET finds its open sessions.
+  // (sub-paths included). DELETE ends the subscription of a deleted account; checkout GET finds its open sessions, customers GET its customers.
   svc("billing.stripe.customers", "billing", "https://api.stripe.com", "/v1/customers", ["GET", "POST"]),
   svc("billing.stripe.subscriptions", "billing", "https://api.stripe.com", "/v1/subscriptions", ["GET", "POST", "DELETE"]),
   svc("billing.stripe.subscription-items", "billing", "https://api.stripe.com", "/v1/subscription_items", ["GET", "POST"]),
