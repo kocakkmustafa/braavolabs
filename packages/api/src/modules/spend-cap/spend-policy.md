@@ -613,7 +613,9 @@ budgets.
    it spent before the cap; run, project, company and tenant do. RUN_LOOP_BUDGET
    does not count turns and delegations from before it. A paid tool counts for
    the monthly scopes through the step cost it was added to; its spend row itself
-   counts for the run and the job only. Under the cap none is sent.
+   counts for the run and the job only. Under the cap none is sent, except a
+   priced connector call with CAPPED_CONNECTOR_CALLS, whose spend row counts for
+   every scope from the start (`../marketplace/connector-spend.md`).
 8. **Provider-side budget on platform keys** (enforcement B): a provider
    account step for the founder or release owner.
 

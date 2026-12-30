@@ -128,6 +128,7 @@
       "retryLoad": "Tentar novamente",
       "reading": {
         "askedAgain": "Isto já tinha sido aprovado, mas a pessoa, ou o dispositivo que ela usou, não pode mais aprovar aqui. Nada foi feito, por isso a pergunta é feita de novo.",
+        "outsideBill": "Quem faz isto é um serviço externo, que cobra por conta própria. Ele pode cobrar mais do que o valor que você aprova aqui e, nesse caso, seu limite de gastos também pode ser ultrapassado.",
         "makeReplay": "O Make repete isto com os dados antigos na versão atual do cenário.",
         "target": "Destino completo",
         "agentText": "Texto do agente",

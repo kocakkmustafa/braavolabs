@@ -128,6 +128,7 @@
       "retryLoad": "Riprova",
       "reading": {
         "askedAgain": "Era già stato approvato, ma la persona, o il dispositivo che ha usato, non può più approvare qui. Non è stato fatto nulla, quindi viene chiesto di nuovo.",
+        "outsideBill": "Se ne occupa un servizio esterno, che addebita i costi per conto proprio. Può addebitare più dell’importo che approvi qui e, in quel caso, anche il tuo limite di spesa può essere superato.",
         "makeReplay": "Make lo ripete con i vecchi dati sulla versione attuale dello scenario.",
         "target": "Destinazione completa",
         "agentText": "Testo dell’agente",

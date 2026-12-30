@@ -39,6 +39,13 @@ describe("switches that only work together", () => {
     expect(switchOrderNotes({ MCP_RUN_AUTHORITY: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
   });
 
+  it("names each switch the capped connector calls miss", () => {
+    const all = { CAPPED_CONNECTOR_CALLS: "true", PROVIDER_SPEND_CAP: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true" };
+    expect(switchOrderNotes(all)).toEqual([]);
+    expect(switchOrderNotes({ ...all, MCP_SPEND_PARITY: "false" })).toEqual([expect.stringMatching(/^CAPPED_CONNECTOR_CALLS is on and MCP_SPEND_PARITY is off: /)]);
+    expect(switchOrderNotes({ CAPPED_CONNECTOR_CALLS: "true" })).toHaveLength(3);
+  });
+
   it.each(["", "TRUE", "1", "false", undefined])("counts only the literal true as on: %s", (value) => {
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: value })).toEqual([]);
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", PROVIDER_SPEND_CAP: value })).toHaveLength(1);

@@ -19,6 +19,9 @@ const PAIRS: ReadonlyArray<{ on: string; needs: string; or?: string; effect: str
     on: "MCP_RUN_AUTHORITY", needs: "EXACT_ACTION_APPROVAL",
     effect: "a connector tool is given to a run and every call to it is refused, because it cannot be asked for",
   },
+  ...["PROVIDER_SPEND_CAP", "MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL"].map((needs) => ({
+    on: "CAPPED_CONNECTOR_CALLS", needs, effect: "it changes nothing: paid connector tools follow the other switches alone",
+  })),
 ];
 
 export function switchOrderNotes(env: Record<string, string | undefined> = process.env): string[] {

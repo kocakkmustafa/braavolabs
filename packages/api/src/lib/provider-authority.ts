@@ -19,7 +19,7 @@ import { validateBudgetInput } from "../modules/company/budget";
 import { parseJobBudget } from "../modules/run/job-budget";
 import { mayWork } from "../modules/run/rerun-stand";
 import { SPEND_ACTION, SPEND_READ_CAP, sumRecordedSpend } from "../modules/approval/paid-spend";
-import { uncoveredCost } from "./uncovered-cost";
+import { ceilingPaid, uncoveredCost } from "./uncovered-cost";
 import { clientUsage, type ClientUsage } from "./usage-report-store";
 
 type Tx = Prisma.TransactionClient;
@@ -66,7 +66,7 @@ const toMicros = (value: unknown): bigint | null => {
 const max = (...values: bigint[]) => values.reduce((a, b) => (b > a ? b : a), 0n);
 
 /** Optional project budget: Pipeline.config.monthlyBudgetUsd, same validation as the company budget. */
-function projectLimit(config: unknown): bigint | null {
+export function projectLimit(config: unknown): bigint | null {
   const raw = (config as Record<string, unknown> | null)?.monthlyBudgetUsd;
   if (raw == null) return null;
   const parsed = validateBudgetInput(raw);
@@ -81,9 +81,10 @@ function projectLimit(config: unknown): bigint | null {
  * spend-store's coverage check asks for). Never negative, never an estimate.
  * Known-cost usage reports from executors holding the customer's key
  * (usage_reports, MAL-01 b) are added per scope: that spend never passed a
- * spend hold.
+ * spend hold. Paid connector calls made under the cap count from their
+ * reservation on (`ceilingPaid`), also before any step cost shows them.
  */
-async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string; projectId: string; agentId: string; runId: string },
+export async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string; projectId: string; agentId: string; runId: string },
     start: Date, projectBudget: bigint | null, client: ClientUsage): Promise<NonNullable<Admission["outside"]>> {
   const { companyId, projectId, agentId, runId } = ids;
   const tools = await tx.activityLog.findMany({
@@ -93,12 +94,13 @@ async function outsideLedger(tx: Tx, tenantId: string, ids: { companyId: string;
   const recorded = sumRecordedSpend(tools, { tenantId, runId });
   if (tools.length === SPEND_READ_CAP || recorded.micros === Number.MAX_SAFE_INTEGER) throw new Error("Incomplete tool ledger");
   const filters = { tenant: {}, company: { companyId }, project: { projectId }, agent: { agentId }, run: { runId }, job: { runId } };
+  const paid = { month: await ceilingPaid(tx, tenantId, start), life: await ceilingPaid(tx, tenantId, null, runId) };
   const result: Record<string, { limit: bigint | null; spent: bigint; open: bigint }> = {};
   for (const scope of ["tenant", "company", "project", "agent", "run", "job"] as const) {
     const lifetime = scope === "run" || scope === "job";
     // Lifetime for run and job, runs created this period otherwise. A late settlement of an older run is added by the
     // spend store's own posted sum, never subtracted from this period's legacy cost.
-    const legacy = await uncoveredCost(tx, tenantId, filters[scope], lifetime ? null : start);
+    const legacy = await uncoveredCost(tx, tenantId, filters[scope], lifetime ? null : start, lifetime ? paid.life : paid.month);
     const spent = max(legacy, lifetime ? BigInt(recorded.micros) : 0n) + client[scope === "job" ? "run" : scope];
     result[scope] = { limit: scope === "project" ? projectBudget : null, spent, open: 0n };
   }

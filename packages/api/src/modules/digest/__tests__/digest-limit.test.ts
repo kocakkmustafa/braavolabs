@@ -77,6 +77,8 @@ function fakeTx(rows: Rows) {
     tenant: { async findUnique() { return { monthlyBudgetUsd: rows.tenantBudget ?? null }; } },
     company: { async findFirst() { return { config: rows.companyConfig ?? {} }; } },
     activityLog: {
+      // No paid connector call under the spend cap (lib/uncovered-cost.ts).
+      async findMany() { return []; },
       async findFirst() {
         return rows.projectAudit === undefined ? null : { details: { monthlyBudgetUsd: rows.projectAudit } };
       },

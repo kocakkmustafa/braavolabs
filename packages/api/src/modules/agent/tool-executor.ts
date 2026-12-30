@@ -45,12 +45,15 @@ import {
   paidMinutePreGate,
   resolvePaidBy,
   resolvePaidMinuteLimit,
+  usdToMicros,
   type PaidBy,
   type PaidSpend,
+  type ReserveConsumeArgs,
   type SpendDeps,
   type SpendOutcome,
 } from "../approval/paid-spend";
 import { roundPaidEstimateMicros } from "./paid-tools";
+import { cappedConnectorCallsEnabled, paidCallClosedByCap } from "../marketplace/connector-spend";
 import {
   GrantClockUnavailable,
   computeActionHash,
@@ -437,6 +440,14 @@ async function monthCheck(tenantId: string, runId: string, spend: { committedMic
   };
 }
 
+/** `chargeLater`: a connector call under the provider spend cap; the loop is charged when the call has ended (settlePaidSpend). */
+type PaidReservation = { spendId: string; estimateMicros: number; done: boolean; chargeLater?: PaidSpend;
+  /** Under the cap: warns when the bill above the estimate reached a limit. */
+  billedOver?: (excessMicros: number) => Promise<void> };
+
+/** More than this never goes into the cost of a run, whose column ends below 10,000 USD. The limits read the whole bill from its record. */
+const LOOP_CHARGE_MAX_MICROS = 900_000_000;
+
 /**
  * BRA-227 PR-3: close a paid call's record once the handler returned or threw. Append-only, best effort (the reserve row written
  * before the call already carries the money, and the charge is in the loop ledger): one result row, `cancelled_in_flight` when
@@ -445,14 +456,16 @@ async function monthCheck(tenantId: string, runId: string, spend: { committedMic
  */
 async function settlePaidSpend(
   context: { runId?: string; tenantId: string },
-  reservation: { spendId: string; estimateMicros: number; done: boolean },
+  reservation: PaidReservation,
   base: Exclude<SpendOutcome, "cancelled_in_flight">,
   output?: unknown,
-  /** The egress rules refused the request before anything was sent: nothing can be charged for it. */
+  /** Refused before anything was sent (the egress rules, a check of the connector): nothing can be charged for it. */
   notSent = false,
 ): Promise<void> {
   if (reservation.done || !context.runId) return;
   reservation.done = true;
+  // Under the spend cap the loop is charged here, once, with what counts: the real cost when it is on record, else the estimate.
+  let counts = reservation.estimateMicros;
   try {
     const deps = paidSpendDeps(context.tenantId);
     let status: string | null = null;
@@ -462,17 +475,26 @@ async function settlePaidSpend(
       status = null;
     }
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
-    await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome });
+    const reported = reservation.chargeLater ? reportedCostUsd(output) : null;
+    const billedMicros = reported === null ? 0 : Math.ceil(Number((reported * 1_000_000).toPrecision(15)));
+    const over = billedMicros > reservation.estimateMicros;
+    if (over) counts = Math.max(reservation.estimateMicros, Math.min(billedMicros, LOOP_CHARGE_MAX_MICROS));
+    await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome, ...(over ? { billedMicros } : {}) });
+    if (over) await reservation.billedOver?.(billedMicros - reservation.estimateMicros).catch((err: unknown) =>
+      logger.error({ errInfo: errorForLog(err), runId: context.runId }, "The budget warning for a bill above its estimate could not be written"));
     // A missing status cannot rule out a cancellation. Keep the reservation in that case.
-    const actual = status !== null && outcome === "completed" ? reportedCostUsd(output)
+    // Under the cap a call that never left is given back whatever became of the run.
+    const actual = notSent && reservation.chargeLater ? 0 : status !== null && outcome === "completed" ? reportedCostUsd(output)
       : status !== null && outcome === "failed" && notSent ? 0 : null;
     if (actual !== null) {
-      await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
+      const lowered = await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
+      if (lowered && !over) counts = Math.min(counts, usdToMicros(actual) ?? counts);
     }
   } catch (err) {
     // the shared safe reducer (no rejected values in the log); only the run id, no tenant, input or amount
     logger.error({ errInfo: errorForLog(err), runId: context.runId }, "Could not settle the paid call's spend record");
   }
+  reservation.chargeLater?.settleReserved(reservation.estimateMicros, counts);
 }
 
 /**
@@ -650,7 +672,7 @@ export async function executeTool(
       (replay && (typeof context.replayApprovalId !== "string" || !context.replayApprovalId.trim()));
     // ENT-06 b: a priced connector tool asks like any other one, on the governed paid path below (exact approval, budget
     // share, sequential step). Without that path, or with MCP_SPEND_PARITY off, an estimate still cannot ask.
-    const pricedAsk = process.env.MCP_SPEND_PARITY === "true" && process.env.PROVIDER_SPEND_CAP !== "true" &&
+    const pricedAsk = process.env.MCP_SPEND_PARITY === "true" && !paidCallClosedByCap(meta) &&
       !!dynamicTool && typeof meta?.estimateCostUsd === "function" && !!context.spend;
     const cannotAsk = decision === "require-approval" && (
       !isExactActionApprovalEnabled() || !context.runId || !context.runStepId || !context.companyId ||
@@ -690,10 +712,9 @@ export async function executeTool(
     !context.hierarchical &&
     context.sequential === true &&
     !!context.spend;
-  // An estimate and an approval cannot enforce a provider-side maximum.
-  const unbounded = process.env.PROVIDER_SPEND_CAP === "true" &&
-    (meta?.paidExternalCall || typeof meta?.estimateCostUsd === "function");
-  if (unbounded || (meta?.paidExternalCall && !paidRefusalLifted)) {
+  // An estimate and an approval cannot enforce a provider-side maximum. Priced connectors pass with CAPPED_CONNECTOR_CALLS: their
+  // estimate is reserved against every limit of the cap, and the card says that the outside service may bill more.
+  if (paidCallClosedByCap(meta) || (meta?.paidExternalCall && !paidRefusalLifted)) {
     return {
       output: null,
       status: "FAILED",
@@ -1092,7 +1113,8 @@ export async function executeTool(
   const paidTool = typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled();
   const protectEffects = process.env.RUN_TASK_EFFECTS === "true" && !!runId;
   let paidEffect: { tenantId: string; runId: string; effectKey: string } | undefined;
-  let paidReservation: { spendId: string; estimateMicros: number; done: boolean } | null = null;
+  let paidReservation: PaidReservation | null = null;
+  const underCap = paidTool && !!meta?.connector && cappedConnectorCallsEnabled();
   // PR-4a: set when the reservation transaction committed (grant spent + spend row written); charged into the loop right after
   let paidReserved: { spendId: string; estimateMicros: number } | null = null;
   // PR-4b (B6): who pays, from the tool's meta (set inside the paid branch before the reservation)
@@ -1168,6 +1190,8 @@ export async function executeTool(
     /** The yes of a person who may no longer give it: not used, closed with the card that asks again (approval/decider-right.ts). */
     let fallen: string[] = [];
     let monthOf: MonthOf | null = null;
+    let ceiling: ReserveConsumeArgs["ceiling"];
+    let billedOver: PaidReservation["billedOver"];
     // ONY-07: the logical step of a paid call the model makes (a replay names its own approval instead)
     let paidStep: { key: string; ids: string[] } | undefined;
     let twinDigest: string | undefined;
@@ -1234,7 +1258,20 @@ export async function executeTool(
           return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${gates.error}`, paidRefused: true, ...(gates.gate === "run_state" ? await runNotAtWork(context) : {}) };
         }
         // ENT-06 e: the monthly limits as they are now, so that no card asks for a call they refuse; the binding check is in the reservation.
-        monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
+        // Under the spend cap the same two places ask every limit of the cap (lib/connector-ceiling.ts).
+        const room = underCap ? await import("../../lib/connector-ceiling") : null;
+        if (room) {
+          if (!context.runStepId) return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" has no budget share in this context; the action was not run`, paidRefused: true, paidRefusedPermanent: true };
+          const at = { tenantId: context.tenantId, companyId: context.companyId, runId: context.runId, runStepId: context.runStepId, ...(context.rerun ? { rerun: context.rerun } : {}) };
+          let found: Extract<Awaited<ReturnType<typeof room.connectorRoom>>, { ok: true }> | undefined;
+          monthOf = async (tx, needMicros, reserve) => {
+            const verdict = await room.connectorRoom(tx, at, needMicros, { reserve, waiting: !reserve && !!twinDigest });
+            found = verdict.ok ? verdict : undefined;
+            return verdict.ok ? null : verdict.error;
+          };
+          billedOver = excess => runWithTenant(context.tenantId, () => tenantTx(tx => room.connectorBilledOver(tx, at, paidReservation!.spendId, excess)));
+          ceiling = { periodStart: () => found?.start, scope: () => found?.ids, reserved: (tx, spendId) => room.connectorReserved(tx as never, at, found!, spendId, paidEstimateMicros!) };
+        } else monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
         if (monthOf) {
           const month = await runWithTenant(context.tenantId, () => tenantTx(tx => monthOf!(tx, paidEstimateMicros, false))).catch(() => "the monthly spend could not be read; the action was not run");
           if (month) {
@@ -1305,6 +1342,7 @@ export async function executeTool(
             let connectorGone = false;
             const reserved = await reserveAndConsume(paidSpendDeps(context.tenantId), {
               ...(month ? { month: tx => month(tx as never, estimateMicros, true) } : {}),
+              ...(ceiling ? { ceiling } : {}),
               ...(store && installationId ? { installationId } : {}),
               ...(currentRunOwner(context.runId) || (store && installationId) ? {
                 // GUV-03: the run row is share-locked here, so a worker that lost the run spends no grant.
@@ -1406,8 +1444,8 @@ export async function executeTool(
       // the reservation transaction just authorised this call against the recorded rows; the in-memory check can be stricter after a
       // correction row lowered an earlier call, so a refusal there must not strand a spent grant and a counted row: commit unchecked
       const usd = paidReserved.estimateMicros / 1_000_000;
-      if (!context.spend.charge(usd).ok) context.spend.commit(usd);
-      paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false };
+      if (!underCap && !context.spend.charge(usd).ok) context.spend.commit(usd);
+      paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false, ...(underCap ? { chargeLater: context.spend, ...(billedOver ? { billedOver } : {}) } : {}) };
     }
 
     if (!grantConsumed && context.replayApproved && !fallen.length) {
@@ -1610,7 +1648,10 @@ export async function executeTool(
     if (acknowledge && paidBase === "completed") {
       await acknowledge().catch(() => logger.warn({ runId }, "Task acknowledgement unavailable"));
     }
-    if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output);
+    // The connector refused before it asked the outside service: what was reserved is given back, and so is the task mark.
+    const unasked = underCap && paidBase === "failed" && !callContext.connectorAsked;
+    if (unasked) await release?.().catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
+    if (paidReservation) await settlePaidSpend(context, paidReservation, paidBase, output, unasked);
     const durationMs = Date.now() - start;
 
     // Log tool call
@@ -1635,7 +1676,7 @@ export async function executeTool(
       if (approvalId) return { output: null, status: "PENDING_APPROVAL", durationMs, approvalId, ...(toolCallId ? { toolCallId } : {}) };
     }
 
-    if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
+    if (paidError) return { output, status: "FAILED", durationMs, error: paidError, ...(paidBase === "unknown" ? { outcomeUnknown: true as const } : {}), ...(unasked ? { notSent: true as const } : {}), ...(toolCallId ? { toolCallId } : {}) };
     return { output, status: "COMPLETED", durationMs, ...(toolCallId ? { toolCallId } : {}) };
   } catch (err) {
     // GUV-03: a delegate that could not save what it did, or lost the run, is no tool error the manager may try again. A global stop
@@ -1655,7 +1696,7 @@ export async function executeTool(
     }
     // a timeout leaves the provider side undecided ("unknown"); any other throw is "failed". The estimate stays recorded either way,
     // unless the egress rules refused the request before it was sent (ONY-09) and no earlier request of this call had left.
-    const notSent = isDeniedBeforeSend(err) && !callContext.requestLeft;
+    const notSent = (isDeniedBeforeSend(err) && !callContext.requestLeft) || (underCap && !!paidReservation && !callContext.connectorAsked);
     // SW-5: nothing was asked for, so the "already requested" mark goes too. If that fails it stays: the safe side.
     if (notSent) await release?.().catch(() => logger.warn({ runId }, "Task mark of an unsent call could not be given back"));
     if (paidReservation) {

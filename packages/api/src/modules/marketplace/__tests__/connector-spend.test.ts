@@ -55,7 +55,7 @@ import { deniedBeforeSend } from "../../../lib/egress-rules";
 import { interrupted } from "../../../lib/mcp-recovery";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
-import { connectorCallCeilingUsd, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
+import { cappedConnectorCallsEnabled, connectorBill, connectorCallCeilingUsd, paidCallClosedByCap, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
 
 const ENV_KEYS = ["MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "CONNECTOR_SPEND_TABLE"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -412,5 +412,41 @@ describe("flag ON: priced connector tools take the paid path", () => {
     callTool.mockResolvedValue({ content: [] });
     await executeMcpTool("t1", "acme", "lookup_item", {}, undefined, undefined, { listedCeilingUsd: null });
     expect(db.transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("CAPPED_CONNECTOR_CALLS: what may be paid under the provider spend cap", () => {
+  const on = { PROVIDER_SPEND_CAP: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true", CAPPED_CONNECTOR_CALLS: "true" } as unknown as NodeJS.ProcessEnv;
+  const priced = { estimateCostUsd: () => 4, paidBy: "tenant", connector: true, moneyTouching: true } as never;
+  const builtIn = { estimateCostUsd: () => 4, paidExternalCall: true } as never;
+
+  it("counts only with every switch it is built on, and only for the literal true", () => {
+    expect(cappedConnectorCallsEnabled(on)).toBe(true);
+    for (const key of Object.keys(on)) for (const value of [undefined, "false", "1", "TRUE"]) {
+      const env = { ...on, [key]: value } as NodeJS.ProcessEnv;
+      expect(cappedConnectorCallsEnabled(env), `${key}=${value}`).toBe(false);
+      expect(paidCallClosedByCap(priced, env), `${key}=${value}`).toBe(env.PROVIDER_SPEND_CAP === "true");
+    }
+  });
+  it("opens a priced connector the customer pays and nothing else", () => {
+    expect(paidCallClosedByCap(priced, on)).toBe(false);
+    const p = priced as object;
+    for (const meta of [builtIn, { ...p, paidExternalCall: true }, { ...p, paidBy: "platform" }, { ...p, paidBy: undefined }, { ...p, connector: undefined },
+      { ...p, estimateCostUsd: undefined, paidExternalCall: true }]) expect(paidCallClosedByCap(meta as never, on)).toBe(true);
+    for (const free of [undefined, {}, { connector: true }]) expect(paidCallClosedByCap(free as never, on)).toBe(false);
+  });
+  it("closes nothing while the cap is off", () => {
+    expect(paidCallClosedByCap(builtIn, { ...on, PROVIDER_SPEND_CAP: "false" } as NodeJS.ProcessEnv)).toBe(false);
+  });
+  it("the connector itself follows the same rule", () => {
+    expect(ungovernedConnectorRefusal(on)).toBeNull();
+    expect(ungovernedConnectorRefusal({ ...on, CAPPED_CONNECTOR_CALLS: "false" } as NodeJS.ProcessEnv)).toMatch(/provider spend cap/);
+    expect(ungovernedConnectorRefusal({ ...on, EXACT_ACTION_APPROVAL: "false" } as NodeJS.ProcessEnv)).toMatch(/provider spend cap/);
+  });
+  it("a bill counts uncut; what no bill can be never reads as a low one", () => {
+    for (const usd of [0, 0.000001, 100, 250, 1_000_000]) expect(connectorBill({ costUsd: usd })).toEqual({ usd, implausible: false });
+    for (const none of [undefined, {}, { costUsd: null }]) expect(connectorBill(none)).toEqual({ usd: null, implausible: false });
+    for (const odd of [-1, Number.NaN, Number.NEGATIVE_INFINITY, "3", {}, true]) expect(connectorBill({ costUsd: odd })).toEqual({ usd: null, implausible: true });
+    for (const huge of [1_000_000.01, 1e300, Number.POSITIVE_INFINITY]) expect(connectorBill({ costUsd: huge })).toEqual({ usd: 1_000_000, implausible: true });
   });
 });

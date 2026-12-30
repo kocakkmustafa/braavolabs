@@ -5,7 +5,8 @@
  * settled holds, plus what executors with their own key reported. Read-only, one snapshot.
  *
  * Paid tools come on top, as in the monthly check of the run budgets: a step's cost may already hold one,
- * which then counts twice, never not at all.
+ * which then counts twice, never not at all. A paid connector call under the provider spend cap is in the platform spend already
+ * (lib/uncovered-cost.ts) and does not come on top.
  *
  * A stored limit that does not parse is `limitReadable: false`, never "no limit". Two counts name spend that
  * is not known: a line's `unpricedRuns` (see `recordedRuns`) and `unknownCostCalls`, reports of the month
@@ -102,10 +103,13 @@ async function recordedRuns(tx: Prisma.TransactionClient, tenantId: string, star
   const costless = new Set(await costlessRuns(tx, tenantId, start));
   const guessed = await tx.activityLog.groupBy({ by: ["resourceId"], orderBy: { resourceId: "asc" }, take: RUN_READ_CAP + 1,
     where: { ...month, action: UNPRICED_ACTION } });
-  const tools = await tx.activityLog.findMany({ take: RUN_READ_CAP + 1, orderBy: { id: "asc" },
+  const paidRows = await tx.activityLog.findMany({ take: RUN_READ_CAP + 1, orderBy: { id: "asc" },
     where: { ...month, action: { in: [SPEND_ACTION.reserve, SPEND_ACTION.adjust] } },
     select: { id: true, action: true, resourceId: true, details: true } });
-  if (guessed.length > RUN_READ_CAP || tools.length > RUN_READ_CAP) throw new Error("Too many spend records");
+  if (guessed.length > RUN_READ_CAP || paidRows.length > RUN_READ_CAP) throw new Error("Too many spend records");
+  const detail = (row: { details: unknown }) => (row.details ?? {}) as { ceiling?: unknown; spendId?: unknown };
+  const counted = new Set(paidRows.filter(r => r.action === SPEND_ACTION.reserve && detail(r).ceiling === true).map(r => r.id));
+  const tools = paidRows.filter(r => !counted.has(r.id) && !(r.action === SPEND_ACTION.adjust && counted.has(String(detail(r).spendId))));
   const records = new Map<string, { id: string; action: string; details: unknown }[]>();
   const add = (runId: string | null, row: { id: string; action: string; details: unknown }) => {
     if (runId === null) return;

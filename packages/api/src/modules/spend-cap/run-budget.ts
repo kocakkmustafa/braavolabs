@@ -553,7 +553,7 @@ export async function agentMonthIn(tx: Tx, at: { tenantId: string; companyId: st
   }
 }
 
-/** Is the monthly re-read on? The provider spend cap already checks every model call against these limits, and refuses paid tools. */
+/** Is the monthly re-read on? The provider spend cap already checks every model call against these limits, and refuses paid tools or checks them itself (lib/connector-ceiling.ts). */
 export function monthCheckEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.RUN_BUDGET_SOURCE === "true" && env.PROVIDER_SPEND_CAP !== "true";
 }

@@ -128,6 +128,7 @@
       "retryLoad": "Spróbuj ponownie",
       "reading": {
         "askedAgain": "To zostało już zatwierdzone, ale ta osoba lub urządzenie, którego użyła, nie może już tu zatwierdzać. Nic nie zostało wykonane, dlatego pytamy ponownie.",
+        "outsideBill": "Zajmuje się tym zewnętrzna usługa, która sama nalicza opłaty. Może pobrać więcej niż kwota, którą tu zatwierdzasz, a wtedy Twój limit wydatków także może zostać przekroczony.",
         "makeReplay": "Make powtarza to ze starymi danymi na obecnej wersji scenariusza.",
         "target": "Pełny cel",
         "agentText": "Tekst od agenta",

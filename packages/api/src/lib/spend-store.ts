@@ -55,7 +55,7 @@ function micros(value: unknown) {
 }
 
 /** Runs at work write their cost as they pay. A cost that lands between the authority's reading and the check looks uncovered: read again. */
-const COVERAGE_READS = 3;
+export const COVERAGE_READS = 3;
 
 const monthly = ["company", "project", "agent"] as const;
 type Identity = Pick<Admission, "companyId" | "projectId" | "agentId">;
@@ -69,7 +69,16 @@ function bound(outside: NonNullable<Admission["outside"]>, tenantId: string, a: 
   });
 }
 
-async function publish(tx: Tx, row: SpendHold, start: Date, scope: typeof monthly[number],
+type Exposed = Pick<SpendHold, "tenantId" | "runId" | "callId" | "companyId" | "projectId" | "agentId">;
+/** The warnings a reservation of `maximum` causes on the monthly limits. */
+export async function publishReserved(tx: Tx, row: Exposed, start: Date, balances: Balances, maximum: bigint) {
+  for (const scope of monthly) {
+    const before = balances[scope];
+    await publish(tx, row, start, scope, before, { ...before, open: before.open + maximum });
+  }
+}
+
+async function publish(tx: Tx, row: Exposed, start: Date, scope: typeof monthly[number],
     before: Balances[Scope], after: Balances[Scope]) {
   const alert = thresholdCrossing(scope, before, after);
   if (!alert) return;
@@ -130,6 +139,17 @@ async function snapshot(tx: Tx, tenantId: string, a: Admission, start: Date) {
     select: { status: true, completedAt: true, budgetUsd: true, jobBudget: true, pipeline: { select: { company: { select: { config: true } } } } },
   });
   if (!run || !mayWork(a.rerun, run)) return null;
+  return balancesOf(tx, tenantId, a, start, run);
+}
+
+type LimitedRun = { budgetUsd: unknown; jobBudget: unknown; pipeline: { company: { config: unknown } } };
+/**
+ * Every limit the cap checks with what is spent and held against it, for one step of `run` (read by the caller, tenant-scoped).
+ * `balances` null = something cannot be read; it is never guessed.
+ */
+export async function balancesOf(tx: Tx, tenantId: string, a: Pick<Admission, "runId" | "agentId" | "companyId" | "projectId" | "outside">, start: Date,
+    run: LimitedRun): Promise<{ balances: Balances | null; uncovered?: true }> {
+  const { runId, agentId, companyId, projectId } = a;
   const tenant = await tx.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { monthlyBudgetUsd: true } });
   const config = run.pipeline.company.config as Record<string, unknown> | null;
   const company = config?.monthlyBudgetUsd == null ? null : validateBudgetInput(config.monthlyBudgetUsd);
@@ -234,10 +254,7 @@ export function spendStore(authority: SpendAuthority, transaction: Transaction =
               posted.createdAt.getUTCMonth() !== start.getUTCMonth()) throw new PeriodChanged("Spend period changed");
           // Only the winning insert can publish. The run activity feed reads
           // committed rows, so rollback and duplicate deliveries are silent.
-          for (const scope of monthly) {
-            const before = view.balances[scope];
-            await publish(tx, posted, start, scope, before, { ...before, open: before.open + posted.maximum });
-          }
+          await publishReserved(tx, posted, start, view.balances, posted.maximum);
         } else {
           if (!row || row.state !== "open" || write.state === "open" || row.maximum !== write.maximum) {
             throw new Error("Invalid settlement");
