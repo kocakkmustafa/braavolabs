@@ -195,6 +195,26 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     expect(wire).not.toHaveBeenCalled();
   });
 
+  it("the cap goes on while an approved call waits: refused and unspent without the switch, held to every limit with it", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    const on = await account(CAP + 1);
+    const t = await work(on);
+    const { id, go } = await t.approved();
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("CAPPED_CONNECTOR_CALLS", "false");
+    expect(await go()).toMatchObject({ status: "FAILED" });
+    vi.stubEnv("CAPPED_CONNECTOR_CALLS", "true");
+    const other = await seedRun(db, on.seed, "COMPLETED");
+    await db.run.update({ where: { id: other }, data: { costUsd: 2 } });
+    expect(await go()).toMatchObject({ status: "FAILED", paidRefused: true, error: expect.stringMatching(/monthly spend limit of the company/) });
+    expect(wire).not.toHaveBeenCalled();
+    expect((await db.approval.findUniqueOrThrow({ where: { id } })).consumedAt).toBeNull();
+    await db.run.update({ where: { id: other }, data: { costUsd: 0 } });
+    expect(await go()).toMatchObject({ status: "COMPLETED" });
+    expect((await t.rows("tool.spend"))[0].details).toMatchObject({ ceiling: true });
+    expect(wire).toHaveBeenCalledTimes(1);
+  });
+
   it("two runs at once at the edge of the monthly limit: one call goes out, the other approval stays unspent", async () => {
     const on = await account(CAP * 2 - 1);
     const [a, b] = [await work(on), await work(on)];
