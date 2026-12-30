@@ -94,3 +94,17 @@ export function connectorReportedCost(meta: Record<string, unknown> | undefined)
   const c = meta?.costUsd;
   return typeof c === "number" && !Number.isNaN(c) && c >= 0;
 }
+
+/** A bill above this is no bill: it counts as this much, which no limit has room for, and is written down. */
+export const IMPLAUSIBLE_BILL_USD = 1_000_000;
+
+/**
+ * Under CAPPED_CONNECTOR_CALLS: what a reported cost counts, uncut. `usd` null = nothing usable was reported, the estimate stays counted.
+ * `implausible`: something was reported that no bill can be (negative, no number, too large). It never makes room under a limit.
+ */
+export function connectorBill(meta: Record<string, unknown> | undefined): { usd: number | null; implausible: boolean } {
+  const c = meta?.costUsd;
+  if (c === undefined || c === null) return { usd: null, implausible: false };
+  if (typeof c !== "number" || Number.isNaN(c) || c < 0) return { usd: null, implausible: true };
+  return c > IMPLAUSIBLE_BILL_USD ? { usd: IMPLAUSIBLE_BILL_USD, implausible: true } : { usd: c, implausible: false };
+}

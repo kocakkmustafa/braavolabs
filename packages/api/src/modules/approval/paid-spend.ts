@@ -623,9 +623,10 @@ export interface ReserveConsumeArgs {
   /**
    * Under the provider spend cap: the row is marked, so that every limit the cap checks counts it (lib/connector-ceiling.ts).
    * `periodStart` is the month `month` looked at: when the row would fall into another one, all is decided once more.
+   * `scope` goes on the row, so that it still counts for the right company, project and agent when its run is deleted.
    * `reserved` runs last, in the same transaction.
    */
-  ceiling?: { periodStart: () => Date | undefined; reserved: (tx: SpendTx, spendId: string) => Promise<void> };
+  ceiling?: { periodStart: () => Date | undefined; scope: () => { companyId: string; projectId: string; agentId: string } | undefined; reserved: (tx: SpendTx, spendId: string) => Promise<void> };
 }
 
 /** The month turned between the look at the limits and the row. Rolled back, nothing written. */
@@ -736,7 +737,7 @@ export async function reserveAndConsume(deps: SpendDeps, a: ReserveConsumeArgs, 
             estimatedMicros: a.estimateMicros,
             paidBy: a.paidBy ?? "platform",
             ...(a.installationId ? { installationId: a.installationId } : {}),
-            ...(a.ceiling ? { ceiling: true } : {}),
+            ...(a.ceiling ? { ceiling: true, ...a.ceiling.scope() } : {}),
           },
         },
       });

@@ -27,10 +27,13 @@ vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
 /** The month the reserving look at the limits answers with, `times` times: the month turned right after it. */
-const turn = vi.hoisted(() => ({ times: 0, start: new Date(0), pauseMs: 0 }));
+const turn = vi.hoisted(() => ({ times: 0, start: new Date(0), pauseMs: 0, beforeCommit: undefined as (() => Promise<unknown>) | undefined }));
 vi.mock("../../lib/connector-ceiling", async original => {
   const real = await original<typeof import("../../lib/connector-ceiling")>();
-  return { ...real, connectorRoom: async (...a: Parameters<typeof real.connectorRoom>) => {
+  return { ...real, connectorReserved: async (...a: Parameters<typeof real.connectorReserved>) => {
+    await real.connectorReserved(...a);
+    await turn.beforeCommit?.();
+  }, connectorRoom: async (...a: Parameters<typeof real.connectorRoom>) => {
     const room = await real.connectorRoom(...a);
     if (a[3].reserve && turn.pauseMs) await new Promise(done => setTimeout(done, turn.pauseMs));
     return room.ok && a[3].reserve && turn.times > 0 && turn.times-- ? { ...room, start: turn.start } : room;
@@ -67,6 +70,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
       { status: 200, headers: { "content-type": "application/json" } }));
     turn.times = 0;
     turn.pauseMs = 0;
+    turn.beforeCommit = undefined;
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -86,7 +90,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
   type Account = Awaited<ReturnType<typeof account>>;
 
   /** A run of that account at work on one step, with a priced connector of its own. */
-  async function work(on: Account, budgetUsd: number | null = 20) {
+  async function work(on: Account, budgetUsd: number | null = 20, capUsd = CAP) {
     const { tenantId, companyId, pipelineId, accountId } = on;
     const slug = "capconn-" + randomUUID().slice(0, 8);
     slugs.push(slug);
@@ -95,7 +99,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     const connector = await db.connector.create({ data: { slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
       authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/" } });
     const { encrypt } = await import("../../lib/encryption");
-    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: CAP, scopes: ["read"],
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: capUsd, scopes: ["read"],
       encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id),
       audience: "https://api.githubcopilot.com", cachedToolsManifest: [{ name: "read", description: "Read data" }] } });
     const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -120,6 +124,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     const bind = () => inTenant(async () => {
       const { listConnectorToolsForTenant } = await import("../../modules/marketplace/dynamic-tools");
       const { bindRunTools } = await import("../../modules/marketplace/tool-authority");
+      if (process.env.MCP_RUN_AUTHORITY !== "true") return (await listConnectorToolsForTenant(tenantId)).filter(t => t.name === toolName);
       return bindRunTools(scope, agent.id, await listConnectorToolsForTenant(tenantId));
     });
     const [tool] = await bind();
@@ -331,6 +336,132 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     expect(wire).not.toHaveBeenCalled();
     expect(await t.counted()).toEqual(all(0));
     expect(t.charges.every(m => m === 0)).toBe(true);
+  });
+
+  it.each([[1000, 100], [CAP, CAP]])("a bill of 250 counts as 250: connector limit %i, approved %i", async (capUsd, approvedUsd) => {
+    const on = await account(1_000);
+    const t = await work(on, 500, capUsd);
+    const { id, go } = await t.approved();
+    expect(Number((await db.approval.findUniqueOrThrow({ where: { id } })).amountUsd)).toBe(approvedUsd);
+    wire.mockResolvedValue({ content: [], meta: { costUsd: 250 } });
+    expect(await go()).toMatchObject({ status: "COMPLETED" });
+    expect(await t.counted()).toEqual(all(250 * M));
+    expect((await t.rows("mcp.cost.over_estimate"))[0].details).toMatchObject({ costUsd: 250, estimateUsd: approvedUsd });
+    expect(Number((await db.tenantConnectorSpend.findUniqueOrThrow({ where: { installationId: t.install.id } })).spendUsd)).toBe(250);
+  });
+
+  it.each([[Number.POSITIVE_INFINITY, 1_000_000], [5e12, 1_000_000], [-5, CAP], [Number.NaN, CAP], ["3", CAP]])(
+    "a reported cost of %s is no bill: it makes no room and is written down", async (costUsd, countsUsd) => {
+    const t = await work(await account(null), 100);
+    const { go } = await t.approved();
+    wire.mockResolvedValue({ content: [], meta: { costUsd } });
+    expect(await go()).toMatchObject({ status: "COMPLETED" });
+    // the run's own limit has no room any more after the largest one, so what counts is read from the record
+    const { ceilingPaid } = await import("../../lib/uncovered-cost");
+    expect((await db.$transaction(tx => ceilingPaid(tx, t.tenantId, null))).map(c => Number(c.micros))).toEqual([countsUsd * M]);
+    // a correction may stand there, but never below the estimate
+    for (const row of await t.rows("tool.spend.adjust")) expect(row.details).toMatchObject({ actualMicros: CAP * M });
+    expect(await t.rows("mcp.cost.implausible")).toHaveLength(1);
+    // the cost of the run stays writable
+    await db.run.update({ where: { id: t.runId }, data: { costUsd: t.charges[0] / M } });
+  });
+
+  it("a bill that breaks a limit warns once, and one that stays below warns of nothing", async () => {
+    const on = await account(8);
+    const t = await work(on);
+    const { go } = await t.approved();
+    const warned = () => db.activityLog.findMany({ where: { tenantId: on.tenantId, action: { startsWith: "budget." } }, select: { action: true, resourceId: true } });
+    wire.mockResolvedValue({ content: [], meta: { costUsd: 4.5 } });
+    await go();
+    expect(await warned()).toEqual([]);
+    const u = await work(await account(8));
+    const next = await u.approved();
+    wire.mockResolvedValue({ content: [], meta: { costUsd: 9 } });
+    await next.go();
+    expect((await u.rows("budget.company.exhausted")).map(r => r.details)).toEqual([expect.objectContaining({ scopeId: u.companyId, periodStart: expect.any(String) })]);
+    expect(await u.rows("budget.overrun")).toEqual([]);
+  });
+
+  it.each(["true", "false"])("a connector switched off between the reservation and the send (MCP_RUN_AUTHORITY %s): not done, given back", async authority => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", authority);
+    const t = await work(await account());
+    const { go } = await t.approved();
+    turn.beforeCommit = () => db.tenantConnector.update({ where: { id: t.install.id }, data: { isEnabled: false } });
+    expect(await go()).toMatchObject({ status: "FAILED", notSent: true });
+    expect(wire).not.toHaveBeenCalled();
+    expect(await t.rows("tool.spend")).toHaveLength(1);
+    expect(await t.counted()).toEqual(all(0));
+  });
+
+  it("a call that never left is given back also when the run was cancelled meanwhile", async () => {
+    const t = await work(await account());
+    const { go } = await t.approved();
+    const { githubSubject } = await import("../../modules/marketplace/github-subject");
+    vi.mocked(githubSubject).mockImplementationOnce(async () => {
+      await db.run.update({ where: { id: t.runId }, data: { status: "CANCELLED" } });
+      throw new Error("identity not readable");
+    });
+    expect(await go()).toMatchObject({ status: "FAILED" });
+    expect(wire).not.toHaveBeenCalled();
+    expect(await t.counted()).toEqual(all(0));
+  });
+
+  it("the month overview counts a paid connector call once, during it and afterwards", async () => {
+    const on = await account();
+    const t = await work(on);
+    const { go } = await t.approved();
+    const { readBudgetLedger } = await import("../../modules/company/budget-ledger");
+    const overview = async () => {
+      const ledger = await db.$transaction(tx => readBudgetLedger(tx, { tenantId: on.tenantId, companyId: on.companyId }));
+      return [Number(ledger!.company.spentUsd), Number(ledger!.tenant.spentUsd)];
+    };
+    let during: unknown;
+    wire.mockImplementation(async () => { during = await overview(); return { content: [], meta: { costUsd: 1.25 } }; });
+    await go();
+    expect(during).toEqual([CAP, CAP]);
+    expect(await overview()).toEqual([1.25, 1.25]);
+  });
+
+  it("the paid call of a deleted pipeline counts for its own company and the account, not for another company", async () => {
+    const on = await account();
+    const t = await work(on);
+    const { go } = await t.approved();
+    wire.mockResolvedValue({ content: [] });
+    await go();
+    const other = await db.company.create({ data: { tenantId: on.tenantId, name: "Other", slug: "other-" + randomUUID().slice(0, 8), status: "ACTIVE" } });
+    await db.pipeline.delete({ where: { id: on.pipelineId } });
+    const { uncoveredCost } = await import("../../lib/uncovered-cost");
+    const now = new Date(), start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const spent = (scope: object) => db.$transaction(tx => uncoveredCost(tx, on.tenantId, scope, start)).then(Number);
+    expect(await spent({})).toBe(CAP * M);
+    expect(await spent({ companyId: on.companyId })).toBe(CAP * M);
+    expect(await spent({ companyId: other.id })).toBe(0);
+    // A row that names no scope keeps counting for everybody.
+    await db.activityLog.create({ data: { tenantId: on.tenantId, actor: "system", action: "tool.spend", resource: "run", resourceId: "gone",
+      details: { runId: "gone", runStepId: "gone", toolName: t.toolName, estimatedMicros: M, ceiling: true } } });
+    expect(await spent({ companyId: other.id })).toBe(M);
+  });
+
+  it("without MCP_RUN_AUTHORITY the same rules hold: asked first, reserved, settled, held to the limit, closed without the switch", async () => {
+    vi.stubEnv("MCP_RUN_AUTHORITY", "false");
+    const on = await account(CAP + 1);
+    const [a, b] = [await work(on), await work(on)];
+    const first = await a.approved(), second = await b.approved();
+    expect(wire).not.toHaveBeenCalled();
+    let during: unknown;
+    wire.mockImplementation(async () => {
+      during = await a.counted();
+      expect(await second.go()).toMatchObject({ status: "FAILED", paidRefused: true, error: expect.stringMatching(/monthly spend limit of the company/) });
+      return { content: [], meta: { costUsd: 1 } };
+    });
+    expect(await first.go()).toMatchObject({ status: "COMPLETED" });
+    expect(during).toEqual(all(CAP * M));
+    expect(await a.counted()).toEqual(all(1 * M));
+    expect(wire).toHaveBeenCalledTimes(1);
+    vi.stubEnv("CAPPED_CONNECTOR_CALLS", "false");
+    expect(await b.bind()).toEqual([]);
+    expect(await second.go()).toMatchObject({ status: "FAILED" });
+    expect(wire).toHaveBeenCalledTimes(1);
   });
 
   it("without a price or with too little room nothing is asked for", async () => {

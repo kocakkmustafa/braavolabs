@@ -16,6 +16,25 @@ type At = { tenantId: string; companyId: string; runId: string; runStepId: strin
 type Room = { ok: true; start: Date; balances: Balances; ids: { companyId: string; projectId: string; agentId: string } } | { ok: false; error: string };
 
 const UNREAD = "the monthly spend could not be read; the action was not run";
+const monthOf = (at: Date) => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+const STEP = { agentId: true, run: { select: { status: true, completedAt: true, budgetUsd: true, jobBudget: true, pipelineId: true,
+  pipeline: { select: { config: true, company: { select: { config: true } } } } } } } satisfies Prisma.RunStepSelect;
+type StepRow = Prisma.RunStepGetPayload<{ select: typeof STEP }>;
+type Ids = Extract<Room, { ok: true }>["ids"];
+
+/** All six limits with what counts against them. Null = they cannot be read. */
+async function balancesNow(tx: Tx, { tenantId, companyId, runId, runStepId }: At, ids: Ids, start: Date, run: StepRow["run"]): Promise<Balances | null> {
+  for (let n = 0; n < COVERAGE_READS; n++) {
+    const client = await clientUsage(tx, tenantId, { ...ids, runId }, start);
+    // A call of unknown cost cannot be measured against a budget (provider-authority.ts).
+    if (client.unknownCostCalls > 0 && await customerBudgetSet(tx, { tenantId, runId, companyId, runStepId })) return null;
+    const outside = await outsideLedger(tx, tenantId, { ...ids, runId }, start, projectLimit(run.pipeline.config), client);
+    const view = await balancesOf(tx, tenantId, { ...ids, runId, outside }, start, run);
+    if (view.balances || !view.uncovered) return view.balances;
+  }
+  return null;
+}
+
 /**
  * Does `needMicros` fit every limit now? `reserve`: the caller writes its row in this same transaction, so the tenant's fence is
  * taken first and kept, as the spend store does. Without it this is only a look ahead (`waiting`: the run may wait for a person).
@@ -31,24 +50,14 @@ export async function connectorRoom(tx: Tx, at: At, needMicros: number | null, h
   } else fence = await tx.spendFence.findUnique({ where: { tenantId } });
   if (fence?.halted) return { ok: false, error: "spending is stopped for this account after an overrun; the action was not run" };
   const now = how.reserve ? fence!.observedAt : new Date();
-  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const start = monthOf(now);
   const step = await tx.runStep.findFirst({
     where: { id: runStepId, runId, ...(how.waiting ? {} : { status: "RUNNING" }), run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-    select: { agentId: true, run: { select: { status: true, completedAt: true, budgetUsd: true, jobBudget: true, pipelineId: true,
-      pipeline: { select: { config: true, company: { select: { config: true } } } } } } },
+    select: STEP,
   });
   if (!step?.agentId || (!how.waiting && !mayWork(at.rerun, step.run))) return { ok: false, error: "the run is not running; the paid call was not started" };
   const ids = { companyId, projectId: step.run.pipelineId, agentId: step.agentId };
-  let balances: Balances | null = null;
-  for (let n = 0; n < COVERAGE_READS && !balances; n++) {
-    const client = await clientUsage(tx, tenantId, { ...ids, runId }, start);
-    // A call of unknown cost cannot be measured against a budget (provider-authority.ts).
-    if (client.unknownCostCalls > 0 && await customerBudgetSet(tx, { tenantId, runId, companyId, runStepId })) return { ok: false, error: UNREAD };
-    const outside = await outsideLedger(tx, tenantId, { ...ids, runId }, start, projectLimit(step.run.pipeline.config), client);
-    const view = await balancesOf(tx, tenantId, { ...ids, runId, outside }, start, step.run);
-    if (!view.balances && !view.uncovered) break;
-    balances = view.balances;
-  }
+  const balances = await balancesNow(tx, at, ids, start, step.run);
   if (!balances) return { ok: false, error: UNREAD };
   for (const scope of scopes) {
     const { limit, spent, open } = balances[scope];
@@ -62,4 +71,23 @@ export async function connectorRoom(tx: Tx, at: At, needMicros: number | null, h
 /** The warnings on the monthly limits, next to the reservation: 80 % reached, used up. */
 export async function connectorReserved(tx: Tx, at: At, room: Extract<Room, { ok: true }>, spendId: string, estimateMicros: number): Promise<void> {
   await publishReserved(tx, { tenantId: at.tenantId, runId: at.runId, callId: spendId, ...room.ids }, room.start, room.balances, BigInt(estimateMicros));
+}
+
+/**
+ * The warnings of a bill above its reservation, whose row is written already: a limit that only the excess reached or broke. Spending is
+ * not stopped by it (the outside service was allowed to be asked); the next call finds no room. A bill of an ended month warns of nothing.
+ */
+export async function connectorBilledOver(tx: Tx, at: At, spendId: string, excessMicros: number): Promise<void> {
+  const { tenantId, companyId, runId, runStepId } = at;
+  const fence = await tx.spendFence.update({ where: { tenantId }, data: { targetRun: null, revision: { increment: 1 } } });
+  const start = monthOf(fence.observedAt);
+  const row = await tx.activityLog.findFirst({ where: { id: spendId, tenantId, createdAt: { gte: start } }, select: { id: true } });
+  const step = row && await tx.runStep.findFirst({ where: { id: runStepId, runId, run: { pipeline: { companyId, company: { tenantId } } } }, select: STEP });
+  if (!step?.agentId) return;
+  const ids = { companyId, projectId: step.run.pipelineId, agentId: step.agentId };
+  const now = await balancesNow(tx, at, ids, start, step.run);
+  if (!now) throw new Error("Unreadable limits");
+  const excess = BigInt(excessMicros);
+  const before = Object.fromEntries(scopes.map(scope => [scope, { ...now[scope], spent: now[scope].spent - excess }])) as Balances;
+  await publishReserved(tx, { tenantId, runId, callId: spendId, ...ids }, start, before, excess);
 }

@@ -55,7 +55,7 @@ import { deniedBeforeSend } from "../../../lib/egress-rules";
 import { interrupted } from "../../../lib/mcp-recovery";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
-import { cappedConnectorCallsEnabled, connectorCallCeilingUsd, paidCallClosedByCap, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
+import { cappedConnectorCallsEnabled, connectorBill, connectorCallCeilingUsd, paidCallClosedByCap, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
 
 const ENV_KEYS = ["MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "CONNECTOR_SPEND_TABLE"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -442,5 +442,11 @@ describe("CAPPED_CONNECTOR_CALLS: what may be paid under the provider spend cap"
     expect(ungovernedConnectorRefusal(on)).toBeNull();
     expect(ungovernedConnectorRefusal({ ...on, CAPPED_CONNECTOR_CALLS: "false" } as NodeJS.ProcessEnv)).toMatch(/provider spend cap/);
     expect(ungovernedConnectorRefusal({ ...on, EXACT_ACTION_APPROVAL: "false" } as NodeJS.ProcessEnv)).toMatch(/provider spend cap/);
+  });
+  it("a bill counts uncut; what no bill can be never reads as a low one", () => {
+    for (const usd of [0, 0.000001, 100, 250, 1_000_000]) expect(connectorBill({ costUsd: usd })).toEqual({ usd, implausible: false });
+    for (const none of [undefined, {}, { costUsd: null }]) expect(connectorBill(none)).toEqual({ usd: null, implausible: false });
+    for (const odd of [-1, Number.NaN, Number.NEGATIVE_INFINITY, "3", {}, true]) expect(connectorBill({ costUsd: odd })).toEqual({ usd: null, implausible: true });
+    for (const huge of [1_000_000.01, 1e300, Number.POSITIVE_INFINITY]) expect(connectorBill({ costUsd: huge })).toEqual({ usd: 1_000_000, implausible: true });
   });
 });

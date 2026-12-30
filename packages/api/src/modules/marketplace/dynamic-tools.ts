@@ -37,7 +37,7 @@ import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUn
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
 import {
-  cappedConnectorCallsEnabled, connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
+  cappedConnectorCallsEnabled, connectorBill, connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
   ungovernedConnectorRefusal,
 } from "./connector-spend";
 import { connectorSpentUsd, livePrice, readConnectorSpend, recordConnectorCost } from "./connector-spend-store";
@@ -166,7 +166,9 @@ export async function executeMcpTool(
     include: { connector: true },
   });
   if (!install) {
-    return { error: `Connector "${connectorSlug}" is not installed or is disabled for this tenant.` };
+    const error = `Connector "${connectorSlug}" is not installed or is disabled for this tenant.`;
+    // Switched off after its price was reserved: a definite failure before the wire, not a completed call.
+    return typeof listed?.listedCeilingUsd === "number" ? { status: "FAILED", error } : { error };
   }
   const changed = await installCheck.getStore()?.(install);
   if (changed) return { status: "FAILED", error: changed };
@@ -250,8 +252,11 @@ export async function executeMcpTool(
     // hint in meta. The runtime accumulates so the spend cap stays
     // accurate over time.
     // The protocol's own name for the field is `_meta`; it is read only under the flag, so nothing changes while it is off.
-    const meta = parity && !connectorReportedCost(result.meta) ? result._meta : result.meta;
-    const cost = reportedConnectorCostUsd(meta);
+    const meta = parity && !connectorReportedCost(result.meta) && result._meta?.costUsd !== undefined ? result._meta : result.meta;
+    // Under the provider spend cap the whole bill counts, also above the 100 USD a single estimate can reach.
+    const bill = cappedConnectorCallsEnabled() ? connectorBill(meta) : null;
+    const cost = bill ? bill.usd ?? 0 : reportedConnectorCostUsd(meta);
+    if (bill?.implausible) await recordOddBill(tenantId, install.id, connectorSlug, remoteToolName, meta?.costUsd, bill.usd);
     if (cost > 0) {
       await recordConnectorCost(tenantId, install.id, cost);
       if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost);
@@ -262,7 +267,7 @@ export async function executeMcpTool(
     // The settlement fields are ours alone: a server-supplied top-level costUsd or status never reaches the spend record.
     const { costUsd: _remoteCost, status: _remoteStatus, ...rest } = scrubbed as typeof scrubbed & { costUsd?: unknown; status?: unknown };
     // Under the provider spend cap the executor gets the whole amount: a bill above the estimate counts in full.
-    const settled = connectorReportedCost(meta) ? { costUsd: cappedConnectorCallsEnabled() ? cost : Math.min(cost, ceiling) } : {};
+    const settled = bill ? (bill.usd === null ? {} : { costUsd: bill.usd }) : connectorReportedCost(meta) ? { costUsd: Math.min(cost, ceiling) } : {};
     if (cost > ceiling) {
       // the run record keeps the estimate; the excess is recorded so it is never silent (the install's spend holds the full amount)
       const { getToolCallContext } = await import("../../lib/tool-call-context");
@@ -290,6 +295,17 @@ export async function executeMcpTool(
     logger.error({ err: sanitizeErr(err, secrets), slug: connectorSlug }, "Connector tool crashed");
     return priced ? { status: "UNKNOWN", error: "Connector invocation failed" } : { error: "Connector invocation failed" };
   }
+}
+
+/** A reported cost that no bill can be. Text from the connector is not stored, only what kind of value it was. */
+async function recordOddBill(tenantId: string, installId: string, connectorSlug: string, toolName: string, reported: unknown, countedUsd: number | null): Promise<void> {
+  const { getToolCallContext } = await import("../../lib/tool-call-context");
+  const ctx = getToolCallContext();
+  await prisma.activityLog.create({ data: {
+    tenantId, actor: "system", action: "mcp.cost.implausible",
+    resource: ctx?.runId ? "run" : "tenant_connector", resourceId: ctx?.runId ?? installId,
+    details: { installId, connectorSlug, toolName, reported: typeof reported === "number" ? String(reported) : typeof reported, countedUsd, runId: ctx?.runId ?? null },
+  } }).catch(() => logger.warn({ slug: connectorSlug }, "Implausible connector cost record failed"));
 }
 
 /**

@@ -43,10 +43,17 @@ the executor). Everything above still holds: a card for every call, the run's bu
   (`lib/uncovered-cost.ts`), also when the worker dies before any result: then the estimate stays counted. Once the step cost holds the call the
   two are the same money, so per step the larger one counts.
 - **After the call** the reported cost takes the estimate's place. No report, an error of the service, a timeout or a lost connection
-  keep the estimate. A bill above the estimate counts in full (`billedMicros` on the result row), also beyond a limit; what comes next
-  is then refused. A call refused before the service was asked (credentials, scope, identity check, egress rules) is given back.
+  keep the estimate. A bill above the estimate counts in full (`billedMicros` on the result row), also above 100 USD and beyond a limit;
+  a limit it reaches gets its `budget.*` warning, and what comes next is refused. A value no bill can be never makes room and leaves an
+  `mcp.cost.implausible` row: negative or no number keeps the estimate, more than 1,000,000 USD counts as that much. The cost shown on the
+  run takes at most 900 USD of one call (its column ends below 10,000); the limits read the whole bill. A call refused before the service was asked (switched off meanwhile, credentials, scope, identity check, egress rules)
+  is given back.
 - **Month**: a call counts in the month its row was written in (UTC), and for its whole life in the run and the job. When the month turns
   between the look and the row, everything is decided once more.
+- **Deleted run**: the row names company, project and agent, so it keeps counting for these and the account only.
+- **Not covered: a connector without a cap.** Nobody knows before its first bill that it costs money. A tool of it that reads like a read
+  action runs without a card, and what it then bills does not count against the limits; from then on the install is capped and refused.
+  Refusing every connector without a cap would also stop the free ones: a decision about the product, not made here.
 
 **The cap does not bind the outside service.** It can bill more than was approved, and the limits can be exceeded by that. The approval card
 in the web app says so.

@@ -441,7 +441,12 @@ async function monthCheck(tenantId: string, runId: string, spend: { committedMic
 }
 
 /** `chargeLater`: a connector call under the provider spend cap; the loop is charged when the call has ended (settlePaidSpend). */
-type PaidReservation = { spendId: string; estimateMicros: number; done: boolean; chargeLater?: PaidSpend };
+type PaidReservation = { spendId: string; estimateMicros: number; done: boolean; chargeLater?: PaidSpend;
+  /** Under the cap: warns when the bill above the estimate reached a limit. */
+  billedOver?: (excessMicros: number) => Promise<void> };
+
+/** More than this never goes into the cost of a run, whose column ends below 10,000 USD. The limits read the whole bill from its record. */
+const LOOP_CHARGE_MAX_MICROS = 900_000_000;
 
 /**
  * BRA-227 PR-3: close a paid call's record once the handler returned or threw. Append-only, best effort (the reserve row written
@@ -471,10 +476,12 @@ async function settlePaidSpend(
     }
     const outcome: SpendOutcome = status === "CANCELLED" ? "cancelled_in_flight" : base;
     const reported = reservation.chargeLater ? reportedCostUsd(output) : null;
-    const billedMicros = reported === null ? 0 : Math.ceil(Number((reported * 1_000_000).toPrecision(12)));
+    const billedMicros = reported === null ? 0 : Math.ceil(Number((reported * 1_000_000).toPrecision(15)));
     const over = billedMicros > reservation.estimateMicros;
-    if (over) counts = billedMicros;
+    if (over) counts = Math.max(reservation.estimateMicros, Math.min(billedMicros, LOOP_CHARGE_MAX_MICROS));
     await recordSpendResult(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, outcome, ...(over ? { billedMicros } : {}) });
+    if (over) await reservation.billedOver?.(billedMicros - reservation.estimateMicros).catch((err: unknown) =>
+      logger.error({ errInfo: errorForLog(err), runId: context.runId }, "The budget warning for a bill above its estimate could not be written"));
     // A missing status cannot rule out a cancellation. Keep the reservation in that case.
     // Under the cap a call that never left is given back whatever became of the run.
     const actual = notSent && reservation.chargeLater ? 0 : status !== null && outcome === "completed" ? reportedCostUsd(output)
@@ -1184,6 +1191,7 @@ export async function executeTool(
     let fallen: string[] = [];
     let monthOf: MonthOf | null = null;
     let ceiling: ReserveConsumeArgs["ceiling"];
+    let billedOver: PaidReservation["billedOver"];
     // ONY-07: the logical step of a paid call the model makes (a replay names its own approval instead)
     let paidStep: { key: string; ids: string[] } | undefined;
     let twinDigest: string | undefined;
@@ -1261,7 +1269,8 @@ export async function executeTool(
             found = verdict.ok ? verdict : undefined;
             return verdict.ok ? null : verdict.error;
           };
-          ceiling = { periodStart: () => found?.start, reserved: (tx, spendId) => room.connectorReserved(tx as never, at, found!, spendId, paidEstimateMicros!) };
+          billedOver = excess => runWithTenant(context.tenantId, () => tenantTx(tx => room.connectorBilledOver(tx, at, paidReservation!.spendId, excess)));
+          ceiling = { periodStart: () => found?.start, scope: () => found?.ids, reserved: (tx, spendId) => room.connectorReserved(tx as never, at, found!, spendId, paidEstimateMicros!) };
         } else monthOf = await monthCheck(context.tenantId, context.runId, context.spend);
         if (monthOf) {
           const month = await runWithTenant(context.tenantId, () => tenantTx(tx => monthOf!(tx, paidEstimateMicros, false))).catch(() => "the monthly spend could not be read; the action was not run");
@@ -1436,7 +1445,7 @@ export async function executeTool(
       // correction row lowered an earlier call, so a refusal there must not strand a spent grant and a counted row: commit unchecked
       const usd = paidReserved.estimateMicros / 1_000_000;
       if (!underCap && !context.spend.charge(usd).ok) context.spend.commit(usd);
-      paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false, ...(underCap ? { chargeLater: context.spend } : {}) };
+      paidReservation = { spendId: paidReserved.spendId, estimateMicros: paidReserved.estimateMicros, done: false, ...(underCap ? { chargeLater: context.spend, ...(billedOver ? { billedOver } : {}) } : {}) };
     }
 
     if (!grantConsumed && context.replayApproved && !fallen.length) {

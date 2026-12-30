@@ -18,8 +18,11 @@ import { recordedCharges, SPEND_ACTION } from "../modules/approval/paid-spend";
 type Tx = Prisma.TransactionClient;
 export type CostScope = { companyId?: string; projectId?: string; agentId?: string; runId?: string };
 
-/** One paid connector call that counts against the cap. `at` null = its step is gone: it counts for every scope of the tenant. */
-export type CeilingCall = { runId: string; micros: bigint;
+/**
+ * One paid connector call that counts against the cap. `at` null = its step is gone: the scopes written on the row say where it counts,
+ * and one without them counts for every scope of the tenant.
+ */
+export type CeilingCall = { runId: string; micros: bigint; scope: { companyId: string; projectId: string; agentId: string } | null;
   at: { stepId: string; agentId: string | null; projectId: string; companyId: string; runCreatedAt: Date } | null };
 /** More calls than this are never added up in part: unreadable. */
 const CALL_READ_CAP = 10_000;
@@ -66,7 +69,9 @@ export async function ceilingPaid(tx: Tx, tenantId: string, since: Date | null, 
     if (!charges) throw unreadable();
     for (const row of own) {
       const step = steps.get(String(stepOf(row)));
-      calls.push({ runId: id, micros: BigInt(Math.max(charges.get(row.id)!, billed.get(row.id) ?? 0)),
+      const { companyId, projectId, agentId } = row.details as Record<string, unknown>;
+      calls.push({ runId: id, scope: typeof companyId === "string" && typeof projectId === "string" && typeof agentId === "string" ? { companyId, projectId, agentId } : null,
+        micros: BigInt(Math.max(charges.get(row.id)!, billed.get(row.id) ?? 0)),
         at: step && step.run.id === id ? { stepId: step.id, agentId: step.agentId, projectId: step.run.pipelineId,
           companyId: step.run.pipeline.companyId, runCreatedAt: step.run.createdAt } : null });
     }
@@ -78,10 +83,11 @@ export async function ceilingPaid(tx: Tx, tenantId: string, since: Date | null, 
 function inScope(calls: readonly CeilingCall[], { companyId, projectId, agentId, runId }: CostScope, since: Date | null) {
   const steps = new Map<string, bigint>();
   let alone = 0n;
-  for (const { runId: run, micros, at } of calls) {
+  for (const { runId: run, micros, at, scope } of calls) {
     if (runId !== undefined && run !== runId) continue;
-    if (at && ((companyId !== undefined && at.companyId !== companyId) || (projectId !== undefined && at.projectId !== projectId) ||
-        (agentId !== undefined && at.agentId !== null && at.agentId !== agentId))) continue;
+    const own = at ?? scope;
+    if (own && ((companyId !== undefined && own.companyId !== companyId) || (projectId !== undefined && own.projectId !== projectId) ||
+        (agentId !== undefined && own.agentId !== null && own.agentId !== agentId))) continue;
     // A run from before the period brings no step cost in, and a step without an agent none for an agent.
     if (!at || (since && at.runCreatedAt < since) || (agentId !== undefined && at.agentId === null)) alone += micros;
     else steps.set(at.stepId, (steps.get(at.stepId) ?? 0n) + micros);
