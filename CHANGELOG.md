@@ -7,6 +7,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
+  1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
+  are filled by a consolidation. A new agent or provider setting that names no model gets
+  `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
+  is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
