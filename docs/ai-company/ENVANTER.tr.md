@@ -64,7 +64,7 @@ Web sayfaları (`packages/ui/app`): dashboard, companies(+new, [id], runs/[runId
 - Yerel mod: `LLM_PROVIDER=local` (`config/env.ts:43`) → `modules/agent/claude-local.ts` `claude` CLI'yı (Claude Code) `spawn` eder (geliştirici/self-host; araçlar prompt'a gömülü).
 - Anahtar saklama: Postgres `user_ai_configs.encrypted_api_key`, AES-256-GCM, scrypt/HKDF türetme, v3/v4 format + AAD (tenantId|rowId|column) (`lib/encryption.ts:1-40`). Media anahtarları `MediaProviderKey`, konnektör kimlikleri `TenantConnector` (şifreli). Ana anahtar env'de (değer okunmadı).
 - OLLAMA/LMSTUDIO sunucu tarafında: çağrı `safeExternalFetch` + `networkPolicy` ile; loopback/RFC1918 yalnız açık opsiyonla (`lib/ssrf.ts:46-52,636-647`). Bulut üretimde kullanıcının localhost'u erişilemez → pratikte self-host senaryosu.
-- Embedding: Voyage `voyage-3` (env anahtarı varsa), yoksa deterministik hash embedding (`packages/memory/src/embedding.ts:6-30`), 1536 boyut.
+- Embedding: Voyage `voyage-3` (env anahtarı varsa), yoksa deterministik hash embedding (`packages/memory/src/embedding.ts:6-30`), 1024 boyut.
 
 ### 1.4 Zamanlama altyapısı (tamamı sunucu)
 - BullMQ kuyrukları `pipeline-runs` (yürütme) ve `pipeline-schedules` (JobScheduler tekrarları) — ayrı kuyruk gerekçesi `lib/queue.ts:10-24`; worker lockDuration 10 dk (`:34-38`); `createWorker` factory (`:47`) tenant'sız bağlam işaretler.

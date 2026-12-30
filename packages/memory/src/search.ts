@@ -60,6 +60,9 @@ export async function searchMemory(
 
   // pgvector cosine similarity search — fully parameterized
   // 1 - (embedding <=> query) gives cosine similarity (0 to 1)
+  // Ordered by the similarity and not by the bare distance: an HNSW index would serve the bare distance, and it looks at the
+  // nearest 40 vectors of ALL companies before the filters apply, so a company could get fewer results than it has. This
+  // way every vector of the one company is compared.
   const results = await db.$queryRaw<
     Array<{
       id: string;
@@ -78,12 +81,12 @@ export async function searchMemory(
       mi.status,
       mi.confidence,
       mi.metadata,
-      1 - (me.embedding <=> ${vecStr}::vector) AS similarity
+      1 - (me.embedding_v2 <=> ${vecStr}::vector) AS similarity
     FROM memory_items mi
     JOIN companies c ON c.id = mi.company_id
     JOIN memory_embeddings me ON me.memory_item_id = mi.id
-    WHERE ${whereClause}
-    ORDER BY me.embedding <=> ${vecStr}::vector
+    WHERE ${whereClause} AND me.embedding_v2 IS NOT NULL
+    ORDER BY similarity DESC
     LIMIT ${safeLimit}
   `);
 

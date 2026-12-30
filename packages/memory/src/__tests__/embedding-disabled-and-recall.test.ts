@@ -121,14 +121,14 @@ describe("golden recall (fixture embeddings)", () => {
     expect(out[0].id).toBe("m-billing");
   });
 
-  it("every fixture vector has exactly the column width (vector(1536))", () => {
+  it("every fixture vector has exactly the column width (vector(1024))", () => {
     for (const m of CORPUS) expect(m.vec).toHaveLength(EMBEDDING_DIM);
   });
 
-  it("a vector of another width (Voyage 1024) is rejected before any SQL", async () => {
+  it("a vector of another width is rejected before any SQL", async () => {
     const { db, $queryRaw } = makeDb();
     await expect(
-      searchMemory({ ...base, queryEmbedding: new Array(1024).fill(0.1) }, db),
+      searchMemory({ ...base, queryEmbedding: new Array(1536).fill(0.1) }, db),
     ).rejects.toMatchObject({ code: "EMBEDDING_DIM_MISMATCH" });
     expect($queryRaw).not.toHaveBeenCalled();
   });

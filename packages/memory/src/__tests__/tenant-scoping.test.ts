@@ -393,7 +393,7 @@ describe("removeEdge", () => {
 
 describe("storeEmbedding", () => {
   it("SQL joins companies and filters by tenant; own item succeeds", async () => {
-    const full = Array.from({ length: 1536 }, () => 0.1); // BRA-222: the column is vector(1536)
+    const full = Array.from({ length: 1024 }, () => 0.1); // the column is vector(1024)
     const lit = `[${full.join(",")}]`;
     await storeEmbedding("tenant-A", "a1", full, db);
     const sql = fake.db.$executeRaw.mock.calls[0][0] as Prisma.Sql;
@@ -403,7 +403,7 @@ describe("storeEmbedding", () => {
   });
 
   it("cross-tenant: another tenant's item -> 0 rows affected -> throws", async () => {
-    const full = Array.from({ length: 1536 }, () => 0.1);
+    const full = Array.from({ length: 1024 }, () => 0.1);
     await expect(storeEmbedding("tenant-B", "a1", full, db)).rejects.toThrow(/not found for tenant/);
   });
 

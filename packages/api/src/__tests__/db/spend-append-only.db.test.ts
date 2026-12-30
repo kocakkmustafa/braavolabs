@@ -1,5 +1,6 @@
 /**
- * Spend records are append-only in the database itself (20261228010000_spend_records_append_only), for the schema owner and
+ * Spend records, and the record of a run's admission under its budget, are append-only in the database itself
+ * (20261228010000_spend_records_append_only, 20261230010200_run_budget_append_only), for the schema owner and
  * for the runtime role. The lawful ways stay open: a correction as a new row, deletion of the tenant (account deletion and the
  * re-application of an erasure after a restore), deletion of a run with its costs per model. That such a table cannot be emptied
  * is shown in packages/db/tests/rls/00_catalog.test.sql: TRUNCATE locks tables that other test files work on at the same time.
@@ -13,15 +14,15 @@ bindEnvToTestDb();
 
 const CHANGED = /spend records are append-only/;
 const RETAINED = /retained ledger row/;
-/** Every action the platform writes for money that was, or may have been, spent. */
+/** Every action the platform writes for money that was, or may have been, spent, and run.budget. */
 const SPEND = ["tool.spend", "tool.spend.result", "tool.spend.adjust", "model.spend", "model.hold.open", "model.hold.cancelled", "model.cost.unknown",
   "model.receipt.tokens", "mcp.cost.unrecorded", "mcp.cost.unpriced", "mcp.cost.over_estimate", "budget.overrun",
   "session.hold.reserve", "session.hold.settle", "session.hold.cancel", "session.hold.settled-worst-case", "session.hold.reported",
   "session.hold.superseded", "session.call.cost-unknown", "budget.session.overrun", "usage.report.record", "usage.report.settle",
   "usage.report.bound", "usage.report.correct", "usage.report.refused", "model.endpoint.call",
-  "model.hold.identity-mismatch", "model.hold.settled-worst-case", "run_step.lost_claim"];
+  "model.hold.identity-mismatch", "model.hold.settled-worst-case", "run_step.lost_claim", "run.budget"];
 /** Look alike, are none: they stay as free as before. */
-const OTHER = ["tool.spendx", "model.costly", "Tool.spend", "x.tool.spend", "billing.refunded", "company.budget.update", "session.holder", "usage.reported", "budget.agent.warn", "run_step.lost_claims", "run_step.started"];
+const OTHER = ["tool.spendx", "model.costly", "Tool.spend", "x.tool.spend", "billing.refunded", "company.budget.update", "session.holder", "usage.reported", "budget.agent.warn", "run.budgets", "run.budgeted", "run_step.lost_claims", "run_step.started"];
 
 describe.skipIf(!hasTestDb)("spend records are append-only in the database", () => {
   let owner: PrismaClient;

@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { assertTenantId } from "./db";
 import { logger } from "./logger";
 import { generateEmbedding, storeEmbedding, type TenantTxRunner } from "./embedding";
@@ -135,17 +136,16 @@ async function consolidateCompany(
   });
 
   // ── 3. Generate missing embeddings ─────────────────────
+  // Raw SQL: a row may exist with only the retired column filled, and Prisma cannot filter on a vector column.
   const withoutEmbeddings = await runInTx((tx) =>
-    tx.memoryItem.findMany({
-      where: {
-        companyId,
-        company: { tenantId },
-        status: { in: ["CANDIDATE", "APPROVED"] },
-        embedding: null,
-      },
-      select: { id: true, content: true },
-      take: 50, // batch limit
-    }),
+    tx.$queryRaw<Array<{ id: string; content: string }>>(Prisma.sql`
+      SELECT mi.id, mi.content
+      FROM memory_items mi
+      JOIN companies c ON c.id = mi.company_id
+      LEFT JOIN memory_embeddings me ON me.memory_item_id = mi.id
+      WHERE c.tenant_id = ${tenantId} AND mi.company_id = ${companyId}
+        AND mi.status::text IN ('CANDIDATE', 'APPROVED') AND me.embedding_v2 IS NULL
+      LIMIT 50`), // batch limit
   );
 
   for (const item of withoutEmbeddings) {

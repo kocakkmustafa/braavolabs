@@ -104,7 +104,7 @@ model UserAIConfig {
   id                  String     @id @default(cuid())
   tenantId            String     @map("tenant_id")
   provider            AIProvider @default(ANTHROPIC)
-  model               String     @default("claude-sonnet-4-20250514")
+  model               String     @default("claude-sonnet-5-5")
   encryptedApiKey     String?    @map("encrypted_api_key") @db.Text
   // Custom base URL — used by OLLAMA / LMSTUDIO / CUSTOM providers and
   // optionally by OPENAI for proxies (Azure, OpenRouter-via-OpenAI-shim,
@@ -535,7 +535,7 @@ model Agent {
   role        String   // e.g. "content_creator", "sales_agent"
   systemPrompt String  @map("system_prompt") @db.Text
   tools       Json     @default("[]")  // allowed tool definitions
-  model       String   @default("claude-sonnet-4-20250514")
+  model       String   @default("claude-sonnet-5-5")
   maxTokens   Int      @default(4096) @map("max_tokens")
   // Graduated autonomy (Feature D6 — Relevance's signature). Controls how eager
   // this agent is to pause for human approval on NON-money tool calls:
@@ -1106,7 +1106,11 @@ model MemoryItem {
 model MemoryEmbedding {
   id           String @id @default(cuid())
   memoryItemId String @unique @map("memory_item_id")
-  embedding    Unsupported("vector(1536)")
+  // Not written or read any more: no vector of the configured model fits it. Dropped in a later release
+  // (docs/runbooks/memory-embedding-dimension.md).
+  embedding    Unsupported("vector(1536)")?
+  // EMBEDDING_DIM in packages/memory/src/embedding.ts. NULL: no vector yet, vector search passes over the item.
+  embeddingV2  Unsupported("vector(1024)")? @map("embedding_v2")
   createdAt    DateTime @default(now()) @map("created_at")
 
   memoryItem MemoryItem @relation(fields: [memoryItemId], references: [id], onDelete: Cascade)

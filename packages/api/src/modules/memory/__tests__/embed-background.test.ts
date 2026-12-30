@@ -1,5 +1,5 @@
 /**
- * BRA-222 — a dimension mismatch (Voyage 1024 vs vector(1536)) in the fire-and-forget embedding
+ * BRA-222 — a dimension mismatch in the fire-and-forget embedding
  * must be logged under its own code and message (findable), not as a generic transient failure.
  * No DB / network: the memory package, tenantTx and the logger are mocked.
  */
@@ -28,9 +28,9 @@ beforeEach(() => {
 describe("embedInBackground failure logging", () => {
   it("a dimension mismatch is logged with its code, sizes and a dedicated message", async () => {
     embedMock.mockRejectedValueOnce(
-      Object.assign(new Error("Embedding dimension mismatch (voyage-3): got 1024, expected 1536"), {
+      Object.assign(new Error("Embedding dimension mismatch (voyage-3): got 1536, expected 1024"), {
         code: "EMBEDDING_DIM_MISMATCH",
-        actual: 1024,
+        actual: 1536,
         source: "voyage-3",
       }),
     );
@@ -43,7 +43,7 @@ describe("embedInBackground failure logging", () => {
       memoryId: "mem-1",
       tenantId: "tenant-1",
       code: "EMBEDDING_DIM_MISMATCH",
-      actual: 1024,
+      actual: 1536,
       source: "voyage-3",
     });
     expect(message).toMatch(/NOT embedded: embedding dimension/);
