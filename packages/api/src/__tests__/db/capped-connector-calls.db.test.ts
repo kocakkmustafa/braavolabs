@@ -27,11 +27,12 @@ vi.mock("../../modules/agent/tool-policy-config", async (importOriginal) => {
 });
 vi.mock("../../services/push", () => ({ notifyTenantUsers: vi.fn(async () => undefined) }));
 /** The month the reserving look at the limits answers with, `times` times: the month turned right after it. */
-const turn = vi.hoisted(() => ({ times: 0, start: new Date(0) }));
+const turn = vi.hoisted(() => ({ times: 0, start: new Date(0), pauseMs: 0 }));
 vi.mock("../../lib/connector-ceiling", async original => {
   const real = await original<typeof import("../../lib/connector-ceiling")>();
   return { ...real, connectorRoom: async (...a: Parameters<typeof real.connectorRoom>) => {
     const room = await real.connectorRoom(...a);
+    if (a[3].reserve && turn.pauseMs) await new Promise(done => setTimeout(done, turn.pauseMs));
     return room.ok && a[3].reserve && turn.times > 0 && turn.times-- ? { ...room, start: turn.start } : room;
   } };
 });
@@ -65,6 +66,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
       choices: [{ message: { content: "done" }, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 10 } }),
       { status: 200, headers: { "content-type": "application/json" } }));
     turn.times = 0;
+    turn.pauseMs = 0;
   });
   afterEach(() => vi.unstubAllEnvs());
 
@@ -197,6 +199,9 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     const on = await account(CAP * 2 - 1);
     const [a, b] = [await work(on), await work(on)];
     const ready = [await a.approved(), await b.approved()];
+    // The account has its fence row already, and each look at the limits stays open for a while: without the lock both would find room.
+    await db.spendFence.upsert({ where: { tenantId: on.tenantId }, create: { tenantId: on.tenantId }, update: {} });
+    turn.pauseMs = 400;
     const together = barrier(2);
     const results = await Promise.all(ready.map(async r => { await together(); return r.go(); }));
     expect(results.map(r => r.status).sort()).toEqual(["COMPLETED", "FAILED"]);

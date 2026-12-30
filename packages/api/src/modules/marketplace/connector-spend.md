@@ -13,8 +13,8 @@ Under the flag each tool of a priced install is a paid tool, the same kind as th
   name and tenant), a spend row before dispatch, a result row after it, and settlement from the cost the connector reports
   (min(reported, estimate); no report keeps the estimate counted);
 - outside that path it is refused, text for text the same as other paid tools: no budget share, not sequential, hierarchical,
-  provider spend cap. Where the path cannot exist (`EXACT_ACTION_APPROVAL` off, or `PROVIDER_SPEND_CAP` on) a priced tool is not
-  offered at all, and the connector itself refuses a stale offer before any credential is decrypted;
+  provider spend cap (but see the next section). Where the path cannot exist (`EXACT_ACTION_APPROVAL` off, or `PROVIDER_SPEND_CAP` on
+  without `CAPPED_CONNECTOR_CALLS`) a priced tool is not offered at all, and the connector itself refuses a stale offer before any credential is decrypted;
 - before the wire a priced call reports a definite failure (`status: "FAILED"`), after it an unknown outcome on transport errors
   (`status: "UNKNOWN"`) and a failure when the server answers with an error, so the spend record settles it correctly;
 - a tool offered at one price and called at another (cap changed in between) is refused;
@@ -28,6 +28,32 @@ Under the flag each tool of a priced install is a paid tool, the same kind as th
 An install **without** a cap is unpriced and keeps its risk meta. If one of its calls still reports a cost, money was spent
 outside every budget: an `mcp.cost.unpriced` activity row records it (with the run and step), and the install is capped at what
 it has spent so far. Every later call is refused until an admin sets a cap, which makes the connector priced and governed.
+
+## Under the provider spend cap (`CAPPED_CONNECTOR_CALLS`, default OFF)
+
+The switch counts only together with `PROVIDER_SPEND_CAP`, `MCP_SPEND_PARITY` and `EXACT_ACTION_APPROVAL`; alone it changes nothing. It opens
+priced connectors under the cap and nothing else: image, video, voice and research tools stay refused (`paidCallClosedByCap`, one rule for
+the executor). Everything above still holds: a card for every call, the run's budget share, the call caps, the plan tier.
+
+- **Before the call** the approved estimate must fit every limit the cap checks: account, company, project, agent, run and job
+  (`lib/connector-ceiling.ts`, the spend store's own reading). The look, the use of the approval and the spend row are one transaction
+  under the tenant's `spend_fences` row, the same one every model call takes, so parallel calls of any kind never use the same room.
+  No card is asked for a call the limits refuse. No price, an unreadable limit or an account that is stopped: refused, approval unspent.
+- **From that moment** the row (`ceiling: true`) counts for all six limits, for model calls and connector calls alike
+  (`lib/uncovered-cost.ts`), also when the worker dies before any result: then the estimate stays counted. Once the step cost holds the call the
+  two are the same money, so per step the larger one counts.
+- **After the call** the reported cost takes the estimate's place. No report, an error of the service, a timeout or a lost connection
+  keep the estimate. A bill above the estimate counts in full (`billedMicros` on the result row), also beyond a limit; what comes next
+  is then refused. A call refused before the service was asked (credentials, scope, identity check, egress rules) is given back.
+- **Month**: a call counts in the month its row was written in (UTC), and for its whole life in the run and the job. When the month turns
+  between the look and the row, everything is decided once more.
+
+**The cap does not bind the outside service.** It can bill more than was approved, and the limits can be exceeded by that. The approval card
+in the web app says so.
+
+Give API, worker and the issuer process (`scripts/mcp-issuer.ts`) the same value. Older processes refuse every paid call under the cap and
+do not count the new rows before the step cost shows them: switch it on only after all of them run this release. Way back: switch it off;
+rows already written keep counting.
 
 ## Public API and webhook work
 
@@ -87,13 +113,14 @@ deploy the old release; run the script once more. The copy changes the install r
 - The same holds for a priced one: the cap counts what the connector reports. A call without a report, or with an unknown outcome,
   counts in full in the run budget and the monthly limits, but not in the install's total.
 - A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) and raises the total beyond the cap; the run budget counts
-  only the estimate. Nothing can stop a provider from charging more than it was allowed.
+  only the estimate (under `CAPPED_CONNECTOR_CALLS` the whole bill). Nothing can stop a provider from charging more than it was allowed.
 - A cost whose write failed for good is kept as an `mcp.cost.unrecorded` activity row (install, amount) and the cap does not count it.
   After a lost database answer the write may have happened all the same; it is not repeated, so that nothing counts twice.
 - The cost is what the result says under `_meta.costUsd` or `meta.costUsd` (US dollars). The protocol has no cost field of its own: a
   connector that reports it elsewhere counts as one that reports nothing.
 - Refusals before the wire after approval (decrypt, OAuth refresh, scope, pin checks, the provider identity probe) keep the
-  estimate counted and the approval spent, as for every paid tool, and are reported as "was run and failed" although nothing was sent.
+  estimate counted and the approval spent, as for every paid tool, and are reported as "was run and failed" although nothing was sent. Under
+  `CAPPED_CONNECTOR_CALLS` the estimate is given back; the approval stays spent.
 - The replay charges the estimate before the cost is known: when the rest of the cap equals the rest of the run budget, the approved
   call runs and the step then stops with "Run budget exhausted after paid replay".
 - A lost connection reads "outcome unknown, do not repeat" but loses the reconnect advice an unpriced call gets.
@@ -106,3 +133,5 @@ deploy the old release; run the script once more. The copy changes the install r
 - The table keeps six decimals (migration `20261223002100`), the old column two. Costs below one cent add up only with
   `CONNECTOR_SPEND_TABLE` on; with it off a reported cost below 0.005 USD is still rounded to 0 and never reaches the cap. The way
   back copies the total rounded to whole cents.
+- `CAPPED_CONNECTOR_CALLS`: when the cap was switched on in the middle of a step, that step can have model cost without a hold. Until the
+  step cost holds the connector call, only the larger of the two counts for it.

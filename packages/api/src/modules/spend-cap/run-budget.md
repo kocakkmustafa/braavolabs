@@ -59,7 +59,7 @@ with its unused budget: each one asks again before it spends. A limit that is us
 read refuse. No limit means nothing to check.
 
 With `PROVIDER_SPEND_CAP` on this is skipped: the spend store then checks every model call against the same limits, and paid tools are
-refused.
+refused. With `CAPPED_CONNECTOR_CALLS` too, a priced connector call is checked and counted there as well (`../marketplace/connector-spend.md`).
 
 ## Step reruns
 

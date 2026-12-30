@@ -287,3 +287,16 @@ describe("P4 recorded spend: reserve rows minus nothing, adjusted down by min(ac
     expect(r.micros).toBe(Number.MAX_SAFE_INTEGER);
   });
 });
+
+describe("a call that is charged when it has ended (connector under the provider spend cap)", () => {
+  it.each([[4_000_000, 1_250_000], [4_000_000, 4_000_000], [4_000_000, 7_500_000], [4_000_000, 0]])("estimate %i, final %i: the loop is charged the final amount once", (estimate, final) => {
+    const charged: number[] = [];
+    const spend = createPaidSpend({ limitMicros: 10_000_000, seedMicros: 0, loopLlmMicros: () => 0, onCharge: m => { charged.push(m); } });
+    spend.noteWritten(estimate);
+    expect(charged).toEqual([]);
+    spend.settleReserved(estimate, final);
+    expect(charged).toEqual([final]);
+    // what is left for the next call follows the final amount, not the estimate
+    expect(spend.charge((10_000_000 - final) / 1_000_000).ok).toBe(true);
+  });
+});

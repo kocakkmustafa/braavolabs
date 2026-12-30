@@ -27,7 +27,6 @@ import {
 } from "./paid-spend";
 import { currentPolicyRevision } from "./scoped-policy";
 import { cappedConnectorCallsEnabled } from "../marketplace/connector-spend";
-import { connectorRoom } from "../../lib/connector-ceiling";
 
 export const PENDING_ADVISORY_VERSION = "pending-advisory.v1";
 type Tx = Prisma.TransactionClient;
@@ -262,7 +261,7 @@ export async function pendingBindingIn(tx: Tx, actor: { tenantId: string; userId
     };
     if (state === "unknown" || state === "over") refusedBy.push("agent_month");
   }
-  if (underCap && !(await connectorRoom(tx, { tenantId, companyId, runId: card.run.id, runStepId }, need, { reserve: false, waiting: true })).ok) refusedBy.push("monthly_limit");
+  if (underCap && !(await (await import("../../lib/connector-ceiling")).connectorRoom(tx, { tenantId, companyId, runId: card.run.id, runStepId }, need, { reserve: false, waiting: true })).ok) refusedBy.push("monthly_limit");
   if (monthCheckEnabled() && !(await checkMonth(tx, {
     tenantId, runId: card.run.id, needMicros: need, committedMicros: Math.ceil(seedMicros), reserve: false,
   })).ok) refusedBy.push("monthly_limit");

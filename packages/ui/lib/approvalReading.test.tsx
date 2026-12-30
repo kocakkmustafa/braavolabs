@@ -57,6 +57,25 @@ describe("SH-RIGHTS2: asked again because the earlier yes fell with the right to
   });
 });
 
+describe("a connector action with a price: the outside service may bill more than was approved", () => {
+  const priced = (over: object = {}) => row({ type: "SPEND", amountUsd: 4, metadata: { toolName: "mcp_demo_read" }, ...over });
+  const draw = (a: any) => [renderToStaticMarkup(<ApprovalReading approval={a} t={t} />),
+    renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />),
+    renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when={null} busy={false} error={null} onDecide={() => {}} onClose={() => {}} />)];
+  it("every web approval says so, also when the amount comes as text", () => {
+    for (const a of [priced(), priced({ amountUsd: "4.00" })]) for (const html of draw(a)) expect(html).toContain("app.approvals.reading.outsideBill");
+  });
+  it("nothing else says so", () => {
+    for (const a of [priced({ amountUsd: null }), priced({ amountUsd: 0 }), priced({ metadata: { toolName: "generate_image" } }), priced({ metadata: null })])
+      for (const html of draw(a)) expect(html).not.toContain("outsideBill");
+  });
+  it("in every language, each in its own words", () => {
+    const said = locales.map(l => JSON.parse(readFileSync(resolve(__dirname, `../messages/${l}.json`), "utf8")).app.approvals.reading.outsideBill as string);
+    for (const text of said) expect(text.length).toBeGreaterThan(20);
+    expect(new Set(said).size).toBe(locales.length);
+  });
+});
+
 describe("OTO-02: a card that waits", () => {
   const date = "2026-12-30T00:00:00Z";
   const inbox = (a: any) => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />);
