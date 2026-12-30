@@ -316,7 +316,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
     expect(await check(10)).toMatchObject({ allowed: true });
     expect(await check(12.5)).toMatchObject({ allowed: false });
     // a budget without an admission record keeps the old share
-    await db.activityLog.deleteMany({ where: { tenantId: seed.tenantId, action: "run.budget" } });
+    const record = await db.activityLog.findFirstOrThrow({ where: { tenantId: seed.tenantId, action: "run.budget" } });
+    await forgetSpend(db, "activity_log", "id", record.id);
     expect(await check(2.5)).toMatchObject({ allowed: false, reason: expect.stringMatching(/ 20% of budget/) });
   });
 
@@ -589,10 +590,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
       expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
       await db.runStep.update({ where: { id: theirs.id }, data: { agentId: other.id } });
       // the run's budget was admitted for this agent too
-      await mark("run.budget", "run", run.id, now, { agentIds: [agentId, other.id] });
+      const admitted = await mark("run.budget", "run", run.id, now, { agentIds: [agentId, other.id] });
       expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
       // an admission record that cannot be read leaves the agents unknown
-      await db.activityLog.updateMany({ where: { tenantId: seed.tenantId, resourceId: run.id, action: "run.budget" }, data: { details: {} } });
+      await forgetSpend(db, "activity_log", "id", admitted.id);
+      await mark("run.budget", "run", run.id, now, {});
       expect(await refusal(admit())).toMatchObject({ status: 409, details: { cause: "spend_malformed" } });
     });
 

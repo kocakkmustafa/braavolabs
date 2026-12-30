@@ -642,6 +642,12 @@
     "reason": "Tenant and user row `FOR UPDATE` locks for account deletion; inside tenantTx; tenant and user ids are bound parameters."
   },
   {
+    "file": "packages/memory/src/consolidation.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "memories without a vector: the model API cannot filter on a pgvector column (Unsupported type), and a row may exist with only the retired column filled; tenant filter in SQL (join companies, c.tenant_id = bound tenantId, plus company_id); runs through the caller's `runInTx` (the API passes its tenantTx); Prisma.sql with bound parameters."
+  },
+  {
     "file": "packages/memory/src/embedding.ts",
     "kind": "executeRaw",
     "count": 1,

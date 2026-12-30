@@ -282,6 +282,7 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     await db.run.update({ where: { id: runId, tenantId: seed.tenantId }, data: { budgetUsd: 1 } });
     const ap = await mkApproval(runId, "PENDING");
     await pauseFirstLeg(runId, ap.id, 0.8);
+    loopMock.mockClear(); // the paused leg ran on the agent's default model, which may be the strong one; only the resumed calls count
     await db.approval.update({ where: { id: ap.id, tenantId: seed.tenantId }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
     const agent = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "buyer" } });
     await db.agent.update({ where: { id: agent.id, companyId: seed.companyId }, data: { model: "claude-sonnet-5-5", modelMode: "CASCADE" as never } });

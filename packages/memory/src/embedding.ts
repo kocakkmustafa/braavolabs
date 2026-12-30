@@ -2,12 +2,12 @@ import { Prisma } from "@prisma/client";
 import { assertTenantId, type MemoryDb } from "./db";
 import { logger } from "./logger";
 
-/** Width of `memory_embeddings.embedding` (`vector(1536)`: migration 20260324210323_init, schema.prisma). */
-export const EMBEDDING_DIM = 1536;
+/** Width of `memory_embeddings.embedding_v2` (`vector(1024)`: migration 20261230010000_memory_embedding_v2, schema.prisma) and of voyage-3. */
+export const EMBEDDING_DIM = 1024;
 
 /**
- * An embedding whose length differs from the column (BRA-222). Voyage `voyage-3` returns 1024
- * numbers; pgvector would reject the write/compare with a bare dimension error that the
+ * An embedding whose length differs from the column (BRA-222), for example after a change of
+ * the model alone. pgvector would reject the write/compare with a bare dimension error that the
  * fire-and-forget caller used to log without context. This names the cause and carries a code.
  */
 export class EmbeddingDimensionError extends Error {
@@ -18,7 +18,7 @@ export class EmbeddingDimensionError extends Error {
   ) {
     super(
       `Embedding dimension mismatch (${source}): got ${actual}, expected ${EMBEDDING_DIM} ` +
-        "(memory_embeddings.embedding is vector(1536)). The embedding model/provider output does " +
+        `(memory_embeddings.embedding_v2 is vector(${EMBEDDING_DIM})). The embedding model/provider output does ` +
         "not fit the column; fix the model or the column, do not pad or truncate.",
     );
     this.name = "EmbeddingDimensionError";
@@ -182,13 +182,13 @@ export async function storeEmbedding(
   assertUsableEmbedding(embedding, "storeEmbedding");
   const vecStr = `[${embedding.join(",")}]`;
   const affected = await db.$executeRaw(
-    Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding, created_at)
+    Prisma.sql`INSERT INTO memory_embeddings (id, memory_item_id, embedding_v2, created_at)
      SELECT gen_random_uuid(), mi.id, ${vecStr}::vector, NOW()
      FROM memory_items mi
      JOIN companies c ON c.id = mi.company_id
      WHERE mi.id = ${memoryItemId} AND c.tenant_id = ${tenantId}
      ON CONFLICT (memory_item_id)
-     DO UPDATE SET embedding = ${vecStr}::vector`,
+     DO UPDATE SET embedding_v2 = ${vecStr}::vector`,
   );
   if (affected === 0) {
     throw new Error(`Memory item ${memoryItemId} not found for tenant`);

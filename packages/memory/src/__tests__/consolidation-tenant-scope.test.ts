@@ -18,7 +18,7 @@ import type { MemoryDb } from "../db";
 import { runConsolidation } from "../consolidation";
 import type { TenantTxRunner } from "../embedding";
 
-const EMBEDDING_DIM = 1536; // width of memory_embeddings.embedding (vector(1536))
+const EMBEDDING_DIM = 1024; // width of memory_embeddings.embedding_v2 (vector(1024))
 
 type Row = Record<string, any>;
 const DAY = 24 * 60 * 60 * 1000;
@@ -125,6 +125,13 @@ function makeFake() {
         return { id: `edge-${edges.length}`, ...args.create };
       }),
     },
+    // the items without a vector: binds [tenantId, companyId]
+    $queryRaw: vi.fn(async (sql: { sql: string; values: unknown[] }) => {
+      expect(sql.sql).toContain("WHERE c.tenant_id = ");
+      const [tenantId, companyId] = sql.values;
+      return data.items.filter((r) => r.companyId === companyId && companyOf(r)?.tenantId === tenantId
+        && ["CANDIDATE", "APPROVED"].includes(r.status) && !r.embedding).slice(0, 50).map(({ id, content }) => ({ id, content }));
+    }),
     // storeEmbedding binds [vec, memoryItemId, tenantId, vec]; emulate the INSERT ... SELECT tenant join
     $executeRaw: vi.fn(async (sql: { values: unknown[] }) => {
       const [, itemId, tenantId] = sql.values;
@@ -213,7 +220,8 @@ describe("runConsolidation (BRA-221)", () => {
     await runConsolidation("tenant-A", makeRunner());
 
     const calls = [...fake.db.memoryItem.findMany.mock.calls, ...fake.db.memoryItem.updateMany.mock.calls];
-    expect(calls.length).toBeGreaterThan(5);
+    expect(calls.length).toBeGreaterThan(4);
+    expect(fake.db.$queryRaw.mock.calls.map(([sql]) => sql.values[0])).toEqual(["tenant-A", "tenant-A"]);
     for (const [args] of calls) {
       expect((args as any).where.company).toEqual({ tenantId: "tenant-A" });
     }

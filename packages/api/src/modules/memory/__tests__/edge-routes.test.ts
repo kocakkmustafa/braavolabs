@@ -267,7 +267,7 @@ describe("memory search provider failures", () => {
   it.each([
     ["malformed JSON", () => new Response("provider-private"), 502, "EMBEDDING_INVALID_RESPONSE"],
     ["invalid data", () => Response.json({ data: [] }), 502, "EMBEDDING_INVALID_RESPONSE"],
-    ["wrong width", () => Response.json({ data: [{ embedding: Array(1024).fill(1) }] }), 503, "EMBEDDING_DIM_MISMATCH"],
+    ["wrong width", () => Response.json({ data: [{ embedding: Array(1536).fill(1) }] }), 503, "EMBEDDING_DIM_MISMATCH"],
     ["upstream rejection", () => new Response("provider-private", { status: 503 }), 502, "EMBEDDING_PROVIDER_ERROR"],
     ["network error", () => { throw new TypeError("provider-private"); }, 502, "EMBEDDING_PROVIDER_ERROR"],
     ["response timeout", () => ({ ok: true, json: async () => { throw new DOMException("provider-private", "AbortError"); } }),
