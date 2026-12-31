@@ -12,6 +12,8 @@ import { AppError } from "../../middleware/error";
 import { exportCompanyToTemplate } from "../templates/templates.service";
 import { z, ZodError } from "zod";
 import { previewBundleTool } from "./bundle-policy";
+import { companyDataPage } from "./company-data";
+import { fullDataExportEnabled, MAX_EXPORT_CURSOR_LENGTH } from "../user/personal-export-cursor";
 import { applyBundle, signBundle, signedBundlesEnabled } from "./signed-bundle";
 import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
@@ -225,6 +227,42 @@ exportRouter.post("/:companyId/micro-app", async (req, res, next) => {
       },
     });
     res.attachment("manifest.json").send(download);
+  } catch (error) { next(error); }
+});
+
+// EKP-10 (FULL_DATA_EXPORT, off): the results, memory and contacts of a company, for its owner (company-data.md).
+const dataOnly: RequestHandler<any, any, any, any> = (_req, _res, next) => next(fullDataExportEnabled() ? undefined : new AppError(404, "Not found"));
+const byPerson = (req: { auth?: { tenantId: string; userId: string } }) => req.auth && `${req.auth.tenantId}:${req.auth.userId}`;
+const dataStarts: RequestHandler<any, any, any, any> = rateLimit({ windowMs: 60 * 60_000, maxRequests: 5, keyPrefix: "rl:auth:company-data", identify: byPerson });
+const dataPages: RequestHandler<any, any, any, any> = rateLimit({ windowMs: 60_000, maxRequests: 120, keyPrefix: "rl:auth:company-data-page", identify: byPerson });
+
+exportRouter.get("/:companyId/data", dataOnly, requirePermission("company:export-data"), async (req, res, next) => {
+  try {
+    await requireMemberCompany(req.params.companyId, req.auth!);
+    res.set("Cache-Control", "private, no-store").json({ available: true });
+  } catch (error) { next(error); }
+});
+
+exportRouter.post("/:companyId/data", dataOnly, requirePermission("company:export-data"), dataStarts, async (req, res, next) => {
+  try {
+    const { tenantId, userId } = req.auth!;
+    const { companyId } = req.params;
+    const page = await companyDataPage({ tenantId, userId }, companyId);
+    await prisma.activityLog.create({
+      data: { tenantId, actor: userId, action: "company.data_export", resource: "company", resourceId: companyId },
+    });
+    res.set("Cache-Control", "private, no-store").json(page);
+  } catch (error) { next(error); }
+});
+
+// The cursor stays in the body: a query string ends up in the browser history and in access logs.
+const dataCursor = z.strictObject({ cursor: z.string().min(1).max(MAX_EXPORT_CURSOR_LENGTH) });
+exportRouter.post("/:companyId/data/page", dataOnly, requirePermission("company:export-data"), dataPages, async (req, res, next) => {
+  try {
+    const parsed = dataCursor.safeParse(req.body);
+    if (!parsed.success) throw new AppError(400, "Invalid or expired export cursor");
+    const { tenantId, userId } = req.auth!;
+    res.set("Cache-Control", "private, no-store").json(await companyDataPage({ tenantId, userId }, req.params.companyId, parsed.data.cursor));
   } catch (error) { next(error); }
 });
 

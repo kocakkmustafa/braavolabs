@@ -941,6 +941,10 @@ model Approval {
   // proof (approval/decision-client.ts); never read from the request body.
   decidedChannel  String? @map("decided_channel")
   decidedClientId String? @map("decided_client_id")
+  // ONY-13. What the server saw of the session of an ordinary decision (approval/decision-session.ts): 'phone' or 'web', and
+  // a hash of the sign-in. Not signed: shown in the audit export, never a reason to allow anything.
+  decidedFrom     String? @map("decided_from")
+  decidedSession  String? @map("decided_session")
 
   run     Run   @relation(fields: [runId], references: [id], onDelete: Cascade)
   user    User? @relation(fields: [decidedBy], references: [id])

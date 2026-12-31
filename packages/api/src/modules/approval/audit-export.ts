@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 import { pairedAudit } from "./paired-approval";
 import { auditCsv, hash, hex } from "./audit-export-csv";
-
+import { sessionDecisionCsv } from "./audit-session";
 import { chainCsv, chainSelection } from "./audit-export-chain";
 
 const selection = z.strictObject({ approvalId: z.string(), challenge: hex });
@@ -10,6 +10,8 @@ const download = z.union([selection, chainSelection]);
 const verification = z.union([selection.extend({ sha256: hex }), chainSelection.extend({ sha256: hex })]);
 
 async function single(req: Request, input: z.infer<typeof selection>) {
+  // Only a phone's signed decision has this form of id; every other one has no receipt and says so in its file.
+  if (!input.approvalId.startsWith("p16_")) return sessionDecisionCsv(req, input);
   const lookup = Object.create(req, { body: { value: { approvalId: input.approvalId } } });
   const receipt = await pairedAudit(lookup);
   return receipt && auditCsv(receipt, input.challenge);

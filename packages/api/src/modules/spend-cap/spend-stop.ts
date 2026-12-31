@@ -13,15 +13,16 @@ export const SPEND_BLOCKED_PREFIX = "Provider spend blocked: ";
 /** HTTP status of a spend stop that reaches the error handler. */
 export const SPEND_STOPPED_STATUS = 402;
 
-/** Scopes the phone can raise itself (PATCH /companies/:id/budget). */
-const PHONE_RAISABLE: ReadonlySet<Scope> = new Set<Scope>(["company"]);
-
 export type SpendStop = Readonly<{
   code: typeof SPEND_STOPPED;
   /** The limit that refused the call. */
   scope: Scope;
-  /** Company whose limit the phone may offer to raise; null when the scope is not company. */
+  /** Company whose limit a client may offer to raise (PATCH /companies/:id/budget); null when the scope is not company. */
   raiseCompanyId: string | null;
+  /** Only with scope project: the pipeline whose limit it is (PATCH /pipelines/:id/budget). */
+  raiseProjectId?: string;
+  /** Only with scope agent: the one agent whose limit it is (PATCH /agents/:id/budget). */
+  raiseAgentId?: string;
 }>;
 
 const isScope = (value: unknown): value is Scope =>
@@ -67,7 +68,7 @@ export const loopRefusal = (reason: string): string => {
   return what ? `the run's limit of ${what} is reached. Start the job as a new run to go on.` : "loop " + reason;
 };
 
-type StepLike = { id?: string; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };
+type StepLike = { id?: string; agentId?: string | null; status: string; error: string | null; stepIndex: number; createdAt?: Date | string | null };
 
 /** Run-level terminal error of a step run ("Step failed: <step error>") or a hierarchical run (bare). */
 const STEP_FAILED_PREFIX = "Step failed: ";
@@ -105,10 +106,13 @@ function newestRows(steps: readonly StepLike[]): StepLike[] {
  * every newest FAILED row is that refusal, in a hierarchical run the manager row
  * (stepIndex 0) is. Anything else (other failure, no failed step, an old refusal
  * that a retry replaced, a parallel group with another failure) returns null.
+ * Each of the three limits with a setter names its own target and never another one. An agent limit names an agent only
+ * when every refused step was that agent's: raising one of two would not let the run through.
  */
 export function runSpendStop(
   run: { status: string; error?: string | null; steps: readonly StepLike[] },
   companyId: string,
+  projectId?: string,
 ): SpendStop | null {
   if (run.status !== "FAILED" || typeof run.error !== "string") return null;
   const scope = spendStopScopeOfRunError(run.error);
@@ -116,13 +120,21 @@ export function runSpendStop(
   const newest = newestRows(run.steps);
   const refused = (step: StepLike | undefined) => step?.status === "FAILED" && spendStopScopeOfStepError(step.error) === scope;
   const failed = newest.filter(step => step.status === "FAILED");
-  const agrees = run.error.startsWith(STEP_FAILED_PREFIX)
+  const stepRun = run.error.startsWith(STEP_FAILED_PREFIX);
+  const manager = newest.find(step => step.stepIndex === 0);
+  const agrees = stepRun
     // Step run: run.error names the first failed member of a parallel group, not the cause in time.
     // Offer a raise only when every failed step was refused by this same limit (a raise alone fixes the run).
     // A RUNNING row in a FAILED run is a member that threw before closing its row: its failure is unknown.
     ? failed.length > 0 && failed.every(refused) && !newest.some(step => step.status === "RUNNING")
     // Hierarchical run: the manager row (stepIndex 0) ended the run; failed workers do not count.
-    : refused(newest.find(step => step.stepIndex === 0));
+    : refused(manager);
   if (!agrees) return null;
-  return { code: SPEND_STOPPED, scope, raiseCompanyId: PHONE_RAISABLE.has(scope) ? companyId : null };
+  const agents = new Set((stepRun ? failed : [manager]).map(step => step?.agentId ?? null));
+  const [agentId] = agents;
+  return {
+    code: SPEND_STOPPED, scope, raiseCompanyId: scope === "company" ? companyId : null,
+    ...(scope === "project" && projectId ? { raiseProjectId: projectId } : {}),
+    ...(scope === "agent" && agents.size === 1 && agentId ? { raiseAgentId: agentId } : {}),
+  };
 }

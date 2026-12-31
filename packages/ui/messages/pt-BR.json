@@ -1280,7 +1280,14 @@
       "hooksLabel": "Hooks",
       "formatLabel": "Formato do arquivo",
       "loadFailed": "Não foi possível carregar a exportação. Tente novamente a partir do espaço de trabalho.",
-      "copyFailed": "Não foi possível copiar. Verifique a permissão da área de transferência ou baixe o arquivo."
+      "copyFailed": "Não foi possível copiar. Verifique a permissão da área de transferência ou baixe o arquivo.",
+      "dataTitle": "Dados deste espaço de trabalho",
+      "dataHelp": "Baixe os resultados das execuções, a memória e os contatos em um ou mais arquivos JSON, com a equipe em um arquivo que você pode importar. Os chats não são incluídos. Tudo o que parece uma senha ou uma chave é removido. Os arquivos não são criptografados, guarde-os com segurança.",
+      "dataButton": "Baixar dados do espaço de trabalho",
+      "dataBusy": "Obtendo a página {page}…",
+      "dataDone": "Arquivos solicitados. Confira os downloads do navegador.",
+      "dataNoTeam": "Arquivos solicitados. Confira os downloads do navegador. Falta a equipe: ela não pode ser salva em um arquivo importável.",
+      "dataFailed": "O download parou antes do fim. Tente novamente mais tarde."
     },
     "cmdk": {
       "searchPlaceholder": "Buscar páginas e ações...",

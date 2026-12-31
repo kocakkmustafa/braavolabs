@@ -4,6 +4,7 @@ import { AppError } from "../../middleware/error";
 
 const paths = z.enum([
   "companyMemberships", "approvalDecisions", "ownedRuns", "devices", "activity", "subscription.storeSubscriptions",
+  "chatMessages", "runInstructions",
 ]);
 const position = z.object({ id: z.string().min(1), createdAt: z.string().datetime() });
 const continuation = z.object({
@@ -14,29 +15,49 @@ const continuation = z.object({
 
 type Path = z.infer<typeof paths>;
 type Positions = Partial<Record<Path, z.infer<typeof position>>>;
-const ttlMs = 60 * 60 * 1000;
+export const ttlMs = 60 * 60 * 1000;
+/** Off unless FULL_DATA_EXPORT is "true": the wider personal file here and the file of a company (export/company-data.ts). */
+export const fullDataExportEnabled = (): boolean => process.env.FULL_DATA_EXPORT === "true";
 export const MAX_EXPORT_CURSOR_LENGTH = 8192;
 
-function readCursor(cursor: string, tenantId: string, aad: string) {
+/** Opens a sealed continuation for the account and purpose in `aad`, and nothing else. Also used by export/company-data.ts. */
+export function openExportCursor<T extends { expiresAt: number }>(cursor: string, tenantId: string, aad: string, schema: z.ZodType<T>): T {
   try {
     // Accept only the authenticated tenant format, never the legacy decryption fallback.
     const encoded = cursor.slice(3);
     if (!cursor.startsWith("v4:") || cursor.length > MAX_EXPORT_CURSOR_LENGTH ||
         Buffer.from(encoded, "base64").toString("base64") !== encoded) throw new Error();
-    const state = continuation.parse(JSON.parse(decryptForTenant(cursor, tenantId, aad)));
-    if (Date.now() >= state.expiresAt || !Object.keys(state.positions).length) throw new Error();
+    const state = schema.parse(JSON.parse(decryptForTenant(cursor, tenantId, aad)));
+    if (Date.now() >= state.expiresAt) throw new Error();
     return state;
   } catch {
     throw new AppError(400, "Invalid or expired export cursor");
   }
 }
 
+function readCursor(cursor: string, tenantId: string, aad: string) {
+  const state = openExportCursor(cursor, tenantId, aad, continuation);
+  if (!Object.keys(state.positions).length) throw new AppError(400, "Invalid or expired export cursor");
+  return state;
+}
+
 /** Only overflowing lists travel to the next page. Each boundary is the last row returned. */
-export function exportWindow(userId: string, tenantId: string, cap: number, options?: { paged: true; cursor?: string }) {
+export function exportWindow(userId: string, tenantId: string, cap: number, options?: { paged: true; cursor?: string; chats?: boolean }) {
   const aad = JSON.stringify(["personal-export-v1", tenantId, userId]);
   const current = options?.cursor === undefined ? null : readCursor(options.cursor, tenantId, aad);
   const next: Positions = {};
   const truncatedLists: Path[] = [];
+
+  /** EKP-10: the two chat lists come only to a client that asked for them, and while the switch is on. */
+  function chats(path: "chatMessages" | "runInstructions") {
+    const wanted = current ? !!current.positions[path] : options?.chats === true;
+    if (wanted && !fullDataExportEnabled()) {
+      // A part cannot be left out in silence: the client starts again and gets the shorter file from the beginning.
+      if (current) throw new AppError(400, "Invalid or expired export cursor");
+      return false;
+    }
+    return wanted;
+  }
 
   function includes(path: Path) {
     return !current || !!current.positions[path];
@@ -73,5 +94,5 @@ export function exportWindow(userId: string, tenantId: string, cap: number, opti
     return { ...base, page, nextCursor };
   }
 
-  return { after, includes, bounded, limits };
+  return { after, includes, chats, bounded, limits };
 }
