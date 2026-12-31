@@ -87,6 +87,7 @@ test.describe("Arabic", () => {
     const row = list(page).getByRole("listitem").nth(2);
     const [kind, app] = await Promise.all([row.locator("strong").boundingBox(), row.locator("bdi", { hasText: "com.example.Notes" }).boundingBox()]);
     expect(kind!.x).toBeGreaterThan(app!.x + app!.width);
+    await expect(row.locator("bdi", { hasText: "com.example.Notes" })).toHaveCSS("direction", "ltr");
     // The name of the step and the time stay two pieces, each in its own direction.
     const [step, time] = await Promise.all([row.locator("bdi", { hasText: "Write the note" }).boundingBox(), row.locator("bdi:has(time)").boundingBox()]);
     expect(step!.x).toBeGreaterThan(time!.x + time!.width);
