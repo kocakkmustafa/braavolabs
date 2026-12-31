@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import type { MemoryItem, Prisma } from "@prisma/client";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { runWithToolCallContext } from "../../lib/tool-call-context";
@@ -14,8 +14,8 @@ export const LONGEST = 10_000;
 type Step = { tenantId: string; companyId: string; runId: string; runStepId: string };
 
 /** Never used comes first, then the longest unused, so that every item gets its turn. Both halves read the one index backwards. */
-async function nextInTurn(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
-  const found = [];
+export async function nextInTurn(tx: Prisma.TransactionClient, tenantId: string, companyId: string) {
+  const found: Pick<MemoryItem, "id" | "companyId" | "type" | "content" | "updatedAt">[] = [];
   for (const lastUsedAt of [null, { not: null }]) {
     // One page is enough, unless items above LONGEST stand in it: they take no place.
     for (let skip = 0, seen = ITEMS; seen === ITEMS && found.length < ITEMS; skip += ITEMS) {
@@ -25,7 +25,8 @@ async function nextInTurn(tx: Prisma.TransactionClient, tenantId: string, compan
         skip, take: ITEMS,
         select: { id: true, companyId: true, type: true, content: true, updatedAt: true },
       });
-      found.push(...page.filter(({ content }) => content.length <= LONGEST));
+      // Another step can use an item between two reads; it then stands in the second half too.
+      found.push(...page.filter(({ id, content }) => content.length <= LONGEST && !found.some(one => one.id === id)));
       seen = page.length;
     }
   }

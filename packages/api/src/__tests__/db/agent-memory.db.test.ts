@@ -142,6 +142,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
       expect(turns).toEqual(["a", "b", "c", "a", "b", "c"]);
     });
 
+    it("gives an item once, also when another step uses it for the first time at that moment", async () => {
+      const [first, second] = [await item("fact 1."), await item("fact 2.", { lastUsedAt: new Date(2026, 0, 1) })];
+      let reads = 0;
+      const memoryItem = { findMany: async (query: Parameters<typeof db.memoryItem.findMany>[0]) => {
+        const page = await db.memoryItem.findMany(query);
+        if (reads++ === 0) await db.memoryItem.update({ where: { id: first.id }, data: { lastUsedAt: new Date() } });
+        return page;
+      } };
+      const items = await memory.nextInTurn({ memoryItem } as never, own.tenantId, own.companyId);
+      expect(reads).toBe(2);
+      expect(items.map(({ id }) => id)).toEqual([first.id, second.id]);
+    });
+
     it("gives no item above the longest, and keeps no place for it", async () => {
       await db.memoryItem.createMany({ data: Array.from({ length: 12 }, (_, n) => ({
         companyId: own.companyId, type: "SEMANTIC" as const, status: "APPROVED" as const, content: "L".repeat(memory.LONGEST + 1), createdAt: new Date(2026, 0, n + 1) })) });
