@@ -61,6 +61,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
+  steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
+  length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
+  computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that

@@ -45,8 +45,8 @@ function lineOf(row: Row, now: Date): ComputerStepLine | null {
   const open = !row.completedAt && row.deadline !== null && row.deadline > now;
   return { id: row.id, step: step.name, kind, app, ...(kind === "type" && typeof value === "string" ? { characters: [...value].length } : {}),
     at: row.createdAt.toISOString(), endedAt: row.completedAt?.toISOString() ?? null,
-    // The step says how it ended. Without its words (its process went away) an input that may have gone out is not known to have done nothing.
-    result: open ? "waiting" : saidBy.get(step.reasoning) ?? (input === "computer.effect" ? "unknown" : "stopped") };
+    // The step says how it ended. Without its words (its process went away, or a later release says it otherwise) only what never came as far as an input is known to have done nothing.
+    result: open ? "waiting" : saidBy.get(step.reasoning) ?? (input === "computer.effect" || row.status === "COMPLETED" ? "unknown" : "stopped") };
 }
 
 export const maxLines = 200;

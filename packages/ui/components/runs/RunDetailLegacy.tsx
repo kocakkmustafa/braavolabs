@@ -31,6 +31,7 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
+import ComputerSteps from "./ComputerSteps";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
@@ -440,6 +441,8 @@ export default function RunDetailPage() {
                     </ol>
                   )}
                 </section>
+
+                <ComputerSteps run={run} />
 
                 {/* Cross-model handoff (E3/T8) — request a handoff or, when an
                     OPEN ledger exists, continue the run on another provider.

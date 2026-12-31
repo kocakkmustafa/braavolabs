@@ -132,7 +132,10 @@ describe.skipIf(!hasTestDb)("the computer steps of a run", () => {
     await asked(effect("key", "return"), null, { run: { deadline: new Date(Date.now() - 1000) } });
     await asked(effect("key", "return"), null, { run: { status: "CANCELLED", completedAt: new Date() } });
     await asked({ kind: "computer.look", app, x: 1, y: 1 }, null, { run: { status: "CANCELLED", completedAt: new Date() } });
-    expect((await lines())!.map(l => [l.kind, l.result, l.endedAt === null])).toEqual([["key", "waiting", true], ["key", "unknown", true], ["key", "unknown", false], ["click", "stopped", false]]);
+    // Words of another release.
+    await asked({ kind: "computer.picture", app, number: 1, provider: "p" }, "A picture was made.", { sight: "picture" });
+    expect((await lines())!.map(l => [l.kind, l.result, l.endedAt === null])).toEqual([["key", "waiting", true], ["key", "unknown", true], ["key", "unknown", false], ["click", "stopped", false],
+      ["look", "unknown", false]]);
   });
 
   it("what the computer reported after the wait was over counts; an action its owner gave up stays not known", async () => {
@@ -165,6 +168,7 @@ describe.skipIf(!hasTestDb)("the computer steps of a run", () => {
     await asked(effect("scroll", "0,1", 1), texts.sent, { at: other });
     const pipeline = await db.pipeline.create({ data: { companyId: seed.companyId, name: "P2", trigger: "MANUAL", steps: [] } });
     await asked(effect("scroll", "0,1", 1), texts.sent, { at: { ...seed, pipelineId: pipeline.id } });
+    await asked(effect("scroll", "0,1", 1), texts.sent, { at: { ...seed, tenantId: other.tenantId } });
     // An ordinary run whose input only looks like one.
     await db.run.create({ data: { tenantId: seed.tenantId, workspaceId: seed.companyId, pipelineId: seed.pipelineId, status: "COMPLETED",
       input: { computerAction: { v: 1, parentRunId: runId, parentStepId: "s", parentAttemptMs: 1, computerId: null, window: null } },
