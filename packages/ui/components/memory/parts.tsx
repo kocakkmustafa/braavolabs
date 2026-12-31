@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../../i18n/locales";
 import { memoryConnection } from "../../lib/agent-memory/ports";
-import type { MemoryType } from "../../lib/agent-memory/shape";
+import { visible, type MemoryType } from "../../lib/agent-memory/shape";
 import { useAppStore } from "../../lib/store";
 
 export const useMemoryText = () => useTranslations("app.agentMemory");
@@ -49,7 +49,7 @@ export const Row = ({ children }: { children: ReactNode }) => <div className="fl
 /** The text as it is kept, with its own line ends and its own reading direction. */
 export const Exact = ({ text }: { text: string }) => (
   <blockquote dir="auto" className="bv-body" data-testid="memory-text"
-    style={{ margin: 0, padding: 12, borderRadius: 10, border: "1px solid var(--color-outline-variant)", color: "var(--color-on-surface)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{text}</blockquote>
+    style={{ margin: 0, padding: 12, borderRadius: 10, border: "1px solid var(--color-outline-variant)", color: "var(--color-on-surface)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{visible(text)}</blockquote>
 );
 
 /** What happened, and why something did not happen. */

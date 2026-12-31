@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { changed, type EditView, type Outcome } from "../../lib/agent-memory/edit";
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
 import { savedReader, type SavedView } from "../../lib/agent-memory/reader";
-import { LIMIT, type Entry } from "../../lib/agent-memory/shape";
+import { LIMIT, visible, type Entry } from "../../lib/agent-memory/shape";
 import { About, Action, Exact, Row, Said, Section, useMemoryText } from "./parts";
 
 const ACTIONS = { PROPOSE: "propose", RESTORE: "restore", UNDO: "withdraw", APPROVE: "replace", REJECT: "rejectEdit" } as const;
@@ -90,7 +90,7 @@ export function SavedMemory({ connection, companyId, edit, recovery, stamp }: {
               <li key={row.id} className="min-w-0">
                 <button type="button" className="bv-btn bv-btn-ghost w-full min-h-11" onClick={() => void reader.current?.open(view, row.id)}
                   style={{ display: "grid", gap: 4, justifyItems: "start", textAlign: "start", whiteSpace: "normal", height: "auto", padding: 12 }}>
-                  <span dir="auto" className="bv-body line-clamp-2" style={{ overflowWrap: "anywhere", color: "var(--color-on-surface)" }}>{row.content}</span>
+                  <span dir="auto" className="bv-body line-clamp-2" style={{ overflowWrap: "anywhere", color: "var(--color-on-surface)" }}>{visible(row.content)}</span>
                   <About type={row.type} updatedAt={row.updatedAt} />
                 </button>
               </li>

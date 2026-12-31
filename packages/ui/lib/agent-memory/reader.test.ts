@@ -1,6 +1,7 @@
 /** SOH-07: the list and one entry of it, only of this company as it is now. */
 import { expect, it, vi } from "vitest";
 import { savedReader, type SavedView } from "./reader";
+import { visible } from "./shape";
 import { companyId, parent } from "./testing";
 
 function setup(list: () => Promise<unknown> = async () => [parent], detail: (id: string) => Promise<unknown> = async () => parent) {
@@ -29,6 +30,15 @@ it.each([null, {}, [{ ...parent, companyId }], [{ ...parent, content: " " }], [{
   const h = setup(async () => answer);
   await h.reader.list();
   expect(h.view()).toEqual({ state: "error" });
+});
+
+it("shows an entry with hidden marks and writes them out, instead of losing the list", async () => {
+  const content = "pay \u202e001\u2069 \ud800";
+  const h = setup(async () => [{ ...parent, content }]);
+  await h.reader.list();
+  expect(h.view()).toEqual({ state: "list", rows: [{ ...parent, content }] });
+  expect(visible(content)).toBe("pay [U+202E]001[U+2069] [U+D800]");
+  expect(visible("Merhaba 😀 مرحبا\n")).toBe("Merhaba 😀 مرحبا\n");
 });
 
 it("does not show another entry than the one asked for, and can try again", async () => {

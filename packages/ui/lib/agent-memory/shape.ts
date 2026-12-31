@@ -4,8 +4,11 @@ export type MemoryType = (typeof TYPES)[number];
 export type Entry = Readonly<{ id: string; type: MemoryType; content: string; updatedAt: string }>;
 export const LIMIT = 8000;
 
-/** Broken halves of a character and marks that turn the reading direction: the text would not look like what it is. */
+/** Broken halves of a character and marks that turn the reading direction: with them a text does not look like what it is. */
 const HIDDEN = /[\u0000\ud800-\udfff\u202a-\u202e\u2066-\u2069]/u;
+/** The text with every such mark written out, so that a yes is a yes to what is there. Nobody can send one from here. */
+export const visible = (text: string): string =>
+  text.replace(new RegExp(HIDDEN, "gu"), mark => `[U+${mark.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}]`);
 
 export function exact(value: unknown, fields: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === fields.length &&
@@ -13,11 +16,11 @@ export function exact(value: unknown, fields: string[]): value is Record<string,
 }
 export const isId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value);
 export const isType = (value: unknown): value is MemoryType => TYPES.includes(value as MemoryType);
-export const isText = (value: unknown): value is string => typeof value === "string" && !!value.trim() && !HIDDEN.test(value);
+export const isText = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 export const isStamp = (value: unknown): value is string =>
   typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 /** A text a person may send: readable, not empty and within the limit. It is never cut or trimmed for them. */
-export const sendable = (value: unknown): value is string => isText(value) && value.length <= LIMIT;
+export const sendable = (value: unknown): value is string => isText(value) && !HIDDEN.test(value) && value.length <= LIMIT;
 
 export function entry(raw: unknown): Entry {
   if (!exact(raw, ["id", "type", "content", "updatedAt"]) || !isId(raw.id) || !isType(raw.type) || !isText(raw.content) || !isStamp(raw.updatedAt)) {
