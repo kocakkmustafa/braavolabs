@@ -29,15 +29,12 @@
     "badge": "KEMAMPUAN PLATFORM",
     "title": "Semua yang dibutuhkan ruang kerja AI Anda",
     "subtitle": "Dari orkestrasi agen hingga memori, penagihan, dan tata kelola — seluruh tumpukan teknologi dalam satu platform.",
-    "ctaPrimary": "Mulai membuat secara gratis",
     "items": {
       "agents": {
-        "title": "Agen otonom",
-        "desc": "Agen berbasis Claude dengan penggunaan alat, logika percobaan ulang, log penalaran, dan kontrol anggaran. Setiap keputusan dicatat dengan kolom “why”."
+        "title": "Agen otonom"
       },
       "memory": {
-        "title": "Mesin memori",
-        "desc": "Memori episodik, semantik, dan graf. Agen belajar dari setiap eksekusi. Memori mengikuti siklus kandidat → disetujui → tidak digunakan lagi."
+        "title": "Mesin memori"
       },
       "pipeline": {
         "title": "Pelaksana pipeline",
@@ -52,16 +49,14 @@
         "desc": "Integrasi HubSpot, pelacakan transaksi, riwayat eksekusi lengkap, rincian biaya, dan metrik tingkat keberhasilan."
       },
       "audit": {
-        "title": "Log audit lengkap",
-        "desc": "Setiap tindakan, panggilan alat, dan keputusan dicatat secara permanen beserta pelaku, waktu, dan biayanya."
+        "title": "Log audit lengkap"
       },
       "primitives": {
         "title": "9 komponen dasar",
         "desc": "Akuisisi, penjualan, penyampaian layanan, konten, operasional, keuangan, analitik, memori, tata kelola — gabungkan untuk membangun perusahaan AI atau otomatisasi apa pun."
       },
       "approval": {
-        "title": "Gerbang persetujuan pengeluaran",
-        "desc": "Hanya tindakan yang mengeluarkan uang yang memerlukan persetujuan manusia. Selebihnya berjalan secara otonom, sehingga Anda tetap memegang kendali tanpa memperlambat operasional."
+        "title": "Gerbang persetujuan pengeluaran"
       }
     }
   },
@@ -106,9 +101,9 @@
       "handoffIncomplete": "Persetujuan dicatat; serah terima tidak dapat diselesaikan: {reason}. Periksa eksekusi.",
       "handoffNeedsAttention": "Perlu perhatian",
       "title": "Persetujuan tertunda",
-      "subtitle": "Tinjau dan setujui tindakan pengeluaran agen AI Anda",
+      "subtitle": "Tinjau apa yang menunggu persetujuan Anda dari agen.",
       "emptyTitle": "Semua beres!",
-      "emptyBody": "Tidak ada persetujuan tertunda. Persetujuan hanya diperlukan untuk tindakan pengeluaran.",
+      "emptyBody": "Tidak ada persetujuan tertunda.",
       "unknownCompany": "Ruang kerja tidak dikenal",
       "runLabel": "Eksekusi:",
       "approve": "Setujui",
@@ -249,7 +244,7 @@
       "noFailedTitle": "Tidak ada eksekusi gagal",
       "noFailedBody": "Semuanya berjalan lancar!",
       "noRiskTitle": "Tidak ada kejadian risiko terdeteksi",
-      "noRiskBody": "Agen Anda beroperasi sesuai semua kebijakan tata kelola.",
+      "noRiskBody": "Tidak ada peristiwa risiko yang tercatat.",
       "unknown": "Tidak dikenal"
     },
     "pipelines": {
@@ -535,7 +530,7 @@
       "byokCloudTitle": "☁ BYOK cloud (semua paket)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Model lokal self-hosted — perlu konfigurasi",
-      "byokSelfDesc": "Ollama / LM Studio · tanpa biaya per token · KVKK",
+      "byokSelfDesc": "Ollama / LM Studio · tanpa biaya per token",
       "addApiKey": "Tambahkan kunci API",
       "viewCompanies": "Lihat ruang kerja",
       "dashboard": "Dasbor",
@@ -549,7 +544,7 @@
       "selectIndustryHint": "Pilih industri untuk melanjutkan",
       "continueButton": "Lanjutkan →",
       "step1Title": "Ceritakan tentang ruang kerja Anda",
-      "step1Subtitle": "Tulis dengan bahasa biasa — Claude akan memahami dan membangun susunan agen Anda secara otomatis.",
+      "step1Subtitle": "Tulis dengan bahasa biasa. AI menyusun draf agen Anda untuk Anda tinjau.",
       "fieldCompanyName": "Nama ruang kerja",
       "companyNamePlaceholder": "Agensi Sosial AI Saya",
       "fieldDescribeBusiness": "Jelaskan bisnis Anda",
@@ -712,7 +707,7 @@
       "runHealth": "Kondisi eksekusi",
       "openRiskInbox": "Buka kotak masuk risiko",
       "inboxZero": "Kotak masuk kosong — tidak ada persetujuan tertunda",
-      "noRisksRaised": "Jejak audit bersih — tidak ada risiko dilaporkan",
+      "noRisksRaised": "Tidak ada peristiwa risiko yang tercatat.",
       "forecast": {
         "title": "Prakiraan pengeluaran",
         "loading": "Memuat prakiraan…",
@@ -1253,7 +1248,7 @@
     },
     "authVerified": {
       "okTitle": "Email terverifikasi ✓",
-      "okBody": "Terima kasih{suffix}. Alamat email Anda kini terhubung ke akun Braavolabs — kami akan menggunakannya untuk persetujuan, peringatan risiko, dan pemulihan akun.",
+      "okBody": "Terima kasih{suffix}. Alamat Anda kini terverifikasi. Kami menggunakannya untuk pesan akun seperti pengaturan ulang kata sandi.",
       "okCta": "Buka dasbor →",
       "invalidTitle": "Tautan tidak lagi valid",
       "invalidBody": "Tautan verifikasi kedaluwarsa setelah 7 hari. Masuk dan kami akan mengirimkan tautan baru melalui <s>Pengaturan → Akun</s>.",
@@ -1377,9 +1372,9 @@
         "AUTONOMOUS": "Otonom"
       },
       "desc": {
-        "SUPERVISED": "Berhenti untuk meminta persetujuan Anda pada setiap tindakan yang menimbulkan efek samping.",
+        "SUPERVISED": "Berhenti untuk meminta persetujuan Anda pada pengeluaran dan tindakan berisiko sedang atau tinggi. Perubahan berisiko rendah, seperti catatan kontak, dijalankan tanpa bertanya.",
         "BALANCED": "Berhenti pada pengeluaran dan tindakan berisiko; pekerjaan rutin berjalan sendiri.",
-        "AUTONOMOUS": "Berjalan bebas — hanya uang dan lima penghentian risiko yang dapat menjedanya."
+        "AUTONOMOUS": "Berjalan sendiri. Tindakan terkait uang, deployment, merge, dan rangkaian email serta penghentian risiko dapat menjedanya."
       }
     },
     "revisions": {
@@ -1448,7 +1443,7 @@
       "trialRuns": "{count, plural, other {# eksekusi uji coba}}"
     },
     "register": {
-      "freePlan": "Paket gratis"
+      "freePlan": "Daftar gratis"
     },
     "inbox": {
       "title": "Kotak masuk",
@@ -1753,13 +1748,13 @@
       "approvalGate": "Pekerjaan ini memerlukan persetujuan; saat ini dinonaktifkan.",
       "planChanged": "Rencana berubah. Usulkan rencana lagi.",
       "workspaceRequired": "Pilih ruang kerja terlebih dahulu.",
-      "replan": "Suggest the plan again",
-      "noCompany": "Create a company first.",
-      "createCompany": "Create a company",
-      "keyConflict": "This request key was used for a different plan. Suggest the plan again.",
-      "companyInactive": "The company is paused or archived; new jobs cannot start.",
-      "noAgent": "This workspace has no agent to run the job.",
-      "validation": "The request could not be validated. Check the message and retry."
+      "replan": "Sarankan rencana lagi",
+      "noCompany": "Buat perusahaan terlebih dahulu.",
+      "createCompany": "Buat perusahaan",
+      "keyConflict": "Kunci permintaan ini sudah dipakai untuk rencana lain. Sarankan rencana lagi.",
+      "companyInactive": "Perusahaan dijeda atau diarsipkan; tugas baru tidak dapat dimulai.",
+      "noAgent": "Ruang kerja ini tidak memiliki agen untuk menjalankan tugas.",
+      "validation": "Permintaan tidak dapat divalidasi. Periksa pesan lalu coba lagi."
     },
     "intent": {
       "title": "Mulai",
@@ -2253,7 +2248,7 @@
         "Masuk OAuth Google dan GitHub.",
         "Penerapan yang diperkuat: webhook HMAC, penguncian akun, CSP, HSTS.",
         "Streaming eksekusi secara real time melalui SSE.",
-        "Halaman Cookie / KVKK / GDPR tersedia untuk kepatuhan hukum."
+        "Halaman informasi Cookie, KVKK, dan GDPR ditambahkan."
       ],
       "githubIntro": "Catatan rilis lengkap tersedia di GitHub:"
     },
@@ -2435,11 +2430,11 @@
       "title": "Tentang Braavolabs",
       "subtitle": "Membangun agen AI otonom dan otomatisasi — tanpa beban biaya agensi.",
       "section1Title": "Alasan kami ada",
-      "section1Body": "Sebagian besar pendiri memerlukan agensi, staf pengembangan penjualan, tim konten, dan manajer operasional — tetapi tidak mampu mempekerjakan lima orang. Braavolabs menggantikan tim tersebut dengan agen AI yang menjalankan pipeline yang Anda jelaskan dalam bahasa Inggris sederhana. Persetujuan pengeluaran, log audit, dan penghentian risiko sudah terintegrasi agar Anda tetap memegang kendali.",
+      "section1Body": "Banyak pendiri memerlukan bantuan untuk penjualan, konten, dan operasional, tetapi tidak bisa merekrut orang untuk masing-masing. Di Braavolabs Anda menjelaskan pekerjaan dengan bahasa biasa, lalu agen AI menjalankannya dalam langkah yang dapat Anda ikuti, dengan persetujuan dan pemeriksaan risiko di bagian yang dikonfigurasi.",
       "section2Title": "Yang sedang kami bangun",
-      "section2Body": "Platform tempat Anda menjelaskan keinginan dengan bahasa biasa — agen, pipeline, integrasi — lalu builder AI membuatnya dari awal atau menghubungkan otomatisasi yang sudah Anda jalankan. Setiap tindakan dicatat, setiap dolar pengeluaran melalui persetujuan, dan semuanya berjalan 24/7.",
+      "section2Body": "Platform tempat Anda menjelaskan keinginan dengan bahasa biasa (agen, pipeline, integrasi), lalu builder AI menyusun drafnya atau menghubungkan otomatisasi yang sudah Anda jalankan. Anda dapat melihat apa yang dilakukan sebuah proses dan memutuskan tindakan yang meminta persetujuan Anda. Pemakaian model ditagih oleh penyedia Anda.",
       "section3Title": "Siapa di baliknya",
-      "section3Body": "Braavolabs adalah proyek independen yang didirikan pada 2026. Kami membangun secara terbuka — setiap commit, keputusan, dan pembaruan peta jalan dapat dilihat. Hubungi kapan saja: hello@braavolabs.com.",
+      "section3Body": "Braavolabs adalah proyek independen yang didirikan pada 2026. Hubungi kapan saja: hello@braavolabs.com.",
       "section4Title": "Langkah berikutnya",
       "section4Body": "Peta jalan kami dibentuk oleh masalah nyata pengguna — bukan rencana 12 bulan yang dibuat tanpa konteks. Kirim masukan ke hello@braavolabs.com atau ikuti pembaruan pengembangan terbuka di media sosial."
     },
@@ -2466,7 +2461,7 @@
       "otherTopic": "Hal lain"
     },
     "status": {
-      "title": "Semua sistem beroperasi",
+      "title": "API dan situs web dapat diakses",
       "subtitle": "Status diverifikasi secara manual. Halaman status publik real time di subdomain terpisah ada dalam peta jalan.",
       "services": {
         "website": "Situs publik",
@@ -2741,54 +2736,6 @@
     "appSubscribeSignedIn": "Sudah berlangganan? Masuk, dan paket Anda akan muncul otomatis."
   },
   "uiCopy": {
-    "m938c91ff1f31": "braavolabs",
-    "m13855655e90d": "Ai",
-    "m690e7a5e1383": "Morghulis.",
-    "m158acce5db4b": "Setiap tugas harus berakhir. Diam-diam, di komputer Anda. Pusat kendali terkelola untuk agen AI Anda.",
-    "mc9be6b254770": "GULIR — BUKA PINTU ▾",
-    "m68ec9666da44": "semua agen, satu aula",
-    "m4d50f5adff67": "Satu panel.",
-    "m13b0a7147ec5": "Semua agen.",
-    "md91e25ebff91": "Claude, GPT, Gemini, model lokal Anda — berkerudung di ceruk masing-masing, menunggu dipanggil. Berikan tugas kepada satu agen; lihat ia meneruskan pekerjaan ke agen berikutnya.",
-    "m14259aa4f184": "tiga jalur, satu tagihan",
-    "mb6063ec6db48": "Arahkan ke jalur termurah",
-    "mff3010307ebd": "yang berfungsi.",
-    "ma02b3af1c791": "Model lokal menangani pekerjaan rutin, kunci API Anda menangani bagian sulit, dan langganan CLI Anda menanggung sisanya — mekanisme kaskade yang memilih, Anda menikmati selisihnya.",
-    "m58cb783ef208": "rata-rata eksekusi lebih murah",
-    "m2f71a8cd452e": "perutean · cache · kaskade",
-    "md68f4d9658a0": "markup token",
-    "m19837eca8ef7": "BYOK — kunci milik Anda",
-    "m61feb77f0448": "jalur",
-    "mc161ee232d16": "lokal · API · CLI Anda",
-    "m37570a352f9f": "Memori lintas model",
-    "m4790be82e806": "Konteks tetap milik Anda, model apa pun yang berjalan.",
-    "md1ab8fe0278c": "Tata kelola secara default",
-    "mcf73c270b403": "Setiap langkah berisiko melewati gerbang persetujuan.",
-    "m760df3439c81": "Serah terima multimodel",
-    "m0ef4c869c13b": "Satu agen meneruskan pekerjaan ke agen berikutnya.",
-    "m902a479c1449": "AI melayani. Anda memimpin.",
-    "madfef55cdd3e": "Dohaeris.",
-    "m8917820f4842": "Eksekusi berjalan di komputer Anda dan terus berlanjut saat Anda pergi. Menara mengawasi; Anda tetap memimpin dari mana saja.",
-    "m06818bfad7e5": "Setujui dari saku Anda.",
-    "mcd2afb2517c4": "Langkah berisiko mengirim notifikasi ke ponsel — izinkan, tolak, atau arahkan dengan satu ketukan.",
-    "mc918b71360aa": "Setiap eksekusi dapat diputar ulang.",
-    "mec82da18aef9": "Perintah, diff, dan panggilan alat dicatat — audit atau ulangi langkah mana pun.",
-    "mb634019207be": "Satu tombol penghentian.",
-    "m190c6cca4b11": "Minta penghentian pada jalur eksekusi yang didukung. Panggilan penyedia mungkin sudah berlangsung; verifikasi hasil yang tercatat.",
-    "me050855b0732": "Unduh untuk macOS",
-    "m0699722b6c86": "Windows",
-    "mc7916fde8f18": "Linux",
-    "m4721630f3237": "DISALIN",
-    "m76375004a5c8": "SALIN",
-    "mfa1e83c4875c": "Koin Braavolabs — sisi depan",
-    "m25dad6b2130d": "Koin Braavolabs — sisi belakang, monogram BL bergaris sirkuit",
-    "m25b28440d28a": "arahkan penunjuk untuk membalik · belakang: monogram BL bergaris sirkuit",
-    "m4fc929a0a62c": "Navigasi adegan",
-    "m9ee930cb6b09": "Lewati intro",
-    "m154eba8c33b7": "LEWATI — spasi / klik",
-    "m227d67016fe0": "braavolabs · valar dohaeris",
-    "m716f677b544d": "dokumentasi",
-    "md86a34679f43": "github",
     "mbb0e90463fc8": "unggul",
     "m6a6df1ed4210": "Rilis",
     "m1c64caa33ba2": "vs",
@@ -2941,8 +2888,8 @@
     "m7acc6a073df0": "Kemampuan",
     "m67969942145e": "Untuk siapa",
     "m8d6c9af2713e": "Braavolabs tepat ketika kontrol, mobilitas, dan privasi lebih penting daripada besarnya katalog integrasi.",
-    "m22f7bc58c61d": "Lihat sendiri perhitungan harga tetapnya.",
-    "mbf3573b0a3d0": "Bandingkan harga tetap yang dapat diprediksi dengan tarif per tugas melalui kalkulator biaya kami.",
+    "m22f7bc58c61d": "Lihat apa yang tidak termasuk dalam langganan.",
+    "mbf3573b0a3d0": "Langganan bersifat bulanan; pemakaian model dibayar kepada penyedia Anda.",
     "m24543c9280b1": "Kalkulator biaya",
     "m2b56df60312a": "Tinjau langkah yang tercatat, data biaya yang tersedia, dan keputusan operator yang masih tertunda.",
     "m9895a6463bc7": "Kendalikan agen AI dan otomatisasi yang sudah Anda jalankan.",
@@ -3058,8 +3005,8 @@
     "md2d886d00f8d": "Masuk",
     "m5622cdb1d573": "Daftar",
     "mb92a5ff6a3f6": "Kontrak produk",
-    "md8d7b7db0cdd": "Jalankan. Kendalikan. Buktikan.",
-    "m5c19d5d0e672": "Braavolabs adalah meja kerja AI lintas vendor dan lapisan kendali. Kontrak yang sama mencakup desktop, CLI, persetujuan seluler, dan kendali cloud terautentikasi tanpa memindahkan eksekusi native ke situs publik.",
+    "md8d7b7db0cdd": "Jalankan. Kendalikan. Tinjau.",
+    "m5c19d5d0e672": "Braavolabs adalah meja kerja AI lintas vendor dan lapisan kendali untuk desktop, baris perintah, persetujuan lewat ponsel, dan aplikasi web setelah masuk. Kemampuan masing-masing berbeda.",
     "md530d8e09e2a": "Private Mode — pratinjau",
     "mc015473cee7b": "Kontrak lengkap penanganan dan keamanan datanya masih dalam pengembangan dan tidak dinyatakan tersedia secara umum.",
     "m99e52a77109d": "Cloud Agent Mode — dalam pengembangan",
@@ -3243,9 +3190,6 @@
     "m5836e3f6f284": "Paket",
     "m70d993f4aae7": "Panggilan alat",
     "m81a36cd86bb2": "Khusus",
-    "m70488646d660": "Ruang kerja tanpa batas",
-    "mc6572473d51f": "Eksekusi tanpa batas",
-    "m18629becb717": "Otomasi terhubung tanpa batas",
     "m9d2f4b435f53": "Saat ini",
     "m55b34f1cdcf3": "Hubungi penjualan",
     "m245c12189d91": "Tingkatkan",
@@ -3287,7 +3231,7 @@
     "m13a00239ea2d": "Salin URL",
     "mef57c1e54f93": "Uji webhook Anda",
     "m0f7b30dc841a": "Program rujukan",
-    "mb7cd3f777bef": "Bagikan kode Anda — Anda dan teman masing-masing mendapat 5 eksekusi bonus",
+    "mb7cd3f777bef": "Bagikan kode Anda kepada teman.",
     "m5c91a47132b9": "Kode Anda",
     "m724c36053cc8": "Tukarkan kode",
     "m0a34e3a598e6": "Tukarkan",
@@ -4428,11 +4372,11 @@
     "m804e9858225a": "Fitur — Braavolabs",
     "mcb18970cc53a": "Kontrak produk publik Braavolabs mencakup eksekusi, kendali, mode data, dan antarmuka verifikasi.",
     "mac377e08a5eb": "Pratinjau informasi GDPR",
-    "m49fe3634c177": "Draf informasi privasi berdasarkan GDPR. Detail pemrosesan, penerima, retensi, dan perlindungan masih harus dilengkapi sebelum pendaftaran publik.",
+    "m49fe3634c177": "Informasi GDPR. Beberapa dasar hukum dan perlindungan penyedia belum dicantumkan.",
     "m617c9c8f521f": "Pratinjau informasi GDPR Braavolabs",
     "m5f3c445d83bb": "Pratinjau informasi pemrosesan dan hak GDPR; ini belum merupakan pemberitahuan lengkap untuk pengumpulan data pribadi publik.",
     "m6481ac9863e9": "Pratinjau informasi KVKK",
-    "m6465a09ee4b0": "Draf informasi berdasarkan KVKK. Detail pemrosesan, penerima, retensi, dan perlindungan masih harus dilengkapi sebelum pendaftaran publik.",
+    "m6465a09ee4b0": "Informasi KVKK. Beberapa dasar hukum dan perlindungan penyedia belum dicantumkan.",
     "m4a89104ba3fb": "Pratinjau informasi KVKK Braavolabs",
     "m354a5e2b9623": "Pratinjau informasi pemrosesan dan hak KVKK; ini belum merupakan pemberitahuan privasi lengkap.",
     "mc60388ffa286": "Penghapusan akun",
@@ -4494,7 +4438,6 @@
     "m797c03ac6662": "Direferensikan",
     "ma571fa84edbc": "Terkonversi",
     "m48fa986d975f": "Imbalan",
-    "me94e85e1777c": "Lompat ke {value0}",
     "m9b917859a22b": "Baca artikel unggulan: {value0}",
     "m5452b7363001": "Baca artikel: {value0}",
     "ma735f1949098": "Baca dokumentasi: {value0}",

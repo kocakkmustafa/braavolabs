@@ -29,15 +29,12 @@
     "badge": "PLATFORM CAPABILITIES",
     "title": "Everything your AI workspace needs",
     "subtitle": "From agent orchestration to memory, billing, and governance — the full stack in one platform.",
-    "ctaPrimary": "Start Building Free",
     "items": {
       "agents": {
-        "title": "Autonomous Agents",
-        "desc": "Claude-powered agents with tool use, retry logic, reasoning logs, and budget controls. Every decision is recorded with a 'why' field."
+        "title": "Autonomous Agents"
       },
       "memory": {
-        "title": "Memory Engine",
-        "desc": "Episodic + semantic + graph memory. Agents learn from every run. Memories go through candidate → approved → deprecated lifecycle."
+        "title": "Memory Engine"
       },
       "pipeline": {
         "title": "Pipeline Runner",
@@ -52,16 +49,14 @@
         "desc": "HubSpot integration, deal tracking, full run history, cost breakdown, and success rate metrics."
       },
       "audit": {
-        "title": "Full Audit Log",
-        "desc": "Every action, every tool call, every decision — permanently logged with actor, timestamp, and cost."
+        "title": "Full Audit Log"
       },
       "primitives": {
         "title": "9 Primitives",
         "desc": "Acquisition, Sales, Delivery, Content, Operations, Finance, Analytics, Memory, Governance — mix and match to build any AI company or automation."
       },
       "approval": {
-        "title": "Spend Approval Gates",
-        "desc": "Only money-spending actions require human approval. Everything else runs autonomously, keeping you in control without slowing ops."
+        "title": "Spend Approval Gates"
       }
     }
   },
@@ -106,9 +101,9 @@
       "handoffIncomplete": "Approval recorded; handoff could not complete: {reason}. Check the run.",
       "handoffNeedsAttention": "Needs attention",
       "title": "Pending Approvals",
-      "subtitle": "Review and approve spend actions from your AI agents",
+      "subtitle": "Review what your agents are waiting for you to approve.",
       "emptyTitle": "All clear!",
-      "emptyBody": "No pending approvals. Approvals are required only for spend actions.",
+      "emptyBody": "No pending approvals.",
       "unknownCompany": "Unknown Workspace",
       "runLabel": "Run:",
       "approve": "Approve",
@@ -249,7 +244,7 @@
       "noFailedTitle": "No failed runs",
       "noFailedBody": "Everything is running smoothly!",
       "noRiskTitle": "No risk events detected",
-      "noRiskBody": "Your agents are operating within all governance policies.",
+      "noRiskBody": "No risk events recorded.",
       "unknown": "Unknown"
     },
     "pipelines": {
@@ -535,7 +530,7 @@
       "byokCloudTitle": "☁ Cloud BYOK (any plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Self-hosted local model — configuration required",
-      "byokSelfDesc": "Ollama / LM Studio · no per-token cost · KVKK",
+      "byokSelfDesc": "Ollama / LM Studio · no per-token cost",
       "addApiKey": "Add API Key",
       "viewCompanies": "View Workspaces",
       "dashboard": "Dashboard",
@@ -549,7 +544,7 @@
       "selectIndustryHint": "Select an industry to continue",
       "continueButton": "Continue →",
       "step1Title": "Tell us about your workspace",
-      "step1Subtitle": "Write in plain language — Claude will understand and build your agent stack automatically.",
+      "step1Subtitle": "Write in plain language. The AI drafts your agents for you to review.",
       "fieldCompanyName": "Workspace Name",
       "companyNamePlaceholder": "My AI Social Agency",
       "fieldDescribeBusiness": "Describe your business",
@@ -712,7 +707,7 @@
       "runHealth": "Run health",
       "openRiskInbox": "Open risk inbox",
       "inboxZero": "Inbox zero — no approvals waiting",
-      "noRisksRaised": "Audit trail clean — no risks raised",
+      "noRisksRaised": "No risk events recorded.",
       "forecast": {
         "title": "Spend forecast",
         "loading": "Loading forecast…",
@@ -1253,7 +1248,7 @@
     },
     "authVerified": {
       "okTitle": "Email verified ✓",
-      "okBody": "Thanks{suffix}. Your inbox is now linked to your Braavolabs account — we'll use it for approvals, risk alerts and account recovery.",
+      "okBody": "Thanks{suffix}. Your address is now confirmed. We use it for account messages such as password reset.",
       "okCta": "Go to dashboard →",
       "invalidTitle": "Link no longer valid",
       "invalidBody": "Verification links expire after 7 days. Sign in and we'll send you a fresh one from <s>Settings → Account</s>.",
@@ -1377,9 +1372,9 @@
         "AUTONOMOUS": "Autonomous"
       },
       "desc": {
-        "SUPERVISED": "Pauses for your approval on every action that has a side effect.",
+        "SUPERVISED": "Pauses for your approval on spend and on actions marked as medium or high risk. Low-risk changes, such as contact records, run without asking.",
         "BALANCED": "Pauses on spend and risky actions; routine work runs on its own.",
-        "AUTONOMOUS": "Runs freely — only money and the five risk-stops can pause it."
+        "AUTONOMOUS": "Runs on its own. Money, deploy, merge and email sequence actions and the risk stops can pause it."
       }
     },
     "revisions": {
@@ -1448,7 +1443,7 @@
       "trialRuns": "{count, plural, one {# trial run} other {# trial runs}}"
     },
     "register": {
-      "freePlan": "Free plan"
+      "freePlan": "Free to sign up"
     },
     "inbox": {
       "title": "Inbox",
@@ -2253,7 +2248,7 @@
         "Google + GitHub OAuth sign-in.",
         "Hardened deploy: HMAC webhooks, account lockout, CSP, HSTS.",
         "Real-time run streaming over SSE.",
-        "Cookie / KVKK / GDPR pages live for legal compliance."
+        "Cookie, KVKK and GDPR information pages added."
       ],
       "githubIntro": "Detailed release notes live on GitHub:"
     },
@@ -2435,11 +2430,11 @@
       "title": "About Braavolabs",
       "subtitle": "Building autonomous AI agents & automations — without the agency overhead.",
       "section1Title": "Why we exist",
-      "section1Body": "Most founders need an agency, an SDR, a content team, an ops manager — but can't afford five hires. Braavolabs replaces that team with AI agents that run pipelines you describe in plain English. Spend approval, audit logs, and risk stops are built in so you stay in control.",
+      "section1Body": "Many founders need help with sales, content and operations but cannot hire for each. With Braavolabs you describe the work in plain language and AI agents run it in steps you can follow, with approvals and risk checks where configured.",
       "section2Title": "What we're building",
-      "section2Body": "A platform where you describe what you want in plain language — agents, pipelines, integrations — and our AI builder writes it from scratch, or connects the automations you already run. Every action is logged, every dollar of spend goes through approval, and the whole thing runs 24/7.",
+      "section2Body": "A platform where you describe what you want in plain language (agents, pipelines, integrations) and the AI builder drafts it, or connects the automations you already run. You can review what a run did and decide on the actions that ask for your approval. Model usage is billed by your provider.",
       "section3Title": "Who's behind it",
-      "section3Body": "Braavolabs is an independent project founded in 2026. We build in public — every commit, every decision, every roadmap update is visible. Reach out anytime: hello@braavolabs.com.",
+      "section3Body": "Braavolabs is an independent project founded in 2026. Reach out anytime: hello@braavolabs.com.",
       "section4Title": "What's next",
       "section4Body": "Our roadmap is shaped by what users actually run into — not by a 12-month plan written in a vacuum. Share feedback at hello@braavolabs.com or follow build-in-public updates on social."
     },
@@ -2466,7 +2461,7 @@
       "otherTopic": "Something else"
     },
     "status": {
-      "title": "All systems operational",
+      "title": "API and website are reachable",
       "subtitle": "Manually verified status. A real-time public status page (separate subdomain) is on the roadmap.",
       "services": {
         "website": "Public website",
@@ -2741,54 +2736,6 @@
     "appSubscribeSignedIn": "Already subscribed? Sign in and your plan appears automatically."
   },
   "uiCopy": {
-    "m938c91ff1f31": "braavolabs",
-    "m13855655e90d": "Ai",
-    "m690e7a5e1383": "Morghulis.",
-    "m158acce5db4b": "Every task must die. Quietly, on your machine. The governed command center for your AI agents.",
-    "mc9be6b254770": "SCROLL — OPEN THE DOOR ▾",
-    "m68ec9666da44": "every agent, one hall",
-    "m4d50f5adff67": "One panel.",
-    "m13b0a7147ec5": "Every agent.",
-    "md91e25ebff91": "Claude, GPT, Gemini, your local models — hooded in their alcoves, waiting for a name. Hand a task to one; watch it pass the thread to the next.",
-    "m14259aa4f184": "three lanes, one bill",
-    "mb6063ec6db48": "Route it to the cheapest",
-    "mff3010307ebd": "lane that works.",
-    "ma02b3af1c791": "Local models handle the routine, your API keys take the hard parts, your own CLI subscription covers the rest — the cascade decides, you keep the difference.",
-    "m58cb783ef208": "cheaper avg. run",
-    "m2f71a8cd452e": "routing · caching · cascade",
-    "md68f4d9658a0": "token markup",
-    "m19837eca8ef7": "BYOK — your own keys",
-    "m61feb77f0448": "lanes",
-    "mc161ee232d16": "local · API · your CLI",
-    "m37570a352f9f": "Model-agnostic memory",
-    "m4790be82e806": "Your context stays yours, whichever model runs.",
-    "md1ab8fe0278c": "Governance by default",
-    "mcf73c270b403": "Every risky step passes an approval gate.",
-    "m760df3439c81": "Multi-model handoff",
-    "m0ef4c869c13b": "One agent hands the thread to the next.",
-    "m902a479c1449": "ai serves. you command.",
-    "madfef55cdd3e": "Dohaeris.",
-    "m8917820f4842": "Runs live on your machine and keep going while you walk away. The tower watches; you stay in command from anywhere.",
-    "m06818bfad7e5": "Approve from your pocket.",
-    "mcd2afb2517c4": "Risky steps ping your phone — allow, deny or steer in one tap.",
-    "mc918b71360aa": "Every run is replayable.",
-    "mec82da18aef9": "Commands, diffs and tool calls recorded — audit or rewind any step.",
-    "mb634019207be": "One kill switch.",
-    "m190c6cca4b11": "Request a stop on supported execution paths. A running provider call may already be in progress; verify the recorded outcome.",
-    "me050855b0732": "Download for macOS",
-    "m0699722b6c86": "Windows",
-    "mc7916fde8f18": "Linux",
-    "m4721630f3237": "COPIED",
-    "m76375004a5c8": "COPY",
-    "mfa1e83c4875c": "Braavolabs coin — obverse",
-    "m25dad6b2130d": "Braavolabs coin — reverse, circuit-line BL monogram",
-    "m25b28440d28a": "hover to flip · reverse: circuit-line BL monogram",
-    "m4fc929a0a62c": "Scene navigation",
-    "m9ee930cb6b09": "Skip intro",
-    "m154eba8c33b7": "SKIP — space / click",
-    "m227d67016fe0": "braavolabs · valar dohaeris",
-    "m716f677b544d": "docs",
-    "md86a34679f43": "github",
     "mbb0e90463fc8": "is winning",
     "m6a6df1ed4210": "Ship",
     "m1c64caa33ba2": "vs",
@@ -2941,8 +2888,8 @@
     "m7acc6a073df0": "Capability",
     "m67969942145e": "Who it's for",
     "m8d6c9af2713e": "Braavolabs is the right call when control, mobility, and privacy matter more than the raw size of an integration catalog.",
-    "m22f7bc58c61d": "See the flat-price math for yourself.",
-    "mbf3573b0a3d0": "Compare predictable flat pricing against per-task metering with our cost calculator.",
+    "m22f7bc58c61d": "See what the subscription does not include.",
+    "mbf3573b0a3d0": "The subscription is monthly; model usage is paid to your provider.",
     "m24543c9280b1": "Cost calculator",
     "m2b56df60312a": "Review recorded steps, available cost data and pending operator decisions.",
     "m9895a6463bc7": "Command the AI agents & automations you already run.",
@@ -3058,8 +3005,8 @@
     "md2d886d00f8d": "Sign in",
     "m5622cdb1d573": "Sign up",
     "mb92a5ff6a3f6": "Product contract",
-    "md8d7b7db0cdd": "Run. Control. Prove.",
-    "m5c19d5d0e672": "Braavolabs is a cross-vendor AI workbench and control plane. The same contract spans desktop, CLI, mobile approval, and authenticated cloud control without moving native execution into the public site.",
+    "md8d7b7db0cdd": "Run. Control. Review.",
+    "m5c19d5d0e672": "Braavolabs is a cross-vendor AI workbench and control plane for desktop, command line, phone approvals and the signed-in web app. What each one can do differs.",
     "md530d8e09e2a": "Private Mode — preview",
     "mc015473cee7b": "Its complete data-handling and security contract remains in development and is not presented as generally available.",
     "m99e52a77109d": "Cloud Agent Mode — in development",
@@ -3243,9 +3190,6 @@
     "m5836e3f6f284": "Plan",
     "m70d993f4aae7": "Tool Calls",
     "m81a36cd86bb2": "Custom",
-    "m70488646d660": "Unlimited workspaces",
-    "mc6572473d51f": "Unlimited runs",
-    "m18629becb717": "Unlimited connected automations",
     "m9d2f4b435f53": "Current",
     "m55b34f1cdcf3": "Contact sales",
     "m245c12189d91": "Upgrade",
@@ -3287,7 +3231,7 @@
     "m13a00239ea2d": "Copy URL",
     "mef57c1e54f93": "Test Your Webhook",
     "m0f7b30dc841a": "Referral Program",
-    "mb7cd3f777bef": "Share your code — both you and your friend get 5 bonus runs",
+    "mb7cd3f777bef": "Share your code with a friend.",
     "m5c91a47132b9": "Your Code",
     "m724c36053cc8": "Redeem a Code",
     "m0a34e3a598e6": "Redeem",
@@ -4428,11 +4372,11 @@
     "m804e9858225a": "Features — Braavolabs",
     "mcb18970cc53a": "The public Braavolabs product contract across run, control, data mode, and verification surfaces.",
     "mac377e08a5eb": "GDPR information preview",
-    "m49fe3634c177": "Draft privacy information under GDPR. Processing, recipient, retention and safeguard details still require completion before public registration.",
+    "m49fe3634c177": "GDPR information. Some legal grounds and provider safeguards are not yet listed.",
     "m617c9c8f521f": "Braavolabs GDPR information preview",
     "m5f3c445d83bb": "A preview of GDPR processing information and rights; this is not yet the complete notice for public personal-data collection.",
     "m6481ac9863e9": "KVKK information preview",
-    "m6465a09ee4b0": "Draft information under KVKK. Processing, recipients, retention and safeguards still require completion before public registration.",
+    "m6465a09ee4b0": "KVKK information. Some legal grounds and provider safeguards are not yet listed.",
     "m4a89104ba3fb": "Braavolabs KVKK information preview",
     "m354a5e2b9623": "A preview of KVKK processing information and rights; this is not yet a complete privacy notice.",
     "mc60388ffa286": "Account Deletion",
@@ -4494,7 +4438,6 @@
     "m797c03ac6662": "Referred",
     "ma571fa84edbc": "Converted",
     "m48fa986d975f": "Rewards",
-    "me94e85e1777c": "Jump to {value0}",
     "m9b917859a22b": "Read featured post: {value0}",
     "m5452b7363001": "Read post: {value0}",
     "ma735f1949098": "Read docs: {value0}",

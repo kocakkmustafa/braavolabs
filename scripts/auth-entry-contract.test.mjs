@@ -136,14 +136,14 @@ const LEGAL_METADATA = {
   gdpr: {
     title: "GDPR information preview",
     // BRV-21: the operator is now published on the page; the other preview gaps remain.
-    description: "Draft privacy information under GDPR. Processing, recipient, retention and safeguard details still require completion before public registration.",
+    description: "GDPR information. Some legal grounds and provider safeguards are not yet listed.",
     ogTitle: "Braavolabs GDPR information preview",
     ogDescription: "A preview of GDPR processing information and rights; this is not yet the complete notice for public personal-data collection.",
   },
   // Likewise KVKK: an explicitly incomplete preview, localized like GDPR.
   kvkk: {
     title: "KVKK information preview",
-    description: "Draft information under KVKK. Processing, recipients, retention and safeguards still require completion before public registration.",
+    description: "KVKK information. Some legal grounds and provider safeguards are not yet listed.",
     ogTitle: "Braavolabs KVKK information preview",
     ogDescription: "A preview of KVKK processing information and rights; this is not yet a complete privacy notice.",
   },

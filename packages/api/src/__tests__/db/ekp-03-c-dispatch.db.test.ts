@@ -11,7 +11,7 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { Prisma } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
 import { runWithoutTenant, runWithTenant } from "../../lib/tenant-context";
 import { noteJobPlan, withJobPlan } from "../../lib/member-key-scope";
 import { planHash } from "../../services/run-consent";
@@ -373,14 +373,13 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     try {
       const name = "ekp03w_" + randomUUID().replaceAll("-", "");
       await f.db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''synthetic''; END'`);
-      await f.db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT ON activity_log FOR EACH ROW
+      await changeSchema(f.db, `CREATE TRIGGER ${name} BEFORE INSERT ON activity_log FOR EACH ROW
         WHEN (NEW.action = 'model.cost.unknown' AND NEW.tenant_id = '${f.tenantId}') EXECUTE FUNCTION ${name}()`);
       try {
         dispatch.mockReset().mockImplementation(reply(503));
         await refused(f.step(), /Provider spend blocked: unavailable/);
       } finally {
-        await f.db.$executeRawUnsafe(`DROP TRIGGER ${name} ON activity_log`);
-        await f.db.$executeRawUnsafe(`DROP FUNCTION ${name}()`);
+        await changeSchema(f.db, `DROP TRIGGER ${name} ON activity_log`, `DROP FUNCTION ${name}()`);
       }
       expect(await f.log("model.cost.unknown")).toHaveLength(0);
       const traces = logged.filter(args => JSON.stringify(args).includes("could not be recorded"));
