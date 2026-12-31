@@ -64,6 +64,7 @@ describe("the application's client", () => {
     vi.resetModules();
     h.clientOptions.length = 0;
     delete (globalThis as { basePrisma?: unknown }).basePrisma;
+    delete (globalThis as { basePrismaUrl?: unknown }).basePrismaUrl;
     delete h.env.DATABASE_URL;
   });
 
@@ -78,5 +79,28 @@ describe("the application's client", () => {
     await import("../db");
     expect(h.clientOptions).toHaveLength(1);
     expect(h.clientOptions[0].datasourceUrl).toBeUndefined();
+  });
+
+  it("a reload with the same URL keeps the client; another URL gets a client of its own", async () => {
+    h.env.DATABASE_URL = `${BASE}?schema=public`;
+    await import("../db");
+    vi.resetModules();
+    await import("../db");
+    expect(h.clientOptions).toHaveLength(1);
+
+    h.env.DATABASE_URL = `${BASE}?schema=public&options=-c%20TimeZone%3DUTC`;
+    vi.resetModules();
+    await import("../db");
+    expect(h.clientOptions).toHaveLength(2);
+    expect(h.clientOptions[1].datasourceUrl).toBe(`${BASE}?schema=public&options=-c%20TimeZone%3DUTC%20${OFF}`);
+  });
+
+  it("takes a client that was put there before the module loaded", async () => {
+    h.env.DATABASE_URL = `${BASE}?schema=public`;
+    const put = { $extends: () => "the client that was put there" };
+    (globalThis as { basePrisma?: unknown }).basePrisma = put;
+    const { prisma } = await import("../db");
+    expect(prisma).toBe("the client that was put there");
+    expect(h.clientOptions).toHaveLength(0);
   });
 });

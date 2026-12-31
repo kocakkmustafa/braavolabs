@@ -79,7 +79,12 @@ export function withoutJit(url: string): string {
   return `${url.slice(0, start)}?${withOff}`;
 }
 
-const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
+// Many unit tests mock `env` without a URL; then Prisma reads DATABASE_URL itself.
+const datasourceUrl = env.DATABASE_URL ? withoutJit(env.DATABASE_URL) : undefined;
+
+// The URL belongs to the client it was made with: when a reload brings another one, the kept client is not used again.
+// A client that somebody else put there (a test) has no URL noted and is taken as it is.
+const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient; basePrismaUrl?: string };
 
 /**
  * The raw, un-extended client. Used INTERNALLY for the transaction wrapping
@@ -88,15 +93,16 @@ const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
  * feature code — always use `prisma` (auto-RLS) or `tenantTx` (multi-statement).
  */
 const base =
-  globalForPrisma.basePrisma ??
-  new PrismaClient({
-    // Many unit tests mock `env` without a URL; then Prisma reads DATABASE_URL itself, as before.
-    datasourceUrl: env.DATABASE_URL ? withoutJit(env.DATABASE_URL) : undefined,
-    log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
-  });
+  globalForPrisma.basePrisma && (globalForPrisma.basePrismaUrl ?? datasourceUrl) === datasourceUrl
+    ? globalForPrisma.basePrisma
+    : new PrismaClient({
+        datasourceUrl,
+        log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
+      });
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.basePrisma = base;
+  globalForPrisma.basePrismaUrl = datasourceUrl;
 }
 
 /**
