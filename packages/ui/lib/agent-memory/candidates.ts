@@ -59,8 +59,7 @@ export function candidateReview({ companyId, port, valid, publish }: {
       const id = queue[0];
       if (id === undefined) {
         if (!more && fresh) { if (going()) show({ state: "empty", later: later.size > 0, ...said }); return; }
-        // The list is in the order of the ids, so a new entry can stand anywhere in it: at the end it is read once more from its start.
-        if (!more) cursor = null;
+        // After the last page the cursor is null again: the list is read once more from its start, for a new entry can stand anywhere in it.
         if (cursor === null) fresh = true;
         const page = candidatePage(await port.page(cursor, signal), cursor);
         if (!going()) return;
