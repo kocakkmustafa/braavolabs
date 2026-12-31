@@ -14,7 +14,7 @@ import { isJobStateDualWriteEnabled, transitionRun } from "../run/transition";
 import { isFreshResumeClaim, PARK_WAIT, readApprovalPauseMarker, safeCost } from "./approval-resume";
 import { consumeOrderedReview, continueOrderedReview, deny, type Executing, isOrderedReviewGateEnabled, isSpent, issuedReviews, latestIssue,
   loadReviewContent, lockReviewScope, OrderedReviewUnavailable, planHash, planSteps, recordOrderedReview, requesterOf,
-  requireIssuedInputs, reviewHash, sameStep, type ReviewScope, type Signed } from "./ordered-review";
+  requireIssuedInputs, reviewHash, reviewHashV3, sameStep, type ReviewScope, type Signed } from "./ordered-review";
 import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
 import { giveTime, givenDeadlines, reviewWaits } from "./ordered-review-time";
 import { hasOrderedReview } from "./ordered-review-signer";
@@ -47,11 +47,11 @@ export async function currentReviewScope(tx: Tx, tenantId: string, runId: string
   if (typeof agentId !== "string") deny();
   const attempt = !issue ? 1 : again ? issue.attempt + 1 : issue.attempt;
   const { content } = await loadReviewContent(tx, tenantId, { runId, stepIndex, companyId, agentId, attempt });
-  let actionHash: string;
-  // A value that has no canonical form cannot be signed.
-  try { actionHash = reviewHash(content); } catch { return deny(); }
-  const scope: ReviewScope = { runId, stepIndex, planVersion: run.planVersion, companyId, agentId, attempt, actionHash };
   const row = await tx.orderedStepReview.findUnique({ where: { tenantId_runId_stepIndex: { tenantId, runId, stepIndex } } });
+  let actionHash: string;
+  // A value that has no canonical form cannot be signed. A review from before version 4 keeps its hash; the next attempt has another.
+  try { actionHash = row?.actionHash === reviewHashV3(content) ? row.actionHash : reviewHash(content); } catch { return deny(); }
+  const scope: ReviewScope = { runId, stepIndex, planVersion: run.planVersion, companyId, agentId, attempt, actionHash };
   return { run, owner, scope, row, content };
 }
 

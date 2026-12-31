@@ -78,6 +78,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
+  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
+  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
+  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that

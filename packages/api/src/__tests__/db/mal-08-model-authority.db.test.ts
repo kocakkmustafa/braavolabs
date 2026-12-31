@@ -449,15 +449,17 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     });
 
     it("an ordered review signs a set level; without one its hash is the one of before", async () => {
-      const { reviewHash } = await import("../../modules/pipeline/ordered-review");
+      const { reviewHash, reviewHashV3 } = await import("../../modules/pipeline/ordered-review");
       const row = await db.agent.findUniqueOrThrow({ where: { id: agentId } });
       const { reasoningEffort: _none, ...before } = row;
-      const hash = (agent: unknown) => reviewHash({ plan: [], agent: agent as typeof row, attempt: 1,
-        received: { input: {}, memory: {}, companyName: "Acme", memberInput: false },
-        models: { mode: null, autoSelection: false, localEngine: false, ownerKeys: null, providers: [] }, connectors: [] });
-      expect(hash(row)).toBe(hash(before));
-      const levels = (["low", "high"] as const).map(level => hash({ ...row, reasoningEffort: level }));
-      expect(new Set([hash(row), ...levels]).size).toBe(3);
+      for (const version of [reviewHash, reviewHashV3]) {
+        const hash = (agent: unknown) => version({ runId: "r", stepIndex: 0, plan: [], agent: agent as typeof row, attempt: 1,
+          received: { input: {}, memory: {}, companyName: "Acme", memberInput: false },
+          models: { mode: null, autoSelection: false, localEngine: false, ownerKeys: null, providers: [] }, connectors: [] });
+        expect(hash(row)).toBe(hash(before));
+        const levels = (["low", "high"] as const).map(level => hash({ ...row, reasoningEffort: level }));
+        expect(new Set([hash(row), ...levels]).size).toBe(3);
+      }
     });
   });
 
