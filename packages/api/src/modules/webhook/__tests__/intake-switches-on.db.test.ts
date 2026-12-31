@@ -10,7 +10,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { PrismaClient } from "@prisma/client";
 import type { Redis } from "ioredis";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 
 type Fault = "marker_reply" | "insert_reply" | "insert_late" | "close_reply";
 const h = vi.hoisted(() => ({
@@ -267,14 +267,14 @@ d("webhook intake with every switch on", () => {
   it("a template install that fails on the company leaves the pipeline as it was", async () => {
     const fn = `t_${made()}`;
     await owner.$executeRawUnsafe(`CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$`);
-    await owner.$executeRawUnsafe(`CREATE TRIGGER ${fn} BEFORE UPDATE ON companies FOR EACH ROW WHEN (OLD.id = '${a.companyId}') EXECUTE FUNCTION ${fn}()`);
+    await changeSchema(owner, `CREATE TRIGGER ${fn} BEFORE UPDATE ON companies FOR EACH ROW WHEN (OLD.id = '${a.companyId}') EXECUTE FUNCTION ${fn}()`);
     const install = () => api("POST", "/templates/github-push/install", { pipelineId: a.pipelineId });
     try {
       expect((await install()).status).toBe(500);
       expect(await owner.pipeline.findUnique({ where: { id: a.pipelineId } })).toMatchObject({ trigger: "MANUAL", config: {} });
       expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(0);
     } finally {
-      await owner.$executeRawUnsafe(`DROP FUNCTION ${fn}() CASCADE`);
+      await changeSchema(owner, `DROP FUNCTION ${fn}() CASCADE`);
     }
     // Many at once: every answer is a full install or a clean refusal.
     const all = await Promise.all(Array.from({ length: 6 }, install));
