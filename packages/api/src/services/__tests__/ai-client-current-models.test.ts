@@ -18,7 +18,7 @@ vi.mock("@anthropic-ai/sdk", () => ({
   default: class { messages = { create: (...a: unknown[]) => anthropicCreate(...a) }; },
 }));
 
-import { chatCompletion, ToolsUnsupportedError, toGeminiContents, type AIClientConfig, type ChatMessage, type ChatToolDef } from "../ai-client";
+import { chatCompletion, PROVIDER_DEFAULT_MODELS, ToolsUnsupportedError, toGeminiContents, type AIClientConfig, type ChatMessage, type ChatToolDef } from "../ai-client";
 import { readManagerCheckpoint } from "../../modules/pipeline/manager-checkpoint";
 import { noChargeFailure } from "../../lib/provider-authority";
 import { markWire, mintSingleSend } from "../../lib/single-send";
@@ -152,12 +152,63 @@ describe("Chat Completions: fields by model", () => {
     ["KIMI", "kimi-k3.1-pro", { max_completion_tokens: 100 }],
     ["GROQ", "openai/gpt-oss-120b", { max_tokens: 100 }],
     ["OPENROUTER", "openai/gpt-6-sol", { max_tokens: 100 }],
+    ["CUSTOM", "gpt-6-sol", { max_completion_tokens: 100, reasoning_effort: "none" }],
+    ["CUSTOM", "gpt-4o", { max_tokens: 100 }],
+    ["CUSTOM", "gpt-oss-120b", { max_tokens: 100 }],
+    ["CUSTOM", "qwen4-max", { max_tokens: 100 }],
   ] as const)("%s %s", async (provider, model, fields) => {
     answer(chat({ content: "ok" }));
-    await chatCompletion(cfg(provider, model), "s", ask, 100, { tools });
+    await chatCompletion(cfg(provider, model, provider === "CUSTOM" ? { baseUrl: "https://compatible.example/v1" } : {}), "s", ask, 100, { tools });
     const { model: m, messages, tools: t, tool_choice, ...rest } = sent();
     expect(rest).toEqual(fields);
     expect([m, messages.length, t.length, tool_choice]).toEqual([model, 2, 1, "auto"]);
+  });
+
+  describe("an own endpoint without a named model", () => {
+    const own = cfg("CUSTOM", PROVIDER_DEFAULT_MODELS.CUSTOM, { baseUrl: "https://compatible.example/v1" });
+    /** A server that refuses the fields it does not take, as its kind does; `unknown` lists them. */
+    const server = (unknown: string[], text: (field: string) => string) => fetchMock.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(init.body as string);
+      const field = unknown.find((f) => f in body);
+      return field ? new Response(JSON.stringify({ error: { message: text(field) } }), { status: 400 })
+        : new Response(JSON.stringify(chat({ content: "OK" })), { status: 200 });
+    });
+    const forms = () => fetchMock.mock.calls.map((_, i) => { const { model: _m, messages: _s, tools: _t, tool_choice: _c, ...rest } = sent(i); return rest; });
+    const newer = { max_completion_tokens: 8, reasoning_effort: "none" };
+
+    it("OpenAI behind it: one request in the form its model takes", async () => {
+      server(["max_tokens"], (f) => `Unsupported parameter: '${f}' is not supported with this model. Use 'max_completion_tokens' instead.`);
+      expect(await chatCompletion(own, "s", ask, 8)).toMatchObject({ content: "OK", stopReason: "stop" });
+      expect(forms()).toEqual([newer]);
+    });
+
+    it.each(["max_completion_tokens", "reasoning_effort"])("a compatible server that refuses %s: once more in the older form", async (field) => {
+      server([field], (f) => `[{'type': 'literal_error', 'loc': ('body', '${f}')}]`);
+      expect(await chatCompletion(own, "s", ask, 8, { tools })).toMatchObject({ content: "OK" });
+      expect(forms()).toEqual([newer, { max_tokens: 8 }]);
+    });
+
+    it("both forms refused: two requests, then the refusal", async () => {
+      server(["max_completion_tokens", "max_tokens"], (f) => `unknown field ${f}, not max_completion_tokens`);
+      await expect(chatCompletion(own, "s", ask, 8)).rejects.toMatchObject({ status: 400 });
+      expect(forms()).toEqual([newer, { max_tokens: 8 }]);
+    });
+
+    it("any other refusal, one about tools, and a governed send stay one request", async () => {
+      server(["model"], () => "The model `gpt-6-sol` does not exist");
+      await expect(chatCompletion(own, "s", ask, 8)).rejects.toMatchObject({ status: 400 });
+      server(["model"], () => "Function tools with reasoning_effort are not supported for this model");
+      await expect(chatCompletion(own, "s", ask, 8, { tools })).rejects.toBeInstanceOf(ToolsUnsupportedError);
+      server(["reasoning_effort"], (f) => `unknown field ${f}`);
+      await expect(chatCompletion(own, "s", ask, 8, { singleSend: mintSingleSend() })).rejects.toMatchObject({ status: 400 });
+      expect(forms()).toEqual([newer, newer, newer]);
+    });
+
+    it("OpenAI itself is not asked again", async () => {
+      server(["reasoning_effort"], (f) => `unknown field ${f}`);
+      await expect(chatCompletion(cfg("OPENAI", "gpt-6-sol"), "s", ask, 8)).rejects.toMatchObject({ status: 400 });
+      expect(forms()).toEqual([newer]);
+    });
   });
 
   it("reads the text of an answer that comes in chunks", async () => {
