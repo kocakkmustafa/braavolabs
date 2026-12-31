@@ -34,7 +34,9 @@ run (tenant scoped, no computer identity): `steps[]` of
 `successVerified`. It covers dispatched computer effects only (server-only
 steps have none). It is true only when the run is `COMPLETED`, no effect of the
 run is `unknown`, and every step that has an effect has a `succeeded` effect for
-its current attempt, or took an earlier one over (below). Absent `executorSettlement` means no computer effect was
+its current attempt, or took an earlier one over (below), and no step has
+`executor.reaction: "not-checked"` in its output: such an input was sent, and nobody saw what the app did with it
+(`executor-contract.md`, "Done and only sent"). Absent `executorSettlement` means no computer effect was
 dispatched (or the contract is off), not success of a computer step. Clients must not show
 a computer step as succeeded unless `successVerified` is true, whatever the run
 row's own status says. An unreadable settlement is `successVerified: false`.

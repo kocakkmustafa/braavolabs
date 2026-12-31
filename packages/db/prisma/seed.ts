@@ -94,7 +94,7 @@ async function main() {
       companyId: company.id,
       model: "claude-sonnet-5-5",
       name: "Daily Content Pipeline",
-      description: "Generate and publish daily social media content",
+      description: "Write daily social media drafts for review",
       trigger: "SCHEDULED",
       schedule: "0 9 * * *", // Every day at 9 AM
       steps: [

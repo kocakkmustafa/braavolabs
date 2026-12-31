@@ -5,7 +5,7 @@ import {
   stepPrior, takeBackEffect, withoutSeat,
 } from "./executor-dispatch";
 import { scoped } from "./execution-assignment";
-import { executionGrantsRequired, resultBound } from "./execution-gate";
+import { executionGrantsRequired, onlySent, resultBound } from "./execution-gate";
 import { isProposal, liveProposal } from "./proposal-run";
 import { lookSchema, sightSchema } from "./look-input";
 import { effectInputRefused, effectInputSchema } from "./effect-input";
@@ -22,7 +22,7 @@ export const isComputerStep = (def: StepConfig) => def?.config?.executionHost ==
 
 export type ComputerOutcome =
   | { status: "succeeded" | "failed"; effectId: string; effectHash: string; resultHash: string; computerId: string;
-      adopted?: boolean }
+      adopted?: boolean; /** Carried out, but nobody saw what the app did with it (`onlySent`). */ onlySent?: true }
   // Dispatched, never settled in time (or abandoned by the owner): the effect
   // may have happened. Never success, never permission to dispatch again.
   | { status: "unknown"; effectId: string; effectHash: string; computerId: string; /** Released by the owner: the step may be tried again. */ abandoned?: true }
@@ -89,6 +89,8 @@ async function attempt<T>(f: () => Promise<T>): Promise<T | undefined> {
   try { return await f(); } catch { return undefined; }
 }
 
+const sentOnly = async (t: Target, effectId: string) => await onlySent(t, effectId) ? { onlySent: true as const } : {};
+
 // `stopped` throws once a global Stop or an agent lock covers the run (ONY-05).
 // It is asked only while nothing is dispatched: what a computer already holds
 // is waited for and recorded.
@@ -120,7 +122,7 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
     if (prior?.succeeded && bound) {
       const p = prior.succeeded;
       return { status: "succeeded", adopted: true, effectId: p.effectId, effectHash: p.effectHash,
-        resultHash: p.resultHash, computerId: p.computerId };
+        resultHash: p.resultHash, computerId: p.computerId, ...await sentOnly(t, p.effectId) };
     }
     // Not while an earlier effect is unknown: that is what a person has to look at first.
     if (prior && !prior.unknown && await attempt(() => withoutSeat(t, t.runId))) return { status: "no_seat" };
@@ -146,7 +148,7 @@ export async function runStepOnComputer(t: Target, opts = waits(), wait: (ms: nu
     if (r?.status === "settled" && bound === false) return { status: "unbound", ...effect };
     if (r?.status === "settled" && bound) {
       return { status: r.outcome, effectId: r.effectId, effectHash: r.effectHash, resultHash: r.resultHash,
-        computerId: r.computerId };
+        computerId: r.computerId, ...(r.outcome === "succeeded" ? await sentOnly(t, r.effectId) : {}) };
     }
     if (r?.status === "abandoned") return { status: "unknown", ...effect, abandoned: true };
     // A late settlement still lands on the effect; this attempt stops waiting.

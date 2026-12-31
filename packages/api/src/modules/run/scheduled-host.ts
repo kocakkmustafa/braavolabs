@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { computerLocation, scoped } from "./execution-assignment";
+import { notChecked } from "./executor-contract";
 import { executorContractEnabled } from "./executor-dispatch";
 
 // BRA-515 OTO-06. Read projection for GET /api/v1/runs/:id (any run,
@@ -69,7 +70,8 @@ export async function verifiedHost(actor: Actor, run: Snapshot, session: Session
 // computer identity. Covers computer effects only: server-only steps have
 // none. successVerified is true only when the run is COMPLETED, no effect of
 // the run is unknown, and every step with an effect has a succeeded effect
-// for its current attempt. Omitted (null) when no effect was ever dispatched.
+// for its current attempt and no step says that its effect was only sent
+// (`notChecked`). Omitted (null) when no effect was ever dispatched.
 export async function executorSettlement(actor: Pick<Actor, "tenantId">, run: Snapshot) {
   if (!scheduledHostEnabled()) return null;
   try {
@@ -80,6 +82,7 @@ export async function executorSettlement(actor: Pick<Actor, "tenantId">, run: Sn
     if (!effects.length) return null;
     // A later attempt that found the effect already done takes that result over (executor-worker.ts, `adopted`)
     // and names it in the step's output; it never runs it a second time.
+    const onlySent = run.steps.some(s => (s.output as { executor?: { reaction?: unknown } } | null | undefined)?.executor?.reaction === notChecked.reaction);
     const adopted = new Set(run.steps.flatMap(s => {
       const id = s.status === "COMPLETED" ? (s.output as { executor?: { effectId?: unknown } } | null | undefined)?.executor?.effectId : undefined;
       return effects.some(e => e.id === id && e.assignment.stepId === s.id && e.settledAt && e.resultHash && e.outcome === "succeeded") ? [s.id] : [];
@@ -92,7 +95,7 @@ export async function executorSettlement(actor: Pick<Actor, "tenantId">, run: Sn
     })).sort((x, y) => x.stepId < y.stepId ? -1 : x.stepId > y.stepId ? 1 : x.attempt < y.attempt ? -1 : x.attempt > y.attempt ? 1 : 0);
     const current = new Map(run.steps.map(s => [s.id, s.startedAt?.toISOString()]));
     const stepIds = new Set(steps.map(s => s.stepId));
-    const successVerified = run.status === "COMPLETED" && !steps.some(s => s.status === "unknown") &&
+    const successVerified = run.status === "COMPLETED" && !onlySent && !steps.some(s => s.status === "unknown") &&
       [...stepIds].every(id => adopted.has(id) || steps.some(s => s.stepId === id && s.attempt === current.get(id) && s.status === "succeeded"));
     return { executorSettlement: { steps, successVerified } };
   } catch {

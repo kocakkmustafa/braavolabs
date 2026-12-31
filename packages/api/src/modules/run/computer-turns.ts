@@ -44,7 +44,7 @@ export class Turns {
   looked() { if (this.sight) this.sight.looks += 1; }
   /** Only what may have changed the window uses the look up. */
   acted(status: AnswerStatus) {
-    if (status === "done" || status === "failed" || status === "unknown") this.changed();
+    if (status === "done" || status === "sent" || status === "failed" || status === "unknown") this.changed();
   }
   changed() { if (this.sight) { this.sight.unused = false; this.sight.looks = 0; } }
 }

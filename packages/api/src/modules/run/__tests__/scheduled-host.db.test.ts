@@ -60,7 +60,7 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       };
       const snap = async (id = runId) => {
         const r = (await db.run.findUnique({ where: { id }, include: { steps: true } }))!;
-        return { id: r.id, status: r.status, steps: r.steps.map(s => ({ id: s.id, status: s.status, startedAt: s.startedAt })) };
+        return { id: r.id, status: r.status, steps: r.steps.map(s => ({ id: s.id, status: s.status, startedAt: s.startedAt, output: s.output })) };
       };
       const binding = async () => ({ ...actor, runId, stepId, attempt, ...(await sessionNow()) });
 
@@ -150,6 +150,10 @@ describe.skipIf(!hasTestDb)("scheduled host verification", () => {
       // Success is verified only once the run is COMPLETED, and only for the current attempt.
       await db.run.update({ where: { id: runId }, data: { status: "COMPLETED" } });
       expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(true);
+      // Sent, and nobody saw what the app did with it: carried out, but no success that was verified.
+      await db.runStep.update({ where: { id: stepId }, data: { output: { executor: { reaction: "not-checked" } } } });
+      expect((await h.executorSettlement(actor, await snap()))!.executorSettlement).toMatchObject({ steps: [{}, { status: "succeeded" }], successVerified: false });
+      await db.runStep.update({ where: { id: stepId }, data: { output: {} } });
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: new Date(retry.getTime() + 3) } });
       expect((await h.executorSettlement(actor, await snap()))!.executorSettlement.successVerified).toBe(false);
       await db.runStep.update({ where: { id: stepId }, data: { startedAt: retry } });

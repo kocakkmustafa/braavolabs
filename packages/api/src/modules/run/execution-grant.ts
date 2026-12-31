@@ -244,16 +244,26 @@ export async function requestExecutionGrant(transaction: AuthorityTransaction, r
 // gives null, which no step matches.
 export async function grantReviews(tx: Tx, tenantId: string, approvalIds: string[]): Promise<Map<string, unknown>> {
   const out = new Map<string, unknown>();
+  for (const [id, input] of await signedInputs(tx, tenantId, approvalIds)) {
+    const review = input === null ? null : (input as { review?: unknown } | undefined)?.review;
+    if (review !== undefined) out.set(id, review);
+  }
+  return out;
+}
+
+/** What the phone signed for each of these approvals (`input` of the stored review); null: it cannot be read. */
+export async function signedInputs(tx: Tx, tenantId: string, approvalIds: string[]): Promise<Map<string, unknown>> {
+  const out = new Map<string, unknown>();
   if (!approvalIds.length) return out;
   const rows = await tx.$queryRaw<{ id: string; review: string | null }[]>`
     SELECT approval_id AS id, review_json AS review FROM paired_approvals
     WHERE tenant_id = ${tenantId} AND approval_id = ANY(${approvalIds})`;
   for (const row of rows) {
-    let review: unknown = null;
+    let input: unknown = null;
     try {
-      review = (JSON.parse(row.review ?? "") as { input?: { review?: unknown } }).input?.review;
+      input = (JSON.parse(row.review ?? "") as { input?: unknown }).input;
     } catch { /* null */ }
-    if (review !== undefined) out.set(row.id, review);
+    out.set(row.id, input);
   }
   return out;
 }

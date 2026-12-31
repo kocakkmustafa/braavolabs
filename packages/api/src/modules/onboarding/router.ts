@@ -135,7 +135,7 @@ onboardingRouter.post("/hero-company", async (req, res, next) => {
             "You create engaging social media posts for TikTok and LinkedIn.",
             "Always explain your reasoning for content decisions.",
             "Use available performance data to inform your content strategy.",
-            "Create drafts and schedule them for optimal engagement times.",
+            "Create drafts and note the best time for each as its wished time. A person approves and publishes them.",
           ]
             .filter(Boolean)
             .join("\n"),

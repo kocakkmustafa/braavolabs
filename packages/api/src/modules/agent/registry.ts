@@ -306,7 +306,7 @@ const wishedTime = (value: unknown): Date | null => {
 
 registerTool({
   name: "schedule_content",
-  description: "Set the wished publishing time of a draft that waits for approval. It does not approve or publish the draft: a person does.",
+  description: "Set the wished publishing time of a draft that waits for approval. It does not approve the draft, and nothing publishes it at that time: a person does both.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -324,7 +324,7 @@ registerTool({
     const own = typeof draftId === "string" && draftId && tenantId && companyId ? { id: draftId, companyId, company: { tenantId } } : null;
     // Only the wish is written, and only while nobody has decided: the approval of the draft is a person's (draft/router.ts).
     if (own && (await prisma.draft.updateMany({ where: { ...own, status: "PENDING" }, data: { scheduledAt } })).count === 1) {
-      return { draftId, scheduledAt, status: "PENDING", note: "Only the wished time is set. A person still has to approve the draft." };
+      return { draftId, scheduledAt, status: "PENDING", note: "Only the wished time is set. A person still has to approve the draft, and nothing publishes it by itself at that time." };
     }
     const decided = own && await prisma.draft.findFirst({ where: own, select: { status: true } });
     return { error: decided ? `The draft is already ${decided.status}; its time cannot be changed.` : `Draft not found: ${draftId}`, status: "FAILED" };
@@ -910,7 +910,7 @@ registerTool({
 
 registerTool({
   name: "social_create_post",
-  description: "Create and optionally schedule a social media post. Saves as draft for review.",
+  description: "Save a social media post as a draft for review, with an optional wished time. Nothing publishes it by itself: a person does.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -918,7 +918,7 @@ registerTool({
       platform: { type: "string", enum: ["tiktok", "linkedin", "twitter", "instagram"] },
       content: { type: "string", description: "Post content text" },
       hashtags: { type: "array", items: { type: "string" } },
-      scheduledAt: { type: "string", description: "ISO 8601 datetime for scheduling" },
+      scheduledAt: { type: "string", description: "Wished time, an ISO 8601 datetime" },
       mediaUrl: { type: "string", description: "Optional media attachment URL" },
     },
     required: ["companyId", "platform", "content"],

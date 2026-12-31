@@ -4,8 +4,8 @@ import { logger } from "../../lib/logger";
 import { runWithTenant } from "../../lib/tenant-context";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { proposalPrefix } from "./anchor-run";
-import { assignmentConsent } from "./execution-gate";
-import { abandonedResultHash } from "./executor-contract";
+import { assignmentConsent, onlySent } from "./execution-gate";
+import { abandonedResultHash, notChecked } from "./executor-contract";
 
 // BRA-455 BIL-02: how one action an agent asked for ends (computer-proposal.ts), also when the
 // process that waited for it is gone.
@@ -13,7 +13,8 @@ type Tx = Prisma.TransactionClient;
 
 // Fixed words. Nothing the screen shows, the phone says or the computer reports is repeated here.
 export const answers = {
-  done: "Done. The computer reports that it carried out exactly this action.",
+  done: "Done. The computer reports that it carried out exactly this action and saw the app take it.",
+  sent: "Sent. The computer reports that it sent exactly this action to the app once. Whether the app did anything with it was not checked. Do not report it as done and do not repeat it blindly: check the current state first where you can, else say that it was not checked.",
   failed: "The computer reports that it did not carry this out as it was approved. Check the current state before you ask for anything else.",
   declined: "The person refused this action. Nothing was done. Do not ask for it again; go on without it.",
   expired: "Nobody approved this action in time. Nothing was done.",
@@ -43,14 +44,20 @@ export const answers = {
 } as const;
 export type AnswerStatus = keyof typeof answers;
 
+/** The computer carried it out, seen in the app or not. */
+export const carriedOut = (status: AnswerStatus) => status === "done" || status === "sent";
+/** What the step row of an action that ended like this says. */
+export const endOfStep = (status: AnswerStatus) => ({ status: carriedOut(status) ? "COMPLETED" as const : "FAILED" as const, reasoning: answers[status],
+  ...(status === "sent" ? { output: { executor: notChecked } } : {}) });
+
 // The end of one action: its step and its run together, once. Only a proposal run of this owner.
 export async function closeIn(tx: Tx, actor: { tenantId: string; userId: string }, runId: string, status: AnswerStatus) {
   const now = await grantClockIn(tx);
-  const run = status === "done" ? "COMPLETED" as const : status === "failed" || status === "unknown" ? "FAILED" as const : "CANCELLED" as const;
+  const run = carriedOut(status) ? "COMPLETED" as const : status === "failed" || status === "unknown" ? "FAILED" as const : "CANCELLED" as const;
   const closed = await tx.run.updateMany({ where: { id: runId, tenantId: actor.tenantId, ownerUserId: actor.userId,
     status: { in: ["RUNNING", "PAUSED"] }, completedAt: null }, data: { status: run, state: run, completedAt: now } });
   await tx.runStep.updateMany({ where: { runId, status: "RUNNING", run: { tenantId: actor.tenantId, ownerUserId: actor.userId } },
-    data: { status: status === "done" ? "COMPLETED" : "FAILED", reasoning: answers[status], completedAt: now } });
+    data: { ...endOfStep(status), completedAt: now } });
   if (closed.count) await tx.activityLog.create({ data: { tenantId: actor.tenantId, actor: "system", action: "computer_action.ended",
     resource: "run", resourceId: runId, details: { result: status } } });
   return closed.count === 1;
@@ -61,14 +68,16 @@ export async function closeIn(tx: Tx, actor: { tenantId: string; userId: string 
  * whether the owner's yes was used, never by a guess. An effect is written before the phone answers,
  * so its row alone says nothing. The run is locked first: a yes is used under the same lock.
  */
-export async function leftBehind(tx: Tx, actor: { tenantId: string; userId: string }, runId: string): Promise<"done" | "failed" | "unknown" | "stopped"> {
+export async function leftBehind(tx: Tx, actor: { tenantId: string; userId: string }, runId: string): Promise<"done" | "sent" | "failed" | "unknown" | "stopped"> {
   const { tenantId } = actor;
   await tx.$queryRaw`SELECT id FROM runs WHERE id = ${runId} AND tenant_id = ${tenantId} FOR UPDATE`;
   const effects = await tx.executionEffect.findMany({ where: { tenantId, assignment: { tenantId, runId } },
-    select: { settledAt: true, outcome: true, resultHash: true, assignmentId: true } });
+    select: { id: true, settledAt: true, outcome: true, resultHash: true, assignmentId: true } });
   // Given up by the owner: settled in name only, the computer reported nothing.
   const reported = effects.filter(e => e.settledAt && e.resultHash !== abandonedResultHash);
-  if (reported.length) return reported.some(e => e.outcome === "succeeded") ? "done" : "failed";
+  const carried = reported.find(e => e.outcome === "succeeded");
+  if (carried) return await onlySent(actor, carried.id) ? "sent" : "done";
+  if (reported.length) return "failed";
   for (const e of effects) {
     const consent = await assignmentConsent(actor, e.assignmentId).catch(() => null);
     if (consent === null || consent === "used") return "unknown";
