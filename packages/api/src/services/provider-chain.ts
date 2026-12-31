@@ -37,6 +37,7 @@ import { env } from "../config/env";
 import {
   createTenantApiKeyResolver,
   LOCAL_PROVIDERS,
+  PROVIDER_BASE_URLS,
   TENANT_CREDENTIAL_MARKER,
   ToolsUnsupportedError,
   type AIClientConfig,
@@ -297,6 +298,31 @@ function rowToLink(
       baseUrl: row.baseUrl?.trim() || undefined,
     },
   };
+}
+
+/** Paid services that also answer in the form of a local endpoint, beside the ones in PROVIDER_BASE_URLS. */
+const PAID_DOMAINS = ["ollama.com", "anthropic.com", "googleapis.com", "moonshot.cn"];
+const domainOf = (host: string) => host.split(".").slice(-2).join(".");
+
+/**
+ * MAL-05: does this link cost nothing per call, because the model runs on the customer's own machine? Narrower than
+ * LOCAL_PROVIDERS: a CUSTOM endpoint may be a paid service, Ollama also passes on models that run in its own cloud, and an
+ * Ollama or LM Studio row can point at a paid address. A public address alone says nothing: the hosted service reaches a
+ * customer's machine only that way. `model` is the one that would really be sent.
+ */
+export function runsOnOwnMachine(link: { provider: AIProviderType; model: string; baseUrl?: string }): boolean {
+  if (link.provider !== "OLLAMA" && link.provider !== "LMSTUDIO") return false;
+  if (/cloud/i.test(link.model)) return false;
+  if (!link.baseUrl?.trim()) return true; // the default is this machine
+  let host: string;
+  try {
+    host = new URL(link.baseUrl.trim()).hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    return false;
+  }
+  const paid = Object.entries(PROVIDER_BASE_URLS).filter(([p, url]) => url && !LOCAL_PROVIDERS.has(p as AIProviderType))
+    .map(([, url]) => domainOf(new URL(url).hostname));
+  return ![...PAID_DOMAINS, ...paid].some(domain => host === domain || host.endsWith(`.${domain}`));
 }
 
 /** User-facing reason when a cloud provider is refused behind a local default. */

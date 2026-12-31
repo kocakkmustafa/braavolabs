@@ -115,7 +115,7 @@ vi.mock("../../../services/ai-client", async (importOriginal) => {
 });
 
 import { runAgentLoop, type AgentGovContext } from "../claude";
-import { ProviderExhaustedError, isHandoffTriggerEligible } from "../../../services/provider-chain";
+import { ProviderExhaustedError, isHandoffTriggerEligible, runsOnOwnMachine } from "../../../services/provider-chain";
 import { ProviderHttpError, type AIClientConfig, type ChatCompletionResult } from "../../../services/ai-client";
 
 const TENANT = "tenant-t7";
@@ -731,5 +731,28 @@ describe("SEC-BRA-04 — local provider down → explicit error, zero cloud call
     expect(isHandoffTriggerEligible(err)).toBe(false);
     expect(String(err.message)).toMatch(re);
     expect(dialedConfigs()).toHaveLength(dials);
+  });
+});
+
+// The switch itself is tested on a real ledger: __tests__/db/mal-05-local-at-limit.db.test.ts.
+describe("MAL-05: which link runs on the customer's own machine", () => {
+  const own = (provider: string, model = "qwen3:8b", baseUrl?: string) => runsOnOwnMachine({ provider: provider as never, model, baseUrl });
+
+  it.each([undefined, " ", "http://localhost:11434/v1", "http://192.168.1.4:1234/v1", "https://models.customer.example/v1", "https://not-ollama.com/v1"])(
+    "Ollama and LM Studio at %s", (url) => {
+      expect([own("OLLAMA", "qwen3:8b", url), own("LMSTUDIO", "qwen3:8b", url)]).toEqual([true, true]);
+    });
+
+  it.each(["CUSTOM", "OPENAI", "ANTHROPIC", "GROQ", "OPENROUTER"])("never %s, also at a private address", (provider) => {
+    expect([own(provider), own(provider, "qwen3:8b", "http://localhost:8000/v1")]).toEqual([false, false]);
+  });
+
+  it.each(["gpt-oss:120b-cloud", "qwen3-coder:480b-Cloud", "kimi:cloud"])("not a model that Ollama runs in its cloud: %s", (model) => {
+    expect(own("OLLAMA", model)).toBe(false);
+  });
+
+  it.each(["https://ollama.com/v1", "https://API.OLLAMA.com./v1", "https://api.openai.com/v1", "https://openrouter.ai/api/v1", "https://api.groq.com/openai/v1",
+    "https://api.anthropic.com/v1", "https://generativelanguage.googleapis.com/v1beta/openai", "no address"])("not a paid or unreadable address: %s", (url) => {
+    expect([own("OLLAMA", "qwen3:8b", url), own("LMSTUDIO", "qwen3:8b", url)]).toEqual([false, false]);
   });
 });

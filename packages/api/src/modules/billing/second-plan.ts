@@ -7,8 +7,7 @@ import { readSeats } from "../team-seats/store";
 import { getEntitlementProjection } from "./entitlement-ledger.service";
 import { besidePlan } from "./iap/beside-plan";
 import { hasPendingManualReviewCases } from "./iap/manual-review.service";
-
-export interface StripeIds { stripeSubscriptionId: string | null; stripeCustomerId: string | null }
+import type { StripeIds } from "./web-subscription-over";
 
 export const stripeRefused = () =>
   new AppError(503, "Subscription status is unavailable: outbound destination rules refused the request to Stripe.", undefined, "STRIPE_EGRESS_DENIED");
@@ -45,10 +44,11 @@ export async function refuseSecondPlan(config: StripeConfig, tenantId: string, i
     new AppError(status, "We could not check whether this workspace already pays for a plan, so nothing was sold.", undefined, "PLAN_NOT_CHECKED");
   const here = await paysHere(tenantId);
   if (here === "pays") throw paid();
-  // Asking again does not help here, so it is no 503.
+  // Asking again does not help here, so it is no 503. The same for ids Stripe does not know: a person has to look.
   if (here === "unplaced") throw unchecked(409);
   const answer = await stripeAnswer(config, ids);
   if (answer.state === "found" && isRunningSubscription(answer.subscription)) throw paid();
-  if (answer.state === "unread" || answer.state === "unknown") throw unchecked(503);
+  if (answer.state === "unknown") throw unchecked(409);
+  if (answer.state === "unread") throw unchecked(503);
   return { customerGone: answer.state === "none" && answer.customerGone === true };
 }

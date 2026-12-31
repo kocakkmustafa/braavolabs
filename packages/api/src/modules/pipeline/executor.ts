@@ -40,6 +40,7 @@ import { runStepWithModelMode } from "./model-mode-runner";
 import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
+import { localFallbackNote } from "../spend-cap/local-fallback";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
 import { createPaidSpend, loadSpendBudget, priorCostUnreadable } from "../approval/paid-spend";
 import {
@@ -1176,6 +1177,8 @@ export async function executeStep(
     }
     const without = await wentWithout();
     if (without) reasoning = `${reasoning} ${without}`.trim();
+    const atLimit = await localFallbackNote({ tenantId: run.pipeline.company.tenantId, runId, runStepId: runStep.id });
+    if (atLimit) reasoning = `${reasoning} ${atLimit}`.trim();
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
@@ -1429,7 +1432,7 @@ export async function executeStep(
       ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
         .catch(() => null))?.status ?? "");
     await flushExitCost();
-    const without = await wentWithout();
+    const without = [await wentWithout(), await localFallbackNote({ tenantId: run.pipeline.company.tenantId, runId, runStepId: runStep.id })].filter(Boolean).join(" ");
     if (!await finishOwned({
       status: startedAgain ? "ROLLED_BACK" : "FAILED",
       reasoning: `Step failed: ${errorMsg}${without ? ` ${without}` : ""}`,

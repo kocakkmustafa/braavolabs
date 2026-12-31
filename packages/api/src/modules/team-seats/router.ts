@@ -21,6 +21,8 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { requirePermission } from "../../middleware/require-permission";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { verifyAppleReceipt } from "../billing/iap/apple";
+import { besidePlan } from "../billing/iap/beside-plan";
+import { webSubscriptionOver } from "../billing/web-subscription-over";
 import { observeAppleSeats, syncAppleSeats } from "./apple-seats";
 import { maySit } from "./gate";
 import { teamSeatsEnabled } from "./settings";
@@ -56,12 +58,19 @@ function view(state: SeatState, userId: string) {
   };
 }
 
-function managerView(state: SeatState, userId: string) {
+/** What is over stands in nobody's way, as at the web checkout: the stores and Stripe are asked, but only when something is unclear. */
+async function paysUnrecorded(tenantId: string, { pays, unnamedWeb }: SeatState): Promise<boolean> {
+  if (pays !== "unrecorded") return false;
+  if (unnamedWeb && !await webSubscriptionOver(unnamedWeb)) return true;
+  return (await besidePlan(tenantId)).unrecordedPlan;
+}
+
+async function managerView(tenantId: string, state: SeatState, userId: string) {
   const stripe = state.streams.filter(s => s.source === "stripe");
   return {
     ...view(state, userId),
     /** Pays for something GET /billing/iap/entitlement does not name: nothing may be sold beside it. */
-    unrecordedPlan: state.pays === "unrecorded",
+    unrecordedPlan: await paysUnrecorded(tenantId, state),
     /** Subscriptions that give Team now. `capacity` is their sum, so with more than one it is no number of any purchase. */
     teamPurchases: state.streams.length,
     /** The number POST /quantity changes; null = not bought through one Stripe subscription. */
@@ -78,7 +87,7 @@ seatsRouter.get("/", async (req, res, next) => {
   try {
     const { tenantId, userId, role } = req.auth!;
     const state = await readSeats(tenantId);
-    res.json(roleCan(role as never, "billing:seats") ? managerView(state, userId) : view(state, userId));
+    res.json(roleCan(role as never, "billing:seats") ? await managerView(tenantId, state, userId) : view(state, userId));
   } catch (err) { next(err); }
 });
 
@@ -107,7 +116,7 @@ seatsRouter.post("/", ...manage, async (req, res, next) => {
       throw new AppError(status, message, undefined, code);
     }
     const store = await syncAppleSeats(tenantId);
-    res.json({ result, store, ...managerView(state, userId) });
+    res.json({ result, store, ...await managerView(tenantId, state, userId) });
   } catch (err) { next(err); }
 });
 
@@ -207,6 +216,6 @@ seatsRouter.post("/refresh", ...manage, async (req, res, next) => {
       }
     }
     const store = await syncAppleSeats(tenantId);
-    res.json({ store, unread: failed, ...managerView(await readSeats(tenantId), userId) });
+    res.json({ store, unread: failed, ...await managerView(tenantId, await readSeats(tenantId), userId) });
   } catch (err) { next(err); }
 });

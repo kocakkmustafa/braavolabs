@@ -53,6 +53,9 @@ Off: the routes answer 404 and nothing below runs. On:
   at every provider notification and by "count again".
 - Membership: a member who leaves or closes the account gives the seat back in the same
   transaction; the App Store is told after the commit and again later if it did not answer.
+- A seat the App Store takes back is accepted at once. When a claim still waits for its answer, the
+  message is kept as a row of its own (`team_seats.unclaimed`); the member loses the seat when the
+  answer names it. No message has to be repeated for that.
 - A store purchase without a seat number counts as one seat when it became Team on or after
   `TEAM_SINGLE_SEAT_SINCE`; otherwise its number stays unknown and nobody is refused. The
   store's own day of purchase decides, because a restore records an old purchase late. That
@@ -69,7 +72,9 @@ Off: the routes answer 404 and nothing below runs. On:
 - Nothing is sold beside a plan that is already paid: the web checkout answers
   `PLAN_ALREADY_PAID`, and `unrecordedPlan` tells the phone about a plan our other answers do
   not name: no ledger row, or money returned while the Stripe subscription still runs (end the
-  subscription first). Two checkouts opened at the same time are not prevented.
+  subscription first). A web subscription on record that Stripe proves to be over stands in nobody's
+  way, for the phone as for the checkout; without that proof nothing is sold. When Stripe does not
+  know the ids on record the checkout answers 409 instead of 503: a person has to look. Two checkouts opened at the same time are not prevented.
 - A full refund ends the plan of the subscription its invoice names, and later changes of that
   subscription give Team back only for a period that began after the refund; an event that does not say when its
   period began gives nothing back. A refund of an invoice whose lines all paid for time that was already over leaves the
