@@ -62,7 +62,7 @@ describe("every refusal text has a code, read from the sources", () => {
   });
 
   it("a used-up ceiling and a run limit that is too small", () => {
-    expect(unmapped(["turns", "agentMessages", "duplicate", "conflict", "forbidden", "unknown"].map(r => blocked(loopRefusal(r))))).toEqual([]);
+    expect(unmapped(["turns", "agentMessages", "duplicate", "conflict", "forbidden", "unknown", "limitsChanged"].map(r => blocked(loopRefusal(r))))).toEqual([]);
     const small = literals(read("lib/provider-reservation.ts")).filter(text => text.includes("is too small"));
     expect(small).toHaveLength(1);
     expect(refusalReason(blocked(small[0]!))).toEqual({ code: "RUN_LIMIT_TOO_SMALL", params: { limitUsd: 7, callUsd: 7, leftUsd: 7, neededUsd: 7 } });

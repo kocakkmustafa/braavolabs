@@ -57,12 +57,16 @@ export function spendStopEventFields(error: unknown): { code: typeof SPEND_STOPP
   return scope ? { code: SPEND_STOPPED, scope } : {};
 }
 
+/** The ceilings of the server are not the ones this run began with. The run keeps to its own, so it cannot go on under others. */
+export const LOOP_LIMITS_CHANGED = "the limits of AI turns and messages were changed after this run had begun. Start the job as a new run to go on.";
+
 /**
  * RUN_LOOP_BUDGET: a used-up ceiling in words, for every client that shows the error as it is. The web app has its own sentence for it
  * (packages/ui lib/run-cost/runError.ts knows the text up to "is reached"). Not a spend stop: no money limit would let the call through.
  * The ceilings count for the run, whoever starts it again and however: only a new run begins at zero.
  */
 export const loopRefusal = (reason: string): string => {
+  if (reason === "limitsChanged") return LOOP_LIMITS_CHANGED;
   const what = reason === "turns" ? "AI turns" : reason === "agentMessages" ? "messages between agents" : null;
   return what ? `the run's limit of ${what} is reached. Start the job as a new run to go on.` : "loop " + reason;
 };
