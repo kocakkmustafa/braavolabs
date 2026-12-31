@@ -45,7 +45,7 @@ vi.mock("../../modules/billing/iap/jws", async (original) => ({
 /** The part of the App Store Server API this path uses. */
 const apple = {
   chain: "", boughtDaysAgo: 1, environment: "Production", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
-  product: "com.braavolabs.team.monthly", graceEnds: 0,
+  product: "com.braavolabs.team.monthly", graceEnds: 0, account: undefined as string | undefined,
   claims: new Map<string, string>(), requests: [] as string[],
   /** The seat a request got, also after it was taken back: a repeated request hears the same answer. */
   given: new Map<string, string>(),
@@ -58,7 +58,7 @@ const jws = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toS
 const appleTx = () => ({
   originalTransactionId: apple.chain, bundleId: process.env.APPLE_BUNDLE_ID, productId: apple.product,
   purchaseDate: Date.now() - DAY, originalPurchaseDate: Date.now() - apple.boughtDaysAgo * DAY, expiresDate: Date.now() + (apple.graceEnds ? -1 : 20) * DAY,
-  environment: apple.environment, inAppOwnershipType: apple.ownership,
+  environment: apple.environment, inAppOwnershipType: apple.ownership, appAccountToken: apple.account,
   // No management = an ordinary purchase without a seat number.
   ...(apple.management ? { quantity: apple.seats, multiSeatInfo: { invitationManagement: apple.management } } : {}),
 });
@@ -167,7 +167,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
     vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "");
     Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
-    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, product: "com.braavolabs.team.monthly", graceEnds: 0, claims: new Map(), given: new Map(), mute: false, requests: [], slow: null, waiting: 0 });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, product: "com.braavolabs.team.monthly", graceEnds: 0, account: undefined, claims: new Map(), given: new Map(), mute: false, requests: [], slow: null, waiting: 0 });
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -332,6 +332,20 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       expect((await call(owner, "POST", "/billing/checkout", { plan: "TEAM" })).status).toBe(200);
       expect(stripe.checkout).toEqual([2]);
     } finally { vi.stubEnv("ACCOUNT_CLOSURE", ""); }
+  });
+
+  it("App Store purchase: seats that somebody else bought in the same chain are not counted here", async () => {
+    vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", "true");
+    try {
+      const { purchaseAccountToken } = await import("../../modules/billing/iap/purchase-account");
+      const { owner } = await team();
+      apple.account = purchaseAccountToken(owner.tenantId, owner.id);
+      expect((await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: apple.product })).body).toMatchObject({ outcome: "granted" });
+      Object.assign(apple, { seats: 9, account: purchaseAccountToken(randomUUID(), randomUUID()) });
+      expect((await call(owner, "POST", "/billing/seats/refresh")).body).toMatchObject({ unread: 1, capacity: 3 });
+      apple.account = purchaseAccountToken(owner.tenantId, owner.id);
+      expect((await call(owner, "POST", "/billing/seats/refresh")).body).toMatchObject({ unread: 0, capacity: 9 });
+    } finally { vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", ""); }
   });
 
   it("App Store purchase: seats are counted at Apple, claimed for members and given back", async () => {

@@ -25,7 +25,7 @@ PostgreSQL 18 can skip over the first column of an index, 16 cannot, so the "bef
 | | delete an agent (`company/router.ts`) | 1,346 | 17 | 53,779 | 8,354 |
 | `tool_calls(tool_name, created_at)` | calls of a tool in the last minute, before each limited call (`agent/tool-executor.ts`), common tool | 705.4 | 4.7 | 220,351 | 73 |
 | | the same, rare tool | 22.4 | 4.4 | 10,005 | 66 |
-| `memory_items(company_id, status, last_used_at DESC, created_at DESC)` | the ten items an agent gets with every step (`agent/context-builder.ts`), company with 15,000 items | | | 6,165 | 13 |
+| `memory_items(company_id, status, last_used_at DESC, created_at DESC)` | the next ten items for a step (`memory/prompt-memory.ts`, behind a switch; read backwards, never used and longest unused each in one read), company with 15,000 items | | | 6,165 | 32 |
 | `memory_edges(to_id)` | incoming edges of a memory item (`memory/src/graph.ts`) | 95.8 | 2.0 | 53,101 | 87 |
 | | delete 20 memory items (cascade of a company) | 3,309 | 2.9 | 39,753 | 452 |
 | `handoff_ledger(run_step_id)`, `run_loop_receipts(run_id)`, `run_tool_completions(run_id)`, `artifact_reviews(run_id)` | delete 20 runs with their steps (cascade of a pipeline, `pipeline/router.ts`) | 2,218 | 16 | 66,692 | 3,032 |

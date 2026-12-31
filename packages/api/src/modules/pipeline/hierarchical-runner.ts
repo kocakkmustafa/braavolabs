@@ -58,6 +58,7 @@ import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 import { CLOSED_RIGHT_LOST } from "../approval/decider-right";
 import { afterWork, refusalReason, type RefusalReason } from "../spend-cap/refusal-reason";
 import { markThrown } from "../spend-cap/refusal-mark";
+import { savedMemoryNote } from "../memory/prompt-memory";
 import { withLocalFallbackNote } from "../spend-cap/local-fallback";
 
 interface DelegationContext {
@@ -410,10 +411,11 @@ function ensureDelegateToolRegistered(): void {
         const resumeMessages = resumedRow
           ? [...resumedRow.messages, { role: "user", content: await buildResumeGuidance(ctx.runId, ctx.tenantId, stepRowId, resumedRow.truncated) }]
           : undefined;
+        const saved = resumeMessages ? "" : await savedMemoryNote({ tenantId: ctx.tenantId, companyId: ctx.companyId, runId: ctx.runId, runStepId: stepRowId });
         workerResult = await runAgentLoop({
           systemPrompt: worker.systemPrompt,
           // AJS-12: only the message is fenced; the row and the reuse key keep args.task.
-          userMessage: ctx.foreignText ? fenceManagerTask(args.task) : args.task,
+          userMessage: withSaved(ctx.foreignText ? fenceManagerTask(args.task) : args.task, saved),
           ...(resumeMessages ? { resumeMessages: resumeMessages as never } : {}),
           toolNames: requireToolNames(storedToolNames(worker.tools)),
           model: worker.model ?? undefined,
@@ -794,6 +796,7 @@ export async function processHierarchicalRun(opts: {
     // Before any work of this delivery; the loops repeat it at every turn. A saved final answer costs nothing more.
     if (dispatch.kind !== "final") await scopeStop?.check();
     finalOutput = dispatch.kind === "final" ? dispatch.answer : await DELEGATION_CTX.run(ctx, async () => {
+      const saved = resumeMessages ? "" : await savedMemoryNote({ tenantId, companyId: ctx.companyId, runId, runStepId: managerStepId });
       const result = await runAgentLoop({
         systemPrompt: [
           manager.systemPrompt,
@@ -801,7 +804,7 @@ export async function processHierarchicalRun(opts: {
           "─── TEAM CONTEXT ───",
           buildManagerContext(workers, pipeline.maxDelegationDepth),
         ].join("\n"),
-        userMessage: managerMessage(input, opts.origin),
+        userMessage: withSaved(managerMessage(input, opts.origin), saved),
         ...(resumeMessages ? { resumeMessages } : {}),
         toolNames: [...new Set([...requireToolNames(storedToolNames(manager.tools)), "delegate"])],
         model: manager.model ?? undefined,
@@ -927,6 +930,9 @@ export async function processHierarchicalRun(opts: {
 // the registry without the runner needing to import the registry
 // directly (avoids a dependency cycle).
 export { getTool };
+
+/** SOH-06: what the company remembers comes after the task, behind its own fence (memory/prompt-memory.ts). */
+const withSaved = (message: string, saved: string) => saved ? `${message}\n\n${saved}` : message;
 
 /**
  * AJS-12: the member's own order is the manager's task as it stands. Text from anywhere else (webhook, Telegram, an
