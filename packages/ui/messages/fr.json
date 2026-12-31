@@ -1291,6 +1291,7 @@
       "dataButton": "Télécharger les données de l’espace",
       "dataBusy": "Récupération de la page {page}…",
       "dataDone": "Fichiers demandés. Vérifiez les téléchargements de votre navigateur.",
+      "dataNoTeam": "Fichiers demandés. Vérifiez les téléchargements de votre navigateur. L’équipe manque : elle ne peut pas être écrite sous forme de fichier importable.",
       "dataFailed": "Le téléchargement s’est arrêté avant la fin. Réessayez plus tard."
     },
     "cmdk": {

@@ -1291,6 +1291,7 @@
       "dataButton": "Çalışma alanı verilerini indir",
       "dataBusy": "{page}. sayfa alınıyor…",
       "dataDone": "Dosyalar istendi. Tarayıcının indirilenler bölümünü kontrol edin.",
+      "dataNoTeam": "Dosyalar istendi. Tarayıcının indirilenler bölümünü kontrol edin. Ekip eksik: içe aktarılabilir bir dosya olarak yazılamıyor.",
       "dataFailed": "İndirme bitmeden durdu. Daha sonra tekrar deneyin."
     },
     "cmdk": {

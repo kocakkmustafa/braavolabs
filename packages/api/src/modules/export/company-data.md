@@ -12,6 +12,7 @@ every page. The cursor is sealed for the person, the workspace and the company, 
 One page holds one list, oldest first: `runs` (results), `runSteps` (results of the steps), `memory`, `contacts`. What is written after the
 start is not in it. The first page also carries `workflows.teamFile`: the text that POST /api/v1/marketplace/templates/file/import takes. That format
 leaves out private names, descriptions and instructions (templates/team-file.ts), and it is null when it cannot hold this company.
+The web app saves that text unchanged as a file of its own, writes its name into the data file, and says it when there is none.
 
 Not in it: chats (each person gets the own ones, user/personal-export.ts), what a run was given and how it reasoned, records of tools and
 costs, deals, connections, keys, instruction texts of the agents and vectors of the memory.

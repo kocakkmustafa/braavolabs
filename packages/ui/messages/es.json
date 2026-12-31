@@ -1291,6 +1291,7 @@
       "dataButton": "Descargar datos del espacio de trabajo",
       "dataBusy": "Obteniendo la página {page}…",
       "dataDone": "Archivos solicitados. Consulta las descargas de tu navegador.",
+      "dataNoTeam": "Archivos solicitados. Consulta las descargas de tu navegador. Falta el equipo: no se puede guardar como archivo importable.",
       "dataFailed": "La descarga se detuvo antes de terminar. Inténtalo más tarde."
     },
     "cmdk": {

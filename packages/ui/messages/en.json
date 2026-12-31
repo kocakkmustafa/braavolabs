@@ -1291,6 +1291,7 @@
       "dataButton": "Download workspace data",
       "dataBusy": "Getting page {page}…",
       "dataDone": "Files requested. Check your browser downloads.",
+      "dataNoTeam": "Files requested. Check your browser downloads. The team is missing: it cannot be written as a file you can import.",
       "dataFailed": "The download stopped before the end. Try again later."
     },
     "cmdk": {

@@ -1291,6 +1291,7 @@
       "dataButton": "Unduh data ruang kerja",
       "dataBusy": "Mengambil halaman {page}…",
       "dataDone": "Berkas telah diminta. Periksa unduhan di browser Anda.",
+      "dataNoTeam": "Berkas telah diminta. Periksa unduhan di browser Anda. Tim tidak disertakan: tim ini tidak dapat ditulis sebagai berkas yang dapat diimpor.",
       "dataFailed": "Unduhan berhenti sebelum selesai. Coba lagi nanti."
     },
     "cmdk": {

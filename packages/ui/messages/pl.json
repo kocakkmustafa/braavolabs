@@ -1291,6 +1291,7 @@
       "dataButton": "Pobierz dane obszaru roboczego",
       "dataBusy": "Pobieranie strony {page}…",
       "dataDone": "Wysłano prośbę o pliki. Sprawdź pobrane pliki w przeglądarce.",
+      "dataNoTeam": "Wysłano prośbę o pliki. Sprawdź pobrane pliki w przeglądarce. Brakuje zespołu: nie można go zapisać w pliku do zaimportowania.",
       "dataFailed": "Pobieranie zatrzymało się przed końcem. Spróbuj ponownie później."
     },
     "cmdk": {

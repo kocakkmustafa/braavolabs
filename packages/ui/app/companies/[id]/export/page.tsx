@@ -88,7 +88,7 @@ function ExportPageContent() {
           </div>
         </div>
 
-        <CompanyDataExport token={token} companyId={id} />
+        <CompanyDataExport companyId={id} />
 
         {/* Format selector */}
         <div className="flex gap-2 mb-6 bv-segmented w-fit">

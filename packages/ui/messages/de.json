@@ -1291,6 +1291,7 @@
       "dataButton": "Daten des Arbeitsbereichs herunterladen",
       "dataBusy": "Seite {page} wird geladen…",
       "dataDone": "Dateien angefordert. Prüfe die Downloads in deinem Browser.",
+      "dataNoTeam": "Dateien angefordert. Prüfe die Downloads in deinem Browser. Das Team fehlt: Es lässt sich nicht als importierbare Datei schreiben.",
       "dataFailed": "Der Download wurde vor dem Ende abgebrochen. Versuche es später erneut."
     },
     "cmdk": {
