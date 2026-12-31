@@ -519,9 +519,15 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         const s = await setup();
         await took(s, 2, 20);
         expect((await s.rerun()).body.status).toBe("FAILED");
-        expect((await s.steps())[0].error).toBe("Provider spend blocked: loop unknown");
+        expect((await s.steps())[0].error).toBe("Provider spend blocked: the limits of AI turns and messages were changed after this run had begun. Start the job as a new run to go on.");
         expect(wire.sent).toHaveLength(0);
         expect(await receipts(s)).toEqual([1, 2]);
+        // No limit that can be read is not a changed one: the operator's fault keeps its own name.
+        vi.stubEnv("RUN_MAX_TURNS", "many");
+        const other = await setup();
+        await took(other, 2, 20);
+        expect((await other.rerun()).body.status).toBe("FAILED");
+        expect((await other.steps())[0].error).toBe("Provider spend blocked: loop unknown");
       }, 30_000);
 
       it("a used-up budget refuses it", async () => {

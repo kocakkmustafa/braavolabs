@@ -78,7 +78,7 @@ export type LoopSnapshot = Readonly<{
 
 export type LoopDecision = { version: "loop-budget.v1" } & (
   | { action: "allow"; usage: LoopUsage }
-  | { action: "stop"; reason: "turns" | "agentMessages" | "duplicate" | "conflict" | "forbidden" | "unknown" }
+  | { action: "stop"; reason: "turns" | "agentMessages" | "duplicate" | "conflict" | "forbidden" | "unknown" | "limitsChanged" }
 );
 
 export interface LoopBudgetStore {

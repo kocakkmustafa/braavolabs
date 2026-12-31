@@ -287,6 +287,20 @@ describe.skipIf(!hasTestDb)("MAL-01 calls without a run under the cap", () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
   }, 60_000);
 
+  it("a Stop is said as a Stop, also when a budget would refuse the call", async () => {
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+    const w = await world({ company: 0 });
+    expect(await w.chat()).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED" } });
+    const stop = await db.activityLog.create({ data: { tenantId: w.tenantId, actor: w.adminId, action: "governance.global_stop",
+      resource: "company", resourceId: w.companyId, details: { reason: "drill" } } });
+    expect(await w.chat()).toMatchObject({ status: 409, body: { error: "Global stop is engaged (company)" } });
+    // The refusal is the Stop's: nothing is written down as refused by a budget.
+    expect(await w.events("session.call.refused")).toHaveLength(1);
+    await db.activityLog.update({ where: { id: stop.id }, data: { resource: "tenant", resourceId: w.tenantId } });
+    await expect(runWithTenant(w.tenantId, () => loop(w))).rejects.toThrow("Global stop is engaged (tenant)");
+    expect(dispatch).not.toHaveBeenCalled();
+  }, 60_000);
+
   it("the sweep closes what a crash left open, and a client's report never takes a server call's place", async () => {
     const w = await world({ tenant: 50 });
     const { holdSessionCall } = await import("../../lib/session-call-hold");
