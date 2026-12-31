@@ -22,6 +22,7 @@ import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
 import EgressRulesCard from "../../components/EgressRulesCard";
 import SecondStepCard from "../../components/SecondStepCard";
+import CrashReportsCard from "../../components/CrashReportsCard";
 import SignOutEverywhereCard from "../../components/SignOutEverywhereCard";
 import EmailNotVerified from "../../components/EmailNotVerified";
 
@@ -725,6 +726,7 @@ function SettingsContent() {
                 <p className="bv-caption mt-3">{t("auth.adultsOnly")}</p>
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />
                 {token && <SecondStepCard token={token} />}
+                {token && <CrashReportsCard token={token} />}
                 <div className="mt-6 pt-4 border-t border-outline-variant/15">
                   <p id={`${exportId}-hint`} className="bv-caption mb-3">{t("app.settings.exportMyDataHint")}</p>
                   {/* Keep keyboard focus during the request. exportBusy guards repeated activation. */}

@@ -2195,6 +2195,12 @@
       "cancel": "Annulla",
       "busy": "Uscita in corso…",
       "failed": "Il server non lo ha confermato. Riprova."
+    },
+    "crashReports": {
+      "title": "Invia rapporti sugli arresti anomali",
+      "note": "Disattivato finché non lo attivi. Se qualcosa si blocca mentre usi Braavolabs, riceviamo tramite il servizio Sentry il tipo di errore, il punto nel nostro codice, la versione e il numero della richiesta. Un rapporto non contiene mai i tuoi messaggi, i tuoi file, il tuo nome o il tuo indirizzo email. Puoi disattivarlo in qualsiasi momento.",
+      "unread": "Impossibile leggere l’impostazione. Ricarica la pagina.",
+      "failed": "Il server non lo ha confermato. Riprova."
     }
   },
   "static": {

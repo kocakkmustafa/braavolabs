@@ -2195,6 +2195,12 @@
       "cancel": "Cancel",
       "busy": "Signing out…",
       "failed": "The server did not confirm it. Please try again."
+    },
+    "crashReports": {
+      "title": "Send crash reports",
+      "note": "Off until you turn it on. When something breaks while you use Braavolabs, we get the kind of error, the place in our code, the version and the number of the request, through the service Sentry. A report never holds your messages, files, name or email address. You can turn it off at any time.",
+      "unread": "The setting could not be read. Please reload the page.",
+      "failed": "The server did not confirm it. Please try again."
     }
   },
   "static": {

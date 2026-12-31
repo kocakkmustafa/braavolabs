@@ -350,6 +350,10 @@ export const api = {
   signInSecurity: (token: string) => apiFetch<{ signOutEverywhere?: boolean }>("/auth/security", { token }),
   /** Ends every session of the account, this one too. The caller clears the local session. */
   signOutEverywhere: (token: string) => apiFetch<{ message: string }>("/auth/sign-out-everywhere", { method: "POST", token }),
+  /** Whether the account lets crash reports leave. False until it said yes. */
+  crashReports: (token: string) => apiFetch<{ granted: boolean }>("/users/me/crash-reports", { token, cache: "no-store", timeoutMs: 10_000 }),
+  setCrashReports: (token: string, granted: boolean) =>
+    apiFetch<{ granted: boolean }>("/users/me/crash-reports", { method: "POST", token, timeoutMs: 30_000, body: JSON.stringify({ granted }) }),
   register: (data: { email: string; password: string; name: string; tenantName: string; ref?: string }) =>
     apiFetch<{ token: string; user: any; tenant: any }>("/auth/register", {
       method: "POST", body: JSON.stringify(data),

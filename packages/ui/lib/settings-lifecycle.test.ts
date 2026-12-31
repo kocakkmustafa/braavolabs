@@ -106,6 +106,8 @@ function settingsHarness() {
     if (name.endsWith("/EgressRulesCard")) return { default: () => null };
     // GUV-01: the card of the second step has its own test (lib/second-step.test.tsx).
     if (name.endsWith("/SecondStepCard")) return { default: () => null };
+    // The setting for crash reports has its own tests (lib/crash-reports.test.tsx, e2e/crash-reports.spec.ts).
+    if (name.endsWith("/CrashReportsCard")) return { default: () => null };
     if (name.endsWith("/SignOutEverywhereCard")) return { default: ({ children }: { children?: unknown }) => children ?? null };
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.
