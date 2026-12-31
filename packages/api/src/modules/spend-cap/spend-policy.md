@@ -156,7 +156,9 @@ chain that runs on their own machine.
   written, the switch does not happen. Then the run event `PROVIDER_FAILOVER` with the same cause, a sentence in the note of the
   step, and a line in the activity of the run. A failed local model leaves `run.local_fallback_failed` and is named in that note:
   each sentence stands there once, the one that was true last at the end. A delegation keeps these sentences when it is paused and
-  when it goes on, also under a higher limit. One that nobody takes up again says only that; the activity of the run has the rest.
+  when it goes on, also under a higher limit. While a Stop holds it, its note is the reason of the Stop alone, because the clients
+  read the code from that whole text; the sentences come back when it goes on. One that nobody takes up again says only that. The
+  activity of the run has the switch at all times.
 - **Taken up again.** A step that waited starts with the first link again, so a raised limit brings the paid model back. A turn the
   local model answered has no settled hold; it counts as a turn without the cap. When an earlier hold for that turn was given back
   (a pause right before the send), `model.turn.local` with that turn, counted from the start of the step, is written before the

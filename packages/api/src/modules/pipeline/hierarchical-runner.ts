@@ -451,14 +451,15 @@ function ensureDelegateToolRegistered(): void {
           await workerCost.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
-          // read as a failure loop once the stop is released.
+          // read as a failure loop once the stop is released. Its note is the refusal alone: the clients read the reason of the stop
+          // from the whole text (spend-cap/refusal-reason.ts). What it says of a local model comes back when it goes on.
           const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
           try {
             await prisma.runStep.update({
               where: workerKey,
               data: {
                 ...(err instanceof ScopeStopError
-                  ? { status: "PENDING" as const, reasoning: await noteOf(stepRowId, `Stopped before its next call: ${message}`), error: null, startedAt: null, completedAt: null }
+                  ? { status: "PENDING" as const, reasoning: `Stopped before its next call: ${message}`, error: null, startedAt: null, completedAt: null }
                   : { status: "FAILED" as const, error: message, completedAt: new Date() }),
                 costUsd: priorRowCostUsd + paidUsd,
                 ...workerSpend.tokens(),

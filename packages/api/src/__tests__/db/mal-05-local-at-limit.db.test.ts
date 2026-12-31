@@ -419,6 +419,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
   }, "the end of the run", 30_000);
   const run = async (manager = false) => ended(await begin(manager));
   const SAID = wentOn(LOCAL);
+  const isLead = (body: Body) => body.messages[0].content.includes("TEAM CONTEXT");
+  const heldDelegation = (runId: string) => waitFor(() => db.runStep.findFirst({ where: { runId, stepIndex: { gt: 0 }, status: "PENDING" } }), "the held delegation", 20_000);
 
   it("finishes the run on the local model, and the run shows the switch", async () => {
     await setChain(db, seed.tenantId, [PAID, LOCAL]);
@@ -464,13 +466,12 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
 
   it("keeps the switch on a delegation that is paused and goes on under a higher limit", async () => {
     await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
-    const lead = (body: Body) => body.messages[0].content.includes("TEAM CONTEXT");
     const delegate = (body: Body) => body.messages.some(m => m.role === "tool" && String(m.content).includes("done by")) ? undefined : call("delegate", { agentId, task: "research" });
     const where = { pipelineId: seed.pipelineId, status: "RUNNING" as const };
     let runId = "";
     // The pause lands while the first local model of the delegation fails, so the second one is not asked any more.
     wire.answer = async (host: string, body: Body) => {
-      if (lead(body)) return delegate(body);
+      if (isLead(body)) return delegate(body);
       if (host === CLOUD) return undefined;
       runId = (await db.run.findFirstOrThrow({ where })).id;
       await db.run.updateMany({ where, data: { status: "PAUSED" } });
@@ -495,29 +496,58 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
       reasoning: `Resumed from its checkpoint after an interruption (no tool that already ran is repeated). ${said}` });
   }, LONG);
 
-  it.each(["a stop of all work", "an approval"] as const)("keeps the switch on a delegation that %s holds", async what => {
-    await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
+  it("keeps the switch on a delegation that waits for an approval", async () => {
+    await setChain(db, seed.tenantId, [PAID, LOCAL]);
     const { registerTool } = await import("../../modules/agent/registry");
     registerTool({ name: "mal05_send", description: "Send (test)", inputSchema: { type: "object", properties: {} }, handler: async () => ({ ok: true }), meta: { requiresApproval: true } });
     await db.agent.update({ where: { id: agentId }, data: { tools: ["mal05_send"], autonomy: "SUPERVISED" } });
     vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
-    // The stop stays on record, so only its own case may see it.
-    vi.stubEnv("GOVERNANCE_SCOPE_STOP", what === "an approval" ? "false" : "true");
+    try {
+      wire.answer = (_host, body: Body) => isLead(body) ? call("delegate", { agentId, task: "research" }) : call("mal05_send", {});
+      const runId = await begin(true);
+      const { reasoning } = await heldDelegation(runId);
+      expect(reasoning).toBe(`Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint. ${wentOn(LOCAL)}`);
+      await waitFor(async () => (await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0 } })).status === "PENDING", "the end of the leg", 20_000);
+    } finally {
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+      await db.agent.update({ where: { id: agentId }, data: { tools: [] } });
+    }
+  }, LONG);
+
+  it("gives the reason of a Stop that holds a delegation on a local model, and the switch again when it goes on", async () => {
+    await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
+    const { registerTool } = await import("../../modules/agent/registry");
+    registerTool({ name: "mal05_look", description: "Look (test)", inputSchema: { type: "object", properties: {} }, handler: async () => ({ ok: true }), meta: { requiresApproval: false } });
+    await db.agent.update({ where: { id: agentId }, data: { tools: ["mal05_look"], autonomy: "AUTONOMOUS" } });
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", "true");
+    vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
     try {
       wire.answer = async (_host: string, body: Body) => {
-        if (body.messages[0].content.includes("TEAM CONTEXT")) return call("delegate", { agentId, task: "research" });
-        if (what === "an approval") return call("mal05_send", {});
+        if (isLead(body)) return call("delegate", { agentId, task: "research" });
+        // One finished turn, so that there is a checkpoint to go on from.
+        if (!body.messages.some(m => m.role === "tool")) return call("mal05_look", {});
         await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_stop", resource: "company", resourceId: seed.companyId, details: {} } });
         return { status: 404 };
       };
       const runId = await begin(true);
-      const { reasoning } = await waitFor(() => db.runStep.findFirst({ where: { runId, stepIndex: { gt: 0 }, status: "PENDING" } }), "the held delegation", 20_000);
-      expect(reasoning).toBe(what === "an approval" ? `Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint. ${wentOn(LOCAL)}`
-        : `Stopped before its next call: Global stop is engaged (company) ${[wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND)].join(" ")}`);
-      await waitFor(async () => ["WAITING_APPROVAL", "FAILED", "CANCELLED"].includes((await db.run.findUniqueOrThrow({ where: { id: runId } })).status), "the end of the leg");
-    } finally {
-      vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+      expect((await heldDelegation(runId)).reasoning).toBe("Stopped before its next call: Global stop is engaged (company). What was already done stays done; starting the run again may do parts of it a second time.");
+      expect((await ended(runId)).status).toBe("FAILED");
+      const shown = await get(`/runs/${runId}`) as unknown as { steps: { name: string; noteReason: unknown }[] };
+      expect(shown.steps.find(s => s.name.startsWith("delegate:"))!.noteReason).toEqual({ code: "STOPPED_AFTER_WORK", params: { scope: "company" } });
+      const { items } = await get(`/runs/${runId}/activity`) as unknown as { items: { action: string }[] };
+      expect(items.filter(i => i.action === "run.provider_failover")).not.toEqual([]);
+
       vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      await setLimit(db, seed, 100);
+      wire.answer = (_host, body: Body) => isLead(body) && !body.messages.some(m => m.role === "tool" && String(m.content).includes("done by")) ? call("delegate", { agentId, task: "research" }) : undefined;
+      const retried = await http(`${base}/runs/${runId}/retry`, { method: "POST", body: "{}", headers: headers() });
+      expect(retried.status, await retried.text()).toBeLessThan(300);
+      const done = await waitFor(async () => { const r = await db.run.findUniqueOrThrow({ where: { id: runId }, include: { steps: true } }); return r.status === "COMPLETED" && r; }, "the end of the retry", 20_000);
+      expect(done.steps.find(s => s.name.startsWith("delegate:"))!.reasoning)
+        .toBe(`Resumed from its checkpoint after an interruption (no tool that already ran is repeated). ${[wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND)].join(" ")}`);
+    } finally {
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "false");
       await db.agent.update({ where: { id: agentId }, data: { tools: [] } });
     }
   }, LONG);
