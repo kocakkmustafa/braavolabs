@@ -2198,6 +2198,12 @@
       "cancel": "Abbrechen",
       "busy": "Wird abgemeldet…",
       "failed": "Der Server hat es nicht bestätigt. Bitte versuche es noch einmal."
+    },
+    "crashReports": {
+      "title": "Absturzberichte senden",
+      "note": "Aus, bis du es einschaltest. Geht etwas kaputt, während du Braavolabs nutzt, erhalten wir über den Dienst Sentry die Art des Fehlers, die Stelle in unserem Code, die Version und die Nummer der Anfrage. Ein Bericht enthält nie deine Nachrichten, Dateien, deinen Namen oder deine E-Mail-Adresse. Du kannst es jederzeit ausschalten.",
+      "unread": "Die Einstellung konnte nicht gelesen werden. Bitte lade die Seite neu.",
+      "failed": "Der Server hat es nicht bestätigt. Bitte versuche es noch einmal."
     }
   },
   "static": {

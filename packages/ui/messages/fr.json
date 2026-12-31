@@ -2198,6 +2198,12 @@
       "cancel": "Annuler",
       "busy": "Déconnexion…",
       "failed": "Le serveur ne l’a pas confirmé. Veuillez réessayer."
+    },
+    "crashReports": {
+      "title": "Envoyer des rapports de plantage",
+      "note": "Désactivé tant que vous ne l’activez pas. Si quelque chose plante pendant que vous utilisez Braavolabs, nous recevons par le service Sentry le type d’erreur, l’endroit dans notre code, la version et le numéro de la requête. Un rapport ne contient jamais vos messages, vos fichiers, votre nom ni votre adresse e-mail. Vous pouvez le désactiver à tout moment.",
+      "unread": "Le réglage n’a pas pu être lu. Veuillez recharger la page.",
+      "failed": "Le serveur ne l’a pas confirmé. Veuillez réessayer."
     }
   },
   "static": {
