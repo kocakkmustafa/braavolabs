@@ -1563,3 +1563,6 @@ h2 a[href^="#"]:focus-visible { opacity: 1 !important; }
 
 /* A logo mark is a picture: drawn from an attribute, it is no part of the words of its link. */
 .bv-mark::before { content: attr(data-mark); }
+
+/* Text a person or an agent wrote (a name, a tool, a title): a word longer than its box breaks inside it instead of widening the page. */
+.bv-name { overflow-wrap: anywhere; min-width: 0; white-space: normal; }

@@ -387,13 +387,14 @@ function ForecastContent() {
               style={{
                 display: "flex",
                 justifyContent: "space-between",
+                gap: 8,
                 fontSize: 11,
                 padding: "2px 0",
                 color: "var(--color-on-surface-variant)",
               }}
             >
-              <span>{row.toolName}</span>
-              <span style={{ color: "var(--color-on-surface)" }}>
+              <span className="bv-name">{row.toolName}</span>
+              <span style={{ color: "var(--color-on-surface)", flexShrink: 0 }}>
                 {fmtUsd(row.costUsd, locale)} · {formatNumber(row.callCount, locale)}
               </span>
             </div>

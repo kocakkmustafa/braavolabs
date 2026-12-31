@@ -666,7 +666,7 @@ function ActivityFeed({
           </div>
           {/* right: text + meta */}
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 14, color: "var(--color-on-surface)" }}>
+            <div className="bv-name" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 14, color: "var(--color-on-surface)" }}>
               <span
                 className="material-symbols-outlined"
                 style={{ fontSize: 14, color: item.iconColor ?? "var(--color-outline)" }}
@@ -830,7 +830,7 @@ function RiskPanel({ risks, loaded }: { risks: RiskEvent[]; loaded: boolean }) {
             return (
               <li key={r.id} className={`bv-risk-item ${r.fresh ? "bv-risk-flash" : ""}`}>
                 <div role="img" className={`bv-risk-sev ${sev === "unknown" ? "" : `bv-risk-sev-${sev}`}`} aria-label={t(`surface.severity.${sev}`)} />
-                <div>
+                <div className="bv-name">
                   <div className="bv-risk-title">{r.message ?? r.type ??uiText("m3c3e08c03c30")}</div>
                   {reason && <div className="bv-risk-detail">{reason}</div>}
                 </div>

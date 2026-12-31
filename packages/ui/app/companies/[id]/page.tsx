@@ -466,7 +466,7 @@ export default function CompanyDetailPage() {
       {company.primitives?.length > 0 && (
         <div className="bv-fpills" style={{ marginBottom: 24 }}>
           {company.primitives.map((p: string) => (
-            <span key={p} className="bv-pill bv-pill-cyan">{p}</span>
+            <span key={p} className="bv-pill bv-pill-cyan bv-name">{p}</span>
           ))}
         </div>
       )}
@@ -567,7 +567,7 @@ export default function CompanyDetailPage() {
                     <span style={{ display: "block", flex: 1, minWidth: 0 }}>
                       <span className="bv-mono" style={{ display: "block", color: "var(--color-on-surface)", fontWeight: 500, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{uiText("mf40b55b5a17f")}{a.name?.toLowerCase()}
                       </span>
-                      <span className="bv-micro" style={{ display: "block", marginTop: 2, textTransform: "none", letterSpacing: 0 }}>{a.role}</span>
+                      <span className="bv-micro bv-name" style={{ display: "block", marginTop: 2, textTransform: "none", letterSpacing: 0 }}>{a.role}</span>
                     </span>
                     <span
                       aria-hidden="true"
@@ -587,7 +587,7 @@ export default function CompanyDetailPage() {
                   {a.tools?.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       {(a.tools as string[]).map((toolName) => (
-                        <span key={toolName} className="bv-pill bv-pill-muted">{toolName}</span>
+                        <span key={toolName} className="bv-pill bv-pill-muted bv-name">{toolName}</span>
                       ))}
                     </div>
                   )}
@@ -727,7 +727,7 @@ export default function CompanyDetailPage() {
               >
                 <span className="bv-dot bv-completed" style={{ flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="bv-title" style={{ margin: 0 }}>{p.name}</div>
+                  <div className="bv-title bv-name" style={{ margin: 0 }}>{p.name}</div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 3, flexWrap: "wrap" }}>
                     <span className="bv-caption">{p.trigger}</span>
                     {p.schedule && <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 10 }}>{p.schedule}</span>}
@@ -780,13 +780,13 @@ export default function CompanyDetailPage() {
                 <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", minWidth: 0 }}>
                   <span className={dotCl} />
                   <span className="bv-mono" style={{ color: "var(--color-outline)", fontSize: 11 }}>{r.id.slice(0, 10)}</span>
-                  <span className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>
+                  <span className="bv-body bv-name" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>
                     {company.pipelines?.find((p: any) => p.id === r.pipelineId)?.name ?? t("app.companyDetail.unknownPipeline")}
                   </span>
                   <span className={pillCl}>{r.status}</span>
                   <RunPlace run={r} />
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
                   <span className="bv-caption">{formatDisplayDateTime(r.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}</span>
                   <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
                 </div>
@@ -1082,8 +1082,11 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
                 >
                   {c.name?.charAt(0)?.toUpperCase() ?? "?"}
                 </div>
-                <span className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>{c.name}</span>
-                <span className="bv-caption">{c.email}</span>
+                {/* A value too long for the line takes the next one; it never narrows the short one beside it. */}
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 8, minWidth: 0 }}>
+                  <span className="bv-body bv-name" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>{c.name}</span>
+                  <span className="bv-caption bv-name">{c.email}</span>
+                </div>
               </div>
             ))}
           </div>
@@ -1116,7 +1119,7 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
                     border: "1px solid var(--color-outline-variant)",
                   }}
                 >
-                  <p className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500, margin: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{deal.title}</p>
+                  <p className="bv-body" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500, margin: 0, maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{deal.title}</p>
                   {deal.valueUsd > 0 && (
                     <p className="bv-numeric" style={{ color: "#3B82F6", fontSize: 11, marginTop: 4, marginBottom: 0 }}>${deal.valueUsd}</p>
                   )}

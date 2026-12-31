@@ -12,7 +12,7 @@ import type { JobState } from "../run/job-state";
 import { assertTransitioned, resumeToRunning, revertRunAfterEnqueueFailure } from "../run/resume";
 import { closeRunResumes, holdRunResumes } from "../run/resume-job";
 import { transitionRun } from "../run/transition";
-import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs } from "./ordered-review";
+import { deny, lockReviewScope, OrderedReviewUnavailable, recordOrderedReview, requireIssuedInputs, signedTextOf } from "./ordered-review";
 import { closeOpenWork, type ClosedApproval } from "./ordered-review-cleanup";
 import { currentReviewScope, isOrderedReviewGateEnabled, notifyReviewer } from "./ordered-review-gate";
 import { lockSignerKey, orderedSigningFields } from "./ordered-review-signer";
@@ -49,6 +49,8 @@ export async function readOrderedReview({ tenantId, userId }: Actor, runId: stri
     return {
       ...await reviewCard(tx, tenantId, runId, row, s.content),
       challenge: row.challenge, expiresAt: s.deadline.toISOString(),
+      // Only here: /view also shows what changed since, and a text for that would be one to try guesses on.
+      signedText: signedTextOf(s.content, scope.actionHash),
       sign: { APPROVED: fields("APPROVED"), REJECTED: fields("REJECTED") },
     };
   });

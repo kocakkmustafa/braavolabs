@@ -170,6 +170,24 @@ describe("global fetch guard", () => {
     await expect(guarded("https://api.tavily.com/search", { method: "post" } as never)).resolves.toBeInstanceOf(Response);
   });
 
+  it("hands the caller's own signal on, and nothing else of what the caller gave: the request that leaves is the checked one", async () => {
+    process.env.EGRESS_RULES_ENFORCE = "true";
+    const inner = vi.fn(async (_req: Request, _init?: RequestInit) => new Response("ok"));
+    const guarded = guardFetch(inner as unknown as typeof fetch);
+    const url = "https://api.tavily.com/search";
+    const { signal } = new AbortController();
+    const asked = new Request(url, { method: "POST", signal: new AbortController().signal });
+    await guarded(url, { method: "POST", redirect: "follow", body: "{}", headers: { "x-a": "1" }, signal });
+    await guarded(asked);
+    await guarded(asked, { signal });
+    await guarded(asked, { signal: null });
+    await guarded(url, { method: "POST" });
+    expect(inner.mock.calls.map(([, init]) => init)).toEqual([{ signal }, { signal: asked.signal }, { signal }, { signal: null }, { signal: undefined }]);
+    expect([0, 1, 2].map((i) => inner.mock.calls[i]![1]!.signal === [signal, asked.signal, signal][i])).toEqual([true, true, true]);
+    const leaves = new Request(...inner.mock.calls[0]!);
+    expect([leaves.url, leaves.method, leaves.redirect, leaves.headers.get("x-a"), await leaves.text()]).toEqual([url, "POST", "error", "1", "{}"]);
+  });
+
   it("assertEgressAllowed is a no-op OFF and fail-closed ON", () => {
     expect(() => assertEgressAllowed("https://x.example/")).not.toThrow();
     process.env.EGRESS_RULES_ENFORCE = "true";

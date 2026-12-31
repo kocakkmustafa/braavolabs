@@ -32,7 +32,7 @@ vi.mock("../../research/research.service", () => ({
   assertSearchProviderConfigured: () => undefined,
 }));
 
-vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
+vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }), MEDIA_MAX_BYTES: 1024, keepSound: async () => ({ mediaId: "s1", mime: "audio/mpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
 
 import { callProvider, roundPaidEstimateMicros } from "../paid-tools";
 import { executeTool, paidHandlerOutcome } from "../tool-executor";

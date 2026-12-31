@@ -42,7 +42,7 @@ vi.mock("../../research/research.service", () => ({
   assertSearchProviderConfigured: () => assertSearchProviderConfigured(),
 }));
 
-vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
+vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }), MEDIA_MAX_BYTES: 1024, keepSound: async () => ({ mediaId: "s1", mime: "audio/mpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
 
 import { executeTool } from "../tool-executor";
 import { getTool } from "../registry";
@@ -83,7 +83,7 @@ describe("B1 golden: name, description and input schema of the four tools change
       schema: { type: "object", properties: { prompt: { type: "string", description: "What happens in the video, up to 1000 characters" }, duration: { type: "number", description: "Duration in seconds (2-10)" }, imageUrl: { type: "string", description: "https address of the picture the video starts with" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "imageUrl", "companyId"] },
     },
     text_to_speech: {
-      description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration.",
+      description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration. The sound is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
       schema: { type: "object", properties: { text: { type: "string", description: "Text to convert to speech" }, voiceId: { type: "string", description: "ElevenLabs voice ID (optional, uses default)" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["text", "companyId"] },
     },
     web_research_deep: {
@@ -181,7 +181,7 @@ describe("B1/B2 the handler sends the NORMALISED input (the body of the fake fet
     const input = { companyId: "c", text: "merhaba dünya", voiceId: "Voice_123" };
     await runHandler("text_to_speech", input);
     expect(calls[0].text).toBe("merhaba dünya");
-    expect(calls[0].url).toMatch(/text-to-speech\/Voice_123$/);
+    expect(calls[0].url).toMatch(/text-to-speech\/Voice_123\?output_format=\w+$/);
     const per = est("text_to_speech", { companyId: "c", text: "a" });
     expect(est("text_to_speech", input)).toBeCloseTo(input.text.length * per, 9);
   });
