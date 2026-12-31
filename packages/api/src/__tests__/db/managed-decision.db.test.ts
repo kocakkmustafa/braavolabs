@@ -14,9 +14,12 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { publicKeyB64, verifyCanonical } from "../../modules/skills-registry/signing";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dbTestsRequired, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
 const CLI_DIST = process.env.BRAAVO_CLI_DIST;
+if (dbTestsRequired && !CLI_DIST) {
+  throw new Error("BRAAVO_CLI_DIST is unset while CI=true/REQUIRE_DB_TESTS=1: the CLI-to-platform test must run in CI, not skip.");
+}
 
 describe.skipIf(!hasTestDb)("managed agent decisions", { timeout: 180_000 }, () => {
   const secret = randomUUID() + randomUUID();
@@ -95,8 +98,9 @@ describe.skipIf(!hasTestDb)("managed agent decisions", { timeout: 180_000 }, () 
     cpSync(resolve(CLI_DIST!, "../package.json"), join(cli, "package.json"));
     symlinkSync(resolve(CLI_DIST!, "../node_modules"), join(cli, "node_modules"), "junction");
     const pins = join(dist, "daemon", "skill-registry-key.js"), text = readFileSync(pins, "utf8");
-    expect(text).toContain('exports.SKILL_REGISTRY_PUBLIC_KEY = "";');
-    writeFileSync(pins, text.replace('exports.SKILL_REGISTRY_PUBLIC_KEY = "";', `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(publicKeyB64(key))};`));
+    const pin = /exports\.SKILL_REGISTRY_PUBLIC_KEY = "[^"]*";/;
+    expect(text).toMatch(pin);
+    writeFileSync(pins, text.replace(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(publicKeyB64(key))};`));
     for (const dir of [join(home, ".braavo"), work, join(root, "bin")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(join(home, ".braavo", "managed.json"), JSON.stringify({ organization: tenantId }));
     const signIn = (token: string) => writeFileSync(join(home, ".braavo", "config.json"), JSON.stringify({ apiUrl: "https://braavolabs.com/api/v1", token }), { mode: 0o600 });

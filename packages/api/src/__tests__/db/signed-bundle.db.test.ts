@@ -15,9 +15,12 @@ import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeTarGz } from "../../modules/skills-registry/__tests__/tar-fixture";
 import { publicKeyB64, signCanonical, verifyCanonical } from "../../modules/skills-registry/signing";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dbTestsRequired, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
 const CLI_DIST = process.env.BRAAVO_CLI_DIST;
+if (dbTestsRequired && !CLI_DIST) {
+  throw new Error("BRAAVO_CLI_DIST is unset while CI=true/REQUIRE_DB_TESTS=1: the CLI-to-platform test must run in CI, not skip.");
+}
 
 describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
   const secret = randomUUID() + randomUUID(), id = randomUUID().replace(/[^a-f]/g, "").padEnd(8, "x").slice(0, 8);
@@ -208,8 +211,9 @@ describe.skipIf(!hasTestDb)("signed packages", { timeout: 180_000 }, () => {
     cpSync(resolve(CLI_DIST!, "../package.json"), join(root, "cli", "package.json"));
     symlinkSync(resolve(CLI_DIST!, "../node_modules"), join(root, "cli", "node_modules"), "junction");
     const pins = join(dist, "daemon", "skill-registry-key.js"), text = readFileSync(pins, "utf8");
-    expect(text).toContain('exports.SKILL_REGISTRY_PUBLIC_KEY = "";');
-    writeFileSync(pins, text.replace('exports.SKILL_REGISTRY_PUBLIC_KEY = "";', `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(publicKeyB64(key))};`));
+    const pin = /exports\.SKILL_REGISTRY_PUBLIC_KEY = "[^"]*";/;
+    expect(text).toMatch(pin);
+    writeFileSync(pins, text.replace(pin, `exports.SKILL_REGISTRY_PUBLIC_KEY = ${JSON.stringify(publicKeyB64(key))};`));
     const preload = join(root, "local.cjs");
     writeFileSync(preload, `require("node:os").homedir = () => process.env.HOME; const f = globalThis.fetch;
 globalThis.fetch = async (url, init) => { const u = new URL(url); if (u.origin !== "https://braavolabs.com") throw new Error("blocked"); const r = await f(process.env.LOCAL_API + u.pathname + u.search, init); return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } }); };`);
