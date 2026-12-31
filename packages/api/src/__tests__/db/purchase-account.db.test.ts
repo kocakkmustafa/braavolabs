@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient } from "./db-harness";
 
 bindEnvToTestDb();
 const DAY = 86_400_000;
@@ -153,9 +153,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
   /** While `work` runs, the database refuses to write one table for this workspace. */
   async function cut<T>({ tenantId }: Person, table: "entitlement_events" | "tenants" | "activity_log", work: () => Promise<T>): Promise<T> {
     const name = `cut_${tenantId.replaceAll("-", "")}`;
-    await db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cut'; END $$`);
-    await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW WHEN (NEW.${table === "tenants" ? "id" : "tenant_id"} = '${tenantId}') EXECUTE FUNCTION ${name}()`);
-    try { return await work(); } finally { await db.$executeRawUnsafe(`DROP FUNCTION ${name}() CASCADE`); }
+    await changeSchema(db, `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cut'; END $$`,
+      `CREATE TRIGGER ${name} BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW WHEN (NEW.${table === "tenants" ? "id" : "tenant_id"} = '${tenantId}') EXECUTE FUNCTION ${name}()`);
+    try { return await work(); } finally { await changeSchema(db, `DROP FUNCTION ${name}() CASCADE`); }
   }
   /** The paid time on our side is over, as if it had passed. */
   const timePasses = ({ tenantId }: { tenantId: string }, status = "active") => db.mobileSubscription.updateMany({ where: { tenantId }, data: { status, expiresAt: new Date(Date.now() - DAY), lastVerifiedAt: new Date(Date.now() - DAY) } });
