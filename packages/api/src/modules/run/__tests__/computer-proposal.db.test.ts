@@ -53,11 +53,12 @@ vi.mock("../execution-grant", async original => {
     return horizon;
   } };
 });
-const race = vi.hoisted(() => ({ lost: 0 }));
-// A row lock lost to another transaction, as often as a test asks for.
+const race = vi.hoisted(() => ({ lost: 0, closing: undefined as (() => Promise<void>) | undefined }));
+// A row lock lost to another transaction, as often as a test asks for; and what happens between the end of the wait and the close.
 vi.mock("../proposal-end", async original => {
   const real = await original<typeof import("../proposal-end")>();
   return { ...real, closeIn: async (...a: Parameters<typeof real.closeIn>) => {
+    if (race.closing) { const meanwhile = race.closing; race.closing = undefined; await meanwhile(); throw new Error("deadlock detected"); }
     if (race.lost > 0) { race.lost--; throw new Error("deadlock detected"); }
     return real.closeIn(...a);
   } };
@@ -261,6 +262,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
     vi.stubEnv("TEAM_SEATS", "false");
     Object.assign(spent, { before: undefined, then: undefined, asking: undefined });
+    race.closing = undefined;
     // Whatever a failed case left behind must not keep the next one out.
     await db.run.updateMany({ where: { tenantId: seed.tenantId, status: "RUNNING" }, data: { status: "CANCELLED", completedAt: new Date() } });
   }, 60_000);
@@ -512,6 +514,37 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(log.map(l => (l.details as { result: string }).result)).toEqual(["done", "sent", "done", "done"]);
     expect(seen[0].input).toMatchObject({ op: "click", background: true });
     expect(seen[2].input.review).toMatchObject({ op: "type", target: { background: true } });
+    // What cannot be read counts as only sent.
+    const { onlySent } = await import("../execution-gate");
+    const effects = await db.executionEffect.findMany({ where: { tenantId: seed.tenantId, assignment: { runId: { in: runs.map(x => x.id) } } }, orderBy: { dispatchedAt: "asc" } });
+    const read = (tx: AuthorityTransaction) => Promise.all(effects.map(e => onlySent(account, e.id, tx)));
+    expect(await read(transaction)).toEqual([false, true, false, false]);
+    expect(await read(async () => { throw new Error("connection lost"); })).toEqual([true, true, true, true]);
+  }, 180_000);
+
+  it.each([{ background: undefined, says: "sent" }, { background: true, says: "done" }] as const)(
+    "a result that arrives after the wait ended, in the background: $background: the agent hears $says", async ({ background, says }) => {
+    let runId = "";
+    let settle = () => {};
+    const waitOver = new Promise<void>(r => { settle = r; });
+    // Stop after the hand-out ends the wait. The computer settles between that and the close of the action.
+    const did = await computer({ background, handed: async () => {
+      race.closing = async () => {
+        settle();
+        await until(() => db.executionEffect.findFirst({ where: { tenantId: seed.tenantId, settledAt: { not: null },
+          assignment: { run: { input: { path: ["computerAction", "parentRunId"], equals: runId } } } } }), 4_000);
+      };
+      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED", state: "CANCELLED", completedAt: new Date() } });
+      await waitOver;
+    } });
+    person(() => "APPROVED");
+    const asked = await agentAsks([actions.key]);
+    runId = asked.runId;
+    await asked.ended.catch(() => undefined);
+    expect([did.length, asked.results.map(x => x.status)]).toEqual([1, [says]]);
+    const [action] = await proposals(runId);
+    expect([action.status, action.steps.at(-1)]).toMatchObject(["COMPLETED", { status: "COMPLETED",
+      output: says === "sent" ? { executor: { reaction: "not-checked" } } : null }]);
   }, 180_000);
 
   it("without the transport of pictures nobody is asked about a click; another picture is not taken", async () => {
@@ -1451,6 +1484,16 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         output: { reaction: "not-checked" }, reasoning: expect.stringMatching(/^Sent once by enrolled computer .* was not checked\.$/) });
       expect([byHand.results, off.results].map(r => r.map(x => x.status))).toEqual([["sent"], ["sent"]]);
       expect(did).toHaveLength(3);
+    }, 180_000);
+
+    it.each([undefined, true] as const)("a step of the pipeline that is repeated is not run again and says the same as the first time (in the background: %s)", async background => {
+      const did = await computer({ background });
+      person(() => "APPROVED");
+      const runId = await scheduledRun(pressing);
+      const went = [await pressIn(runId), await pressIn(runId)];
+      expect(went.map(w => [w.status, (w.output as { reaction?: string }).reaction])).toEqual(Array(2).fill(["COMPLETED", background ? undefined : "not-checked"]));
+      expect(went[1].reasoning).toMatch(background ? /reports success; not run again\.$/ : /was not checked\. An earlier attempt sent it; not run again\.$/);
+      expect(did).toHaveLength(1);
     }, 180_000);
   });
 
