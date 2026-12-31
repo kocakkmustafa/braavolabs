@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Saved memories",
       "savedHelp": "What the agents of this workspace may use.",
+      "tooLong": "Over {limit, number} characters: agents do not get this entry by itself, only when a search finds it.",
       "empty": "No saved memories",
       "loading": "Loading…",
       "error": "This could not be loaded.",
@@ -1192,6 +1193,8 @@
       "waiting": "Waiting for your review",
       "waitingHelp": "Read the exact text before agents rely on it.",
       "noneWaiting": "Nothing is waiting.",
+      "onlyLater": "Only entries you put off are waiting.",
+      "showLater": "Show them",
       "allow": "Allow use in replies",
       "decline": "Do not allow use",
       "later": "Decide later",

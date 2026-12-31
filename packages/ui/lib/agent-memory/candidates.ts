@@ -9,7 +9,8 @@ export type CandidatePort = Readonly<{
 }>;
 export type CandidateOutcome = { done: Decision } | { failure: Failure };
 export type CandidateView = { outcome?: CandidateOutcome } & (
-  | { state: "loading" | "error" | "empty" }
+  | { state: "loading" | "error" }
+  | { state: "empty"; /** Entries put off are still there. */ later: boolean }
   | { state: "review"; item: Entry; choose(decision: Decision): void; skip(): void }
   | { state: "confirm"; item: Entry; decision: Decision; confirm(): void; cancel(): void });
 
@@ -35,6 +36,10 @@ export function candidateReview({ companyId, port, valid, publish }: {
   let queue: string[] = [];
   let cursor: string | null = null;
   let more = true;
+  /** Nothing was written or decided since the list was last begun from its start. */
+  let fresh = false;
+  const decided = new Set<string>();
+  const later = new Set<string>();
   const show = (next: CandidateView) => { view = next; publish(next); };
   const usable = (from: CandidateView) => !signal.aborted && from === view && valid();
 
@@ -42,19 +47,24 @@ export function candidateReview({ companyId, port, valid, publish }: {
     if (signal.aborted || !valid() || (from && from !== view)) return;
     const busy: CandidateView = { state: "loading" };
     show(busy);
+    fresh = false;
     const going = () => usable(busy);
     try { await work(going); } catch { if (going()) show({ state: "error" }); }
   }
+  const pass = (to: Set<string>) => { to.add(queue.shift()!); };
   /** The next entry that still waits; one that somebody else has decided meanwhile is passed over. */
   async function next(going: () => boolean, outcome?: CandidateOutcome) {
     const said = outcome ? { outcome } : {};
     for (;;) {
       const id = queue[0];
       if (id === undefined) {
-        if (!more) { if (going()) show({ state: "empty", ...said }); return; }
+        if (!more && fresh) { if (going()) show({ state: "empty", later: later.size > 0, ...said }); return; }
+        // The list is in the order of the ids, so a new entry can stand anywhere in it: at the end it is read once more from its start.
+        if (!more) cursor = null;
+        if (cursor === null) fresh = true;
         const page = candidatePage(await port.page(cursor, signal), cursor);
         if (!going()) return;
-        queue = page.ids;
+        queue = page.ids.filter(one => !decided.has(one) && !later.has(one));
         cursor = page.nextCursor;
         more = cursor !== null;
         continue;
@@ -66,7 +76,7 @@ export function candidateReview({ companyId, port, valid, publish }: {
       } catch (error) {
         if (!going()) return;
         if ((error as { status?: unknown } | null)?.status !== 404) throw error;
-        queue.shift();
+        pass(decided);
         continue;
       }
       if (!going()) return;
@@ -79,7 +89,7 @@ export function candidateReview({ companyId, port, valid, publish }: {
     /** Too late to answer: the same entry is read again, so that the yes is for what it says now. */
     const again = (from: CandidateView) => run(from, going => next(going, { failure: "changed" }));
     const shown: CandidateView = { state: "review", item, ...(outcome ? { outcome } : {}),
-      skip: () => void run(shown, going => { queue.shift(); return next(going); }),
+      skip: () => void run(shown, going => { pass(later); return next(going); }),
       choose(decision) {
         if (!usable(shown)) return;
         if (performance.now() >= deadline) return void again(shown);
@@ -89,7 +99,7 @@ export function candidateReview({ companyId, port, valid, publish }: {
             let said: CandidateOutcome = { done: decision };
             try {
               checkDecision(await port.decide(item.id, proof, decision, signal), item.id, proof, decision);
-              queue.shift();
+              pass(decided);
             } catch (error) {
               said = { failure: failureOf(error) };
             }
@@ -101,7 +111,12 @@ export function candidateReview({ companyId, port, valid, publish }: {
   }
   return {
     /** From the first entry on. */
-    load: () => run(null, going => { queue = []; cursor = null; more = true; return next(going); }),
+    load: () => run(null, going => { queue = []; cursor = null; more = true; decided.clear(); later.clear(); return next(going); }),
+    /** A new entry was written. An entry on the screen stays; the new one comes before the end. */
+    added() {
+      fresh = false;
+      if (view.state === "empty") { const { outcome } = view; void run(view, going => next(going, outcome)); }
+    },
     dispose: () => controller.abort(),
   };
 }

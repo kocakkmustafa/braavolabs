@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../../i18n/locales";
 import { memoryConnection } from "../../lib/agent-memory/ports";
-import { visible, type MemoryType } from "../../lib/agent-memory/shape";
+import { AGENT_LIMIT, visible, type Entry } from "../../lib/agent-memory/shape";
 import { useAppStore } from "../../lib/store";
 
 export const useMemoryText = () => useTranslations("app.agentMemory");
@@ -60,8 +60,11 @@ export const Said = ({ good, bad }: { good?: string; bad?: string }) => (
   </>
 );
 
-export function About({ type, updatedAt }: { type: MemoryType; updatedAt: string }) {
+export function About({ entry: { type, updatedAt, content } }: { entry: Pick<Entry, "type" | "updatedAt" | "content"> }) {
   const t = useMemoryText();
   const locale = useLocale();
-  return <span className="bv-caption">{t(`types.${type}`)} · {formatDateTime(updatedAt, locale, { dateStyle: "medium", timeStyle: "short", timeZone: currentTimeZone() })}</span>;
+  return <>
+    <span className="bv-caption">{t(`types.${type}`)} · {formatDateTime(updatedAt, locale, { dateStyle: "medium", timeStyle: "short", timeZone: currentTimeZone() })}</span>
+    {content.length > AGENT_LIMIT && <span className="bv-caption" data-testid="memory-too-long">{t("tooLong", { limit: AGENT_LIMIT })}</span>}
+  </>;
 }

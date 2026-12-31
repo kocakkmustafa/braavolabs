@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Kayıtlı hafıza",
       "savedHelp": "Bu çalışma alanındaki ajanların kullanabildiği bilgiler.",
+      "tooLong": "{limit, number} karakterden uzun: Bu kayıt ajanlara kendiliğinden verilmez, yalnızca arama yaptıklarında bulunur.",
       "empty": "Hafızada kayıt yok",
       "loading": "Yükleniyor…",
       "error": "Yüklenemedi.",
@@ -1192,6 +1193,8 @@
       "waiting": "İncelemenizi bekleyenler",
       "waitingHelp": "Ajanlar kullanmadan önce metnin tamamını okuyun.",
       "noneWaiting": "Bekleyen kayıt yok.",
+      "onlyLater": "Yalnızca sonraya bıraktığınız kayıtlar bekliyor.",
+      "showLater": "Onları göster",
       "allow": "Yanıtlarda kullanımına izin ver",
       "decline": "Kullanımına izin verme",
       "later": "Sonra karar ver",

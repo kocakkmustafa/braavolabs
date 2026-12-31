@@ -21,10 +21,7 @@ export function MemoryCandidates({ connection, companyId, stamp, onAllowed }: {
     void current.load();
     return () => current.dispose();
   }, [connection, companyId]);
-  const state = useRef(view.state);
-  state.current = view.state;
-  // An entry on the screen stays; the new one comes at the end of the row.
-  useEffect(() => { if (stamp && state.current === "empty") void review.current?.load(); }, [stamp]);
+  useEffect(() => { if (stamp) review.current?.added(); }, [stamp]);
 
   const { outcome } = view;
   return (
@@ -35,9 +32,10 @@ export function MemoryCandidates({ connection, companyId, stamp, onAllowed }: {
         <Said bad={t("error")} />
         <Row><Action onClick={() => void review.current?.load()}>{t("retry")}</Action></Row>
       </>}
-      {view.state === "empty" && <p className="bv-caption">{t("noneWaiting")}</p>}
+      {view.state === "empty" && <p className="bv-caption">{t(view.later ? "onlyLater" : "noneWaiting")}</p>}
+      {view.state === "empty" && view.later && <Row><Action onClick={() => void review.current?.load()}>{t("showLater")}</Action></Row>}
       {(view.state === "review" || view.state === "confirm") && <>
-        <About type={view.item.type} updatedAt={view.item.updatedAt} />
+        <About entry={view.item} />
         <Exact text={view.item.content} />
       </>}
       {view.state === "review" && <Row>

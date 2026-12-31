@@ -46,21 +46,65 @@ it("shows the text, asks twice, sends one decision and goes on to the next entry
   h.at("review").choose("REJECT");
   h.at("confirm").confirm();
   await tick();
-  expect(h.view()).toEqual({ state: "empty", outcome: { done: "REJECT" } });
+  expect(h.view()).toEqual({ state: "empty", later: false, outcome: { done: "REJECT" } });
 });
 
 it("puts an entry off without a decision and reads the next page at the end", async () => {
   const many = Array.from({ length: 50 }, (_, i) => `m${100 + i}`);
   const h = await setup(many);
-  h.page.mockReset().mockResolvedValueOnce({ version, items: many.map(id => ({ id })), nextCursor: "m149" }).mockResolvedValueOnce({ version, items: [{ id: "n1" }], nextCursor: null });
+  h.page.mockReset().mockResolvedValueOnce({ version, items: many.map(id => ({ id })), nextCursor: "m149" }).mockResolvedValueOnce({ version, items: [{ id: "n1" }], nextCursor: null })
+    .mockResolvedValueOnce({ version, items: many.map(id => ({ id })), nextCursor: "m149" }).mockResolvedValueOnce({ version, items: [{ id: "n1" }], nextCursor: null });
   await h.waiting.load();
   for (let i = 0; i < 50; i++) { h.at("review").skip(); await tick(); }
   expect(h.page.mock.calls.map(([cursor]) => cursor)).toEqual([null, "m149"]);
   expect(h.at("review").item.id).toBe("n1");
   h.at("review").skip();
   await tick();
-  expect(h.view()).toEqual({ state: "empty" });
+  // Not "nothing": what was put off still waits. The list was read once more from its start.
+  expect(h.view()).toEqual({ state: "empty", later: true });
+  expect(h.page.mock.calls.map(([cursor]) => cursor)).toEqual([null, "m149", null, "m149"]);
   expect(h.decide).not.toHaveBeenCalled();
+});
+
+it("offers an entry that was written while another one was on the screen, wherever it stands in the list", async () => {
+  for (const id of ["0", "c"]) {
+    const h = await setup(["b"]);
+    h.page.mockResolvedValue({ version, items: ["b", id].sort().map(one => ({ id: one })), nextCursor: null });
+    h.waiting.added();
+    expect(h.at("review").item.id).toBe("b");
+    h.at("review").choose("REJECT");
+    h.at("confirm").confirm();
+    await tick();
+    expect(h.view()).toMatchObject({ state: "review", item: { id }, outcome: { done: "REJECT" } });
+  }
+});
+
+it("looks again when an entry is written after the end, and keeps what it said before", async () => {
+  const h = await setup(["a"]);
+  h.at("review").choose("REJECT");
+  h.at("confirm").confirm();
+  await tick();
+  expect(h.at("empty").later).toBe(false);
+  // Written while the last look is on its way: that look may have missed it.
+  let finish!: (value: unknown) => void;
+  h.page.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  h.waiting.added();
+  await tick();
+  expect(h.view()).toEqual({ state: "loading" });
+  h.waiting.added();
+  h.page.mockResolvedValue({ version, items: [{ id: "a" }, { id: "b" }], nextCursor: null });
+  finish({ version, items: [], nextCursor: null });
+  await tick();
+  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" }, outcome: { done: "REJECT" } });
+});
+
+it("shows what was put off again when the list is begun anew", async () => {
+  const h = await setup(["a"]);
+  h.at("review").skip();
+  await tick();
+  expect(h.view()).toEqual({ state: "empty", later: true });
+  await h.waiting.load();
+  expect(h.at("review").item.id).toBe("a");
 });
 
 it("passes over an entry somebody else has decided", async () => {

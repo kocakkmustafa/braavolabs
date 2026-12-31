@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Memori tersimpan",
       "savedHelp": "Yang boleh dipakai agen di ruang kerja ini.",
+      "tooLong": "Lebih dari {limit, number} karakter: agen tidak menerima entri ini secara otomatis, hanya jika pencarian menemukannya.",
       "empty": "Belum ada memori tersimpan",
       "loading": "Memuat…",
       "error": "Tidak dapat dimuat.",
@@ -1192,6 +1193,8 @@
       "waiting": "Menunggu tinjauan Anda",
       "waitingHelp": "Baca teks persisnya sebelum agen mengandalkannya.",
       "noneWaiting": "Tidak ada yang menunggu.",
+      "onlyLater": "Hanya entri yang Anda tunda yang masih menunggu.",
+      "showLater": "Tampilkan",
       "allow": "Izinkan pemakaian dalam balasan",
       "decline": "Jangan izinkan pemakaian",
       "later": "Putuskan nanti",

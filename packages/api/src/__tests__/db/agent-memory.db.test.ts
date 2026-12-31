@@ -116,19 +116,44 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
       expect(await note()).toBe("");
     });
 
-    it("keeps to ten items and 6,000 characters and never cuts an item", async () => {
-      await db.memoryItem.createMany({ data: Array.from({ length: 12 }, (_, n) => ({
+    const facts = (text: string) => (text.match(/fact \d+\./g) ?? []).map(fact => Number(fact.match(/\d+/)![0]));
+    it("gives ten items at most, and every item in its turn", async () => {
+      await db.memoryItem.createMany({ data: Array.from({ length: 25 }, (_, n) => ({
         companyId: own.companyId, type: "SEMANTIC" as const, status: "APPROVED" as const, content: `fact ${n}.`, createdAt: new Date(2026, 0, n + 1) })) });
+      const turns = [];
+      for (let step = 0; step < 8; step++) turns.push(facts(await note()));
+      expect(turns[0]).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+      expect(new Set(turns.map(turn => turn.length))).toEqual(new Set([10]));
+      // Three steps are enough for all 25 the first time; later nobody waits longer than three steps.
+      expect(new Set(turns.slice(0, 3).flat()).size).toBe(25);
+      for (let from = 1; from <= 4; from++) expect(new Set(turns.slice(from, from + 4).flat()).size).toBe(25);
+    });
+
+    it("never cuts an item: one that does not fit beside the others comes first in the next step, a long one alone", async () => {
+      const text = { a: "A".repeat(5_900), b: "B".repeat(200), c: "C".repeat(memory.LONGEST) };
+      let day = 1;
+      for (const content of Object.values(text)) await item(content, { createdAt: new Date(2026, 0, day++) });
+      const turns = [];
+      for (let step = 0; step < 6; step++) {
+        const said = await note();
+        turns.push(Object.entries(text).filter(([, content]) => said.includes(content)).map(([name]) => name).join(""));
+        expect(said.match(/([ABC])\1{9,}/g)!.length).toBe(turns.at(-1)!.length);
+      }
+      expect(turns).toEqual(["a", "b", "c", "a", "b", "c"]);
+    });
+
+    it("gives no item above the longest, and keeps no place for it", async () => {
+      await db.memoryItem.createMany({ data: Array.from({ length: 12 }, (_, n) => ({
+        companyId: own.companyId, type: "SEMANTIC" as const, status: "APPROVED" as const, content: "L".repeat(memory.LONGEST + 1), createdAt: new Date(2026, 0, n + 1) })) });
+      expect(await note()).toBe("");
+      await item("fact 1.");
+      await item("fact 2.", { lastUsedAt: new Date(2026, 0, 1) });
       const text = await note();
-      expect(text.match(/fact \d+\./g)).toEqual([11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(n => `fact ${n}.`));
-      // The two that never had a turn come first now.
-      expect((await note()).match(/fact \d+\./g)!.slice(0, 2)).toEqual(["fact 1.", "fact 0."]);
-      await db.memoryItem.deleteMany({ where: { companyId: own.companyId } });
-      const long = await item("L".repeat(6_001));
-      await item("fits");
-      expect(await note()).toContain("fits");
-      expect(await note()).not.toContain("LLL");
-      expect((await read(long.id)).useCount).toBe(0);
+      expect(facts(text)).toEqual([1, 2]);
+      expect(text).not.toContain("LLL");
+      expect(await db.memoryItem.count({ where: { companyId: own.companyId, useCount: 0 } })).toBe(12);
+      // The screens say it at the same length.
+      expect((await import("../../../../ui/lib/agent-memory/shape")).AGENT_LIMIT).toBe(memory.LONGEST);
     });
   });
 

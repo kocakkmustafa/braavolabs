@@ -3,6 +3,8 @@ export const TYPES = ["SEMANTIC", "EPISODIC", "PROCEDURAL"] as const;
 export type MemoryType = (typeof TYPES)[number];
 export type Entry = Readonly<{ id: string; type: MemoryType; content: string; updatedAt: string }>;
 export const LIMIT = 8000;
+/** A longer entry never comes to an agent by itself (LONGEST in the server's memory/prompt-memory.ts); a search still finds it. */
+export const AGENT_LIMIT = 10_000;
 
 /** Broken halves of a character and marks that turn the reading direction: with them a text does not look like what it is. */
 const HIDDEN = /[\u0000\ud800-\udfff\u202a-\u202e\u2066-\u2069]/u;

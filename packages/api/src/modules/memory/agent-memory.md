@@ -17,7 +17,7 @@ A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `AP
 
 ## What an agent gets
 
-With `MEMORY_IN_PROMPT` a step that starts gets up to ten approved items, 6,000 characters at most, behind the fence for foreign data. The rights are those of the agent's own `recall_memory` call: the run was started by a member who is still in the company, and the agent lists the tool. So scheduled and webhook runs get nothing, and neither does a step with named reviewers, who did not read it. The run's activity names the items by id, never by text.
+With `MEMORY_IN_PROMPT` a step that starts gets up to ten approved items behind the fence for foreign data. Every item gets its turn: never used comes first, then the longest unused. Together they stay within 6,000 characters; an item is never cut, one that does not fit any more is first in one of the next steps, and a longer one goes alone. An item above 10,000 characters does not come by itself, only when `recall_memory` finds it; the web says so at the item. The rights are those of the agent's own `recall_memory` call: the run was started by a member who is still in the company, and the agent lists the tool. So scheduled and webhook runs get nothing, and neither does a step with named reviewers, who did not read it. The run's activity names the items by id, never by text.
 
 A use (here and in `recall_memory`) counts `useCount` and `lastUsedAt` and leaves `updatedAt` alone, because an open correction is bound to the version it was written for.
 

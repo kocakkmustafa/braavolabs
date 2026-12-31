@@ -13,7 +13,7 @@ const ALL = { read: true, review: true, edit: true, capture: true, recovery: tru
 function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
   const writes: Record<string, unknown>[] = [];
   const consents = new Map<string, { state: string; revision: string | null; expiresAtMs: number; candidate?: string }>();
-  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined };
+  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0 };
   let count = 0;
   function answer(path: string, query: URLSearchParams, body: Record<string, any> | null): [number, unknown] {
     const missing: [number, unknown] = [404, { error: "x" }];
@@ -22,6 +22,7 @@ function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
     if (path === "/memory/options") return [200, { version: "memory-options.v1", companyId: "c1", read: false, review: false, edit: false, capture: false, recovery: false, ...options, asks: query.get("runId") ? state.asks : [] }];
     if (body) writes.push({ path, ...body });
     if (body && state.refuse && body.action !== "PREVIEW" && body.action !== "STATUS") { const { status, code } = state.refuse; state.refuse = undefined; return [status, { error: "x", code }]; }
+    if (body?.action === "STATUS" && state.unseen > 0) { state.unseen--; return [500, { error: "x" }]; }
     if (path === "/memory/capture-consent") {
       const key = [body!.origin, body!.type, body!.runId].join();
       const before = consents.get(key) ?? { state: "NONE", revision: null, expiresAtMs: 0 };
@@ -254,10 +255,85 @@ for (const [name, site, path] of [["run", UI, "/runs/r1"], ["workspace", UI, "/c
   });
 }
 
+test("a second text written while the first is on the screen is offered next; what is put off is not nothing", async ({ page }) => {
+  const server = memoryServer({ ...ALL, capture: true });
+  await openMemory(page, server);
+  const waiting = page.getByTestId("memory-candidates");
+  for (const text of ["First", "Second"]) {
+    await page.getByTestId("write-memory").getByRole("textbox").fill(text);
+    await press(page, "write-memory", "Check the text");
+    await press(page, "write-memory", "Keep this text");
+    await expect(page.getByTestId("write-memory").getByText("Kept.")).toBeVisible();
+    await expect(waiting.getByTestId("memory-text")).toHaveText("First");
+  }
+  await press(page, "memory-candidates", "Do not allow use");
+  await press(page, "memory-candidates", "Do not allow use");
+  await expect(waiting.getByTestId("memory-text")).toHaveText("Second");
+  await press(page, "memory-candidates", "Decide later");
+  await expect(waiting).toContainText("Only entries you put off are waiting.");
+  await press(page, "memory-candidates", "Show them");
+  await expect(waiting.getByTestId("memory-text")).toHaveText("Second");
+});
+
+test("a look that failed is over with the next good one", async ({ page }) => {
+  await page.clock.install();
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask");
+  await ask.getByRole("button", { name: "Allow once A fact" }).click();
+  await expect(ask).toContainText("Allowed until");
+  server.state.unseen = 1;
+  await page.clock.fastForward(302_000);
+  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  server.consents.get("store_memory,SEMANTIC,r1")!.state = "USED";
+  // It looks again by itself.
+  await page.clock.fastForward(302_000);
+  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask.getByRole("alert")).toBeHidden();
+});
+
+test("an answer that was lost on its way is told as it stands", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask"), key = "store_memory,SEMANTIC,r1";
+  const allow = ask.getByRole("button", { name: "Allow once A fact" });
+  server.state.refuse = { status: 500 };
+  await allow.click();
+  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  // The yes is there, only its answer is not.
+  server.state.refuse = { status: 500 };
+  server.consents.set(key, { state: "ACCEPT", revision: uuid(90), expiresAtMs: Date.now() + 300_000 });
+  await allow.click();
+  await expect(ask).toContainText("Allowed until");
+  await expect(ask.getByRole("alert")).toBeHidden();
+  // Taken back too late: it was used before.
+  server.state.refuse = { status: 409 };
+  server.consents.set(key, { state: "USED", revision: uuid(91), expiresAtMs: 0 });
+  await ask.getByRole("button", { name: "Take back A fact" }).click();
+  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+});
+
+test("an entry that is too long to come to an agent by itself says so, in the list and in full", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer({ read: true }, [entry("m1", "x".repeat(10_000)), entry("m2", "y".repeat(10_001))]);
+  await openMemory(page, server);
+  const saved = page.getByTestId("saved-memory"), note = saved.getByTestId("memory-too-long");
+  await expect(saved.getByRole("button", { name: /yyy/ }).getByTestId("memory-too-long")).toContainText("10,000 characters");
+  await expect(note).toHaveCount(1);
+  await noSideways(page);
+  await saved.getByRole("button", { name: /yyy/ }).click();
+  await expect(saved.getByTestId("memory-text")).toBeVisible();
+  await expect(note).toHaveCount(1);
+});
+
 test("a run has no question when the server names none", async ({ page }) => {
   const server = memoryServer({ capture: true });
+  const answered = page.waitForResponse(response => response.url().includes("/memory/options") && response.request().method() === "GET");
   await open(page, server, "/companies/c1/runs/r1", () => run());
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-  await page.waitForLoadState("networkidle").catch(() => undefined);
+  await (await answered).finished();
   await expect(page.getByTestId("run-memory-ask")).toHaveCount(0);
 });

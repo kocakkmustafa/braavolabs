@@ -89,9 +89,9 @@ export function SavedMemory({ connection, companyId, edit, recovery, stamp }: {
             {view.rows.map(row => (
               <li key={row.id} className="min-w-0">
                 <button type="button" className="bv-btn bv-btn-ghost w-full min-h-11" onClick={() => void reader.current?.open(view, row.id)}
-                  style={{ display: "grid", gap: 4, justifyItems: "start", textAlign: "start", whiteSpace: "normal", height: "auto", padding: 12 }}>
+                  style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 4, justifyItems: "start", textAlign: "start", whiteSpace: "normal", height: "auto", padding: 12 }}>
                   <span dir="auto" className="bv-body line-clamp-2" style={{ overflowWrap: "anywhere", color: "var(--color-on-surface)" }}>{visible(row.content)}</span>
-                  <About type={row.type} updatedAt={row.updatedAt} />
+                  <About entry={row} />
                 </button>
               </li>
             ))}
@@ -109,7 +109,7 @@ export function SavedMemory({ connection, companyId, edit, recovery, stamp }: {
         {back}
       </>}
       {view.state === "detail" && <>
-        <About type={view.entry.type} updatedAt={view.entry.updatedAt} />
+        <About entry={view.entry} />
         <Exact text={view.entry.content} />
         {view.editor && <Editor key={view.entry.id} entry={view.entry} editor={view.editor}
           kept={drafts.current.get(view.entry.id) ?? view.entry.content} keep={text => { drafts.current.set(view.entry.id, text); }} />}

@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Zapisane wspomnienia",
       "savedHelp": "To, z czego mogą korzystać agenci tego obszaru roboczego.",
+      "tooLong": "Ponad {limit, number} znaków: agenci nie otrzymują tego wpisu automatycznie, tylko gdy znajdzie go wyszukiwanie.",
       "empty": "Brak zapisanych wspomnień",
       "loading": "Wczytywanie…",
       "error": "Nie udało się wczytać.",
@@ -1192,6 +1193,8 @@
       "waiting": "Czeka na Twoje sprawdzenie",
       "waitingHelp": "Przeczytaj dokładny tekst, zanim agenci zaczną na nim polegać.",
       "noneWaiting": "Nic nie czeka.",
+      "onlyLater": "Czekają tylko wpisy odłożone na później.",
+      "showLater": "Pokaż je",
       "allow": "Zezwól na użycie w odpowiedziach",
       "decline": "Nie zezwalaj na użycie",
       "later": "Zdecyduj później",

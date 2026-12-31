@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "已保存的记忆",
       "savedHelp": "此工作区的智能体可以使用的内容。",
+      "tooLong": "超过 {limit, number} 个字符：智能体不会自动收到此条目，只有搜索找到时才会使用。",
       "empty": "没有已保存的记忆",
       "loading": "正在加载…",
       "error": "无法加载。",
@@ -1192,6 +1193,8 @@
       "waiting": "等待您审阅",
       "waitingHelp": "在智能体依赖这段文本之前，请先完整阅读。",
       "noneWaiting": "没有等待中的条目。",
+      "onlyLater": "只剩下您稍后再处理的条目。",
+      "showLater": "显示",
       "allow": "允许在回复中使用",
       "decline": "不允许使用",
       "later": "稍后决定",

@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Souvenirs enregistrés",
       "savedHelp": "Ce que les agents de cet espace de travail peuvent utiliser.",
+      "tooLong": "Plus de {limit, number} caractères : cette entrée n’est pas transmise automatiquement aux agents, seulement lorsqu’une recherche la trouve.",
       "empty": "Aucun souvenir enregistré",
       "loading": "Chargement…",
       "error": "Le chargement a échoué.",
@@ -1192,6 +1193,8 @@
       "waiting": "En attente de votre examen",
       "waitingHelp": "Lisez le texte exact avant que les agents s’appuient dessus.",
       "noneWaiting": "Rien n’est en attente.",
+      "onlyLater": "Seules les entrées que vous avez remises à plus tard sont en attente.",
+      "showLater": "Les afficher",
       "allow": "Autoriser l’utilisation dans les réponses",
       "decline": "Refuser l’utilisation",
       "later": "Décider plus tard",

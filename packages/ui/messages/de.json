@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Gespeicherte Erinnerungen",
       "savedHelp": "Was die Agenten dieses Arbeitsbereichs verwenden dürfen.",
+      "tooLong": "Länger als {limit, number} Zeichen: Agenten erhalten diesen Eintrag nicht von selbst, sondern nur, wenn eine Suche ihn findet.",
       "empty": "Keine gespeicherten Erinnerungen",
       "loading": "Wird geladen…",
       "error": "Das konnte nicht geladen werden.",
@@ -1192,6 +1193,8 @@
       "waiting": "Wartet auf deine Prüfung",
       "waitingHelp": "Lies den genauen Text, bevor sich Agenten darauf stützen.",
       "noneWaiting": "Nichts wartet.",
+      "onlyLater": "Es warten nur Einträge, die du verschoben hast.",
+      "showLater": "Anzeigen",
       "allow": "Für Antworten zulassen",
       "decline": "Nicht zulassen",
       "later": "Später entscheiden",

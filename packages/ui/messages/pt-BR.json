@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Memórias salvas",
       "savedHelp": "O que os agentes deste espaço de trabalho podem usar.",
+      "tooLong": "Mais de {limit, number} caracteres: os agentes não recebem esta entrada automaticamente, só quando uma busca a encontra.",
       "empty": "Nenhuma memória salva",
       "loading": "Carregando…",
       "error": "Não foi possível carregar.",
@@ -1192,6 +1193,8 @@
       "waiting": "Aguardando sua revisão",
       "waitingHelp": "Leia o texto exato antes que os agentes se baseiem nele.",
       "noneWaiting": "Nada está aguardando.",
+      "onlyLater": "Só restam entradas que você deixou para depois.",
+      "showLater": "Mostrar",
       "allow": "Permitir uso nas respostas",
       "decline": "Não permitir uso",
       "later": "Decidir depois",

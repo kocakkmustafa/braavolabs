@@ -1160,6 +1160,7 @@
     "agentMemory": {
       "saved": "Ricordi salvati",
       "savedHelp": "Ciò che gli agenti di questo spazio di lavoro possono usare.",
+      "tooLong": "Oltre {limit, number} caratteri: gli agenti non ricevono questa voce automaticamente, solo quando una ricerca la trova.",
       "empty": "Nessun ricordo salvato",
       "loading": "Caricamento…",
       "error": "Caricamento non riuscito.",
@@ -1192,6 +1193,8 @@
       "waiting": "In attesa della tua verifica",
       "waitingHelp": "Leggi il testo esatto prima che gli agenti vi facciano affidamento.",
       "noneWaiting": "Non c’è nulla in attesa.",
+      "onlyLater": "Sono in attesa solo le voci che hai rimandato.",
+      "showLater": "Mostrale",
       "allow": "Consenti l’uso nelle risposte",
       "decline": "Non consentire l’uso",
       "later": "Decidi più tardi",
