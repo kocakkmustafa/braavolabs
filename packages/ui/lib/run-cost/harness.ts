@@ -142,6 +142,7 @@ export function mountScreen(
     el.showModal = () => {
       el.open = true;
     };
+    el.scrollIntoView = () => {};
     el.close = () => {
       el.open = false;
     };
