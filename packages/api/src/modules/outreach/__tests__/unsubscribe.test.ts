@@ -5,11 +5,13 @@ const upsert = vi.hoisted(() => vi.fn());
 const updateMany = vi.hoisted(() => vi.fn());
 const activityCreate = vi.hoisted(() => vi.fn());
 const activityFindMany = vi.hoisted(() => vi.fn());
+const contactFindMany = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
     emailSuppression: { upsert: (...a: unknown[]) => upsert(...a) },
     outreachEnrollment: { updateMany: (...a: unknown[]) => updateMany(...a) },
+    contact: { findMany: (...a: unknown[]) => contactFindMany(...a) },
     activityLog: { create: (...a: unknown[]) => activityCreate(...a), findMany: (...a: unknown[]) => activityFindMany(...a) },
   },
 }));
@@ -44,6 +46,7 @@ beforeEach(() => {
   updateMany.mockResolvedValue({ count: 2 });
   activityCreate.mockResolvedValue({});
   activityFindMany.mockResolvedValue([{ resourceId: "enr-before" }]);
+  contactFindMany.mockResolvedValue([]);
 });
 
 describe("public unsubscribe", () => {

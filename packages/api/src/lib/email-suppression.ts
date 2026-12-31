@@ -77,21 +77,54 @@ export async function stopEnrollments(tenantId: string, email: string): Promise<
  * A contact opted out: the address it has now and every one it was enrolled with go on the list, and all its
  * enrollments end, with those of other contacts that have one of these addresses.
  */
-export async function optOutContact(tenantId: string, contact: { id: string; email: string | null }): Promise<void> {
+export async function optOutContact(tenantId: string, contact: { id: string; email: string | null }): Promise<number> {
   const enrolled = await prisma.activityLog.findMany({
     where: { tenantId, action: ENROLL_ACTION, resource: "outreach_enrollment", details: { path: ["contactId"], equals: contact.id } },
     select: { details: true },
   });
   const before = enrolled.map((r) => (r.details as { contactEmail?: unknown } | null)?.contactEmail);
   const addresses = new Set([contact.email, ...before].flatMap((e) => (typeof e === "string" && e.trim() ? [normalizeEmail(e)] : [])));
+  let ended = 0;
   for (const address of addresses) {
     await suppressEmail(tenantId, address, "UNSUBSCRIBE");
-    await stopEnrollments(tenantId, address);
+    ended += await stopEnrollments(tenantId, address);
   }
-  await prisma.outreachEnrollment.updateMany({
+  const { count } = await prisma.outreachEnrollment.updateMany({
     where: { contactId: contact.id, contact: { company: { tenantId } }, status: { in: ["ACTIVE", "PAUSED"] } },
     data: { status: "UNSUBSCRIBED", unsubscribedAt: new Date() },
   });
+  // On what has ended the state stays, the time says it: so the opt-out also goes with the contact to an address it gets later.
+  await prisma.outreachEnrollment.updateMany({
+    where: { contactId: contact.id, contact: { company: { tenantId } }, unsubscribedAt: null },
+    data: { unsubscribedAt: new Date() },
+  });
+  return ended + count;
+}
+
+/**
+ * Whoever reads the mails of this address opted out: the address, and as in optOutContact every contact that has it now or was
+ * enrolled with it, also when that enrollment ended long ago. Returns how many enrollments ended with it.
+ */
+export async function optOutAddress(tenantId: string, email: string): Promise<number> {
+  const address = normalizeEmail(email);
+  await suppressEmail(tenantId, address, "UNSUBSCRIBE");
+  let ended = await stopEnrollments(tenantId, address);
+  const enrolled = await prisma.activityLog.findMany({
+    where: { tenantId, action: ENROLL_ACTION, resource: "outreach_enrollment", details: { path: ["contactEmail"], equals: address } },
+    select: { details: true },
+  });
+  const ids = enrolled.flatMap((r) => {
+    const id = (r.details as { contactId?: unknown } | null)?.contactId;
+    return typeof id === "string" ? [id] : [];
+  });
+  const contacts = await prisma.contact.findMany({
+    where: { company: { tenantId }, OR: [{ email: { equals: address, mode: "insensitive" } }, { id: { in: ids } }] },
+    select: { id: true, email: true },
+  });
+  // A contact that was deleted meanwhile: its other addresses still stand in the record.
+  const gone = [...new Set(ids)].filter((id) => !contacts.some((c) => c.id === id)).map((id) => ({ id, email: null }));
+  for (const contact of [...contacts, ...gone]) ended += await optOutContact(tenantId, contact);
+  return ended;
 }
 
 /** Idempotent: an existing row keeps its original reason. */

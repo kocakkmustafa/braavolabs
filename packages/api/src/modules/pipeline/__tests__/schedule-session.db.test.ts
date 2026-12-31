@@ -92,6 +92,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     app.use("/runs", runRouter);
     app.use("/approvals", approvalRouter);
     app.use("/agents", (await import("../../agent/version-router")).agentVersionRouter);
+    app.use("/ab-tests", (await import("../../ab-test/router")).abTestRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -276,6 +277,23 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
       expect((await live(pipelineId)).map(s => s.id)).toEqual([session.id]);
       await edit(bo, { systemPrompt: "his words" });
       await edit(ada, { maxTokens: 78 });
+      expect(await owner(pipelineId)).toBeNull();
+      expect(await why(session.id)).toMatchObject({ reason: "agent_changed" });
+    });
+
+    it("the winner of a test, put on the agent by the owner, keeps the session; by a colleague it ends", async () => {
+      const pipelineId = await schedule(ada);
+      const [session] = await live(pipelineId);
+      const promote = async (who: Person, systemPrompt: string) => {
+        const { id } = await db.abTest.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, agentId: await agentId(), name: "t", status: "COMPLETED" } });
+        const { id: winnerVariantId } = await db.abTestVariant.create({ data: { testId: id, name: "A", config: { systemPrompt } } });
+        await db.abTest.update({ where: { id }, data: { winnerVariantId } });
+        expect((await http(who, "POST", `/ab-tests/${id}/promote-winner`, {})).status).toBe(200);
+      };
+      await promote(ada, "her variant");
+      expect(await owner(pipelineId)).toBe(ada.userId);
+      expect((await live(pipelineId)).map(s => s.id)).toEqual([session.id]);
+      await promote(bo, "his variant");
       expect(await owner(pipelineId)).toBeNull();
       expect(await why(session.id)).toMatchObject({ reason: "agent_changed" });
     });

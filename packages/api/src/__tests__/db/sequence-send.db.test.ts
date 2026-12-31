@@ -250,20 +250,58 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect((await other.enroll(other.sequence.id, (await contactWith(other.companyId, first)).id)).error).toBeUndefined();
   }, 60_000);
 
+  /** The recipient presses the button behind the link of a mail to this address. */
+  async function followLink(tenantId: string, email: string) {
+    const { unsubscribeRouter } = await import("../../modules/outreach/unsubscribe.router");
+    const { createUnsubscribeToken } = await import("../../lib/unsubscribe-token");
+    const { stack } = (unsubscribeRouter as Router & { stack: any[] }).stack.find((l) => l.route?.methods.post).route;
+    const [scope, handle] = [stack[0].handle, stack.at(-1).handle];
+    await new Promise<void>((done, failed) => {
+      const res = { status: (code: number) => { expect(code).toBe(200); return res; }, json: () => done() };
+      const req = { query: { token: createUnsubscribeToken(tenantId, email) } };
+      scope(req, res, (e: unknown) => (e ? failed(e) : void handle(req, res, failed)));
+    });
+  }
+  const refused = { statusCode: 409, code: "RECIPIENT_SUPPRESSED" };
+
   it("the link in a mail: what was enrolled for that address ends, also when the contact has another one by now", async () => {
     const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
     const first = t.contact.email!;
     const { answer } = await t.enroll();
     await db.contact.update({ where: { id: t.contact.id }, data: { email: `now-${t.userId}@example.invalid` } });
-    const { stopEnrollments, suppressEmail } = await import("../../lib/email-suppression");
-    const ended = await runWithTenant(t.tenantId, async () => {
-      await suppressEmail(t.tenantId, first, "UNSUBSCRIBE");
-      return stopEnrollments(t.tenantId, first);
-    });
-    expect(ended).toBe(1);
+    await followLink(t.tenantId, first);
     expect((await t.row(answer.id)).status).toBe("UNSUBSCRIBED");
-    expect((await t.enroll((await t.newSequence()).id)).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
+    expect(await t.logs("outreach.unsubscribe_public")).toMatchObject([{ details: { enrollmentsUnsubscribed: 1 } }]);
+    expect((await t.enroll((await t.newSequence()).id)).error).toMatchObject(refused);
     expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it.each(["the earlier", "the present", "the only"])("the link in a mail to %s address, when every sequence has ended: all addresses are covered", async (which) => {
+    const wait = [{ ...mail(0, "Later"), delayHours: 1 }];
+    const [t, other] = [await setup(), await setup(wait)];
+    const first = t.contact.email!;
+    const [now, later] = [`now-${t.userId}@example.invalid`, `later-${t.userId}@example.invalid`];
+    const move = (email: string) => db.contact.update({ where: { id: t.contact.id }, data: { email } });
+    const { answer } = await t.enroll();
+    await ends(t, answer.id, "COMPLETED");
+    if (which !== "the only") await move(now);
+    if (which === "the present") await ends(t, (await t.enroll((await t.newSequence()).id)).answer.id, "COMPLETED");
+    const mails = sendEmail.mock.calls.length;
+    await followLink(t.tenantId, which === "the present" ? now : first);
+    const { id: next } = await db.outreachSequence.create({ data: { companyId: t.companyId, name: "next", channel: "EMAIL", steps: wait as never } });
+    const enrollAt = async (email: string) =>
+      (await t.enroll(next, (await db.contact.create({ data: { companyId: t.companyId, name: "Again", email } })).id)).error;
+    expect(await enrollAt(first)).toMatchObject(refused);
+    if (which !== "the only") expect(await enrollAt(now)).toMatchObject(refused);
+    expect((await t.enroll(next)).error).toMatchObject(refused);
+    await move(later);
+    expect((await t.enroll(next)).error).toMatchObject(refused);
+    // What ended by itself still reads so, and nobody else is touched.
+    expect((await t.row(answer.id)).status).toBe("COMPLETED");
+    expect(await enrollAt(`somebody-${t.userId}@example.invalid`)).toBeUndefined();
+    const theirs = await db.contact.create({ data: { companyId: other.companyId, name: "Theirs", email: first } });
+    expect((await other.enroll(other.sequence.id, theirs.id)).error).toBeUndefined();
+    expect(sendEmail).toHaveBeenCalledTimes(mails);
   }, 60_000);
 
   it("a mail that may have gone out counts toward the three unanswered ones, once, and a reply takes one off", async () => {

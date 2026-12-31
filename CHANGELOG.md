@@ -12,7 +12,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner
   agreed to; a change by somebody else ends that session. The lock of an agent holds the sequences it
   enrolled, an opt-out covers every address an enrollment was made for, and a mail whose delivery is
-  uncertain counts as unanswered. All of it behind switches that are OFF. No migration.
+  uncertain counts as unanswered. Behind switches that are OFF, except the two ways to unsubscribe, which are always
+  open and now put every address of the contact on the list. No migration.
 
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The

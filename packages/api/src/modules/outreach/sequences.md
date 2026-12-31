@@ -32,9 +32,10 @@ While something is missing, enrolling is refused and a queued step is dropped wi
 Only email steps are sent. LinkedIn, X and TikTok steps are logged as `outreach.step_skipped`: they are work for a person.
 
 An opt-out is for the person: the link in a mail and the unsubscribe route both put the address on the suppression list and end its
-other sequences. Marking a reply afterwards does not take it back. A contact may have had other addresses: the route puts every address
-the contact was enrolled with on the list, and the link also ends what was enrolled for its address when the contact has another one
-by now, which then counts as opted out too.
+other sequences. Marking a reply afterwards does not take it back. A contact may have had other addresses: both put the present address
+of the contact and every one it was enrolled with on the list, whether those sequences still run or have ended. The link does so for
+every contact that has its address now or was enrolled with it. A contact that was enrolled once stays opted out at an address it gets
+later.
 
 When a mail was refused, or it is not certain whether it was accepted, the enrollment is PAUSED with `delivery_uncertain` and the mail
 is never repeated.
@@ -58,5 +59,6 @@ in a row (about 75 minutes), the switch was off when the step was due, or the qu
 - An enrollment PAUSED for any other reason has no route back.
 - No screen shows the reason of a pause or offers to start it again; it stands in the activity log.
 - A signed approval on a paired phone does not carry the text of the mails.
-- The lock of an agent that was deleted afterwards cannot be released any more: what it enrolled stays held.
+- The lock of an agent that was deleted afterwards cannot be released any more: what it enrolled stays held. When the record does not name
+  the agent, a deleted agent is not among those that are asked, and its lock holds nothing.
 - An address a contact had before it was ever enrolled is not known to an opt-out: nothing was mailed there by a sequence.
