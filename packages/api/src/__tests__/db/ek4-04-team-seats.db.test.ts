@@ -18,6 +18,8 @@ const DAY = 86_400_000;
 
 const stripe = vi.hoisted(() => ({
   subscription: null as null | Record<string, any>,
+  /** What Stripe says about the subscription on record, when that is not simply `subscription`. */
+  said: null as null | { state: "unread" | "unknown" },
   updates: [] as { itemId: string; quantity: number; more: boolean }[],
   checkout: [] as number[],
   read: null as null | (() => Promise<void>),
@@ -31,7 +33,7 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
     await new Promise(go => setTimeout(go, 100));
   },
   getInvoiceChange: async (_c: unknown, id: string) => ({ subscriptionId: stripe.subscription!.id, ...stripe.invoices[id] }),
-  askSubscription: async () => (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
+  askSubscription: async () => stripe.said ?? (stripe.subscription ? { state: "found", subscription: stripe.subscription } : { state: "none" }),
   createCustomer: async () => `cus_${randomUUID()}`,
   createCheckoutSession: async (...args: unknown[]) => { stripe.checkout.push(args[5] as number); return "https://checkout.example.invalid"; },
 }));
@@ -45,6 +47,10 @@ const apple = {
   chain: "", boughtDaysAgo: 1, environment: "Production", seats: 0, management: "DEVELOPER", ownership: "PURCHASED", down: false,
   product: "com.braavolabs.team.monthly", graceEnds: 0,
   claims: new Map<string, string>(), requests: [] as string[],
+  /** The seat a request got, also after it was taken back: a repeated request hears the same answer. */
+  given: new Map<string, string>(),
+  /** The seat is claimed, and the answer never arrives. */
+  mute: false,
   /** Holds the next claim until go(). */
   slow: null as Promise<void> | null, go: () => {}, waiting: 0,
 };
@@ -78,11 +84,13 @@ function appleServer(url: string, init?: RequestInit): Response {
   if (init?.method === "POST") {
     const { requestIdentifier } = JSON.parse(String(init.body)) as { requestIdentifier: string };
     apple.requests.push(requestIdentifier);
-    if (!apple.claims.has(requestIdentifier)) {
+    if (!apple.given.has(requestIdentifier)) {
       if (apple.claims.size >= apple.seats - 1) return json({ errorCode: 4000251 }, 400);
       apple.claims.set(requestIdentifier, randomUUID());
+      apple.given.set(requestIdentifier, apple.claims.get(requestIdentifier)!);
     }
-    return json({ seatClaimId: apple.claims.get(requestIdentifier) });
+    if (apple.mute) return json({ errorCode: 5000001 }, 500);
+    return json({ seatClaimId: apple.given.get(requestIdentifier) });
   }
   return json({ totalSeatCount: apple.seats, availableSeatCount: apple.seats - 1 - apple.claims.size, assignedSeatClaimIds: [...apple.claims.values()] });
 }
@@ -159,7 +167,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
     vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "");
     Object.assign(stripe, { subscription: null, updates: [], checkout: [] });
-    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, product: "com.braavolabs.team.monthly", graceEnds: 0, claims: new Map(), requests: [], slow: null, waiting: 0 });
+    Object.assign(apple, { chain: String(Math.floor(Math.random() * 1e15)), boughtDaysAgo: 1, environment: "Production", seats: 3, management: "DEVELOPER", ownership: "PURCHASED", down: false, product: "com.braavolabs.team.monthly", graceEnds: 0, claims: new Map(), given: new Map(), mute: false, requests: [], slow: null, waiting: 0 });
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
@@ -388,6 +396,79 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
     expect(await start(seed, b)).toBe("may start");
     vi.stubEnv("TEAM_SEATS", "true");
     expect([await start(seed, a), await start(seed, b)]).toEqual(["may start", "403 SEAT_REQUIRED"]);
+  });
+
+  /** A bought group of three seats whose two claims reached Apple, but no answer reached us. */
+  async function unanswered() {
+    const people = await team();
+    const { seed, owner } = people;
+    apple.mute = true;
+    expect((await call(owner, "POST", "/billing/iap/verify", { provider: "apple", receipt: apple.chain, productId: "com.braavolabs.team.monthly" })).status).toBe(200);
+    apple.mute = false;
+    const log = async (action: string) => (await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action } })).map(r => r.details as Record<string, string>);
+    const open = await log("team_seats.claim");
+    expect([open.length, open.every(d => d.phase === "requested"), apple.claims.size]).toEqual([2, true, 2]);
+    /** Apple takes the seat of this member back. */
+    const takeBack = (p: Person) => {
+      const { requestId } = open.find(d => d.userId === p.id)!;
+      const seat = apple.claims.get(requestId!)!;
+      apple.claims.delete(requestId!);
+      return seat;
+    };
+    const notify = (ids: string[], notificationUUID = randomUUID()) => call(null, "POST", "/billing/iap/apple/notify", { signedPayload: jws({ notificationUUID, signedDate: Date.now(),
+      notificationType: "UNCLAIM_SEATS", unclaimInfo: { bundleId: process.env.APPLE_BUNDLE_ID, environment: "Production", originalTransactionId: apple.chain, unclaimSeatIds: ids } }) });
+    return { ...people, log, takeBack, notify };
+  }
+
+  it("a seat the App Store takes back before its claim was answered is gone with the answer", async () => {
+    const { seed, owner, a, b, c, log, takeBack, notify } = await unanswered();
+    apple.down = true;
+    const seat = takeBack(b);
+    // Accepted at once, however often it is said: Apple does not have to say it until the claim is answered.
+    const delivery = randomUUID();
+    for (const id of [delivery, delivery, randomUUID()]) expect((await notify([seat], id)).status).toBe(200);
+    expect(await log("team_seats.unclaimed")).toEqual([{ seatClaimId: seat }]);
+    // Nobody can say yet whose seat it is.
+    expect([await start(seed, a), await start(seed, b)]).toEqual(["may start", "may start"]);
+
+    apple.down = false;
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body).toMatchObject({ store: "ok", capacity: 3 });
+    // The seat is free for the next one on the list, and no seat is claimed twice.
+    expect([await start(seed, a), await start(seed, b), await start(seed, c)]).toEqual(["may start", "403 SEAT_REQUIRED", "may start"]);
+    expect([apple.claims.size, new Set(apple.requests).size]).toEqual([2, 3]);
+    expect((await log("team_seats.claim")).filter(d => d.userId === b.id).map(d => d.phase).sort()).toEqual(["claimed", "released", "requested"]);
+
+    // Said once more, or given a new seat afterwards: the old message takes nothing.
+    expect((await notify([seat])).status).toBe(200);
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("none");
+    const { revision } = await seats(owner);
+    expect((await change(owner, revision, ["revoke", c], ["assign", b])).body).toMatchObject({ result: "applied", store: "ok" });
+    expect((await notify([seat])).status).toBe(200);
+    expect([await start(seed, b), await start(seed, c), apple.claims.size]).toEqual(["may start", "403 SEAT_REQUIRED", 2]);
+  });
+
+  it("one message about an answered and an unanswered seat takes both, also while Team seats are off", async () => {
+    const { seed, owner, a, b, log, takeBack, notify } = await unanswered();
+    // The answer for a arrives, the one for b does not.
+    const [seatA, seatB] = [takeBack(a), takeBack(b)];
+    const { requestId } = (await log("team_seats.claim")).find(d => d.userId === a.id)!;
+    await db.activityLog.create({ data: { id: `seatclaim_${requestId}_claimed`, tenantId: seed.tenantId, actor: "system", action: "team_seats.claim", resource: "tenant",
+      resourceId: iapLedgerStreamId("apple", apple.chain), details: { requestId, userId: a.id, phase: "claimed", seatClaimId: seatA } } });
+    vi.stubEnv("TEAM_SEATS", "");
+    expect((await notify([seatA, seatB])).status).toBe(200);
+    vi.stubEnv("TEAM_SEATS", "true");
+    expect(await start(seed, a)).toBe("403 SEAT_REQUIRED");
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("ok");
+    expect([await start(seed, a), await start(seed, b)]).toEqual(["403 SEAT_REQUIRED", "403 SEAT_REQUIRED"]);
+  });
+
+  it("a seat taken back that is nobody's here leaves every open claim alone", async () => {
+    const { seed, owner, a, b, notify } = await unanswered();
+    apple.down = true;
+    expect((await notify([randomUUID()])).status).toBe(200);
+    apple.down = false;
+    expect((await call(owner, "POST", "/billing/seats/refresh")).body.store).toBe("ok");
+    expect([await start(seed, a), await start(seed, b), apple.claims.size]).toEqual(["may start", "may start", 2]);
   });
 
   it.each(["unchanged", "renewed"])("the acting check counts the seats again (%s), and asks later when Apple cannot count", async (answer) => {
@@ -810,9 +891,20 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
       await plan({ legacyPlan });
       expect(await sale()).toEqual([false, 200]);
     }
-    // An id Stripe proves to be of nothing that runs stands in nobody's way.
+    // An id Stripe proves to be of nothing that runs stands in nobody's way, here and on the phone.
     await plan({ plan: "FREE", stripeSubscriptionId: `sub_${randomUUID()}` });
-    expect(await sale()).toEqual([true, 200]);
+    expect(await sale()).toEqual([false, 200]);
+    for (const [status, answer] of [["canceled", [false, 200]], ["active", [true, 409]], ["unpaid", [true, 409]]] as const) {
+      stripe.subscription = { id: "sub_x", status };
+      expect(await sale()).toEqual(answer);
+    }
+    stripe.subscription = null;
+    // Not proven, so nothing is sold. Asking again helps only where Stripe did not answer.
+    for (const [state, status] of [["unread", 503], ["unknown", 409]] as const) {
+      stripe.said = { state };
+      expect(await sale()).toEqual([true, status]);
+    }
+    stripe.said = null;
     await plan({ stripeSubscriptionId: null });
     const mobile = await db.mobileSubscription.create({ data: { tenantId, provider: "google", productId: "p", originalTransactionId: googleId(), status: "active",
       planTier: "INDIVIDUAL", startedAt: new Date(), expiresAt: new Date(Date.now() + DAY) } });
