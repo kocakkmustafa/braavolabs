@@ -62,7 +62,7 @@ Promise<{ computerSteps?: { steps: ComputerStepLine[]; /** Older ones are left o
     const steps = rows.slice(0, maxLines).reverse().flatMap(row => lineOf(row, now) ?? []);
     if (!steps.length) return {};
     // A computer can still report after the wait for it was over: what it settled then counts, whatever was said before.
-    const open = steps.filter(s => s.result === "unknown" || s.result === "stopped");
+    const open = steps.filter(s => ["unknown", "stopped", "not_started", "expired"].includes(s.result));
     const settled = open.length ? await tx.executionEffect.findMany({ where: { tenantId, settledAt: { not: null }, resultHash: { not: abandonedResultHash },
       assignment: { tenantId, runId: { in: open.map(s => s.id) } } }, select: { outcome: true, assignment: { select: { runId: true } } } }) : [];
     for (const s of open) {

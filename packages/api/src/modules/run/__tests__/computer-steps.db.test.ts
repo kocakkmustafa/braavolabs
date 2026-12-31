@@ -144,7 +144,9 @@ describe.skipIf(!hasTestDb)("the computer steps of a run", () => {
     await reported(await asked(effect("key", "return"), texts.stopped), "failed");
     await reported(await asked(effect("key", "return"), texts.unknown), "failed", abandonedResultHash);
     await reported(await asked(effect("key", "return"), texts.done), "succeeded");
-    expect((await lines())!.map(l => l.result)).toEqual(["sent", "failed", "unknown", "done"]);
+    await reported(await asked(effect("key", "return"), texts.not_started), "succeeded");
+    await reported(await asked(effect("key", "return"), texts.expired), "succeeded");
+    expect((await lines())!.map(l => l.result)).toEqual(["sent", "failed", "unknown", "done", "sent", "sent"]);
   });
 
   it("a run without computer steps answers as before, and so does every run while the switch is off", async () => {
