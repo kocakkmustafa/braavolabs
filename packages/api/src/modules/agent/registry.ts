@@ -10,9 +10,9 @@ import { withMemoryTool } from "../memory/access";
 import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
-  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
+  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_FORMAT, SPEECH_MODEL, SPEECH_TIMEOUT_MS, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
   callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
-  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderJson,
+  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderBytes, readProviderJson,
 } from "./paid-tools";
 
 export interface ToolMeta {
@@ -1305,7 +1305,7 @@ registerTool({
 
 registerTool({
   name: "text_to_speech",
-  description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration.",
+  description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration. The sound is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -1320,6 +1320,8 @@ registerTool({
     const { companyId } = input as { companyId: string };
     // the SAME normaliser the estimate prices: text up to 5000 characters, a plain voice id (it goes into the request path)
     const n = normalizeSpeechInput(input);
+    const tenantId = getToolCallContext()?.tenantId;
+    if (!tenantId) throw new Error("No workspace to keep the sound for");
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "ELEVENLABS");
     if (!creds) {
@@ -1330,18 +1332,22 @@ registerTool({
         draft: { text: n.text, voiceId: n.voiceId, note: "Audio will be generated once ElevenLabs is connected" },
       };
     }
-    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}`, {
+    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}?output_format=${SPEECH_FORMAT}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "xi-api-key": creds.apiKey },
-      body: JSON.stringify({ text: n.text, model_id: "eleven_monolingual_v1" }),
+      body: JSON.stringify({ text: n.text, model_id: SPEECH_MODEL }),
     }, SPEECH_TIMEOUT_MS);
     if (!call.ok) return call.failure;
-    return {
-      status: "COMPLETED",
-      message: "Audio generated successfully",
-      contentType: call.response.headers.get("content-type"),
-      size: call.response.headers.get("content-length"),
-    };
+    // The answer is the sound itself. It is paid from here on: without it the outcome is unknown, never "completed".
+    const { MEDIA_MAX_BYTES, keepSound } = await import("../media/media-assets");
+    const sound = await readProviderBytes(call.response, MEDIA_MAX_BYTES);
+    if (!sound.ok) return sound.failure;
+    const kept = await keepSound({ tenantId, companyId }, sound.bytes).catch((err: unknown) => {
+      logger.error({ errInfo: errorForLog(err), companyId }, "A generated sound could not be kept");
+      return null;
+    });
+    if (!kept) return { status: "UNKNOWN", error: "the provider answered, but no sound could be kept" };
+    return { status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString() };
   },
 });
 
