@@ -140,8 +140,8 @@ BEGIN
   END IF;
 END $$;
 
--- Schema batch 3 (ENT-03): the runtime role issues and spends skill install approvals only
--- through the two definers. The table keeps the blanket DML grant above (app-role-verify
+-- Schema batch 3 (ENT-03): the runtime role issues, spends and clears skill install approvals only
+-- through the definers. The table keeps the blanket DML grant above (app-role-verify
 -- expects it on every table); its guard trigger refuses every write whose current_user is not
 -- the table owner.
 DO $$
@@ -151,5 +151,9 @@ BEGIN
   END IF;
   IF to_regprocedure('public.consume_skill_install_approval(text,text,text,text)') IS NOT NULL THEN
     GRANT EXECUTE ON FUNCTION public.consume_skill_install_approval(text,text,text,text) TO aicos_app;
+  END IF;
+  -- Retention: the only way a row goes, 30 days after its expiry; it takes no argument.
+  IF to_regprocedure('public.delete_expired_skill_install_approvals()') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION public.delete_expired_skill_install_approvals() TO aicos_app;
   END IF;
 END $$;

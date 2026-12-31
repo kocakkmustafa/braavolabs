@@ -3653,7 +3653,7 @@ model CodingCompletionAttestation {
 
 // ENT-03: single-use skill install approval bound to tenant, user and decision digest.
 // Written only by issue_skill_install_approval / consume_skill_install_approval
-// (definers); the runtime role reads it.
+// (definers) and deleted by delete_expired_skill_install_approvals 30 days after its expiry; the runtime role reads it.
 model SkillInstallApproval {
   id             String    @id
   tenantId       String    @map("tenant_id")

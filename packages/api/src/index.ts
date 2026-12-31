@@ -117,6 +117,7 @@ import { initIapReverifySweeper, stopIapReverifySweeper } from "./modules/billin
 import { initHoldSettlement, stopHoldSettlement } from "./lib/hold-settlement";
 import { initSubscriptionEndSweeper, stopSubscriptionEndSweeper } from "./modules/billing/subscription-end";
 import { initConversationSweep, stopConversationSweep } from "./modules/research/conversation-sweep";
+import { initApprovalCleanup, stopApprovalCleanup } from "./modules/skill-install/approval-cleanup";
 
 // Import tool registry to trigger tool registration on startup
 import "./modules/agent/registry";
@@ -474,6 +475,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initSubscriptionEndSweeper(); // ends web subscriptions of deleted accounts that the provider has not confirmed yet
   initHoldSettlement(); // MAL-01: closes stale open holds at their worst case; with PROVIDER_SPEND_CAP off it only looks while none is open
   initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
+  initApprovalCleanup(); // ENT-03: no-op unless SKILL_INSTALL_APPROVAL_CLEANUP=true; deletes install approvals 30 days after their expiry
 
   // Initialize the external-automation poller (30s tick) — mirrors connected
   // n8n/Make/Zapier executions into ExternalRun for the unified dashboard.
@@ -551,6 +553,7 @@ process.on("SIGTERM", async () => {
   stopSubscriptionEndSweeper();
   stopHoldSettlement();
   stopConversationSweep();
+  stopApprovalCleanup();
   stopExternalPoller();
   await stopHealthAlerts();
   stopKnowledgeSelectionSweep?.();

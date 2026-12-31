@@ -19,9 +19,12 @@ import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { makeTarGz } from "../../modules/skills-registry/__tests__/tar-fixture";
 import { publicKeyB64, signRotation, verifyCanonical } from "../../modules/skills-registry/signing";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dbTestsRequired, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 
 const CLI_DIST = process.env.BRAAVO_CLI_DIST;
+if (dbTestsRequired && !CLI_DIST) {
+  throw new Error("BRAAVO_CLI_DIST is unset while CI=true/REQUIRE_DB_TESTS=1: the CLI-to-platform test must run in CI, not skip.");
+}
 
 /** Runs the real command line in an empty home against `api`. */
 function commandLine(root: string, api: string, token: string, active: string, standby: string) {
@@ -31,8 +34,9 @@ function commandLine(root: string, api: string, token: string, active: string, s
   symlinkSync(resolve(CLI_DIST!, "../node_modules"), join(root, "cli", "node_modules"), "junction");
   const pin = (file: string, name: string, value: string) => {
     const path = join(dist, "daemon", file), text = readFileSync(path, "utf8");
-    expect(text).toContain(`exports.${name} = "";`);
-    writeFileSync(path, text.replace(`exports.${name} = "";`, `exports.${name} = ${JSON.stringify(value)};`));
+    const line = new RegExp(`exports\\.${name} = "[^"]*";`);
+    expect(text).toMatch(line);
+    writeFileSync(path, text.replace(line, `exports.${name} = ${JSON.stringify(value)};`));
   };
   pin("skill-registry-key.js", "SKILL_REGISTRY_PUBLIC_KEY", active);
   pin("skill-registry-pins.js", "SKILL_REGISTRY_STANDBY_KEY", standby);
