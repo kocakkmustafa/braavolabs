@@ -171,5 +171,38 @@ describe("MAL-04 p spend stop", () => {
       expect(runSpendStop(run(B("company"), [manager, worker]), "co")).toBeNull();
       expect(runSpendStop(run(B("company"), [worker]), "co")).toBeNull();
     });
+
+    describe("the limit to raise is named for the three limits with a setter, each its own", () => {
+      const by = (agentId: string | null, row: ReturnType<typeof step>) => ({ ...row, agentId });
+      const refusedBy = (scope: string, ...agents: (string | null)[]) => runSpendStop(
+        run("Step failed: " + B(scope), agents.map((a, i) => by(a, step(i, "FAILED", B(scope))))), "co", "pipe");
+
+      it("company, project and agent answer their own id only", () => {
+        expect(refusedBy("company", "ag-1")).toEqual(stop("company", "co"));
+        expect(refusedBy("project", "ag-1")).toEqual({ ...stop("project"), raiseProjectId: "pipe" });
+        expect(refusedBy("agent", "ag-1")).toEqual({ ...stop("agent"), raiseAgentId: "ag-1" });
+      });
+
+      it.each(["tenant", "run", "job"])("a refusal by the %s limit offers nothing", (scope) => {
+        expect(refusedBy(scope, "ag-1")).toEqual(stop(scope));
+      });
+
+      it("agent limit: one agent in two steps is named; two agents, or a step whose agent is gone, are not", () => {
+        expect(refusedBy("agent", "ag-1", "ag-1")).toEqual({ ...stop("agent"), raiseAgentId: "ag-1" });
+        expect(refusedBy("agent", "ag-1", "ag-2")).toEqual(stop("agent"));
+        expect(refusedBy("agent", "ag-1", null)).toEqual(stop("agent"));
+        expect(refusedBy("agent", null)).toEqual(stop("agent"));
+      });
+
+      it("agent limit: neither a finished step nor an older attempt lends its agent", () => {
+        const steps = [by("ag-9", step(0, "COMPLETED", null)), by("ag-8", step(1, "FAILED", "boom")), by("ag-1", step(1, "FAILED", B("agent")))];
+        expect(runSpendStop(run("Step failed: " + B("agent"), steps), "co", "pipe")).toEqual({ ...stop("agent"), raiseAgentId: "ag-1" });
+      });
+
+      it("hierarchical run: the manager is the agent, not a refused worker", () => {
+        const steps = [by("boss", step(0, "FAILED", B("agent"))), by("worker", step(2, "FAILED", B("agent")))];
+        expect(runSpendStop(run(B("agent"), steps), "co", "pipe")).toEqual({ ...stop("agent"), raiseAgentId: "boss" });
+      });
+    });
   });
 });
