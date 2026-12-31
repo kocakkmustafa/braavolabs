@@ -1272,6 +1272,12 @@ html.light .bv-metric-delta.neutral { background: rgba(15,23,42,0.04); }
   .bv-twocol-main .interactive-row { flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
   .bv-twocol-main .interactive-row > :first-child { flex: 1 1 100%; }
   .bv-twocol-main .interactive-row .truncate { white-space: normal; }
+  /* The head of a file: its buttons move below the name, and a small button never cuts its word. */
+  .bv-twocol-main .bv-glass > .flex.border-b,
+  .bv-twocol-main .bv-glass > .flex.border-b > .flex,
+  .bv-twocol-main .interactive-row > .flex { flex-wrap: wrap; gap: 8px; }
+  .bv-twocol-main .bv-btn-sm { white-space: nowrap; }
+  .bv-twocol-main .interactive-row > .flex { flex-shrink: 1; min-width: 0; margin-inline-start: 0; }
   /* Under each other nothing is pushed down to stay in view: it would cover the foot of the page. */
   .bv-twocol-side > .bv-glass { top: 0; }
 }

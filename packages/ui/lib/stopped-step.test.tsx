@@ -27,16 +27,17 @@ async function open(file: string, params: Record<string, string>, status: string
   return { marks, says };
 }
 
-describe.each(PAGES)("a step of a run that is over (%s)", (file, params) => {
-  it.each(["CANCELLED", "FAILED"])("does not show as running when the run is %s", async (status) => {
-    const page = await open(file, params, status);
+describe.each(PAGES)("a step whose row says RUNNING (%s)", (file, params) => {
+  it("does not show as running when the run is cancelled", async () => {
+    const page = await open(file, params, "CANCELLED");
     expect(page.says("running")).toBe(false);
     expect(page.marks()).toBe(0);
     expect(page.says("cancelled")).toBe(true);
   });
 
-  it("still shows as running while the run goes on", async () => {
-    const page = await open(file, params, "RUNNING");
+  // A step of a run that is over can be run again: the run stays failed or completed while that step works.
+  it.each(["RUNNING", "FAILED", "COMPLETED"])("shows as running when the run is %s", async (status) => {
+    const page = await open(file, params, status);
     expect(page.says("running")).toBe(true);
     expect(page.marks()).toBeGreaterThan(0);
   });

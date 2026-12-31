@@ -1,4 +1,5 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
+import { readdirSync } from "node:fs";
 import { UI } from "./ports";
 
 /**
@@ -15,7 +16,7 @@ const bundle = {
   hooks: [{ event: "cron", description: "Send the weekly summary every Monday morning", fileName: "weekly.sh", content: "echo invented" }],
 };
 
-test("export page: bundle and summary fit a phone", async ({ page }, info) => {
+async function open(page: Page) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript(() => {
     localStorage.setItem("cookie_consent", "essential-only");
@@ -33,7 +34,12 @@ test("export page: bundle and summary fit a phone", async ({ page }, info) => {
 
   await page.goto(`${UI}/companies/c1/export`);
   await expect(page.getByText(bundle.skills[0]!.name)).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
   await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => undefined))));
+}
+
+test("export page: bundle and summary fit a phone", async ({ page }, info) => {
+  await open(page);
   await info.attach("export-phone", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
   if (process.env.E2E_SHOT_DIR) await page.screenshot({ fullPage: true, path: `${process.env.E2E_SHOT_DIR}/export-phone.png` });
 
@@ -50,3 +56,55 @@ test("export page: bundle and summary fit a phone", async ({ page }, info) => {
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+/**
+ * In every language, at the narrowest phones: no word of the page's two columns is cut in the middle, each small button keeps its
+ * words on one line, and nothing runs off the side. Chinese, Japanese and Korean may break between any two letters.
+ */
+// Every language the app serves: the old `es` file is answered with `es-419`.
+const locales = readdirSync("packages/ui/messages").map((file) => file.replace(/\.json$/, "")).filter((locale) => locale !== "es");
+for (const width of [320, 360]) {
+  for (const locale of locales) {
+    test(`export page: words stay whole (${locale}, ${width})`, async ({ context, page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await context.addCookies([{ name: "NEXT_LOCALE", value: locale, url: UI }]);
+      await open(page);
+      await expect(page.locator("html")).toHaveAttribute("lang", locale);
+      const faults = await page.evaluate((anyBreak) => {
+        const out: string[] = [];
+        const lines = (range: Range) => new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+        for (const column of document.querySelectorAll(".bv-twocol-main, .bv-twocol-side")) {
+          const walker = document.createTreeWalker(column, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const holder = node.parentElement!;
+            // File names and the file's own text may break anywhere; icons are not words.
+            if (holder.closest(".bv-mono, .material-symbols-outlined, pre")) continue;
+            const button = holder.closest(".bv-btn-sm");
+            const text = node.textContent!;
+            const range = document.createRange();
+            if (button) {
+              range.selectNodeContents(node);
+              if (lines(range) > 1) out.push(`button on two lines: ${text}`);
+            } else if (!anyBreak) {
+              for (const word of text.matchAll(/[^\s\-\u2010/]+/g)) {
+                range.setStart(node, word.index);
+                range.setEnd(node, word.index + word[0].length);
+                if (lines(range) > 1) out.push(`word cut: ${word[0]}`);
+              }
+            }
+          }
+          for (const element of column.querySelectorAll("button, .bv-pill, .bv-title")) {
+            const box = element.getBoundingClientRect();
+            if (box.left < -1 || box.right > innerWidth + 1) out.push(`off the side: ${element.textContent}`);
+          }
+        }
+        if (document.documentElement.scrollWidth > innerWidth) out.push("the page scrolls sideways");
+        return out;
+      }, /^(ja|ko|zh)/.test(locale));
+      if (faults.length) await page.screenshot({ fullPage: true, path: `/tmp/shots/bad-${locale}-${width}.png` });
+      if (faults.length) console.log(await page.evaluate(() => [...document.querySelectorAll("body *")].filter((e) => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map((e) => `${e.tagName}.${e.className} ${Math.round(e.getBoundingClientRect().right)}`).join("\n")));
+      expect(faults).toEqual([]);
+      if (process.env.E2E_SHOT_DIR) await page.screenshot({ fullPage: true, path: `${process.env.E2E_SHOT_DIR}/export-${locale}-${width}.png` });
+    });
+  }
+}
