@@ -120,3 +120,11 @@ it("BRA-298 requires explicit API opt-in and defaults off in compose", async () 
   const compose = readFileSync(join(__dirname, "../../../../../ENV/compose.prod.yaml"), "utf8");
   expect(compose).toContain("IAP_SILENT_RESTORE_ENABLED: ${IAP_SILENT_RESTORE_ENABLED:-false}");
 });
+
+it("the switch that compares a purchase with its account: a mistyped value stops the boot, compose passes it, off", async () => {
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ IAP_ACCOUNT_TOKEN_CHECK: value })).IAP_ACCOUNT_TOKEN_CHECK).toBe(value);
+  for (const value of ["1", "TRUE"]) await expect(loadEnv({ IAP_ACCOUNT_TOKEN_CHECK: value })).rejects.toThrow();
+  const root = join(__dirname, "../../../../..");
+  expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8")).toContain("IAP_ACCOUNT_TOKEN_CHECK: ${IAP_ACCOUNT_TOKEN_CHECK:-false}");
+  expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^IAP_ACCOUNT_TOKEN_CHECK=false$/m);
+});

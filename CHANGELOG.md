@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
+  App Store or Google Play returns with a purchase is compared with the workspace and the person: another
+  account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic
+  check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. Ends and
+  refunds are always applied, and a purchase without a token is handled as before. OFF by default; the phone app
+  sends the token behind its own switch. A chain that another workspace holds answers that same 409 under the
+  restricted database role too. No migration.
+
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
   hears `sent`, the step and the audit say that the effect was not checked, its output has
@@ -15,6 +23,7 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   same. The default model of Kimi is `kimi-k3.1-pro` and that of an own endpoint `gpt-6-sol`, asked in the
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a
