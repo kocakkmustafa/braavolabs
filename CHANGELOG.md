@@ -103,6 +103,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
 
+- **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
+  The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
+  agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
+  0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
+  as off. The tool stays closed for every plan. No migration.
+
 ## 2026-07-18
 
 ### Fixed

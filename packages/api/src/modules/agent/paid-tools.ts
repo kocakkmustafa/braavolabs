@@ -6,8 +6,8 @@
  * share the same normaliser (the handler sends the normalised value, the estimate prices it); a field of the wrong type is refused
  * (PaidInputError), never "clamped" into something else. A throw here is a refusal in the core (the call is not run, no card).
  *
- * PRICES: every figure below is a named constant and an UPPER-BOUND ESTIMATE. Image and video: read on 2026-12-31 (sources beside
- * them), never tried with a real call. Speech and research: NOT VERIFIED. All are verified before EXACT_ACTION_APPROVAL is opened
+ * PRICES: every figure below is a named constant and an UPPER-BOUND ESTIMATE. Image, video and speech: read on 2026-12-31 (sources
+ * beside them), never tried with a real call. Research: NOT VERIFIED. All are verified before EXACT_ACTION_APPROVAL is opened
  * (and before the plan tier `paid` is opened, a founder decision). Nothing here runs while the flag is off.
  */
 import { RESEARCH_LIMITS } from "../research/research-limits";
@@ -52,11 +52,21 @@ export const VIDEO_MAX_SECONDS = 10;
 export const VIDEO_PROMPT_MAX_CHARS = 1000;
 /** Used when no duration was given. */
 export const VIDEO_DEFAULT_SECONDS = 5;
-/** text_to_speech (ElevenLabs): per character (UTF-16 unit, `text.length`). */
+/**
+ * text_to_speech. eleven_multilingual_v2 is the model ElevenLabs names for those that asked for its first ones (docs/changelog/2026/6/8);
+ * it takes 10,000 characters. One character costs one credit: 0.08 USD per 1,000 in the list for the API (elevenlabs.io/pricing/api),
+ * and more in some plans, where the customer's own rate counts. 0.30 is the rate lib/mediaPricing.ts names for the Creator plan and
+ * covers both. Request form and sound formats: ElevenLabs' own client, @elevenlabs/elevenlabs-js 2.86.0.
+ */
+export const SPEECH_MODEL = "eleven_multilingual_v2";
+/** 8 KB a second: 5000 characters are about 3 MB. Every plan has this format. */
+export const SPEECH_FORMAT = "mp3_44100_64";
+/** Per character (UTF-16 unit, `text.length`). */
 export const SPEECH_PRICE_USD_PER_CHAR = 0.0003;
 /** Longest text one call may carry; a longer text is refused (no card). */
 export const SPEECH_MAX_CHARS = 5000;
-export const SPEECH_DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"; // Rachel
+/** Talia, one of the voices ElevenLabs keeps in place of its default ones, which end on 2026-12-31 (its help page "What are Default voices?"). */
+export const SPEECH_DEFAULT_VOICE_ID = "OZ0L6eISlOejga3XjDFt";
 const VOICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 /** web_research_deep: the session cap is soft (a round can overshoot it), so the estimate is the clamped cap times this (BRA-340). */
 export const RESEARCH_ESTIMATE_MULTIPLIER = 1.5;
@@ -76,7 +86,8 @@ export function roundPaidEstimateMicros(micros: number): number {
 // ── provider call timeouts (ms) ──
 export const IMAGE_TIMEOUT_MS = 90_000;
 export const VIDEO_TIMEOUT_MS = 30_000;
-export const SPEECH_TIMEOUT_MS = 60_000;
+/** The whole sound has to arrive in it. ElevenLabs' own client waits 240 s. */
+export const SPEECH_TIMEOUT_MS = 120_000;
 
 const asRecord = (input: unknown): Record<string, unknown> => {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new PaidInputError("input must be an object");
@@ -200,4 +211,21 @@ export async function readProviderJson(response: Response): Promise<{ ok: true; 
   const obj = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
   if (obj.error) return { ok: false, failure: { status: "FAILED", error: "the provider reported an error" } };
   return { ok: true, data: obj };
+}
+
+/** The bytes of an accepted answer, at most `maxBytes`. Broken off, late or larger: UNKNOWN (the provider may have charged). */
+export async function readProviderBytes(response: Response, maxBytes: number): Promise<{ ok: true; bytes: Buffer<ArrayBuffer> } | { ok: false; failure: ProviderFailure }> {
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for await (const part of response.body ?? []) {
+      size += part.byteLength;
+      // leaving the loop cancels the rest of the answer
+      if (size > maxBytes) return { ok: false, failure: { status: "UNKNOWN", error: "the provider's answer is larger than can be kept" } };
+      parts.push(part);
+    }
+  } catch {
+    return { ok: false, failure: { status: "UNKNOWN", error: "the provider's answer could not be read" } };
+  }
+  return { ok: true, bytes: Buffer.concat(parts) };
 }

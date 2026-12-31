@@ -1,6 +1,6 @@
 /**
- * Pictures an agent made (`media_assets`). OpenAI's present image models answer with the picture itself, not with an address, so
- * the server keeps it: 30 days (the column's default), for the members of the company it was made for, behind the sign-in.
+ * Pictures and sounds an agent made (`media_assets`). OpenAI's present image models and ElevenLabs answer with the picture or the
+ * sound itself, not with an address, so the server keeps it: 30 days (the column's default), for the members of the company it was made for, behind the sign-in.
  */
 import type { Request, Response, NextFunction } from "express";
 import { memberCompany } from "../../lib/company-scope";
@@ -12,18 +12,30 @@ import { AppError } from "../../middleware/error";
 export const MEDIA_MAX_BYTES = 10 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const JPEG_START = Buffer.from([0xff, 0xd8, 0xff]);
+/** An MP3 begins with an ID3 tag, or with the first frame of its layer (MPEG 1, 2 or 2.5, layer III). */
+const isMp3 = (b: Buffer) => b.subarray(0, 3).toString("latin1") === "ID3" || (b[0] === 0xff && (b[1] & 0xe6) === 0xe2);
 
-export interface KeptPicture { mediaId: string; mime: string; sizeBytes: number; expiresAt: Date }
+interface Owner { tenantId: string; companyId: string }
+export interface KeptMedia { mediaId: string; mime: string; sizeBytes: number; expiresAt: Date }
 
 /** Keeps one JPEG. Null when it is none, is larger than 10 MB, or the company is not one of this tenant. */
-export async function keepPicture({ tenantId, companyId }: { tenantId: string; companyId: string }, base64: string): Promise<KeptPicture | null> {
+export async function keepPicture(owner: Owner, base64: string): Promise<KeptMedia | null> {
   if (base64.length > Math.ceil(MEDIA_MAX_BYTES / 3) * 4) return null;
   const bytes = Buffer.from(base64, "base64");
-  if (bytes.length > MEDIA_MAX_BYTES || !bytes.subarray(0, 3).equals(JPEG_START)) return null;
+  return bytes.subarray(0, 3).equals(JPEG_START) ? keep(owner, "image/jpeg", bytes) : null;
+}
+
+/** Keeps one MP3. Null when it is none, is larger than 10 MB, or the company is not one of this tenant. */
+export async function keepSound(owner: Owner, bytes: Buffer<ArrayBuffer>): Promise<KeptMedia | null> {
+  return isMp3(bytes) ? keep(owner, "audio/mpeg", bytes) : null;
+}
+
+async function keep({ tenantId, companyId }: Owner, mime: string, bytes: Buffer<ArrayBuffer>): Promise<KeptMedia | null> {
+  if (bytes.length > MEDIA_MAX_BYTES) return null;
   return runWithTenant(tenantId, () => tenantTx(async (tx) => {
     if (!await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { id: true } })) return null;
     const { id: mediaId, ...row } = await tx.mediaAsset.create({
-      data: { tenantId, companyId, mime: "image/jpeg", sizeBytes: bytes.length, bytes },
+      data: { tenantId, companyId, mime, sizeBytes: bytes.length, bytes },
       select: { id: true, mime: true, sizeBytes: true, expiresAt: true },
     });
     return { mediaId, ...row };

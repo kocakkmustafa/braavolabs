@@ -56,6 +56,8 @@ const NAMES = ["generate_image", "generate_video", "text_to_speech", "web_resear
 type Name = (typeof NAMES)[number];
 const MINUTE: Record<Name, number> = { generate_image: 5, generate_video: 2, text_to_speech: 10, web_research_deep: 3 };
 const PAID_BY: Record<Name, string> = { generate_image: "tenant", generate_video: "tenant", text_to_speech: "tenant", web_research_deep: "platform" };
+/** The start of an MP3 frame, and made-up bytes. */
+const SOUND = [0xff, 0xfb, 0x90, 0x00, 1, 2, 3];
 const PROVIDER: Record<string, string> = { generate_image: "OPENAI", generate_video: "RUNWAY", text_to_speech: "ELEVENLABS" };
 
 d("BRA-227 PR-4b: the four paid tools, end to end", () => {
@@ -111,7 +113,8 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       if (fetchMode.kind === "timeout") throw new DOMException(`The operation timed out ${MARK}`, "TimeoutError");
       if (fetchMode.kind === "network") throw Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: new Error(MARK) });
       if (fetchMode.kind === "http") return new Response(JSON.stringify({ error: { message: MARK } }), { status: fetchMode.code });
-      return new Response(JSON.stringify({ id: "task-1", data: [{ b64_json: "/9j/4AAQ" }] }), { status: 200, headers: { "content-type": "audio/mpeg" } });
+      if (url.includes("elevenlabs")) return new Response(new Uint8Array(SOUND), { status: 200, headers: { "content-type": "audio/mpeg" } });
+      return new Response(JSON.stringify({ id: "task-1", data: [{ b64_json: "/9j/4AAQ" }] }), { status: 200 });
     }));
   });
   afterEach(async () => {
@@ -243,6 +246,20 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "generate_image", status: "COMPLETED" } });
     expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept.id });
     expect(JSON.stringify(call.output)).not.toContain("/9j/");
+  });
+
+  it("E2E speech: the card asks for 0.01, the sound is kept for the company of the run, and the record holds its id", async () => {
+    const r = await newRun();
+    const approvalId = await cardAndApprove("text_to_speech", r);
+    expect(Number((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).amountUsd)).toBe(0.01);
+    await replay(r, approvalId, "text_to_speech");
+    expect(fetchCalls).toEqual([{ url: expect.stringContaining("/v1/text-to-speech/"), body: { text: "hello there", model_id: "eleven_multilingual_v2" } }]);
+    const [kept, ...more] = await db.mediaAsset.findMany({ where: { tenantId: seed.tenantId } });
+    expect(more).toEqual([]);
+    expect(kept).toMatchObject({ companyId: seed.companyId, mime: "audio/mpeg", sizeBytes: SOUND.length });
+    expect([...kept.bytes]).toEqual(SOUND);
+    const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "text_to_speech", status: "COMPLETED" } });
+    expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept.id });
   });
 
   it("E2E video: the provider body carries the clamped duration (the replayed call sends what was priced)", async () => {

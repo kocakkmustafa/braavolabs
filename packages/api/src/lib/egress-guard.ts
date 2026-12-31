@@ -68,7 +68,7 @@ async function assertIntegrationAllowed(url: string, method: string): Promise<vo
  * tenant lets it out, but only through safeExternalFetch: public address,
  * pinned socket, no redirect.
  */
-async function sendApproved(request: Request): Promise<Response> {
+async function sendApproved(request: Request, signal: RequestInit["signal"]): Promise<Response> {
   const { tenantDestinationAllowed } = await import("./tenant-egress-rules");
   if (!await tenantDestinationAllowed({ purpose: "integration" }, request.url, request.method)) {
     throw new EgressDeniedError();
@@ -80,7 +80,7 @@ async function sendApproved(request: Request): Promise<Response> {
   if (!headers.has("accept")) headers.set("accept", "*/*");
   try {
     return await safeExternalFetch(request.url, {
-      method: request.method, headers, signal: request.signal, ...(body ? { body } : {}),
+      method: request.method, headers, signal, ...(body ? { body } : {}),
     }, { requireHttps: true, maxRedirects: 0, tenantEgress: { purpose: "integration" } });
   } catch (err) {
     if (isDeniedBeforeSend(err)) throw new EgressDeniedError();
@@ -134,11 +134,14 @@ export function guardFetch(original: FetchFn): FetchFn {
     } catch (err) {
       return Promise.reject(err);
     }
+    // The caller's own signal goes along: the one of `request` only follows it while `request` is in memory, and an answer is
+    // still being read after that. It decides nothing about the destination.
+    const signal = init?.signal !== undefined ? init.signal : input instanceof Request ? input.signal : undefined;
     if (!guardedDestinationAllowed(request.url, request.method)) {
-      return sendApproved(request);
+      return sendApproved(request, signal);
     }
     noteRequestLeft();
-    return original.call(this, new Request(request, { redirect: "error" }));
+    return original.call(this, new Request(request, { redirect: "error" }), { signal });
   } as FetchFn;
   Object.defineProperty(guarded, ORIGINAL, { value: original });
   return guarded;
