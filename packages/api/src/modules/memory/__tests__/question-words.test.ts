@@ -331,7 +331,50 @@ const SAME: Array<[string, number, ...string[]]> = [
   ["What does it cost?", 1, "Cost: 40."],
 ];
 
+// Found by the two readers after the rule was written (0: no answer). Most are red with this rule: the measure for the next one.
+const READERS: Array<[string, number, ...string[]]> = [
+  ["But fiyatı ne kadar?", 2, "Kanat fiyatı 100.", "But fiyatı 90."],
+  ["Not ortalaması nedir?", 2, "Yaş ortalaması 30.", "Not ortalaması 80."],
+  ["Dans kursu ne zaman?", 0, "Yemek kursu 5 Mart."],
+  ["Was kostet das Los?", 0, "Die Fahrt kostet 5."],
+  ["Where is the LA office?", 2, "The NY office is in Queens.", "The LA office is in Venice."],
+  ["What time zone?", 0, "Parking zone 3."],
+  ["Which type of oil?", 0, "Olive oil."],
+  ["Hangi tarih formatı kullanılıyor?", 0, "Dosya formatı PDF."],
+  ["会议是什么时候？", 1, "会议在三点。"],
+  ["谁是经理？", 1, "经理：王先生。"],
+  ["房租是多少钱？", 1, "房租七百。"],
+  ["회의는 언제예요?", 1, "회의는 3시입니다."],
+  ["화장실은 어디예요?", 1, "화장실은 2층입니다."],
+  ["비밀번호는 무엇입니까?", 1, "비밀번호는 1234입니다."],
+  ["¿Cuánto dura el curso?", 1, "Curso: 3 semanas."],
+  ["Combien dure le cours ?", 1, "Cours : 3 semaines."],
+  ["Quanto dura il corso?", 1, "Corso: 3 settimane."],
+  ["Où se trouve la clé ?", 1, "La clé est sous le tapis."],
+  ["¿Dónde se encuentra la llave?", 1, "La llave está en la mesa."],
+  ["Где находится ключ?", 1, "Ключ под ковром."],
+  ["Toplam tutar ne kadar?", 2, "Toplam süre 12 aydır.", "Toplam tutar 900 TL."],
+  ["Kalan tutar ne kadar?", 2, "Kalan süre 3 gün.", "Kalan tutar 900 TL."],
+  ["How much is the shipping cost?", 2, "Shipping takes 3 days.", "Shipping cost: 5."],
+  ["How much is the sick pay?", 2, "Call us when you are sick.", "Sick pay is 80 percent."],
+  ["How long is the last lesson?", 2, "The first lesson is 40 minutes.", "The last lesson is 60 minutes."],
+  ["How many days is the last course?", 2, "The first course is 3 days.", "The last course is 5 days."],
+  ["Was sind die Kosten der Reise?", 2, "Die Reise ist im Mai.", "Die Kosten der Reise: 900."],
+  ["¿Cuánto es el primer pago?", 2, "El primer día es el lunes.", "El primer pago es 300."],
+  ["How much is the parking cost?", 0, "Parking is free."],
+  ["Quanto é o primeiro pago?", 0, "O primeiro dia é segunda."],
+  ["Depozito kaç euro?", 1, "Depozito iki yüz eurodur."],
+  ["Kira kaç lira?", 1, "Kira beş yüz liradır."],
+  ["How many euros is the deposit?", 1, "The deposit is two hundred euros."],
+  ["Gelir ne kadar?", 0, "Misafirler yarın geliyor."],
+  ["Gider ne kadar?", 0, "Servis 9'da gidiyor."],
+  ["How many days is the notice period?", 1, "Notice: 30 days."],
+  ["Sözleşme ne zaman bitiyor?", 2, "Sözleşme iki nüshadır.", "Sözleşme bitiş tarihi 31 Aralık."],
+  ["Proje ne zaman bitecek?", 1, "Projenin bitişi 3 Mart."],
+];
+
 describe("what a question asks about", () => {
   it.each(OTHER)("%s is not answered by: %s", (question, ...lines) => { expect(answer(question, lines)).toBe(0); });
   it.each(SAME)("%s is answered by line %i", (question, line, ...lines) => { expect(answer(question, lines)).toBe(line); });
+  it.each(READERS)("%s: line %i", (question, line, ...lines) => { expect(answer(question, lines)).toBe(line); });
 });
