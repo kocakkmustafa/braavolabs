@@ -397,7 +397,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
 });
 
 describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
-  it.each(["open", "wrong-id", "cancelled"])("rejects a settled last checkpoint with a %s predecessor", async mode => {
+  it.each(["open", "wrong-id", "cancelled", "cancelled, a local model on record for another turn", "cancelled, a local model on record for another step"])("rejects a settled last checkpoint with a %s predecessor", async mode => {
     const f = await setup();
     try {
       const { resumedTurnBase } = await import("../../lib/provider-reservation");
@@ -410,10 +410,14 @@ describe.skipIf(!hasTestDb)("MAL-03 governed receipt continuity", () => {
         await f.db.spendHold.create({ data: { tenantId, callId, binding: randomUUID(), runId, stepId,
           companyId, agentId, projectId, claimAt, model, keySource, payer, maximum: 100n, state: "open" } });
         if (!turn && mode === "open") continue;
-        const cancelled = !turn && mode === "cancelled";
+        const cancelled = !turn && mode.startsWith("cancelled");
         await f.db.spendHold.update({ where: { tenantId_callId: { tenantId, callId } },
           data: { state: cancelled ? "cancelled" : "settled", actual: cancelled ? null : 0n, closedAt: new Date() } });
       }
+      const local = (runStepId: string, turn: number) => f.db.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId,
+        action: "model.turn.local", details: { runStepId, turn } } });
+      if (mode.endsWith("turn")) await local(stepId, 1);
+      if (mode.endsWith("step")) await local(randomUUID(), 0);
       const claimStartedAt = new Date(claimAt.getTime() + 10);
       await f.db.runStep.update({ where: { id: stepId }, data: { startedAt: claimStartedAt, transcript: { turn: 2 } } });
       await expect(runWithTenant(tenantId, () => resumedTurnBase({

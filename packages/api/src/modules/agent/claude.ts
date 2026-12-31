@@ -11,7 +11,7 @@ import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { triedBefore } from "../spend-cap/refusal-reason";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
-import { resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority, type SpendLimit } from "../../lib/provider-reservation";
+import { noteLocalTurn, resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority, type SpendLimit } from "../../lib/provider-reservation";
 import { LIMIT_CAUSE, LOCAL_FAILED, localFallbackOn, PROVIDER_CHANGED, tellDelegatedStep } from "../spend-cap/local-fallback";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
@@ -1728,6 +1728,11 @@ async function runProviderAgentLoopInner(
           ? await runWithTenant(toolTenant, () => tenantTx(tx => tenantBudgetSet(tx, toolTenant))).catch(() => true)
           : true;
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
+      }
+      // Without the record nothing is paid either, only the step could not be taken up again later: it goes on.
+      if (govContext?.runStepId && route === "local") {
+        await noteLocalTurn({ ...govContext, runStepId: govContext.runStepId }, turnBase + turn).catch((err) =>
+          logger.warn({ err, runId: govContext.runId, runStepId: govContext.runStepId }, "local turn after a returned hold could not be recorded"));
       }
       // EK1-04: no hold covers the tenant's own endpoint, so the run's receipt view is told about the send instead.
       // Written BEFORE the send: nothing is paid yet, so a send that cannot be recorded does not happen.
