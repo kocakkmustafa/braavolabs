@@ -65,9 +65,7 @@ export default function TermsPage() {
       >
         <div className="max-w-[1100px] mx-auto px-6 md:px-10 py-2 md:py-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 md:gap-3">
           <a href="/" aria-label="Braavolabs" className="flex shrink-0 items-center gap-2.5 group">
-            <div className="bv-avatar" style={{ width: 32, height: 32, borderRadius: 10, fontSize: 12 }}>
-              AI
-            </div>
+            <div aria-hidden="true" data-mark="AI" className="bv-avatar bv-mark" style={{ width: 32, height: 32, borderRadius: 10, fontSize: 12 }} />
             <span className="font-headline font-bold text-sm text-on-surface max-sm:hidden">Braavolabs</span>
           </a>
 

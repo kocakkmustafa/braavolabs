@@ -352,7 +352,7 @@ export default function IdentitySettingsPage() {
             <div className="bv-glass rounded-2xl p-5">
               <label className="flex items-center justify-between gap-4 cursor-pointer">
                 <div>
-                  <p className="text-on-surface font-medium" style={{ fontSize: 13 }}>{t("active_toggle")}</p>
+                  <p id="oidc-active-label" className="text-on-surface font-medium" style={{ fontSize: 13 }}>{t("active_toggle")}</p>
                   <p className="bv-caption mt-0.5">
                     {isActive ?uiText("m3af0642101f2") :uiText("m59f31e9a773e")}
                   </p>
@@ -361,6 +361,7 @@ export default function IdentitySettingsPage() {
                 <button
                   type="button"
                   role="switch"
+                  aria-labelledby="oidc-active-label"
                   aria-checked={isActive}
                   onClick={() => setIsActive((v) => !v)}
                   className="bv-switch flex-shrink-0 transition-all"

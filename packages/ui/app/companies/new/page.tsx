@@ -669,7 +669,6 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
                     background: "rgba(255,255,255,0.04)",
                     border: "1px solid rgba(255,255,255,0.08)",
                   }}
-                  aria-label={runtimeCopy("m47982c49bbdd", { value0: idea.title })}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="text-2xl leading-none">{idea.emoji}</div>

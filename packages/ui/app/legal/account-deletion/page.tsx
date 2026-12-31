@@ -173,7 +173,7 @@ export default function AccountDeletionPage() {
         <div className="max-w-[1100px] mx-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 md:gap-3 px-6 md:px-10 min-h-14 py-2 md:py-3">
           <a href="/" aria-label="Braavolabs" className="flex shrink-0 items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg flex items-center justify-center bv-btn-primary bv-btn">
-              <span className="text-white font-bold text-xs leading-none">AI</span>
+              <span aria-hidden="true" data-mark="AI" className="bv-mark text-white font-bold text-xs leading-none" />
             </div>
             <span className="font-headline font-bold text-sm text-on-surface max-sm:hidden">Braavolabs</span>
           </a>
