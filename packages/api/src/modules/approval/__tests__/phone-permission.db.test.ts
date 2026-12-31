@@ -621,6 +621,33 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
         expect(await closers(ends.decisionId)).toEqual(["site_permission.closed"]);
       }
       await setRun({});
+      // The run goes on, but the computer that asked never came back: closed after a week without a word from it, not before.
+      const { redis: marks } = await import("../../../lib/redis");
+      const { ASKER_AWAY_MS } = await import("../site-permission-request");
+      const askerMark = (id: string) => "site-question:asker:" + id;
+      const said = (id: string, ago: number) => marks.set(askerMark(id), String(Date.now() - ago));
+      const lone = (await sp("/request", onDesktop)).body.asked;
+      await vi.waitFor(async () => expect(Number(await marks.get(askerMark(lone.decisionId)))).toBeGreaterThan(Date.now() - 60_000));
+      await said(lone.decisionId, ASKER_AWAY_MS - 60_000);
+      await sweep();
+      expect((await read(lone.decisionId)).status).toBe("PENDING");
+      // Every time it asks for the answer it is there again.
+      await said(lone.decisionId, ASKER_AWAY_MS);
+      expect(await claimOf(lone.decisionId)).toEqual({ status: "pending" });
+      await vi.waitFor(async () => expect(Number(await marks.get(askerMark(lone.decisionId)))).toBeGreaterThan(Date.now() - 60_000));
+      await sweep();
+      expect((await read(lone.decisionId)).status).toBe("PENDING");
+      // Without a mark (an older question, an emptied Redis) the week begins now.
+      await marks.del(askerMark(lone.decisionId));
+      await days(lone.decisionId);
+      await sweep();
+      expect((await read(lone.decisionId)).status).toBe("PENDING");
+      expect(Number(await marks.get(askerMark(lone.decisionId)))).toBeGreaterThan(Date.now() - 60_000);
+      await said(lone.decisionId, ASKER_AWAY_MS);
+      await sweep();
+      expect(await read(lone.decisionId)).toMatchObject({ status: "REJECTED", decidedBy: null, metadata: { closedBy: "system:gone", gone: "asker_gone" } });
+      expect((await db.run.findUniqueOrThrow({ where: { id: runId } })).status).toBe("RUNNING");
+      expect(await claimOf(lone.decisionId)).toEqual({ status: "refused", over: true });
       // Allowed while the run waits, and the minutes of the yes end before it goes on: not used, and not called a refusal.
       const slow = (await sp("/request", onDesktop)).body.asked;
       expect(await onComputer(slow, "APPROVED", "desktop")).toBe(200);

@@ -131,6 +131,8 @@ export function externalControl(a: Described): { action: string; platform: strin
 export function titleInWords(a: Described, t: Say): string | null {
   const outside = outsideAsk(a);
   if (outside) return t("app.approvals.reading.outsideTitle", { program: outside.program });
+  // The server sends the same English words for every site question and does not say which site it is about.
+  if (a.type === "SITE_PERMISSION") return t("app.approvals.reading.siteTitle");
   const control = externalControl(a);
   if (!control) return null;
   return `${t(`app.connections.${control.action === "TRIGGER" && control.webhook ? "askTriggerWebhook" : CONTROL_TITLES[control.action]}`)} · ${control.platform}`;

@@ -21,7 +21,7 @@ const prismaMock = vi.hoisted(() => ({
   run: { update: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
   runStep: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   approval: { findFirst: async () => null, findMany: async () => [] }, $queryRaw: async () => [], // no open approval
-  activityLog: { create: vi.fn(), findFirst: vi.fn() },
+  activityLog: { create: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
   toolCall: { findMany: vi.fn() },
 }));
 // BRA-212: the governance engine reads the run via a tenant-scoped findFirst (include.steps); route it to the findUnique fake these tests already drive.
@@ -236,6 +236,25 @@ describe("review fixes: never finalize over an external stop; approval waits are
     runAgentLoopMock.mockRejectedValue(new Error("boom"));
     await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
     expect(terminalWrites()).toEqual([]);
+  });
+
+  it.each([true, false])("a delegation that ends at an approval keeps what it says of a local model (SPEND_CAP_LOCAL_FALLBACK %s)", async on => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+    vi.stubEnv("SPEND_CAP_LOCAL_FALLBACK", String(on));
+    prismaMock.activityLog.findMany.mockResolvedValue([{ action: "run.provider_failover", details: { cause: "spend_limit", limit: "company", to: "OLLAMA", model: "m" } }]);
+    try {
+      runAgentLoopMock.mockImplementation(async (cfg: { toolNames: string[] }) => {
+        if (cfg.toolNames.includes("delegate")) { await getTool("delegate")!.handler({ agentId: "worker-1", task: "spend" }); return loopResult(0); }
+        return { ...loopResult(0.2), totalToolCalls: 1, turns: [{ content: "", toolCalls: [{ id: "t", name: "x", input: {}, output: null, durationMs: 1,
+          error: "Action paused — waiting for spend approval (approval id appr-1)" }] }] };
+      });
+      await processHierarchicalRun({ runId: "run-1", tenantId: "tenant-1", pipeline, input: "go" });
+      const held = prismaMock.runStep.update.mock.calls.map(c => c[0] as { where: { id: string }; data: { status?: string; reasoning?: string } })
+        .filter(c => c.where.id !== "mgr-step-1" && c.data.status === "PENDING");
+      expect(held.map(c => c.data.reasoning)).toEqual(["Paused: a tool call is waiting for approval — delegation not completed."
+        + (on ? " The company spend limit did not cover the next call, so this step went on with the local model m (OLLAMA)." : "")]);
+      if (on) expect(prismaMock.activityLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ tenantId: "tenant-1", resourceId: "run-1" }) }));
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("worker hits an approval gate: step goes back to PENDING (not FAILED), manager is told, no later delegation, run left alone", async () => {

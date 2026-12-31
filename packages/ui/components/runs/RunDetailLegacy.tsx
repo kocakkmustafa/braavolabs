@@ -26,6 +26,7 @@ import { api } from "../../lib/api";
 import { streamRun } from "../../lib/runStream";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { timeAgo } from "../../lib/timeAgo";
+import { shownStepStatus } from "../../lib/step-status";
 import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
@@ -102,6 +103,9 @@ export default function RunDetailPage() {
       setExplainLoading(false);
     }
   };
+
+  // What the heatmap and the step list show.
+  const steps = run?.steps?.map((s) => ({ ...s, status: shownStepStatus(s.status, run.status) }));
 
   const scrollToStep = (stepId: string) => {
     const node = stepRefs.current.get(stepId);
@@ -379,14 +383,14 @@ export default function RunDetailPage() {
               <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 18 }}>
 
                 {/* Heatmap */}
-                {run.steps && run.steps.length >= 2 && (
+                {steps && steps.length >= 2 && (
                   <div className="bv-glass bv-panel" style={{ gap: 10 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span className="material-symbols-outlined" style={{ fontSize: 16, color: "var(--color-outline)" }}>bar_chart</span>
                       <span className="bv-micro">{uiText("mb9b248228c25")}</span>
                     </div>
                     <RunStepHeatmap
-                      steps={run.steps}
+                      steps={steps}
                       totalCostUsd={run.costUsd}
                       onSelectStep={scrollToStep}
                     />
@@ -404,7 +408,7 @@ export default function RunDetailPage() {
                     </div>
                   </header>
 
-                  {(!run.steps || run.steps.length === 0) ? (
+                  {(!steps || steps.length === 0) ? (
                     <div
                       style={{
                         padding: "24px 0",
@@ -420,12 +424,12 @@ export default function RunDetailPage() {
                       className="bv-stagger"
                       style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 0 }}
                     >
-                      {run.steps.map((s, idx) => (
+                      {steps.map((s, idx) => (
                         <StepNode
                           key={s.id}
                           s={s}
                           idx={idx}
-                          isLast={idx === (run.steps?.length ?? 0) - 1}
+                          isLast={idx === steps.length - 1}
                           ref={(el: HTMLLIElement | null) => {
                             if (el) stepRefs.current.set(s.id, el);
                             else stepRefs.current.delete(s.id);

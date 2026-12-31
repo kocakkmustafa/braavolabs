@@ -58,6 +58,7 @@ import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 import { CLOSED_RIGHT_LOST } from "../approval/decider-right";
 import { afterWork, refusalReason, type RefusalReason } from "../spend-cap/refusal-reason";
 import { markThrown } from "../spend-cap/refusal-mark";
+import { withLocalFallbackNote } from "../spend-cap/local-fallback";
 
 interface DelegationContext {
   runId: string;
@@ -343,12 +344,14 @@ function ensureDelegateToolRegistered(): void {
       const resumedRow = takeInterrupted(ctx.resume, worker.id, args.task);
       const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
+      const noteOf = (runStepId: string, note: string) => withLocalFallbackNote({ tenantId: ctx.tenantId, runId: ctx.runId, runStepId }, note);
+      const resumedNote = resumedRow ? await noteOf(resumedRow.id, "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).") : undefined;
       const created = resumedRow
         ? await ownedWrite(ctx.runId, (db) => db.runStep.update({
             where: { id: resumedRow.id, status: "PENDING", ...owned },
             data: {
               status: "RUNNING",
-              reasoning: "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).",
+              reasoning: resumedNote,
               error: null,
               startedAt,
               completedAt: null,
@@ -448,7 +451,8 @@ function ensureDelegateToolRegistered(): void {
           await workerCost.finish(); // GOZ-04: after the budget counter, while the row is still this worker's claim
           // A crashed worker must not leave its step RUNNING: it would hide from the loop stop's FAILED chain.
           // A worker the global stop refused did not fail: PENDING keeps its checkpoint, and five refused workers do not
-          // read as a failure loop once the stop is released.
+          // read as a failure loop once the stop is released. Its note is the refusal alone: the clients read the reason of the stop
+          // from the whole text (spend-cap/refusal-reason.ts). What it says of a local model comes back when it goes on.
           const message = (err instanceof Error ? err.message : String(err)).slice(0, 500);
           try {
             await prisma.runStep.update({
@@ -485,10 +489,9 @@ function ensureDelegateToolRegistered(): void {
           where: workerKey,
           data: {
             status: "PENDING",
-            reasoning:
-              ctx.runStop.status === "WAITING_APPROVAL"
-                ? "Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint."
-                : "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
+            reasoning: await noteOf(stepRowId, ctx.runStop.status === "WAITING_APPROVAL"
+              ? "Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint."
+              : "Interrupted at a turn boundary (pause/handoff) — delegation not completed."),
             error: null,
             costUsd: priorRowCostUsd + paidUsd,
             ...workerSpend.tokens(),
@@ -516,7 +519,7 @@ function ensureDelegateToolRegistered(): void {
           where: workerKey,
           data: {
             status: "PENDING",
-            reasoning: "Paused: a tool call is waiting for approval — delegation not completed.",
+            reasoning: await noteOf(stepRowId, "Paused: a tool call is waiting for approval — delegation not completed."),
             error: null,
             costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
             ...workerSpend.tokens(),

@@ -313,6 +313,31 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect((await person("POST", `${path}/revoke`, { companyId: a.companyId })).status).toBe(404);
   });
 
+  it.each(["true", "false"])("removing a connection takes back what it was given, in every company (asking switched on: %s)", async (on) => {
+    const other = await db.company.create({ data: { tenantId: a.tenantId, name: "Second", slug: `second-${randomUUID()}` } });
+    await db.companyMember.create({ data: { tenantId: a.tenantId, companyId: other.id, userId: owner, role: "OWNER" } });
+    await grant(wide); await grant(wide, other.id);
+    const rows = (connectionId: string) => db.webhookCredential.findMany({ where: { tenantId: a.tenantId, slot: `flow:${connectionId}` } });
+    expect(await rows(wide)).toHaveLength(2);
+    process.env.OUTSIDE_APPROVAL_ASKS = on;
+    expect((await person("DELETE", `/api/external-connections/${wide}`)).status).toBe(200);
+    for (const row of await rows(wide)) expect(row).toMatchObject({ sealed: null, revokedBy: owner, revokedAt: expect.any(Date) });
+    expect(await db.externalConnection.count({ where: { id: wide } })).toBe(0);
+    expect((await rows(conn))[0]).toMatchObject({ sealed: expect.any(String), revokedAt: null });
+    expect(await db.activityLog.count({ where: { tenantId: a.tenantId, resourceId: wide, action: "external.asks.revoke", actor: owner } })).toBe(2);
+    expect(await db.activityLog.count({ where: { tenantId: a.tenantId, resourceId: wide, action: "external.disconnect", actor: owner } })).toBe(1);
+  });
+
+  it("a credential that is given while the connection goes away does not outlive it", async () => {
+    for (let round = 0; round < 8; round++) {
+      const going = await connection(a.tenantId, a.companyId, "Going");
+      const [given, gone] = await Promise.all([person("POST", `/api/external-connections/${going}/asks`, { companyId: a.companyId }), person("DELETE", `/api/external-connections/${going}`)]);
+      expect([201, 404, 409]).toContain(given.status);
+      if (gone.status !== 200) { expect(gone.status, gone.text).toBe(409); expect((await person("DELETE", `/api/external-connections/${going}`)).status).toBe(200); }
+      expect(await db.webhookCredential.count({ where: { slot: `flow:${going}`, revokedAt: null } })).toBe(0);
+    }
+  });
+
   it("one request is one ask, also when it comes many times at once; another text is refused", async () => {
     const request = randomUUID();
     const many = await Promise.all(Array.from({ length: 5 }, () => flow({ op: "ask", request, text: "Once?" })));

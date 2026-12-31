@@ -54,6 +54,9 @@ async function sentencesOf({ tenantId, runId, runStepId }: Step): Promise<string
 
 export const localFallbackNote = async (step: Step): Promise<string> => (await sentencesOf(step)).join(" ");
 
+/** A new note for a delegation that stops or goes on: it replaces the old one, so what the person has to know of the switch is put behind it. */
+export const withLocalFallbackNote = async (step: Step, note: string): Promise<string> => [note, ...await sentencesOf(step)].join(" ");
+
 /**
  * A manager or a delegation keeps the note it began with, so the sentences are put behind it, anew after each switch and each
  * failure: what an earlier one or an earlier leg put there is taken out first. A plain step says it when it ends (executor.ts).

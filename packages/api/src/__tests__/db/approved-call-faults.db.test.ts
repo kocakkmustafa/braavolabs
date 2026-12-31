@@ -159,6 +159,33 @@ d("md.18 (13)/(14): approvals are never burned by a refused or broken execution"
     expect((await approvalRow(p.ids[0])).consumedAt).toBeNull();
   });
 
+  it.skipIf(!process.env.TEST_REDIS_URL)("(13d) approved calls that begin together: the last free one of the minute runs, the others keep their approval", async () => {
+    const t = paidTool("paid_f13d", 1);
+    // One limit, three cards: asking a person takes nothing of the minute.
+    const p = await paused([{ tool: t, input: { q: 1 } }, { tool: t, input: { q: 2 } }, { tool: t, input: { q: 3 } }]);
+    paidHandler.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 150)); return { ok: true }; });
+    const all = await Promise.all([1, 2, 3].map((q) => inTenant(() => executeToolFn(t.name, { q }, ctxOf(p.runId, p.stepId, [t]) as never))));
+    expect(all.map((r) => r.status).sort()).toEqual(["COMPLETED", "FAILED", "FAILED"]);
+    expect(paidHandler).toHaveBeenCalledTimes(1);
+    for (const [i, r] of all.entries()) {
+      if (r.status === "FAILED") expect(r).toMatchObject({ rateLimited: true, error: expect.stringMatching(/^Rate limit exceeded: 1\/1/) });
+      expect((await approvalRow(p.ids[i])).consumedAt === null).toBe(r.status === "FAILED");
+    }
+  });
+
+  it.skipIf(!process.env.TEST_REDIS_URL)("(13e) calls without an approval that begin together keep to the limit too", async () => {
+    const t = { ...paidTool("free_f13e", 2), meta: { requiresApproval: false, riskLevel: "low" as const, moneyTouching: false, rateLimit: 2 } };
+    const runId = await seedRun(db, seed, "RUNNING");
+    const step = await db.runStep.create({ data: { runId, agentId, stepIndex: 0, name: "read", status: "RUNNING", reasoning: "", input: {} as never, startedAt: new Date() } });
+    paidHandler.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 150)); return { ok: true }; });
+    const call = (q: number) => inTenant(() => executeToolFn(t.name, { q }, ctxOf(runId, step.id, [t as never]) as never));
+    const all = await Promise.all([1, 2, 3, 4, 5].map(call));
+    expect(all.filter((r) => r.status === "COMPLETED")).toHaveLength(2);
+    expect(all.filter((r) => /^Rate limit exceeded: 2\/2/.test(r.error ?? ""))).toHaveLength(3);
+    expect(paidHandler).toHaveBeenCalledTimes(2);
+    expect((await call(6)).status).toBe("FAILED");
+  });
+
   it("(13c) the limit check itself cannot be read (database fault): the call is NOT run and the approval is NOT spent; the replay reports DEFERRED, not 'ran and failed'", async () => {
     const t = paidTool("paid_f13c", 1);
     const p = await paused([{ tool: t, input: { q: "a" } }]);

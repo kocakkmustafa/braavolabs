@@ -168,6 +168,18 @@
     "reason": "Tenant transaction only. Advisory lock: the site questions of one person for one run come one after the other. Bound value only, reads and writes no row."
   },
   {
+    "file": "packages/api/src/modules/external/router.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. Row lock (FOR UPDATE) of the tenant's own external connection while it, its credentials for asking and the record are changed together. Bound values only."
+  },
+  {
+    "file": "packages/api/src/modules/external/outside-ask-routes.ts",
+    "kind": "queryRaw",
+    "count": 1,
+    "reason": "Tenant transaction only. FOR KEY SHARE lock of the tenant's own external connection while a credential of it is written, so that its removal waits. Bound values only."
+  },
+  {
     "file": "packages/api/src/modules/approval/decision-client.ts",
     "kind": "queryRaw",
     "count": 1,

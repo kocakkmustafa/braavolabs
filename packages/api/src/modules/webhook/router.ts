@@ -7,6 +7,7 @@ import { Router, raw } from "express";
 import crypto from "crypto";
 import { z } from "zod";
 import { prisma, tenantTx } from "../../lib/db";
+import { againIfEnded } from "../../lib/deadlock";
 import { runWithTenant } from "../../lib/tenant-context";
 import { logger } from "../../lib/logger";
 import { checkScheduleEdit, policyEnabled } from "../pipeline/schedule-policy";
@@ -869,7 +870,7 @@ webhookTemplateRouter.post("/templates/:id/install", async (req, res, next) => {
     let installedOn: unknown;
     for (let attempt = 1; ; attempt++) {
       try {
-        installedOn = await install();
+        installedOn = await againIfEnded(install); // the database ended it for another one: nothing was written
         break;
       } catch (err) {
         if (err !== conflict || attempt === 3) throw err;

@@ -126,6 +126,7 @@
         "outsideBill": "Quem faz isto é um serviço externo, que cobra por conta própria. Ele pode cobrar mais do que o valor que você aprova aqui e, nesse caso, seu limite de gastos também pode ser ultrapassado.",
         "makeReplay": "O Make repete isto com os dados antigos na versão atual do cenário.",
         "target": "Destino completo",
+        "siteTitle": "Permissão para um site",
         "agentText": "Texto do agente",
         "valuesHidden": "Os valores destes campos não são exibidos aqui:",
         "valuesUnnamed": "Outros valores de entrada não exibidos aqui: {n}",

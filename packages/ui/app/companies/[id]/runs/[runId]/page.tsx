@@ -22,6 +22,7 @@ import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpe
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import { saveRunTrail } from "../../../../../lib/run-trail";
+import { shownStepStatus } from "../../../../../lib/step-status";
 import { useTranslations } from "next-intl";
 import { RefusalText, StoppedAnswerText } from "../../../../../components/RefusalText";
 
@@ -452,7 +453,8 @@ export default function RunDetailPage() {
 
           {/* Step nodes — arc filament chain */}
           <div className="flex flex-col" style={{ gap: 0 }}>
-            {run.steps.map((step, idx) => {
+            {run.steps.map((row, idx) => {
+              const step = { ...row, status: shownStepStatus(row.status, run.status) };
               const filamentColor = STEP_FILAMENT[step.status] ??"var(--bv-steel-shadow)";
               const isRunning = step.status === "RUNNING";
               const isExpanded = expandedStep === step.id;
