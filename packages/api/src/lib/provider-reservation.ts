@@ -9,6 +9,7 @@ import { spendStore, type Admission } from "./spend-store";
 import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 import { loopRefusal, spendStopScope } from "../modules/spend-cap/spend-stop";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
+import { LIMIT_CAUSE, PROVIDER_CHANGED } from "../modules/spend-cap/local-fallback";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
 export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
@@ -147,18 +148,20 @@ async function settledPrefix(
   const byId = new Map(rows.map(r => [r.callId, r]));
   // One settled call for each turn, and before it only what earlier claims gave back. The turn that comes next has nothing else.
   // A turn without any row was not governed: a governed send reserves first and rows are never deleted. That is how a step looks
-  // that waited while the cap was switched on (or off and on). It is passed over only when the saved checkpoint is beyond it; its
-  // cost is in the run and step cost, and it is not sent again.
+  // that waited while the cap was switched on (or off and on), and one a local model went on with at a spend limit (MAL-05). It is
+  // passed over only when the saved checkpoint is beyond it; its cost is in the run and step cost, and it is not sent again.
+  // A turn that has nothing but what was given back is one of these only when the switch to the local model is on record for it.
   let known = 0;
   let ungoverned = -1;
+  const returned: number[] = [];
   for (let turn = 0; turn <= turns; turn++) {
     let again = 0;
     while (givenBack(byId.get(attemptId(tenantId, runId, stepId, turn, again)), claim)) again++;
     known += again;
     if (turn === turns) break;
     const row = byId.get(attemptId(tenantId, runId, stepId, turn, again));
-    if (!row && again === 0) { ungoverned = turn; continue; }
-    if (row?.state !== "settled") return false;
+    if (!row) { ungoverned = turn; if (again) returned.push(turn); continue; }
+    if (row.state !== "settled") return false;
     known++;
   }
   if (known !== rows.length) return false;
@@ -167,6 +170,10 @@ async function settledPrefix(
     const saved = (step?.transcript as { turn?: unknown } | null)?.turn;
     // A call of unknown price has no row either, and what it cost is on no other record.
     if (typeof saved !== "number" || ungoverned >= saved || await unpricedEnded(tx, tenantId, runId, stepId)) return false;
+    if (returned.length) {
+      const wentLocal = await localTurns(tx, tenantId, runId, stepId);
+      if (!returned.every(turn => wentLocal.has(turn))) return false;
+    }
   }
   for (const row of rows) {
     if ((row.state === "settled") !== (row.actual !== null) || row.companyId !== companyId ||
@@ -174,6 +181,13 @@ async function settledPrefix(
         (resumeAt && row.claimAt.getTime() >= resumeAt.getTime())) return false;
   }
   return true;
+}
+
+/** The turns of the step at which a spend limit moved it to a local model (local-fallback.ts). */
+async function localTurns(tx: Prisma.TransactionClient, tenantId: string, runId: string, stepId: string): Promise<Set<unknown>> {
+  const rows = await tx.activityLog.findMany({ where: { tenantId, resource: "run", resourceId: runId, action: PROVIDER_CHANGED,
+    AND: [{ details: { path: ["runStepId"], equals: stepId } }, { details: { path: ["cause"], equals: LIMIT_CAUSE } }] }, select: { details: true } });
+  return new Set(rows.map(({ details }) => (details as { turn?: unknown } | null)?.turn));
 }
 
 /**

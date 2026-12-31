@@ -1495,7 +1495,7 @@ async function runProviderAgentLoopInner(
   // MAL-05: the refusal of a spend limit that moved this loop to a model on the customer's own machine. From then on the loop
   // never asks another provider, and when no local model answers it ends with this refusal, as it would have without one.
   let atLimit: { refusal: SpendBlocked; limit: SpendLimit } | undefined;
-  /** Rethrows the refusal when no local model is left to take over. */
+  /** Rethrows the refusal when no local model is left to take over. `turn` counts from the start of the step: a resume reads it back. */
   const goOnLocally = async (reason: string, turn: number): Promise<void> => {
     const { refusal, limit } = atLimit!;
     const own = pendingLinks.filter((l) => runsOnOwnMachine({ provider: l.provider, baseUrl: l.config.baseUrl,
@@ -1799,12 +1799,12 @@ async function runProviderAgentLoopInner(
         if (err instanceof SpendWaits) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, { status: err.runStatus });
         if (!atLimit && err instanceof SpendBlocked && err.limit && localFallbackOn()) {
           atLimit = { refusal: linkTried ? triedBefore(err) : err, limit: err.limit };
-          await goOnLocally(`the ${err.limit} spend limit does not cover this call`, turn);
+          await goOnLocally(`the ${err.limit} spend limit does not cover this call`, turnBase + turn);
           continue;
         }
         if (atLimit && !(err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt)) {
-          await localFailed(err, turn);
-          await goOnLocally("the local model could not go on", turn);
+          await localFailed(err, turnBase + turn);
+          await goOnLocally("the local model could not go on", turnBase + turn);
           continue;
         }
         if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw linkTried ? triedBefore(err) : err;

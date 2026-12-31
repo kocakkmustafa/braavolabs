@@ -154,12 +154,17 @@ chain that runs on their own machine.
   the offer to raise it stays. No handoff is opened.
 - **Shown.** `run.provider_failover` with `cause: "spend_limit"` is written before the local model is asked; if it cannot be
   written, the switch does not happen. Then the run event `PROVIDER_FAILOVER` with the same cause, a sentence in the note of the
-  step, and a line in the activity of the run. A failed local model leaves `run.local_fallback_failed`.
-- **Taken up again.** A step that waited starts with the first link again, so a raised limit brings the paid model back.
+  step, and a line in the activity of the run. A failed local model leaves `run.local_fallback_failed` and is named in that note:
+  each sentence stands there once, the one that was true last at the end.
+- **Taken up again.** A step that waited starts with the first link again, so a raised limit brings the paid model back. A turn the
+  local model answered has no settled hold; it counts as a turn without the cap. When an earlier hold for that turn was given back,
+  the record of the switch at that turn (`turn`, counted from the start of the step) is what lets the step go on.
 - **Never the other way.** A local default has no cloud link in its chain (SEC-BRA-04); nothing here changes that.
 - **Not covered.** Runs on a member's own key (one link, no chain), a handoff to a named provider, and research, compare and chat,
   which have no step that could show the switch: they are refused as before. A run whose own budget is used up before a step
   begins, or that is not admitted at its start, ends there as before.
+- **Known edges.** With `RUN_LOOP_BUDGET` on, calls of a local model are not counted as turns (nor were they before). An OLLAMA or
+  LMSTUDIO link the customer pointed at a paid address that is not in the list counts as their own machine.
 
 ## Metadata-only contract (`budget-contract.ts`)
 

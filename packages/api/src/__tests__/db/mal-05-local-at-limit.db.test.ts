@@ -4,7 +4,7 @@
  * second part also the real queue, worker, executor, hierarchical runner and routes. Stand-in: only the socket of the
  * providers. Nothing leaves the machine. Runs as the schema owner and as aicos_app.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -44,6 +44,9 @@ const CLOUD = "api.cerebras.ai";
 const HOME = "models.customer.example";
 const PAID = { provider: "CEREBRAS", model: "gpt-oss-120b" };
 const LOCAL = { provider: "OLLAMA", model: "qwen3:8b", baseUrl: `https://${HOME}/v1` };
+const SECOND = { provider: "LMSTUDIO", model: LOCAL.model, baseUrl: "https://second.example/v1" };
+const wentOn = (l: { provider: string; model: string }) => `The company spend limit did not cover the next call, so this step went on with the local model ${l.model} (${l.provider}).`;
+const gaveUp = (l: { provider: string; model: string }) => `The local model ${l.model} (${l.provider}) could not go on.`;
 type Link = { provider: string; model: string; baseUrl?: string };
 const hosts = () => wire.asked.map(a => a.host);
 const call = (name: string, args: object) => ({ message: { content: "", tool_calls: [{ id: "c1", type: "function", function: { name, arguments: JSON.stringify(args) } }] } });
@@ -155,7 +158,7 @@ describe.skipIf(!hasTestDb)("MAL-05 the agent loop at a spend limit", () => {
   }), LONG);
 
   it("ends with the refusal of the limit when the local model fails, and asks no paid provider", () =>
-    using(setup([PAID, { provider: "DEEPSEEK", model: "deepseek-chat" }, LOCAL, { ...LOCAL, provider: "LMSTUDIO", baseUrl: "https://second.example/v1" }]), async f => {
+    using(setup([PAID, { provider: "DEEPSEEK", model: "deepseek-chat" }, LOCAL, SECOND]), async f => {
       const { spendStopScopeOfError } = await import("../../modules/spend-cap/spend-stop");
       for (const status of [500, 404]) {
         wire.asked = [];
@@ -225,6 +228,56 @@ describe.skipIf(!hasTestDb)("MAL-05 the agent loop at a spend limit", () => {
     const again = await f.step({ stepId: step.id, resumeMessages: [{ role: "user", content: "go on" }] });
     expect(again.provider).toBe("CEREBRAS");
     expect((await f.holds()).map(h => h.state)).toEqual(["settled", "settled"]);
+  }), LONG);
+
+  /** Turn 0 is paid. Turn 1 is reserved and given back unsent, as at a pause right before the send. */
+  const givenBackAtTurn1 = async (f: Setup) => {
+    wire.answer = () => call("probe", {});
+    await f.step({ maxTurns: 1 });
+    const [{ id: stepId }] = await f.steps();
+    const [paid] = await f.holds();
+    const callId = createHash("sha256").update(JSON.stringify(["provider.v1", f.seed.tenantId, f.runId, stepId, 1])).digest("hex");
+    await f.db.spendHold.create({ data: { ...paid, callId, state: "open", actual: null, closedAt: null } });
+    await f.db.spendHold.updateMany({ where: { tenantId: f.seed.tenantId, callId }, data: { state: "cancelled" } });
+    const { messages } = wire.asked[0].body as Body;
+    return { saved: (turn: number) => f.db.runStep.update({ where: { id: stepId }, data: { transcript: { turn, messages } as never } }),
+      again: (maxTurns = 1) => f.step({ stepId, resumeMessages: [{ role: "user", content: "go on" }], maxTurns }) };
+  };
+
+  it.each([["raised", 100, CLOUD], ["still full", 0.01, HOME]] as const)("takes a step up again when the local model answered a turn whose hold had been given back, limit %s", (_what, usd, next) =>
+    using(setup([PAID, LOCAL], null), async f => {
+      const { saved, again } = await givenBackAtTurn1(f);
+      await saved(1);
+      await setLimit(f.db, f.seed, 0.01);
+      expect((await again()).provider).toBe("OLLAMA");
+      await saved(2);
+      await setLimit(f.db, f.seed, usd);
+      await again();
+      expect(hosts()).toEqual([CLOUD, HOME, next]);
+      expect((await f.log()).map(l => (l as { turn?: unknown }).turn)).toEqual(next === CLOUD ? [1] : [1, 2]);
+      expect((await f.holds()).map(h => h.state)).toEqual(["settled", "cancelled", ...(next === CLOUD ? ["settled"] : [])]);
+      if (next === HOME) return;
+      // Never a turn a second time: the checkpoint stands before a turn that is paid.
+      await saved(1);
+      await expect(again()).rejects.toThrow(/unverified checkpoint/);
+      expect(hosts()).toHaveLength(3);
+    }), LONG);
+
+  it("says each sentence once on a delegated step, also when the step is taken up again", () => using(setup([PAID, LOCAL, SECOND]), async f => {
+    wire.answer = () => ({ status: 404 });
+    const govContext = { hierarchical: true } as never;
+    await expect(f.step({ govContext })).rejects.toThrow(/^Provider spend blocked: company$/);
+    const [{ id: stepId }] = await f.steps();
+    const note = async () => (await f.steps())[0].reasoning;
+    const failed = [wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND), gaveUp(SECOND)];
+    expect(await note()).toBe(failed.join(" "));
+    await f.db.runStep.update({ where: { id: stepId }, data: { reasoning: `Manager delegated task: research ${failed.join(" ")}` } });
+    await expect(f.step({ stepId, govContext })).rejects.toThrow(/^Provider spend blocked: company$/);
+    expect(await note()).toBe(`Manager delegated task: research ${failed.join(" ")}`);
+    // What was true last stands last.
+    wire.answer = undefined;
+    await f.step({ stepId, govContext });
+    expect(await note()).toBe(`Manager delegated task: research ${[gaveUp(LOCAL), wentOn(SECOND), gaveUp(SECOND), wentOn(LOCAL)].join(" ")}`);
   }), LONG);
 
   it("never leaves a local default, whatever the limit", () => using(setup([LOCAL, PAID]), async f => {
@@ -317,7 +370,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
       return ["FAILED", "COMPLETED", "CANCELLED"].includes(r.status) && r;
     }, "the end of the run");
   };
-  const SAID = `The company spend limit did not cover the next call, so this step went on with the local model ${LOCAL.model} (OLLAMA).`;
+  const SAID = wentOn(LOCAL);
 
   it("finishes the run on the local model, and the run shows the switch", async () => {
     await setChain(db, seed.tenantId, [PAID, LOCAL]);
@@ -345,7 +398,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
       expect(shown.steps[0].noteReason).toMatchObject({ code: "SPEND_STOPPED" });
     }
     expect(none.steps[0].reasoning).toBe("Step failed: Provider spend blocked: company");
-    expect(failed.steps[0].reasoning).toBe(`Step failed: Provider spend blocked: company ${SAID} The local model could not go on.`);
+    expect(failed.steps[0].reasoning).toBe(`Step failed: Provider spend blocked: company ${SAID} ${gaveUp(LOCAL)}`);
     expect(new Set(hosts())).toEqual(new Set([HOME]));
   }, LONG);
 
@@ -359,5 +412,37 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
     expect(done.steps).toHaveLength(2);
     for (const step of done.steps) expect(step.reasoning).toContain(SAID);
     expect(done.steps[1].reasoning).toMatch(/^Manager delegated task: research The company/);
+  }, LONG);
+
+  it("names the local model that failed and the one that went on, once each, on every kind of step", async () => {
+    await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
+    const delegate = (body: Body) => body.messages[0].content.includes("TEAM CONTEXT") && !body.messages.some(m => m.role === "tool")
+      ? call("delegate", { agentId, task: "research" }) : undefined;
+    const oneAnswers = [wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND)].join(" ");
+    const noneAnswers = `${oneAnswers} ${gaveUp(SECOND)}`;
+    const first404 = (host: string, body: Body) => host === HOME ? { status: 404 } : delegate(body);
+    const once = (note: string, said: string) => { expect(note.endsWith(said), note).toBe(true); expect(note.split("The company spend limit")).toHaveLength(3); };
+
+    wire.answer = first404;
+    const plain = await run();
+    expect(plain.status, JSON.stringify(plain.error)).toBe("COMPLETED");
+    once(plain.steps[0].reasoning, oneAnswers);
+    const team = await run(true);
+    expect(team.status, JSON.stringify(team.error)).toBe("COMPLETED");
+    expect(team.steps).toHaveLength(2);
+    for (const step of team.steps) once(step.reasoning, oneAnswers);
+
+    wire.answer = () => ({ status: 404 });
+    for (const manager of [false, true]) {
+      const failed = await run(manager);
+      expect(failed.status).toBe("FAILED");
+      once(failed.steps[0].reasoning, noneAnswers);
+    }
+    // Only the delegation finds no local model: it says so, its manager goes on.
+    wire.answer = (host: string, body: Body) => body.messages[0].content.includes("TEAM CONTEXT") ? first404(host, body) : { status: 404 };
+    const half = await run(true);
+    expect(half.steps).toHaveLength(2);
+    once(half.steps[0].reasoning, oneAnswers);
+    once(half.steps[1].reasoning, noneAnswers);
   }, LONG);
 });
