@@ -188,6 +188,12 @@ describe("Chat Completions: fields by model", () => {
       expect(forms()).toEqual([newer, { max_tokens: 8 }]);
     });
 
+    it("the claim lost between the two requests: the second one is not sent", async () => {
+      server(["max_completion_tokens"], (f) => `unknown field ${f}`);
+      await expect(chatCompletion(own, "s", ask, 8, { assertResumeClaim: async () => { throw new Error("claim lost"); } })).rejects.toThrow("claim lost");
+      expect(forms()).toEqual([newer]);
+    });
+
     it("both forms refused: two requests, then the refusal", async () => {
       server(["max_completion_tokens", "max_tokens"], (f) => `unknown field ${f}, not max_completion_tokens`);
       await expect(chatCompletion(own, "s", ask, 8)).rejects.toMatchObject({ status: 400 });
