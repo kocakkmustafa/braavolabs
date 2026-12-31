@@ -365,6 +365,9 @@ const envShape = z.object({
   // create an infinite store-redelivery loop. The final validated attempt is
   // durably poisoned with a bounded code and terminally acknowledged.
   IAP_DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // A store purchase is compared with the account whose token it carries (modules/billing/iap/purchase-account.ts). Default OFF;
+  // read from process.env per request, declared here so a mistyped value stops the boot.
+  IAP_ACCOUNT_TOKEN_CHECK: z.enum(["true", "false", ""]).optional(),
   // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
   // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
   // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
@@ -414,6 +417,8 @@ const envShape = z.object({
   OUTSIDE_APPROVAL_ASKS: z.string().optional(), // OTO-02, same rule (external/outside-ask.ts)
   APPROVAL_SESSION_STAMP: z.string().optional(), // ONY-13: only "true" is ON (approval/decision-session.ts)
   FULL_DATA_EXPORT: z.string().optional(), // EKP-10: only "true" is ON (export/company-data.ts, user/personal-export.ts)
+  MEMORY_CAPTURE_ASK: z.string().optional(), // SOH-06: only "true" is ON (memory/options.ts)
+  MEMORY_IN_PROMPT: z.string().optional(), // SOH-06: only "true" is ON (memory/prompt-memory.ts)
   APPROVALS_WAIT: z.string().optional(), // OTO-02, same rule (approval/wait-switch.ts)
   EXTERNAL_TARGET_LIST: z.string().optional(), // OTO-03, same rule (external/agent-targets.ts)
   MODEL_TEXT_MASKING: z.string().optional(), // EK1-06: only "true" is ON (lib/personal-data.ts)

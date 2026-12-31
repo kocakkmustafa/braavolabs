@@ -22,6 +22,7 @@ import { requirePermission } from "../../middleware/require-permission";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { verifyAppleReceipt } from "../billing/iap/apple";
 import { besidePlan } from "../billing/iap/beside-plan";
+import { runsForAnotherWorkspace } from "../billing/iap/purchase-account";
 import { webSubscriptionOver } from "../billing/web-subscription-over";
 import { observeAppleSeats, syncAppleSeats } from "./apple-seats";
 import { maySit } from "./gate";
@@ -193,7 +194,7 @@ seatsRouter.post("/refresh", ...manage, async (req, res, next) => {
     const { tenantId, userId } = req.auth!;
     const { streams } = await readSeats(tenantId);
     const apple = streams.some(s => s.source === "apple") ? await prisma.mobileSubscription.findMany({
-      where: { tenantId, provider: "apple" }, select: { originalTransactionId: true, productId: true },
+      where: { tenantId, provider: "apple" }, select: { id: true, originalTransactionId: true, productId: true },
     }) : [];
     let failed = 0;
     for (const { source, streamId } of streams) {
@@ -208,6 +209,7 @@ seatsRouter.post("/refresh", ...manage, async (req, res, next) => {
           const row = apple.find(a => iapLedgerStreamId("apple", a.originalTransactionId) === streamId);
           if (!row) throw new Error("subscription row missing");
           const verified = await verifyAppleReceipt(row.originalTransactionId, row.productId, { timeoutMs: 10_000 });
+          if (await runsForAnotherWorkspace(prisma, { tenantId, subscriptionId: row.id }, verified)) throw new Error("bought for another workspace");
           await observeAppleSeats({ tenantId, verified, eventId: `refresh:${randomUUID()}` });
         }
       } catch (err) {

@@ -45,6 +45,9 @@ vi.mock("../../../services/ai-client", async (orig) => ({
   chatCompletion: (...a: unknown[]) => chat(...a),
 }));
 
+const savedNote = vi.hoisted(() => vi.fn(async (_step: { runStepId: string }) => ""));
+vi.mock("../../memory/prompt-memory", () => ({ savedMemoryNote: savedNote }));
+
 import { processHierarchicalRun } from "../hierarchical-runner";
 
 const T = "tenant-A";
@@ -102,6 +105,21 @@ describe("hierarchical manager → delegate through the real GOVERNED guard (BRA
     expect(second).toMatch(/Access denied: referenced record is not in your workspace/);
     expect(calls).toBe(2); // manager + manager-final; no worker loop
     expect(m.runStep.create.mock.calls.some((c: any) => String(c[0]?.data?.name ?? "").startsWith("delegate:"))).toBe(false);
+  });
+});
+
+describe("saved memory in a team run (SOH-06)", () => {
+  it("the manager and the worker each get the note of their own step, after the task", async () => {
+    m.agentFindFirst.mockResolvedValue({ id: "worker-1" });
+    let row = 0;
+    m.runStep.create.mockImplementation(async () => ({ id: `row-${++row}` }));
+    savedNote.mockImplementation(async ({ runStepId }) => `NOTE OF ${runStepId}`);
+    try {
+      await runManager("worker-1");
+    } finally { savedNote.mockReset().mockResolvedValue(""); }
+    const [manager, worker] = chat.mock.calls.map((call: any) => call.flat().find((x: any) => x?.role === "user")?.content);
+    expect(manager).toMatch(/\ngo\n[\s\S]*>>>\n\nNOTE OF row-1$/);
+    expect(worker).toMatch(/\nresearch\n[\s\S]*>>>\n\nNOTE OF row-2$/);
   });
 });
 

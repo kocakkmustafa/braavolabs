@@ -34,6 +34,7 @@ import { env } from "../../config/env";
 import { assertGoogleLineage, googleLineageStore } from "./iap/google-lineage";
 import type { StoreEnvironment } from "./store-environment";
 import { countedRows } from "./test-purchases";
+import { iapLedgerStreamId } from "./entitlement-mapping";
 import {
   foldStream,
   combineStreams,
@@ -194,6 +195,19 @@ export async function getEntitlementProjection(
 ): Promise<EntitlementProjection> {
   const rows = await prisma.entitlementEvent.findMany({ where: { tenantId } });
   return projectRows(tenantId, rows, now);
+}
+
+/**
+ * Whether the end of this App Store subscription is on record. Not while it was recorded by `eventId` itself: that
+ * delivery came back because a later step failed, and has the rest still to do.
+ */
+export async function appleEndOnRecord(tenantId: string, originalTransactionId: string, eventId: string): Promise<boolean> {
+  const rows = await prisma.entitlementEvent.findMany({
+    where: { tenantId, source: "apple", streamId: iapLedgerStreamId("apple", originalTransactionId) },
+  });
+  if (rows.some((row) => row.sourceEventId === eventId)) return false;
+  const status = foldStream(rows as unknown as EntitlementEvent[])?.status;
+  return status !== undefined && status !== "active" && status !== "in_grace_period";
 }
 
 /**

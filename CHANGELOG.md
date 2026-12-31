@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
+  App Store or Google Play returns with a purchase is compared with the workspace and the person: another
+  account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic
+  check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. Ends and
+  refunds are always applied, and a purchase without a token is handled as before. OFF by default; the phone app
+  sends the token behind its own switch. A chain that another workspace holds answers that same 409 under the
+  restricted database role too. No migration.
+
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
   hears `sent`, the step and the audit say that the effect was not checked, its output has
@@ -15,6 +23,7 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   same. The default model of Kimi is `kimi-k3.1-pro` and that of an own endpoint `gpt-6-sol`, asked in the
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a
@@ -44,6 +53,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   are filled by a consolidation. A new agent or provider setting that names no model gets
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
+
+- **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
+  owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
+  reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
+  whether its agents may keep something: one entry, five minutes, can be taken back. A step that starts
+  can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
+  which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
+  there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never

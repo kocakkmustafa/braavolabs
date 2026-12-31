@@ -893,6 +893,12 @@ export async function executeStep(
 
     // Build the step-specific prompt
     let stepPrompt = buildStepPrompt(stepDef, input, run.pipeline.company.name, memoryContext, isMemberInput(run, input));
+    // SOH-06: never in a signed step (EKP-08), its reviewers did not read it. A step that goes on has its messages already.
+    if (!gate.signed && !resumed?.resumeMessages.length && !takeover?.resumeMessages.length) {
+      const saved = await (await import("../memory/prompt-memory")).savedMemoryNote({
+        tenantId: run.pipeline.company.tenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id });
+      if (saved) stepPrompt = `${stepPrompt}\n\n${saved}`;
+    }
 
     // D-005 (E5/T7): resolve THIS tenant's installed connector tools and splice
     // them REQUEST-SCOPED into the agent loop. They are never written to the
