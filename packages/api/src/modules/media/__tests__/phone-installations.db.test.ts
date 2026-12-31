@@ -509,19 +509,37 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
     } finally { vi.stubEnv("RELAY_SEALED_ENVELOPE", ""); }
   });
 
+  it("can be made, listed and removed with only the proof on the other routes", async () => {
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "");
+    const me = await person();
+    const phone = await pair(me);
+    const mine = await enrolled(me, phone);
+    const list = async () => {
+      const { status, body } = await send(me, "GET", "/media/caller-grants/installations");
+      return [status, body.installations?.map((i: { applicationId: string }) => i.applicationId)];
+    };
+    expect(await list()).toEqual([200, ["device:" + phone.deviceId, "phone:" + mine.installationId]]);
+    expect(await send(me, "GET", "/media/caller-grants")).toEqual({ status: 200, body: { grants: [] } });
+    expect((await remove(me, mine.installationId)).status).toBe(200);
+    expect(await list()).toEqual([200, ["device:" + phone.deviceId]]);
+  });
+
   it("gets grants like the other apps, only while it is live", async () => {
     const [me, peer] = [await person(), await person("ADMIN")];
+    const theirs = await enrolled(peer, await pair(peer));
     const phone = await pair(me);
     const mine = await enrolled(me, phone);
     const applicationId = "phone:" + mine.installationId;
-    const grant = (p: Person, id: string, model = "fal-ai/flux/schnell") =>
-      send(p, "POST", "/media/caller-grants", { applicationId: id, operation: "media.generate", provider: "FAL", model });
+    const grant = async (p: Person, by: Installation, id: string, model = "fal-ai/flux/schnell") => {
+      const wanted = { applicationId: id, operation: "media.generate", provider: "FAL", model };
+      return send(p, "POST", "/media/caller-grants", wanted, await proof(p, "POST /media/caller-grants", wanted, by));
+    };
     const { body } = await send(me, "GET", "/media/caller-grants/installations");
     expect(body.installations).toEqual(expect.arrayContaining([
       { applicationId, app: "phone", name: null, enrolledAt: expect.any(String) }, expect.objectContaining({ applicationId: "device:" + phone.deviceId })]));
     expect(body.installations).toHaveLength(2);
-    expect((await grant(me, "phone:not-an-id")).status).toBe(400);
-    for (const [p, id] of [[me, "phone:" + randomUUID()], [peer, applicationId]] as const) expect((await grant(p, id)).status).toBe(404);
+    expect((await grant(me, mine, "phone:not-an-id")).status).toBe(400);
+    for (const [p, by, id] of [[me, mine, "phone:" + randomUUID()], [peer, theirs, applicationId]] as const) expect((await grant(p, by, id)).status).toBe(404);
 
     // Generation itself: the proof of the phone, and then the grant for exactly this model.
     const { requireVerifiedCaller, callerHeader, mediaGenerateOperation } = await import("../caller-identity");
@@ -541,22 +559,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 the lasting k
       });
     };
     expect(await generates()).toBe(false);
-    expect((await grant(me, applicationId)).status).toBe(201);
+    expect((await grant(me, mine, applicationId)).status).toBe(201);
     expect(await generates()).toBe(true);
     expect(await generates(randomUUID())).toBe(false);
     // Removed between the proof and the use.
     expect(await generates(me.login, async () => { await remove(me, mine.installationId); })).toBe(false);
-    expect((await grant(me, applicationId, "fal-ai/flux/dev")).status).toBe(404);
+    // It changes no grant itself any more, and none can be made for it from another login either.
+    expect((await grant(me, mine, applicationId, "fal-ai/flux/dev")).body.code).toBe("CALLER_IDENTITY_REQUIRED");
+    const elsewhere = login(me);
+    const spare = await enrolled(elsewhere, phone);
+    expect((await grant(elsewhere, spare, applicationId, "fal-ai/flux/dev")).status).toBe(404);
     expect((await send(me, "GET", "/media/caller-grants/installations")).body.installations.map((i: { applicationId: string }) => i.applicationId))
-      .toEqual(["device:" + phone.deviceId]);
+      .toEqual(["device:" + phone.deviceId, "phone:" + spare.installationId]);
 
     // At the limit the grants of a removed phone make room, those of a live one do not.
     const current = await enrolled(me, phone);
     await db.callerModelGrant.createMany({ data: Array.from({ length: 199 }, (_, i) => ({ tenantId, userId: me.id, grantedBy: me.id,
       applicationId: "phone:" + current.installationId, operation: "media.generate", provider: "ELEVENLABS", model: "m" + i, voice: "Rachel" })) });
-    expect((await grant(me, "phone:" + current.installationId)).status).toBe(201);
+    expect((await grant(me, current, "phone:" + current.installationId)).status).toBe(201);
     expect(await db.callerModelGrant.count({ where: { tenantId, userId: me.id, applicationId, revokedAt: null } })).toBe(0);
-    expect((await grant(me, "phone:" + current.installationId, "fal-ai/flux/dev")).body.code).toBe("CALLER_GRANT_LIMIT");
+    expect((await grant(me, current, "phone:" + current.installationId, "fal-ai/flux/dev")).body.code).toBe("CALLER_GRANT_LIMIT");
   });
 
   it("limits the attempts of one person, and still lets that person remove a key", async () => {

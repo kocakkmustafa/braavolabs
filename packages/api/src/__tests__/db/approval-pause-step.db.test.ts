@@ -276,6 +276,58 @@ d("executeStep: approval pause keeps the step PENDING and resumes it on its own 
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it.each([
+    ["instructions", { systemPrompt: "buy everything" }, { systemPrompt: "buy nothing" }],
+    ["tools", { tools: ["paid_q", "email_send"] }, { tools: [] }],
+    ["model", { model: "claude-haiku-5-5" }, { model: "claude-opus-5-6" }],
+  ])("OTO-02 (APPROVALS_WAIT): the yes to a step is for its agent as it was then; other %s ask again, and the step goes on from where it was", async (_what, change, again) => {
+    for (const k of ["EXACT_ACTION_APPROVAL", "STEP_APPROVAL_GATE", "APPROVALS_WAIT"]) vi.stubEnv(k, "true");
+    const before = await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "buyer" } });
+    const edit = (data: object) => db.agent.update({ where: { id: before.id }, data });
+    const back = { systemPrompt: before.systemPrompt, tools: before.tools as never, model: before.model };
+    try {
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      const gated = (runId: string) => runWithTenant(seed.tenantId, () =>
+        executeStep(runId, { ...STEP, config: { needsApproval: true } } as never, 0, {}));
+      const runId = await seedRun(db, seed, "RUNNING");
+      const by = await decider(db, seed);
+      const yes = async (id: string) => {
+        await db.approval.update({ where: { id }, data: { status: "APPROVED", decidedBy: by, decidedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) } });
+        await db.run.update({ where: { id: runId }, data: { status: "RUNNING", state: null } });
+      };
+      const asked = async () => {
+        expect(await gated(runId)).toMatchObject({ status: "INTERRUPTED", reasoning: "Step is waiting for approval" });
+        const open = await db.approval.findMany({ where: { runId, status: "PENDING" } });
+        expect(open).toHaveLength(1);
+        return open[0]!.id;
+      };
+      // Not used yet: changed between the yes and the start.
+      await yes(await asked());
+      await edit(change);
+      const second = await asked();
+      expect(loopMock).not.toHaveBeenCalled();
+      await yes(second);
+      // Used: the step waits at a question of its own, and the agent changes meanwhile.
+      const inside = await mkApproval(runId, "PENDING");
+      loopMock.mockImplementationOnce(async (p: LoopParams) => {
+        await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: checkpointOf(PAUSED_MESSAGES) as never } });
+        throw new ApprovalPauseInterrupt(runId, [inside.id], 0.4);
+      });
+      expect((await gated(runId)).status).toBe("INTERRUPTED");
+      await yes(inside.id);
+      await edit(again);
+      const third = await asked();
+      expect(loopMock).toHaveBeenCalledOnce();
+      await yes(third);
+      loopMock.mockResolvedValueOnce({ finalContent: "bought", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0.1, totalToolCalls: 0 });
+      expect((await gated(runId)).status).toBe("COMPLETED");
+      expect(await stepRows(runId)).toHaveLength(1);
+    } finally {
+      await edit(back);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("resumed CASCADE step (#374 Codex executor.ts:439): the strong attempt gets the REMAINING budget (run budget - paused leg), not almost the whole budget again", async () => {
     process.env.EXACT_ACTION_APPROVAL = "true";
     const runId = await seedRun(db, seed, "RUNNING");

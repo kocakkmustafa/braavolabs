@@ -19,6 +19,7 @@ import type { EntitlementSource } from "../billing/entitlement-reducer";
 import { grantingTeamStreams, matchSeatEntitlement, payingStreams, teamSince, type SeatEntitlementMatch } from "./entitlement-match";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { refusesTestTeam } from "../billing/test-purchases";
+import type { StripeIds } from "../billing/web-subscription-over";
 import { localTeamSeats } from "./local";
 import { isSingleSeatPurchase, seatPriceUsd, teamSeatsEnabled } from "./settings";
 
@@ -50,11 +51,13 @@ export interface SeatState {
    * the money went back while the Stripe subscription still runs and bills again.
    */
   pays: "recorded" | "unrecorded" | null;
+  /** The Stripe ids on record when our ledger names no running plan for them. Only Stripe can say whether they are over. */
+  unnamedWeb: StripeIds | null;
   match: SeatEntitlementMatch;
 }
 export type SeatChange = { action: "assign" | "revoke"; userId: string };
 
-const digest = (...parts: (string | number)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 40);
+export const digest = (...parts: (string | number)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 40);
 const record = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
 async function lastRevision(tx: Tx, tenantId: string) {
@@ -92,7 +95,7 @@ async function lastCapacity(tx: Tx, tenantId: string, source: string, streamId: 
 }
 
 export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Promise<SeatState> {
-  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true } });
+  const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true, stripeCustomerId: true } });
   if (!tenant) throw new Error("Tenant not visible");
   const rows = await tx.entitlementEvent.findMany({
     where: { tenantId },
@@ -132,11 +135,13 @@ export async function loadSeats(tx: Tx, tenantId: string, now = new Date()): Pro
   const kept = (last ? last.assigned : [...buyers(streams), ...members.map(m => m.id)]).filter(id => open.has(id));
   const assigned = [...new Set([...purchasers, ...kept])];
   const paying = payingStreams(tenantId, rows, now);
-  const unrecorded = (tenant.stripeSubscriptionId !== null && !paying.includes(tenant.stripeSubscriptionId))
-    || unnamedPlan(tenantId, tenant, rows, mobile, now);
+  const { stripeSubscriptionId, stripeCustomerId } = tenant;
+  const unnamedWeb = stripeSubscriptionId !== null && !paying.includes(stripeSubscriptionId) ? { stripeSubscriptionId, stripeCustomerId } : null;
+  const unrecorded = unnamedWeb !== null || unnamedPlan(tenantId, tenant, rows, mobile, now);
   return {
     revision: last?.revision ?? 0, members, assigned, capacity, purchasers, streams,
     pays: unrecorded ? "unrecorded" : paying.length ? "recorded" : null,
+    unnamedWeb,
     match: matchSeatEntitlement({ tenantId, rows, persistedPlan: tenant.plan, capacity, assigned, now, seatPriceUsd: seatPriceUsd() }),
   };
 }

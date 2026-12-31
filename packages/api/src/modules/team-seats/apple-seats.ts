@@ -8,7 +8,8 @@
  *
  * Every claim is written before it is sent, with the request id that makes the call safe to repeat, so a crash or a
  * second server never takes a second seat. The rows are append-only (activity_log, `team_seats.claim`); the last
- * phase of a request id is its state: requested, claimed, releasing, released.
+ * phase of a request id is its state: requested, claimed, releasing, released. A seat Apple takes back before we heard
+ * the answer to its claim is a row of its own (`team_seats.unclaimed`), read when that answer arrives.
  */
 import { randomUUID } from "node:crypto";
 import { prisma, tenantTx } from "../../lib/db";
@@ -20,12 +21,13 @@ import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import { isSingleSeatPurchase, teamSeatsEnabled } from "./settings";
 import { teamSince } from "./entitlement-match";
 import { refusesTestTeam } from "../billing/test-purchases";
-import { loadSeats, recordCapacity, writeRevision, type SeatState, type Tx } from "./store";
+import { digest, loadSeats, recordCapacity, writeRevision, type SeatState, type Tx } from "./store";
 
 const PRODUCTION = "https://api.storekit.apple.com";
 const SANDBOX = "https://api.storekit-sandbox.apple.com";
 const NO_AVAILABLE_SEATS = 4000251;
 export const CLAIM_ACTION = "team_seats.claim";
+export const UNCLAIMED_ACTION = "team_seats.unclaimed";
 type Phase = "requested" | "claimed" | "releasing" | "released";
 
 interface Chain { originalTransactionId: string; sandbox: boolean }
@@ -169,7 +171,26 @@ async function plan(tenantId: string): Promise<Claim[]> {
   });
 }
 
-async function send(tenantId: string, chain: Chain, claim: Claim): Promise<void> {
+const unclaimedId = (tenantId: string, seatClaimId: string) => `seatunclaimed_${digest(tenantId, seatClaimId)}`;
+
+/** Apple took these seats back: the claims end here, and their members lose the seat. The caller holds the tenant row lock. */
+async function endClaims(tx: Tx, tenantId: string, claims: readonly Claim[]): Promise<void> {
+  const gone = new Set<string>();
+  for (const c of claims) {
+    if (c.phase === "released") continue;
+    if (c.phase === "claimed") gone.add(c.userId);
+    await writePhase(tx, tenantId, c, "released");
+  }
+  if (!gone.size) return;
+  const { assigned } = await loadSeats(tx, tenantId);
+  const changes = assigned.filter(id => gone.has(id)).map(userId => ({ action: "revoke" as const, userId }));
+  if (changes.length) {
+    await writeRevision(tx, tenantId, { assigned: assigned.filter(id => !gone.has(id)), actor: "apple", reason: "store_unclaim", changes });
+  }
+}
+
+/** "unclaimed": Apple had already taken this seat back; its member lost it now, so the list has to be looked at again. */
+async function send(tenantId: string, chain: Chain, claim: Claim): Promise<"sent" | "unclaimed"> {
   if (!claim.seatClaimId) {
     // Also before a release: an earlier call may have claimed the seat without us hearing the answer.
     try {
@@ -180,18 +201,25 @@ async function send(tenantId: string, chain: Chain, claim: Claim): Promise<void>
       if (claim.phase !== "releasing" || (err as { appleCode?: unknown }).appleCode !== NO_AVAILABLE_SEATS) throw err;
     }
     if (claim.phase === "requested") {
-      const givenBack = await tenantTx(async tx => {
+      const after = await tenantTx(async tx => {
         await lockTenantRow(tx, tenantId);
         await writePhase(tx, tenantId, claim, "claimed");
         const now = (await readClaims(tx, tenantId)).find(c => c.requestId === claim.requestId);
-        return !!now && ORDER[now.phase] >= ORDER.releasing;
+        if (now && ORDER[now.phase] >= ORDER.releasing) return "released";
+        const unclaimed = await tx.activityLog.findFirst({
+          where: { tenantId, id: unclaimedId(tenantId, claim.seatClaimId!), action: UNCLAIMED_ACTION }, select: { id: true },
+        });
+        if (!unclaimed) return "sent";
+        await endClaims(tx, tenantId, [{ ...claim, phase: "claimed" }]);
+        return "unclaimed";
       });
-      if (!givenBack) return;
+      if (after !== "released") return after;
       // Another sync released this seat while our request was under way; it may have reached Apple after the release.
     }
   }
   if (claim.seatClaimId) await call(chain, "DELETE", `/${encodeURIComponent(claim.seatClaimId)}`);
   await writePhase(prisma as unknown as Tx, tenantId, claim, "released");
+  return "sent";
 }
 
 /**
@@ -209,17 +237,20 @@ export async function syncAppleSeats(tenantId: string): Promise<"none" | "ok" | 
     const chains = new Map(rows.map(r => [iapLedgerStreamId("apple", r.originalTransactionId),
       { originalTransactionId: r.originalTransactionId, sandbox: r.storeEnvironment === "sandbox" }]));
     let failed = 0;
+    let unclaimed = false;
     for (const claim of todo) {
       const chain = chains.get(claim.streamId);
       try {
         if (!chain) throw new Error("Apple subscription row missing");
-        await send(tenantId, chain, claim);
+        if (await send(tenantId, chain, claim) === "unclaimed") unclaimed = true;
       } catch (err) {
         failed += 1;
         logger.warn({ code: "APPLE_SEAT_SYNC", phase: claim.phase, appleCode: (err as { appleCode?: unknown }).appleCode },
           "Apple seat claim not sent; it stays open for the next sync");
       }
     }
+    // A seat became free on the way: the next member on the list gets it now. What failed stays open for the next sync.
+    if (unclaimed && !failed) return await syncAppleSeats(tenantId) === "pending" ? "pending" : "ok";
     return failed ? "pending" : "ok";
   } catch (err) {
     logger.error({ err, code: "APPLE_SEAT_SYNC" }, "Apple seat sync failed");
@@ -229,28 +260,25 @@ export async function syncAppleSeats(tenantId: string): Promise<"none" | "ok" | 
 
 /**
  * UNCLAIM_SEATS: the App Store took these seats back, so their members lose the seat here too. Written down with the
- * switch off as well (it changes nothing until it is on again): Apple stops sending a message after three days.
+ * switch off as well (it changes nothing until it is on again), and also when we cannot say yet whose seat it is: Apple
+ * stops sending a message after some days, and an open claim can wait longer than that for its answer.
  */
 export async function applyAppleUnclaim(tenantId: string, seatClaimIds: readonly string[]): Promise<void> {
   await tenantTx(async tx => {
     await lockTenantRow(tx, tenantId);
     const claims = await readClaims(tx, tenantId);
-    const hit = claims.filter(c => c.seatClaimId && seatClaimIds.includes(c.seatClaimId));
-    // A claim whose answer we have not stored yet could be the one meant: let Apple deliver this again.
-    if (hit.length < seatClaimIds.length && claims.some(c => c.phase === "requested")) {
-      throw new Error("Seat claim still open");
+    const known = new Set(claims.map(c => c.seatClaimId));
+    const unknown = seatClaimIds.filter(id => !known.has(id));
+    // Without a claim that waits for its answer it is a seat we never gave.
+    if (unknown.length && claims.some(c => c.phase === "requested")) {
+      await tx.activityLog.createMany({
+        data: unknown.map(seatClaimId => ({
+          id: unclaimedId(tenantId, seatClaimId), tenantId, actor: "apple", action: UNCLAIMED_ACTION,
+          resource: "tenant", resourceId: tenantId, details: { seatClaimId },
+        })),
+        skipDuplicates: true,
+      });
     }
-    const gone = new Set<string>();
-    for (const c of hit) {
-      if (c.phase === "released") continue;
-      if (c.phase === "claimed") gone.add(c.userId);
-      await writePhase(tx, tenantId, c, "released");
-    }
-    if (!gone.size) return;
-    const { assigned } = await loadSeats(tx, tenantId);
-    const changes = assigned.filter(id => gone.has(id)).map(userId => ({ action: "revoke" as const, userId }));
-    if (changes.length) {
-      await writeRevision(tx, tenantId, { assigned: assigned.filter(id => !gone.has(id)), actor: "apple", reason: "store_unclaim", changes });
-    }
+    await endClaims(tx, tenantId, claims.filter(c => c.seatClaimId && seatClaimIds.includes(c.seatClaimId)));
   });
 }

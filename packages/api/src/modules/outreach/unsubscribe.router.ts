@@ -8,8 +8,8 @@
  *
  * No auth: the signed, expiring token (lib/unsubscribe-token.ts) is the
  * credential (no tenant context: systemScope, every query carries the token's
- * tenantId explicitly). A valid token writes the suppression row, marks the address's
- * live enrollments UNSUBSCRIBED and logs to activity_log; anything else is a
+ * tenantId explicitly). A valid token opts out the address and the contacts behind it
+ * (optOutAddress) and logs to activity_log; anything else is a
  * flat 404 (no oracle on why). Every query carries the token's tenantId.
  * Stays available whatever the outbound flags say (an opt-out is never gated).
  */
@@ -18,7 +18,7 @@ import { prisma } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
 import { systemScope } from "../../middleware/system-scope";
-import { stopEnrollments, suppressEmail } from "../../lib/email-suppression";
+import { optOutAddress } from "../../lib/email-suppression";
 import { verifyUnsubscribeToken } from "../../lib/unsubscribe-token";
 
 export const unsubscribeRouter = Router();
@@ -76,8 +76,9 @@ async function handle(req: any, res: any, next: (error?: unknown) => void) {
     }
     const { tenantId, email } = verified;
 
+    let stopped: number;
     try {
-      await suppressEmail(tenantId, email, "UNSUBSCRIBE");
+      stopped = await optOutAddress(tenantId, email);
     } catch (err) {
       // Signed token for a tenant that no longer exists (FK): nothing to do.
       if ((err as { code?: string }).code === "P2003") {
@@ -86,8 +87,6 @@ async function handle(req: any, res: any, next: (error?: unknown) => void) {
       }
       throw err;
     }
-
-    const stopped = await stopEnrollments(tenantId, email);
 
     await prisma.activityLog.create({
       data: {

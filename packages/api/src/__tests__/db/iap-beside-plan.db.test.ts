@@ -16,10 +16,10 @@ const DAY = 86_400_000;
 const PRODUCT = "com.braavolabs.individual.monthly";
 const BUNDLE = "com.example.plan";
 type Answer = { state: "found"; subscription: Record<string, unknown> } | { state: "none"; customerGone?: true } | { state: "unknown" | "unread" };
-const stripe = vi.hoisted(() => ({ answer: { state: "none" } as Answer, checkouts: 0, asked: [] as object[] }));
+const stripe = vi.hoisted(() => ({ answer: { state: "none" } as Answer, refused: false, checkouts: 0, asked: [] as object[] }));
 vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(), 
-  askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); return stripe.answer; },
+  askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); if (stripe.refused) throw new Error("not allowed"); return stripe.answer; },
   createCustomer: async () => `cus_${randomUUID()}`,
   createCheckoutSession: async () => { stripe.checkouts += 1; return "https://checkout.example.invalid"; },
 }));
@@ -95,7 +95,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
+  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, refused: false, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -171,10 +171,39 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true });
     await w.bought("active", -5);
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true, unrecordedPlan: true });
-    // A web subscription on record may be what the old plan is.
-    const web = await workspace({ ...old, stripeSubscriptionId: `sub_${randomUUID()}` });
-    await web.bought("expired", 3, { autoRenew: false });
-    expect(await web.said()).toEqual({ ...nothing, unrecordedPlan: true });
+  });
+
+  it("a web subscription on record may be what the old plan is, until Stripe proves that it is over", async () => {
+    const ended = { state: "found", subscription: { id: "sub_x", status: "canceled" } } as const;
+    const running = { state: "found", subscription: { id: "sub_x", status: "active" } } as const;
+    for (const store of [true, false]) {
+      const ids = { stripeSubscriptionId: `sub_${randomUUID()}`, stripeCustomerId: `cus_${randomUUID()}` };
+      const w = await workspace({ plan: "MANUAL_REVIEW", legacyPlan: "BUSINESS", ...ids });
+      if (store) await w.bought("expired", 3, { autoRenew: false });
+      const buy = async () => { const { status, body } = await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" }); return [status, body.code]; };
+      for (const answer of [running, { state: "unread" }, { state: "unknown" }] as const) {
+        stripe.answer = answer;
+        expect(await w.said()).toEqual({ ...nothing, unrecordedPlan: true });
+        expect(await buy()).toEqual([409, "PLAN_NOT_CHECKED"]);
+      }
+      // Our own outbound rules did not let us ask: that proves nothing either.
+      stripe.refused = true;
+      expect(await w.said()).toEqual({ ...nothing, unrecordedPlan: true });
+      stripe.refused = false;
+      expect(stripe.checkouts).toBe(store ? 0 : 2);
+      expect(stripe.asked.at(-1)).toEqual({ subscriptionId: ids.stripeSubscriptionId, customerId: ids.stripeCustomerId });
+      for (const answer of [ended, { state: "none" }] as const) {
+        stripe.answer = answer;
+        expect(await w.said()).toEqual(nothing);
+        expect(await buy()).toEqual([200, undefined]);
+      }
+      // Only read: the id goes with the next purchase or with Stripe's own notice.
+      expect(await db.tenant.findUnique({ where: { id: w.tenantId } })).toMatchObject(ids);
+      // What runs in a store pays, whatever the web subscription is.
+      await w.bought("active", -5);
+      expect(await w.said()).toEqual({ ...nothing, unrecordedPlan: true });
+      expect(await buy()).toEqual([409, "PLAN_ALREADY_PAID"]);
+    }
   });
 
   it("a review of a running purchase, or of a chain that waits for proof, is not over", async () => {
@@ -290,9 +319,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       const found = (status: string): Answer => ({ state: "found", subscription: { id: "sub_x", status } });
       for (const status of ["active", "past_due", "unpaid", "paused"]) { stripe.answer = found(status); expect(await buy()).toMatchObject(refused); }
       expect(stripe.asked[0]).toEqual({ subscriptionId: ids.stripeSubscriptionId, customerId: ids.stripeCustomerId });
-      for (const state of ["unread", "unknown"] as const) {
+      // Asking again helps only where Stripe did not answer; an id it does not know needs a person.
+      for (const [state, status] of [["unread", 503], ["unknown", 409]] as const) {
         stripe.answer = { state };
-        expect(await buy()).toMatchObject({ status: 503, body: { code: "PLAN_NOT_CHECKED" } });
+        expect(await buy()).toMatchObject({ status, body: { code: "PLAN_NOT_CHECKED" } });
       }
       expect(stripe.checkouts).toBe(0);
       for (const answer of [found("canceled"), { state: "none" } as const]) { stripe.answer = answer; expect((await buy()).status).toBe(200); }
