@@ -197,9 +197,30 @@ test.describe("names", () => {
 // Only the rules this spec is about; landmarks, headings and page titles are not checked here.
 const RULES = ["button-name", "select-name", "label", "aria-required-children", "aria-required-parent", "aria-allowed-role", "color-contrast", "label-content-name-mismatch", "scrollable-region-focusable", "link-in-text-block"];
 
+// Contrast is not measured where something lies over a text or a gradient lies under it: the edge of a glass panel
+// over its texts, the drifting light of the page under them. The scan takes both away and paints the page with the
+// strongest of that light, so a text is measured against the hardest place it can stand on.
+async function uncover(page: Page) {
+  await page.addStyleTag({ content: "*, *::before, *::after { animation: none !important; transition: none !important; } .bv-glass::before, .bv-glass::after { display: none !important; }" });
+  await page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    const base = root.getPropertyValue("--color-background").trim().match(/^#(..)(..)(..)$/)!.slice(1).map((h) => parseInt(h, 16));
+    // computed on an element, so that the colours read as rgba() whatever form the build wrote them in
+    const probe = document.body.appendChild(document.createElement("div"));
+    probe.style.backgroundImage = "var(--bv-mesh-bg)";
+    const stops = [...getComputedStyle(probe).backgroundImage.matchAll(/rgba\((\d+), (\d+), (\d+), ([\d.]+)\)/g)].map((m) => m.slice(1).map(Number)).filter((s) => s[3] > 0);
+    probe.remove();
+    const [r, g, b, a] = stops.sort((x, y) => y[3] - x[3])[0];
+    const flat = [r, g, b].map((c, i) => Math.round(c * a + base[i] * (1 - a)));
+    const style = document.createElement("style");
+    style.textContent = `.bv-mesh, .bv-dash-shell { background-image: none !important; background-color: rgb(${flat}) !important; }`;
+    document.head.append(style);
+  });
+}
+
 async function scan(page: Page): Promise<string[]> {
   // entrance animations would be measured half faded
-  await page.addStyleTag({ content: "*, *::before, *::after { animation: none !important; transition: none !important; }" });
+  await uncover(page);
   await page.waitForTimeout(300);
   const result = await new AxeBuilder({ page }).withRules(RULES).analyze();
   return result.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")} ${n.any[0]?.data?.fgColor ? `${n.any[0].data.fgColor} on ${n.any[0].data.bgColor} = ${n.any[0].data.contrastRatio}` : ""}`));
@@ -239,6 +260,31 @@ for (const theme of ["dark", "light"] as const) {
       expect(await scan(page)).toEqual([]);
     });
   });
+}
+
+// The scan has to see under what lies over and under a text: a faint word put there fails it.
+for (const theme of ["dark", "light"] as const) {
+  const faint = theme === "dark" ? "#555b66" : "#a9adb5";
+  for (const { where, url, into } of [
+    { where: "in a glass panel", url: "/dashboard", into: ".bv-glass.bv-panel" },
+    { where: "on the drifting light of a page", url: "/terms", into: ".bv-mesh footer" },
+  ]) {
+    test(`the scan finds a faint word ${where}, ${theme}`, async ({ page }) => {
+      await open(page, url, theme);
+      await page.waitForLoadState("networkidle");
+      await page.locator(into).first().evaluate((el, color) => {
+        const word = el.appendChild(document.createElement("span"));
+        word.id = "faint-word";
+        word.textContent = "Faint invented word";
+        word.style.cssText = `position: relative; z-index: 1; color: ${color}; font-size: 12px;`;
+      }, faint);
+      const found = (await scan(page)).filter((line) => line.includes("#faint-word"));
+      expect(found).toHaveLength(1);
+      // measured against the page with its light on it, not against the bare colour under it
+      const bare = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--color-background").trim().toLowerCase());
+      if (url === "/terms") expect(found[0]).not.toContain(`on ${bare}`);
+    });
+  }
 }
 
 // a list without rows must not be half a table
