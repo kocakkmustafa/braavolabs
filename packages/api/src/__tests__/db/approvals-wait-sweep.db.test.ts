@@ -97,6 +97,28 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
     expect(await shown(left.id)).toMatchObject({ gone: "owner_gone" });
   });
 
+  it("a paused run whose owner left ends as well: its step waits for that one person; with its owner here it stays paused", async () => {
+    const person = async (member: boolean) => {
+      const id = randomUUID();
+      await db.user.create({ data: { id, tenantId: seed.tenantId, email: `${id}@example.invalid`, passwordHash: "x", role: "ADMIN" } });
+      if (member) await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: "MEMBER" } });
+      return id;
+    };
+    const about = async (userId: string) => {
+      const a = await card({ type: "INPUT", openEnded: true, metadata: { toolName: "computer_action", question: "Go on?", computerQuestion: { tenantId: seed.tenantId, userId, step: "Write" } } }, "PAUSED");
+      await db.run.update({ where: { id: a.runId }, data: { ownerUserId: userId } });
+      return a;
+    };
+    const left = await about(await person(false)), here = await about(await person(true));
+    const second = await beside(left.runId);
+    await cron();
+    expect(await row(left.id)).toMatchObject({ status: "REJECTED", metadata: { closedBy: "system:gone", gone: "owner_gone" }, run: { status: "CANCELLED" } });
+    expect((await row(second.id)).status).toBe("REJECTED");
+    expect(await db.run.findUniqueOrThrow({ where: { id: left.runId } })).toMatchObject({ completedAt: expect.any(Date) });
+    expect(await db.activityLog.findFirstOrThrow({ where: { resourceId: left.id, action: "approval.gone" } })).toMatchObject({ details: { reason: "owner_gone", runCancelled: true } });
+    expect(await row(here.id)).toMatchObject({ status: "PENDING", run: { status: "PAUSED" } });
+  });
+
   it("an outside program: its own time ends it, without one it waits, without its connection it is closed", async () => {
     const { id } = await connection();
     const lapsed = await ask(id, new Date(Date.now() - HOUR)), before = await ask(id, new Date(Date.now() - HOUR), false);

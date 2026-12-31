@@ -14,12 +14,13 @@ import { lockRun } from "../run/lock";
 import { transitionRun } from "../run/transition";
 import { grantClockIn } from "./grant-clock";
 import { goneReason, mayWait, readWaiting, takenOver, type Blocked } from "./open-ended";
-import { COMPUTER_QUESTION, endQuestions, isPermissionQuestion } from "./open-gate";
-import { closeGoneQuestion } from "./site-question-open";
+import { COMPUTER_QUESTION, endQuestions, isPermissionQuestion, PERMISSION_QUESTION } from "./open-gate";
+import { closeLeftQuestion } from "./site-question-open";
 
 const PAGE = 200;
 
-/** Only what can need a change: a question or a tool call of a run that still lives has nothing that could be gone, except the owner of a computer. */
+/** Only what can need a change: a question or a tool call of a run that still lives has nothing that could be gone, except the owner of a computer
+ *  and the computer that asked for a site. */
 const candidates: Prisma.ApprovalWhereInput = {
   status: "PENDING", id: { not: { startsWith: "p16_" } },
   OR: [
@@ -29,6 +30,7 @@ const candidates: Prisma.ApprovalWhereInput = {
     { type: { in: ["HANDOFF", "EXTERNAL_CONTROL", OUTSIDE_ASK] } },
     { metadata: { path: ["gate"], equals: "step" } },
     { metadata: { path: [COMPUTER_QUESTION, "step"], string_starts_with: "" } },
+    { metadata: { path: [PERMISSION_QUESTION, "authority", "userId"], string_starts_with: "" } },
   ],
 };
 
@@ -46,7 +48,7 @@ export async function sweepWaitingCards(only?: string[]): Promise<{ taken: numbe
       const { tenantId } = card.run.pipeline.company;
       if (isPermissionQuestion(card) && card.openEnded) {
         // A site question ends with its run too, and holds none.
-        await runWithTenant(tenantId, () => closeGoneQuestion(tenantId, card.id)).then(closed => { if (closed) done.closed += 1; }, (err) => {
+        await runWithTenant(tenantId, () => closeLeftQuestion(tenantId, card.id)).then(closed => { if (closed) done.closed += 1; }, (err) => {
           done.failed += 1;
           logger.error({ approvalId: card.id, runId: card.runId, err }, "Looking at a waiting site question failed");
         });
@@ -90,8 +92,11 @@ async function lookAt(tx: Prisma.TransactionClient, tenantId: string, id: string
     await log("approval.waits", {});
     return { taken: true, siblings: [] };
   }
+  // A paused run is somebody's to start again. Not so the one whose step needs the computer of a person who is gone: it would only
+  // stand there, or come back to a question nobody can answer.
+  const ends = row.type !== "HANDOFF" && (row.run.status === "WAITING_APPROVAL" || (gone === "owner_gone" && row.run.status === "PAUSED"));
   // An order of this run was signed and goes out in a moment: closing the run now would drop it. The next hour looks again.
-  if (row.type !== "HANDOFF" && row.run.status === "WAITING_APPROVAL" && await signedAndNotSent(tx, tenantId, runId)) return { siblings: [] };
+  if (ends && await signedAndNotSent(tx, tenantId, runId)) return { siblings: [] };
   const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata) ? row.metadata as Prisma.InputJsonObject : {};
   const { count } = await tx.approval.updateMany({ where: mine,
     data: { status: "REJECTED", decidedAt: now, metadata: { ...metadata, closedBy: "system:gone", gone } } });
@@ -99,9 +104,9 @@ async function lookAt(tx: Prisma.TransactionClient, tenantId: string, id: string
   // A run that waits for this alone would wait for ever. What else it asks for ends with it. An offer to take over never held it.
   let siblings: ClosedApproval[] = [];
   let runCancelled = false;
-  if (row.type !== "HANDOFF" && row.run.status === "WAITING_APPROVAL") {
+  if (ends) {
     siblings = await closeOpenApprovals(tx, tenantId, runId);
-    const o = await transitionRun(tx, runId, "CANCELLED", { tenantId, extra: { completedAt: now }, legacyUnchecked: true, onlyIfStatus: ["WAITING_APPROVAL"] });
+    const o = await transitionRun(tx, runId, "CANCELLED", { tenantId, extra: { completedAt: now }, legacyUnchecked: true, onlyIfStatus: ["WAITING_APPROVAL", "PAUSED"] });
     if (!o.ok) throw new Error("The run moved while its approval was closed"); // both locked: cannot happen; nothing half done
     runCancelled = true;
   }
