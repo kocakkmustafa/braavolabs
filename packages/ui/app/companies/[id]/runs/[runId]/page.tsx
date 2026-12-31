@@ -732,7 +732,7 @@ export default function RunDetailPage() {
             ].map(({ k, v }) => (
               <div
                 key={k}
-                className="flex justify-between items-center py-2"
+                className="flex justify-between items-center gap-3 py-2"
                 style={{ borderBottom: "1px solid rgba(35,40,51,0.5)", fontSize: 13.5 }}
               >
                 <span style={{ color: "var(--color-on-surface-variant)" }}>{k}</span>

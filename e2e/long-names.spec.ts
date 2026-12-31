@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 import { UI, UI_LAB } from "./ports";
 
 /**
@@ -115,5 +115,65 @@ for (const { vp, size } of SIZES) {
         expect(found).toEqual([]);
       });
     }
+  });
+}
+
+/** Lines the text of an element is drawn on. */
+const lines = (el: Locator) => el.evaluate((node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return new Set(Array.from(range.getClientRects()).map((box) => Math.round(box.top))).size;
+});
+
+/** ONE long value beside short ones: the short ones keep their own line. */
+for (const { vp, size } of [{ vp: "narrow", size: { width: 320, height: 700 } }, ...SIZES]) {
+  test.describe(`one long value beside short ones (${vp})`, () => {
+    test.use({ viewport: size });
+    const only = (which: string) => (seed: string, short: string) => (seed === which ? long(seed) : short);
+
+    test("contact: a long name leaves the short address on one line", async ({ page }) => {
+      await open(page, `${UI}/companies/c1`, only("Alıcıkişi"));
+      await page.getByRole("button", { name: /CRM/i }).first().click();
+      await expect(page.getByText("ece@probe.test")).toBeVisible();
+      expect(await lines(page.getByText("ece@probe.test"))).toBe(1);
+      expect(await pushedSideways(page)).toEqual([]);
+    });
+    test("contact: a long address leaves the short name on one line", async ({ page }) => {
+      await open(page, `${UI}/companies/c1`, only("posta"));
+      await page.getByRole("button", { name: /CRM/i }).first().click();
+      const name = page.getByText("Ece", { exact: true });
+      await expect(name).toBeVisible();
+      expect(await lines(name)).toBe(1);
+      expect(await pushedSideways(page)).toEqual([]);
+    });
+    test("run row: a long pipeline name leaves the date on one line", async ({ page }) => {
+      await open(page, `${UI}/companies/c1`, only("Bültenakışı"));
+      await page.getByRole("button", { name: /^Runs/i }).first().click();
+      const date = page.getByRole("link").filter({ hasText: "Bültenakışı" }).locator(".bv-caption").last();
+      await expect(date).toBeVisible();
+      // The date itself may take two lines on a phone, as it does beside a short name; not one word each.
+      expect(await lines(date)).toBeLessThanOrEqual(size.width < 640 ? 2 : 1);
+      expect(await pushedSideways(page)).toEqual([]);
+    });
+    test("run facts: a long pipeline name leaves the labels on one line", async ({ page }) => {
+      await open(page, `${UI}/companies/c1/runs/r1abcdefabcdef`, only("Bültenakışı"));
+      const label = page.getByText("Run ID", { exact: true });
+      await expect(label).toBeVisible();
+      expect(await lines(label)).toBe(1);
+      expect(await lines(page.getByText("r1abcdefabcdef", { exact: true }).last())).toBe(1);
+      // The long value does not run into its label.
+      const name = page.getByText(/^(Bültenakışı)+/).last();
+      const pipelineLabel = page.getByText("Pipeline", { exact: true });
+      expect((await name.boundingBox())!.x - ((await pipelineLabel.boundingBox())!.x + (await pipelineLabel.boundingBox())!.width)).toBeGreaterThanOrEqual(8);
+    });
+    test("home: a long tool name and a long activity line leave the amount and the icon whole", async ({ page }) => {
+      await open(page, `${UI}/dashboard`, (seed, short) => (seed === "harcama" || seed === "Bültenakışı" ? long(seed) : short));
+      const icon = page.getByText("check_circle", { exact: true });
+      await expect(icon).toBeVisible();
+      expect((await icon.boundingBox())!.width).toBeGreaterThanOrEqual(14);
+      // The spend card is not drawn on every width.
+      const amount = page.getByText(/· 1$/);
+      if (await amount.isVisible()) expect(await lines(amount)).toBe(1);
+    });
   });
 }

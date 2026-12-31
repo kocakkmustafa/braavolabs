@@ -785,7 +785,7 @@ export default function CompanyDetailPage() {
                   <span className={pillCl}>{r.status}</span>
                   <RunPlace run={r} />
                 </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexShrink: 0 }}>
                   <span className="bv-caption">{formatDisplayDateTime(r.createdAt, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium", timeStyle: "short" })}</span>
                   <span className="material-symbols-outlined bv-dir" style={{ fontSize: 16, color: "var(--color-outline)" }}>chevron_right</span>
                 </div>
@@ -1081,8 +1081,11 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
                 >
                   {c.name?.charAt(0)?.toUpperCase() ?? "?"}
                 </div>
-                <span className="bv-body bv-name" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>{c.name}</span>
-                <span className="bv-caption bv-name">{c.email}</span>
+                {/* A value too long for the line takes the next one; it never narrows the short one beside it. */}
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 8, minWidth: 0 }}>
+                  <span className="bv-body bv-name" style={{ color: "var(--color-on-surface-variant)", fontWeight: 500 }}>{c.name}</span>
+                  <span className="bv-caption bv-name">{c.email}</span>
+                </div>
               </div>
             ))}
           </div>
