@@ -198,6 +198,7 @@ const envShape = z.object({
   // Empty string tolerated (docker-compose default substitution).
   SENTRY_DSN: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional()),
   SENTRY_RELEASE: z.string().optional(),
+  // Without effect since crash reports hold no traces; still accepted, so that an older .env starts.
   SENTRY_TRACES_SAMPLE_RATE: z.preprocess(
     (v) => (v === "" ? undefined : v),
     z.coerce.number().min(0).max(1).optional(),

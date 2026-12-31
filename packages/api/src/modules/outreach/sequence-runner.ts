@@ -24,8 +24,8 @@ import {
   missingEmailLegalConfig,
 } from "../../lib/outbound-gates";
 import { appendLegalFooter } from "../../lib/outbound-footer";
-import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
-import { countUnansweredSends, isSpamLimitReached } from "../../lib/spam-guard";
+import { ENROLL_ACTION, hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
+import { countUnansweredSends, DELIVERY_UNCERTAIN, isSpamLimitReached } from "../../lib/spam-guard";
 import { claimEmailQuota } from "../draft/router";
 import { readActiveLatches, scopeStopEnabled } from "../governance/scope-stop";
 import { interpolateTemplate, mailSubject, sequenceSteps } from "./steps";
@@ -53,8 +53,8 @@ interface SequenceJobData {
   step?: number;
 }
 
-/** Written by enroll.ts with details.consentBasis; read again before every mail. */
-export const ENROLL_ACTION = "outreach.enroll";
+/** The record of enroll.ts with details.consentBasis; read again before every mail. */
+export { ENROLL_ACTION };
 const HOUR_MS = 60 * 60 * 1000;
 /** A send that takes longer than this has ended one way or the other. */
 const SENDING_MS = 10 * 60 * 1000;
@@ -90,6 +90,17 @@ export async function scheduleStep(data: Required<SequenceJobData>, delayMs: num
     clearTimeout(timer);
   }
   logger.info({ enrollmentId: data.enrollmentId, step: data.step, delayMs }, "Outreach step scheduled");
+}
+
+/**
+ * The agents whose lock holds this enrollment: the one that made it. None for a person's enrollment; when the record does not
+ * name the agent, any of the company.
+ */
+async function enrollingAgents(tenantId: string, companyId: string, enrolled: { actor: string; details: unknown }): Promise<string[]> {
+  if (enrolled.actor !== "agent") return [];
+  const { agentId } = (enrolled.details ?? {}) as { agentId?: unknown };
+  if (typeof agentId === "string" && agentId) return [agentId];
+  return (await prisma.agent.findMany({ where: { companyId, company: { tenantId } }, select: { id: true } })).map((a) => a.id);
 }
 
 /**
@@ -197,7 +208,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     if (!done && steps[step]?.email !== false) {
       // Another job may be sending it right now: this one is tried again later.
       if (Date.now() - (enrollment.lastSentAt?.getTime() ?? 0) < SENDING_MS) throw new Error("Outreach step is being sent by another job");
-      return pause("delivery_uncertain");
+      return pause(DELIVERY_UNCERTAIN);
     }
     if (step + 1 === currentStep) await finishOrGoOn();
     return;
@@ -215,18 +226,19 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
   // --- Who enrolled this contact, and why may it be mailed? Without that record nothing goes out. ---
   const enrolled = await prisma.activityLog.findFirst({
     where: { tenantId, action: ENROLL_ACTION, resource: "outreach_enrollment", resourceId: enrollmentId },
-    select: { details: true },
+    select: { actor: true, details: true },
   });
   const agreed = (enrolled?.details ?? {}) as { consentBasis?: unknown; contactEmail?: unknown; contactName?: unknown };
-  if (typeof agreed.consentBasis !== "string" || !agreed.consentBasis.trim()) return pause("consent_not_recorded");
+  if (!enrolled || typeof agreed.consentBasis !== "string" || !agreed.consentBasis.trim()) return pause("consent_not_recorded");
 
-  // --- A stopped or paused company sends nothing; its sequence goes on when it does. ---
+  // --- A stopped or paused company, or a locked agent for what it enrolled, sends nothing; the sequence goes on when it does. ---
   if (scopeStopEnabled()) {
     const stops = await readActiveLatches(prisma, tenantId, [
       { resource: "tenant", resourceId: tenantId },
       { resource: "company", resourceId: company.id },
+      ...(await enrollingAgents(tenantId, company.id, enrolled)).map((resourceId) => ({ resource: "agent" as const, resourceId })),
     ]);
-    if (stops.length > 0) return hold("global_stop", HOUR_MS);
+    if (stops.length > 0) return hold(stops.some((s) => s.resource !== "agent") ? "global_stop" : "agent_locked", HOUR_MS);
   }
   if (company.status === "PAUSED" || !sequence.enabled) return hold("company_or_sequence_paused", HOUR_MS);
   if (company.status !== "ACTIVE") return pause("company_not_active");
@@ -303,7 +315,7 @@ export async function processSequenceStep(job: Job<SequenceJobData>): Promise<vo
     const error = err instanceof Error ? err.message : String(err);
     logger.error({ enrollmentId, step, error }, "Outreach step failed");
     // Refused, or perhaps accepted: never sent again by itself, a person looks.
-    return pause("delivery_uncertain");
+    return pause(DELIVERY_UNCERTAIN);
   }
 
   await record("outreach.email_sent", { step, recipientEmail, ...(current.subject ? { subject: current.subject } : {}) });

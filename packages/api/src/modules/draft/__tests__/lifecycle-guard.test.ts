@@ -12,6 +12,7 @@ const entitlementFindMany = vi.hoisted(() => vi.fn());
 const usageMeterFindUnique = vi.hoisted(() => vi.fn());
 const tenantTxMock = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
+const activityLogFindMany = vi.hoisted(() => vi.fn());
 const sendEmail = vi.hoisted(() => vi.fn());
 const suppressionFindFirst = vi.hoisted(() => vi.fn());
 
@@ -27,7 +28,10 @@ vi.mock("../../../lib/db", () => ({
     tenant: { findUnique: (...args: unknown[]) => tenantFindUnique(...args) },
     entitlementEvent: { findMany: (...args: unknown[]) => entitlementFindMany(...args) },
     usageMeter: { findUnique: (...args: unknown[]) => usageMeterFindUnique(...args) },
-    activityLog: { create: (...args: unknown[]) => activityLogCreate(...args) },
+    activityLog: {
+      create: (...args: unknown[]) => activityLogCreate(...args),
+      findMany: (...args: unknown[]) => activityLogFindMany(...args),
+    },
     emailSuppression: { findFirst: (...args: unknown[]) => suppressionFindFirst(...args) },
   },
   tenantTx: (...args: unknown[]) => tenantTxMock(...args),
@@ -101,6 +105,7 @@ beforeEach(() => {
   draftUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: "draft-1", ...data }));
   draftUpdateMany.mockResolvedValue({ count: 1 });
   activityLogCreate.mockResolvedValue({});
+  activityLogFindMany.mockResolvedValue([]);
   contactFindFirst.mockResolvedValue({ id: "contact-1" });
   enrollmentFindFirst.mockResolvedValue(null);
   tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL" });
@@ -244,8 +249,8 @@ describe("draft decisions respect company lifecycle", () => {
     draftFindUnique.mockResolvedValue(pendingDraft("ACTIVE"));
     contactFindFirst.mockResolvedValue({ id: "active-contact" });
     enrollmentFindFirst.mockImplementation(async ({ where }: { where: any }) =>
-      where.contact?.email?.mode === "insensitive"
-        && where.contact?.company?.tenantId === "tenant-1"
+      where.AND[1].OR.some((o: any) => o.contact?.email?.mode === "insensitive" && o.contact.email.equals === "recipient@example.com")
+        && where.AND[1].contact?.company?.tenantId === "tenant-1"
         ? { id: "opt-out-on-second-contact" }
         : null);
 

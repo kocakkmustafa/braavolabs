@@ -2193,6 +2193,12 @@
       "cancel": "Anuluj",
       "busy": "Wylogowywanie…",
       "failed": "Serwer tego nie potwierdził. Spróbuj ponownie."
+    },
+    "crashReports": {
+      "title": "Wysyłaj raporty o awariach",
+      "note": "Wyłączone, dopóki tego nie włączysz. Gdy coś się zepsuje podczas korzystania z Braavolabs, przez usługę Sentry otrzymujemy rodzaj błędu, miejsce w naszym kodzie, wersję i numer żądania. Raport nigdy nie zawiera Twoich wiadomości, plików, imienia i nazwiska ani adresu e-mail. Możesz to wyłączyć w każdej chwili.",
+      "unread": "Nie udało się odczytać ustawienia. Odśwież stronę.",
+      "failed": "Serwer tego nie potwierdził. Spróbuj ponownie."
     }
   },
   "static": {

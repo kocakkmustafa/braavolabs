@@ -4,7 +4,7 @@
  * before every mail. Rules and limits: sequences.md.
  */
 import { prisma, tenantTx } from "../../lib/db";
-import { hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
+import { ENROLL_ACTION, hasOptedOut, normalizeEmail } from "../../lib/email-suppression";
 import { logger } from "../../lib/logger";
 import { appendLegalFooter } from "../../lib/outbound-footer";
 import { assertOutboundFeatureEnabled, legalConfigMissingError, missingEmailLegalConfig } from "../../lib/outbound-gates";
@@ -12,7 +12,7 @@ import { countActiveUnansweredEnrollments, isSpamLimitReached } from "../../lib/
 import type { ToolCallContext } from "../../lib/tool-call-context";
 import { AppError } from "../../middleware/error";
 import { enrollToolInput, sameTarget } from "./approval-card";
-import { ENROLL_ACTION, scheduleStep } from "./sequence-runner";
+import { scheduleStep } from "./sequence-runner";
 import { sequenceSteps } from "./steps";
 
 /** The runner drops a step while one of these is missing, so nobody is enrolled into a sequence that cannot send. */
@@ -30,9 +30,11 @@ interface EnrollInput {
   contact: { id: string; email: string | null; name: string | null };
   consentBasis: string;
   runId?: string;
+  /** The agent that enrolled the contact: its lock holds the sequence (sequence-runner.ts). */
+  agentId?: string;
 }
 
-export async function enrollContact({ tenantId, actor, sequence, contact, consentBasis, runId }: EnrollInput) {
+export async function enrollContact({ tenantId, actor, sequence, contact, consentBasis, runId, agentId }: EnrollInput) {
   if (sequence.company.status !== "ACTIVE" || !sequence.enabled) {
     throw new AppError(409, "Activate the company and the sequence before enrolling contacts.", undefined, "SEQUENCE_INACTIVE");
   }
@@ -70,7 +72,7 @@ export async function enrollContact({ tenantId, actor, sequence, contact, consen
       data: {
         tenantId, actor, action: ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id,
         details: {
-          sequenceId: sequence.id, contactId: contact.id, consentBasis, ...(runId ? { runId } : {}),
+          sequenceId: sequence.id, contactId: contact.id, consentBasis, ...(runId ? { runId } : {}), ...(agentId ? { agentId } : {}),
           // The runner mails this address only, under this name.
           contactEmail: normalizeEmail(email), contactName: contact.name ?? "",
         },
@@ -122,5 +124,9 @@ export async function enrollFromTool(input: unknown, context: ToolCallContext | 
   if (!sameTarget(approved, sequence, contact)) {
     throw new AppError(409, "The approved recipient or sequence name is not the stored one.", undefined, "APPROVED_TARGET_DIFFERS");
   }
-  return enrollContact({ tenantId: context.tenantId, actor: "agent", sequence, contact, consentBasis, runId: context.runId });
+  const step = context.runStepId ? await prisma.runStep.findFirst({
+    where: { id: context.runStepId, runId: context.runId, run: { pipeline: { company } } }, select: { agentId: true },
+  }) : null;
+  return enrollContact({ tenantId: context.tenantId, actor: "agent", sequence, contact, consentBasis, runId: context.runId,
+    ...(step?.agentId ? { agentId: step.agentId } : {}) });
 }
