@@ -188,6 +188,9 @@ const envShape = z.object({
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
   BENCH_TENANT_EVAL: z.string().optional(),
+  // MAL-05: at a spend limit of the customer a step goes on with a model on their own machine, if their chain has one.
+  // Active only together with PROVIDER_SPEND_CAP; read from process.env per call.
+  SPEND_CAP_LOCAL_FALLBACK: z.string().optional(),
   // EK4-06: measures CPU, stored media and notifications per tenant and day, and opens GET /quotas. Limits nothing.
   HOSTED_USAGE_METER: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),
@@ -409,6 +412,8 @@ const envShape = z.object({
   EXTERNAL_RETRY_STOP: z.string().optional(), // OTO-03, same rule
   EXTERNAL_PERSON_CONTROL: z.string().optional(), // OTO-03, same rule (external/person-control.ts)
   OUTSIDE_APPROVAL_ASKS: z.string().optional(), // OTO-02, same rule (external/outside-ask.ts)
+  APPROVAL_SESSION_STAMP: z.string().optional(), // ONY-13: only "true" is ON (approval/decision-session.ts)
+  FULL_DATA_EXPORT: z.string().optional(), // EKP-10: only "true" is ON (export/company-data.ts, user/personal-export.ts)
   APPROVALS_WAIT: z.string().optional(), // OTO-02, same rule (approval/wait-switch.ts)
   EXTERNAL_TARGET_LIST: z.string().optional(), // OTO-03, same rule (external/agent-targets.ts)
   MODEL_TEXT_MASKING: z.string().optional(), // EK1-06: only "true" is ON (lib/personal-data.ts)

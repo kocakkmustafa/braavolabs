@@ -1282,7 +1282,14 @@
       "hooksLabel": "Hooki",
       "formatLabel": "Format pliku",
       "loadFailed": "Nie udało się wczytać eksportu. Spróbuj ponownie z obszaru roboczego.",
-      "copyFailed": "Nie udało się skopiować. Sprawdź uprawnienia schowka lub pobierz plik."
+      "copyFailed": "Nie udało się skopiować. Sprawdź uprawnienia schowka lub pobierz plik.",
+      "dataTitle": "Dane tego obszaru roboczego",
+      "dataHelp": "Pobierz wyniki uruchomień, pamięć i kontakty w jednym lub kilku plikach JSON, wraz z zespołem w pliku, który można zaimportować. Czaty nie są dołączane. Wszystko, co wygląda jak hasło lub klucz, jest usuwane. Pliki nie są zaszyfrowane, przechowuj je bezpiecznie.",
+      "dataButton": "Pobierz dane obszaru roboczego",
+      "dataBusy": "Pobieranie strony {page}…",
+      "dataDone": "Wysłano prośbę o pliki. Sprawdź pobrane pliki w przeglądarce.",
+      "dataNoTeam": "Wysłano prośbę o pliki. Sprawdź pobrane pliki w przeglądarce. Brakuje zespołu: nie można go zapisać w pliku do zaimportowania.",
+      "dataFailed": "Pobieranie zatrzymało się przed końcem. Spróbuj ponownie później."
     },
     "cmdk": {
       "searchPlaceholder": "Szukaj stron i działań…",

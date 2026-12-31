@@ -11,7 +11,8 @@ import { OWN_ENDPOINT_ACTION } from "../run/receipt-coverage";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { triedBefore } from "../spend-cap/refusal-reason";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
-import { resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority } from "../../lib/provider-reservation";
+import { resumedTurnBase, reservedProviderCall, SpendBlocked, SpendWaits, type ProviderAuthority, type SpendLimit } from "../../lib/provider-reservation";
+import { LIMIT_CAUSE, LOCAL_FAILED, localFallbackOn, PROVIDER_CHANGED, tellDelegatedStep } from "../spend-cap/local-fallback";
 import { failSessionCall, holdSessionCall, settleSessionCall, type CallSession } from "../../lib/session-call-hold";
 import { customerBudgetSet, noChargeFailure, tenantBudgetSet, type DialingAuthority } from "../../lib/provider-authority";
 import { tenantTx } from "../../lib/db";
@@ -55,6 +56,7 @@ import {
   ProviderExhaustedError,
   recordProviderFailure,
   recordProviderSuccess,
+  runsOnOwnMachine,
   type ProviderChainLink,
   type ProviderChainSource,
 } from "../../services/provider-chain";
@@ -1421,8 +1423,9 @@ async function runProviderAgentLoopInner(
    * head anyway as a half-open probe (a run must not die purely because
    * the breaker is pessimistic). Publishes PROVIDER_FAILOVER on the run
    * stream and writes the durable activity_log record (run events are
-   * Redis-only — plan A5). Returns false when the chain is exhausted. */
-  const switchToNextProvider = async (reason: string, turn: number): Promise<boolean> => {
+   * Redis-only — plan A5). Returns false when the chain is exhausted.
+   * `limit` (MAL-05): a spend limit is the cause. That switch is on record before the next model is asked, or it does not happen. */
+  const switchToNextProvider = async (reason: string, turn: number, limit?: SpendLimit): Promise<boolean> => {
     let idx = pendingLinks.findIndex((l) => !isProviderTripped(cbTenant, l.provider));
     if (idx === -1) idx = pendingLinks.length > 0 ? 0 : -1;
     if (idx === -1) return false;
@@ -1453,15 +1456,6 @@ async function runProviderAgentLoopInner(
       { from, to: next.provider, source: next.source, reason: truncatedReason, turn },
       "Provider failover — advancing to the next link in the tenant chain",
     );
-    if (govContext) {
-      await publishRunEvent(govContext.runId, {
-        type: "PROVIDER_FAILOVER",
-        stepId: govContext.runStepId,
-        from,
-        to: next.provider,
-        reason: truncatedReason,
-      });
-    }
     if (cbTenant) {
       // Durable audit copy (K2 evidence lives here, not in Redis).
       try {
@@ -1469,20 +1463,61 @@ async function runProviderAgentLoopInner(
           data: {
             tenantId: cbTenant,
             actor: "system",
-            action: "run.provider_failover",
+            action: PROVIDER_CHANGED,
             resource: "run",
             resourceId: govContext?.runId ?? null,
-            details: { from, to: next.provider, source: next.source, reason: truncatedReason, turn },
+            details: { from, to: next.provider, source: next.source, reason: truncatedReason, turn,
+              ...(limit ? { cause: LIMIT_CAUSE, limit, model: callConfig.model, runStepId: govContext?.runStepId ?? null } : {}) },
           },
         });
+        if (limit && govContext?.hierarchical && govContext.runStepId) await tellDelegatedStep({ ...govContext, runStepId: govContext.runStepId });
       } catch (err) {
+        if (limit) throw err;
         logger.warn(
           { tenantId: cbTenant, err },
           "provider_failover activity log write failed (non-fatal)",
         );
       }
     }
+    if (govContext) {
+      await publishRunEvent(govContext.runId, {
+        type: "PROVIDER_FAILOVER",
+        stepId: govContext.runStepId,
+        from,
+        to: next.provider,
+        reason: truncatedReason,
+        ...(limit ? { cause: LIMIT_CAUSE } : {}),
+      });
+    }
     return true;
+  };
+
+  // MAL-05: the refusal of a spend limit that moved this loop to a model on the customer's own machine. From then on the loop
+  // never asks another provider, and when no local model answers it ends with this refusal, as it would have without one.
+  let atLimit: { refusal: SpendBlocked; limit: SpendLimit } | undefined;
+  /** Rethrows the refusal when no local model is left to take over. `turn` counts from the start of the step: a resume reads it back. */
+  const goOnLocally = async (reason: string, turn: number): Promise<void> => {
+    const { refusal, limit } = atLimit!;
+    const own = pendingLinks.filter((l) => runsOnOwnMachine({ provider: l.provider, baseUrl: l.config.baseUrl,
+      model: resolveModelForProvider(l.provider, config.model, l.config.model) }));
+    pendingLinks.splice(0, pendingLinks.length, ...own);
+    const switched = await switchToNextProvider(reason, turn, limit).catch((err) => {
+      logger.warn({ tenantId: cbTenant, err }, "the switch to a local model could not be recorded; not made");
+      return false;
+    });
+    if (!switched) throw refusal;
+  };
+  const localFailed = async (err: unknown, turn: number): Promise<void> => {
+    const { provider, model } = callConfig;
+    const cls = err instanceof TeamModelDenied ? "DENIED" : classifyProviderError(err);
+    // As everywhere: a request the model cannot take says nothing about its health, and neither does the team's own rule.
+    if (cls !== "FATAL" && cls !== "DENIED") recordProviderFailure(cbTenant, provider);
+    logger.warn({ tenantId: cbTenant, provider, cls, status: extractProviderErrorStatus(err) }, "Local model at a spend limit gave no answer");
+    if (!govContext) return;
+    await prisma.activityLog.create({ data: { tenantId: govContext.tenantId, actor: "system", action: LOCAL_FAILED, resource: "run",
+      resourceId: govContext.runId, details: { cause: LIMIT_CAUSE, provider, model, class: cls, turn, runStepId: govContext.runStepId ?? null } } })
+      .then(() => govContext.hierarchical && govContext.runStepId ? tellDelegatedStep({ ...govContext, runStepId: govContext.runStepId }) : undefined)
+      .catch((e) => logger.warn({ tenantId: cbTenant, err: e }, "the failure of the local model could not be recorded"));
   };
 
   // Canonical transcript — normalized, provider-independent (plan §2.2/A8).
@@ -1670,6 +1705,7 @@ async function runProviderAgentLoopInner(
               payload: [effectiveSystemPrompt, sending, maxTokens, tools, effort], bound,
               // A narrower allowance (an agent's own cap) is not the run's limit: raising that would not help.
               ...(govContext.runLimit?.stepUsd === budgetUsd ? { runLimit: govContext.runLimit } : {}),
+              customerAllowance: config.budgetUsd !== undefined,
             }, checkAttempt);
             settled = posted;
             return posted.result;
@@ -1761,6 +1797,16 @@ async function runProviderAgentLoopInner(
         // A failed request hands its picture to nobody: no other link, no handoff.
         govContext?.sight?.drop();
         if (err instanceof SpendWaits) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, { status: err.runStatus });
+        if (!atLimit && err instanceof SpendBlocked && err.limit && localFallbackOn()) {
+          atLimit = { refusal: linkTried ? triedBefore(err) : err, limit: err.limit };
+          await goOnLocally(`the ${err.limit} spend limit does not cover this call`, turnBase + turn);
+          continue;
+        }
+        if (atLimit && !(err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt)) {
+          await localFailed(err, turnBase + turn);
+          await goOnLocally("the local model could not go on", turnBase + turn);
+          continue;
+        }
         if (err instanceof TeamModelDenied || err instanceof UnsupportedReasoningEffortError || err instanceof SpendBlocked || err instanceof ResumeClaimError || err instanceof HandoffInterrupt) throw linkTried ? triedBefore(err) : err;
         const cls = classifyProviderError(err);
         // FATAL = request-shape error; says nothing about provider health

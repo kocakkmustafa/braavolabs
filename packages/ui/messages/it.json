@@ -1282,7 +1282,14 @@
       "hooksLabel": "Hook",
       "formatLabel": "Formato del file",
       "loadFailed": "Impossibile caricare l’esportazione. Riprova dallo spazio di lavoro.",
-      "copyFailed": "Copia non riuscita. Controlla il permesso per gli appunti o scarica il file."
+      "copyFailed": "Copia non riuscita. Controlla il permesso per gli appunti o scarica il file.",
+      "dataTitle": "Dati di questo spazio di lavoro",
+      "dataHelp": "Scarica i risultati delle esecuzioni, la memoria e i contatti in uno o più file JSON, con il team in un file che puoi importare. Le chat non sono incluse. Tutto ciò che sembra una password o una chiave viene rimosso. I file non sono cifrati, conservali in modo sicuro.",
+      "dataButton": "Scarica i dati dello spazio di lavoro",
+      "dataBusy": "Recupero della pagina {page}…",
+      "dataDone": "File richiesti. Controlla i download del browser.",
+      "dataNoTeam": "File richiesti. Controlla i download del browser. Manca il team: non può essere salvato in un file importabile.",
+      "dataFailed": "Il download si è interrotto prima della fine. Riprova più tardi."
     },
     "cmdk": {
       "searchPlaceholder": "Cerca pagine e azioni…",

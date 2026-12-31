@@ -37,7 +37,7 @@ const SECRET_KEY_PATTERNS = [
 
 export const MASK = "***REDACTED***";
 
-function isSecretKey(key: string): boolean {
+export function isSecretKey(key: string): boolean {
   const k = key.toLowerCase();
   return SECRET_KEY_PATTERNS.some((p) => k.includes(p));
 }

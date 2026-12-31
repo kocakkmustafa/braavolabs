@@ -279,7 +279,7 @@ runRouter.get("/:id", async (req, res, next) => {
     const target = targetField(req.auth!, run);
     if (target.targetComputerId) res.set("Cache-Control", "private, no-store");
     const companyId = run.pipeline.companyId;
-    const spendStop = runSpendStop(run, companyId);
+    const spendStop = runSpendStop(run, companyId, run.pipeline.id);
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record

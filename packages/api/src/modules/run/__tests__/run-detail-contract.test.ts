@@ -295,10 +295,17 @@ describe("MAL-04 p companyId and spendStop", () => {
     expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "company", raiseCompanyId: "co-1" });
   });
 
-  it("project limit reached -> SPEND_STOPPED, not raisable from the company setter", async () => {
+  it("project limit reached -> SPEND_STOPPED with the project to raise, not the company", async () => {
     runFindUnique.mockResolvedValue(failed("Step failed: " + B("project"), B("project")));
     const { res } = await invoke({});
-    expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "project", raiseCompanyId: null });
+    expect(res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "project", raiseCompanyId: null, raiseProjectId: "pipe-1" });
+  });
+
+  it("agent limit reached -> SPEND_STOPPED with the agent of the refused step", async () => {
+    const run = failed("Step failed: " + B("agent"), B("agent"));
+    run.steps = run.steps.map((s: any) => ({ ...s, agentId: s.id === "s1" ? "ag-1" : "ag-0" }));
+    runFindUnique.mockResolvedValue(run);
+    expect((await invoke({})).res.body.spendStop).toEqual({ code: "SPEND_STOPPED", scope: "agent", raiseCompanyId: null, raiseAgentId: "ag-1" });
   });
 
   it.each([

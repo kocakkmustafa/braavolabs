@@ -188,6 +188,8 @@ export interface ProviderFailoverEvent extends RunEventBase {
   to: string;
   /** Error class + truncated provider error that triggered the switch. */
   reason: string;
+  /** "spend_limit": no fault. A spend limit did not cover the call and a model on the customer's own machine took over. */
+  cause?: "spend_limit";
 }
 
 /**

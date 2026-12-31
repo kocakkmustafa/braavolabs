@@ -15,7 +15,7 @@ it("requests one personal export page at a time, with the continuation only in t
   await api.users.exportMyData("fixture", null);
   expect(request).toHaveBeenCalledTimes(1);
   const [firstUrl, first] = request.mock.calls[0];
-  expect(firstUrl).toMatch(/\/users\/me\/export\?paged=1$/);
+  expect(firstUrl).toMatch(/\/users\/me\/export\?paged=1&chats=1$/);
   expect(first.method ?? "GET").toBe("GET");
   expect(first.body).toBeUndefined();
   expect(first.cache).toBe("no-store");
@@ -59,4 +59,15 @@ it.each([
   { exportLimits: { ...first, truncatedLists: ["unknown"], nextCursor: "test" } },
 ])("rejects malformed lists and metadata (case %#)", fields => {
   expect(() => prepareExportPart({ ...owner, exportLimits: first, ...fields }, "owner", "tenant", null)).toThrow();
+});
+
+it("takes the chat lists when the server sends them, and only as lists of the part", () => {
+  const first = { perList: 1000, page: 1, truncatedLists: [], nextCursor: null };
+  const chats = { chatMessages: [{ content: "Synthetic" }], runInstructions: [] };
+  expect(prepareExportPart({ ...owner, ...chats, exportLimits: first }, "owner", "tenant", null).payload).toMatchObject(chats);
+  const more = { ...first, truncatedLists: ["chatMessages"], nextCursor: "next" };
+  expect(prepareExportPart({ ...owner, ...chats, exportLimits: more }, "owner", "tenant", null).progress).toMatchObject({ status: "more", cursor: "next" });
+  for (const wrong of [{ ...owner, chatMessages: "text", exportLimits: first }, { ...owner, runInstructions: Array(1001).fill({}), exportLimits: first },
+    // A list that goes on but is not in the part would be lost without a word.
+    { ...owner, exportLimits: more }]) expect(() => prepareExportPart(wrong, "owner", "tenant", null)).toThrow();
 });
