@@ -102,7 +102,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { env.IAP_ACCOUNT_TOKEN_CHECK = true; env.IAP_DELIVERY_RELIABILITY_ENABLED = false; store.clear(); acknowledged = []; });
+  beforeEach(() => { vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", "true"); env.IAP_DELIVERY_RELIABILITY_ENABLED = false; store.clear(); acknowledged = []; });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -201,7 +201,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
     });
 
     it("with the switch off the token says nothing", async () => {
-      env.IAP_ACCOUNT_TOKEN_CHECK = false;
+      vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", "false");
       const [anna, ben] = [await workspace(), await workspace()];
       const id = purchase({ state: "active", ends: soon(), token: tokenOf(anna) });
       expect(await ben.handIn(provider, id)).toMatchObject({ status: 200, body: { outcome: "granted" } });

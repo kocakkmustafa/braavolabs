@@ -9,10 +9,9 @@
  * Family Sharing) is treated as if the switch were off.
  */
 import crypto from "node:crypto";
-import { env } from "../../../config/env";
 import type { VerifiedReceipt } from "./apple";
 
-const isOn = (): boolean => env.IAP_ACCOUNT_TOKEN_CHECK === true;
+export const accountTokenCheck = (): boolean => process.env.IAP_ACCOUNT_TOKEN_CHECK === "true";
 
 /** What the store's answer adds to a receipt: the token, or nothing at all when the purchase has none. */
 export const carriedToken = (value: unknown): { accountToken?: string } =>
@@ -30,7 +29,7 @@ const names = (token: string, tenantId: string, userId: string) => token.toLower
 
 /** A person hands in a purchase: it names another person or another workspace. The phone app decides the same way. */
 export const isOthersPurchase = (verified: VerifiedReceipt, tenantId: string, userId: string): boolean =>
-  isOn() && verified.accountToken !== undefined && !names(verified.accountToken, tenantId, userId);
+  accountTokenCheck() && verified.accountToken !== undefined && !names(verified.accountToken, tenantId, userId);
 
 /** The client or a transaction of it. */
 interface Reader {
@@ -54,7 +53,7 @@ export async function runsForAnotherWorkspace(
   verified: VerifiedReceipt,
 ): Promise<boolean> {
   const { accountToken: token, status } = verified;
-  if (!isOn() || token === undefined || (status !== "active" && status !== "in_grace_period")) return false;
+  if (!accountTokenCheck() || token === undefined || (status !== "active" && status !== "in_grace_period")) return false;
   const { tenantId, subscriptionId } = owner;
   const members = await db.user.findMany({ where: { tenantId }, select: { id: true } });
   // A workspace always has a member. None in sight means that they cannot be read here, and that decides nothing.

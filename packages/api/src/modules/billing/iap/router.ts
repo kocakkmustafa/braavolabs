@@ -93,7 +93,7 @@ import {
   validateManualReviewReason,
   type ManualReviewStore,
 } from "./manual-review.service";
-import { isOthersPurchase, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
+import { accountTokenCheck, isOthersPurchase, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
 import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
@@ -1313,7 +1313,7 @@ async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> 
 async function ownPeriodOfApple(verified: VerifiedReceipt) {
   let row;
   try {
-    row = verified.accountToken === undefined || !env.IAP_ACCOUNT_TOKEN_CHECK ? null : await prisma.mobileSubscription.findUnique({
+    row = verified.accountToken === undefined || !accountTokenCheck() ? null : await prisma.mobileSubscription.findUnique({
       where: { originalTransactionId: verified.originalTransactionId },
       select: { id: true, tenantId: true, productId: true, status: true, expiresAt: true },
     });
