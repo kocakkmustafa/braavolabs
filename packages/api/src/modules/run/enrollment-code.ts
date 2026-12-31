@@ -21,6 +21,10 @@ const maxTries = 5;
 const maxSendsPerKey = 5;
 const maxSendsPerLogin = 5;
 const maxSendsPerPerson = 15;
+// And in any 24 hours, because all account mails share one number a day (integrations/google-mail.ts): twice the hour's for
+// a login and for a person, so the same third stays for the others.
+const maxDailyPerLogin = 10;
+const maxDailyPerPerson = 30;
 const storeTimeoutMs = 1_500;
 
 // The shared client queues commands while it is offline.
@@ -42,24 +46,30 @@ const mac = (...parts: string[]) =>
 const slot = (a: Actor, computerId: string) => "executor:enroll-code:" + mac("slot", a.tenantId, a.userId, computerId);
 
 const hourMs = 3_600_000;
+const dayMs = 24 * hourMs;
 /**
  * KEYS: the mails of one person, one entry each, "<key>:<login>:<id>" at the time of Redis, so every server counts alike.
- * ARGV: key, login, id, most per key, per login, per person. All or nothing: a refused request leaves no trace, so asking
- * again does not make the wait longer.
+ * ARGV: key, login, id, most per key, per login, per person in an hour, then most per login, per person in a day. All or
+ * nothing: a refused request leaves no trace, so asking again does not make the wait longer.
  */
 const SEND = `local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ${hourMs})
-local sent = redis.call('ZRANGE', KEYS[1], 0, -1)
-local ofKey, ofLogin = 0, 0
-for _, entry in ipairs(sent) do
-  local key, login = entry:match('^(%x+):(%x+):')
-  if key == ARGV[1] then ofKey = ofKey + 1 end
-  if login == ARGV[2] then ofLogin = ofLogin + 1 end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - ${dayMs})
+local sent = redis.call('ZRANGE', KEYS[1], 0, -1, 'WITHSCORES')
+local ofKey, ofLogin, ofPerson, loginDay, personDay = 0, 0, 0, 0, #sent / 2
+for i = 1, #sent, 2 do
+  local key, login = sent[i]:match('^(%x+):(%x+):')
+  if login == ARGV[2] then loginDay = loginDay + 1 end
+  if tonumber(sent[i + 1]) > now - ${hourMs} then
+    ofPerson = ofPerson + 1
+    if key == ARGV[1] then ofKey = ofKey + 1 end
+    if login == ARGV[2] then ofLogin = ofLogin + 1 end
+  end
 end
-if ofKey >= tonumber(ARGV[4]) or ofLogin >= tonumber(ARGV[5]) or #sent >= tonumber(ARGV[6]) then return 0 end
+if ofKey >= tonumber(ARGV[4]) or ofLogin >= tonumber(ARGV[5]) or ofPerson >= tonumber(ARGV[6])
+  or loginDay >= tonumber(ARGV[7]) or personDay >= tonumber(ARGV[8]) then return 0 end
 redis.call('ZADD', KEYS[1], now, ARGV[1] .. ':' .. ARGV[2] .. ':' .. ARGV[3])
-redis.call('PEXPIRE', KEYS[1], ${hourMs})
+redis.call('PEXPIRE', KEYS[1], ${dayMs})
 return 1`;
 
 /** Sends a new code for this key; an earlier one stops working. `login`: the id of the login that asks (req.auth.pushSessionId). */
@@ -71,7 +81,8 @@ export async function sendEnrollmentCode(actor: Actor, computerId: string, login
   if (!user) return null;
   const sends = "executor:enroll-code-mails:" + mac("sends", actor.tenantId, actor.userId);
   const [ofKey, ofLogin, id] = [mac("sends-key", computerId), mac("sends-login", login ?? ""), randomUUID()];
-  if (await bounded(redis.eval(SEND, 1, sends, ofKey, ofLogin, id, maxSendsPerKey, maxSendsPerLogin, maxSendsPerPerson)) !== 1) return "limited";
+  const most = [maxSendsPerKey, maxSendsPerLogin, maxSendsPerPerson, maxDailyPerLogin, maxDailyPerPerson];
+  if (await bounded(redis.eval(SEND, 1, sends, ofKey, ofLogin, id, ...most)) !== 1) return "limited";
   const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
   const key = slot(actor, computerId);
   await bounded(redis.set(key + ":tries", "0", "PX", enrollmentCodeTtlMs));
