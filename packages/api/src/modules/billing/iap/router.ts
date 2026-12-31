@@ -1374,8 +1374,8 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
   try {
     // A refund names the purchase that was given back, while the chain may go on with another product for somebody else.
-    const aboutRefund = note.status === "revoked" || note.notificationType === "REFUND_REVERSED";
-    verified = await verifyAppleReceipt(note.originalTransactionId, note.productId, accountTokenCheck() && aboutRefund ? { anyProduct: true } : {});
+    const anyProduct = accountTokenCheck() && (note.status === "revoked" || note.notificationType === "REFUND_REVERSED");
+    verified = await verifyAppleReceipt(note.originalTransactionId, note.productId, ...(anyProduct ? [{ anyProduct }] : []));
   } catch (error) {
     providerFailure(error, "APPLE");
   }
