@@ -29,15 +29,12 @@
     "badge": "MOŻLIWOŚCI PLATFORMY",
     "title": "Wszystko, czego potrzebuje Twój obszar roboczy AI",
     "subtitle": "Od orkiestracji agentów po pamięć, rozliczenia i zarządzanie — cały stos w jednej platformie.",
-    "ctaPrimary": "Zacznij tworzyć bezpłatnie",
     "items": {
       "agents": {
-        "title": "Agenci autonomiczni",
-        "desc": "Agenci oparci na Claude z obsługą narzędzi, ponawianiem prób, dziennikami rozumowania i kontrolą budżetu. Każda decyzja jest zapisywana z polem „why”."
+        "title": "Agenci autonomiczni"
       },
       "memory": {
-        "title": "Silnik pamięci",
-        "desc": "Pamięć epizodyczna, semantyczna i grafowa. Agenci uczą się z każdego wykonania. Wspomnienia przechodzą cykl kandydat → zatwierdzone → wycofane."
+        "title": "Silnik pamięci"
       },
       "pipeline": {
         "title": "Wykonywanie pipeline’ów",
@@ -52,16 +49,14 @@
         "desc": "Integracja z HubSpot, śledzenie transakcji, pełna historia wykonań, zestawienie kosztów i wskaźniki skuteczności."
       },
       "audit": {
-        "title": "Pełny dziennik audytu",
-        "desc": "Każde działanie, wywołanie narzędzia i decyzja są trwale zapisywane wraz z wykonawcą, czasem i kosztem."
+        "title": "Pełny dziennik audytu"
       },
       "primitives": {
         "title": "9 podstawowych elementów",
         "desc": "Pozyskiwanie klientów, sprzedaż, realizacja, treści, operacje, finanse, analityka, pamięć i zarządzanie — łącz je, aby tworzyć dowolne firmy AI lub automatyzacje."
       },
       "approval": {
-        "title": "Bramki zatwierdzania wydatków",
-        "desc": "Tylko działania wydające pieniądze wymagają zatwierdzenia przez człowieka. Pozostałe działania przebiegają autonomicznie, zapewniając Ci kontrolę bez spowalniania operacji."
+        "title": "Bramki zatwierdzania wydatków"
       }
     }
   },
@@ -106,9 +101,9 @@
       "handoffIncomplete": "Zatwierdzenie zapisane; przekazanie nie powiodło się: {reason}. Sprawdź wykonanie.",
       "handoffNeedsAttention": "Wymaga uwagi",
       "title": "Oczekujące zatwierdzenia",
-      "subtitle": "Przeglądaj i zatwierdzaj wydatki agentów AI",
+      "subtitle": "Sprawdź, co Twoi agenci przedstawili Ci do zatwierdzenia.",
       "emptyTitle": "Wszystko gotowe!",
-      "emptyBody": "Brak oczekujących zatwierdzeń. Zatwierdzenia są wymagane tylko dla działań związanych z wydatkami.",
+      "emptyBody": "Brak oczekujących zatwierdzeń.",
       "unknownCompany": "Nieznany obszar roboczy",
       "runLabel": "Wykonanie:",
       "approve": "Zatwierdź",
@@ -249,7 +244,7 @@
       "noFailedTitle": "Brak nieudanych wykonań",
       "noFailedBody": "Wszystko działa sprawnie!",
       "noRiskTitle": "Nie wykryto zdarzeń ryzyka",
-      "noRiskBody": "Agenci działają zgodnie ze wszystkimi zasadami zarządzania.",
+      "noRiskBody": "Brak zarejestrowanych zdarzeń ryzyka.",
       "unknown": "Nieznane"
     },
     "pipelines": {
@@ -535,7 +530,7 @@
       "byokCloudTitle": "☁ BYOK w chmurze (dowolny plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Lokalny model self-hosted — wymagana konfiguracja",
-      "byokSelfDesc": "Ollama / LM Studio · bez opłat za tokeny · KVKK",
+      "byokSelfDesc": "Ollama / LM Studio · bez opłat za tokeny",
       "addApiKey": "Dodaj klucz API",
       "viewCompanies": "Zobacz obszary robocze",
       "dashboard": "Panel",
@@ -549,7 +544,7 @@
       "selectIndustryHint": "Wybierz branżę, aby kontynuować",
       "continueButton": "Kontynuuj →",
       "step1Title": "Opowiedz o swoim obszarze roboczym",
-      "step1Subtitle": "Pisz zwykłym językiem — Claude zrozumie opis i automatycznie zbuduje zestaw agentów.",
+      "step1Subtitle": "Pisz zwykłym językiem. AI przygotuje szkic agentów, który możesz sprawdzić.",
       "fieldCompanyName": "Nazwa obszaru roboczego",
       "companyNamePlaceholder": "Moja Agencja Społecznościowa AI",
       "fieldDescribeBusiness": "Opisz swoją firmę",
@@ -712,7 +707,7 @@
       "runHealth": "Stan wykonań",
       "openRiskInbox": "Otwórz skrzynkę ryzyka",
       "inboxZero": "Skrzynka pusta — brak oczekujących zatwierdzeń",
-      "noRisksRaised": "Dziennik audytu bez zastrzeżeń — nie zgłoszono ryzyka",
+      "noRisksRaised": "Brak zarejestrowanych zdarzeń ryzyka.",
       "forecast": {
         "title": "Prognoza wydatków",
         "loading": "Wczytywanie prognozy…",
@@ -1253,7 +1248,7 @@
     },
     "authVerified": {
       "okTitle": "Adres e-mail zweryfikowany ✓",
-      "okBody": "Dziękujemy{suffix}. Skrzynka jest teraz połączona z Twoim kontem Braavolabs — wykorzystamy ją do zatwierdzeń, alertów ryzyka i odzyskiwania konta.",
+      "okBody": "Dziękujemy{suffix}. Twój adres został potwierdzony. Używamy go do wiadomości dotyczących konta, takich jak resetowanie hasła.",
       "okCta": "Przejdź do panelu →",
       "invalidTitle": "Link jest już nieważny",
       "invalidBody": "Linki weryfikacyjne wygasają po 7 dniach. Zaloguj się, a wyślemy nowy przez <s>Ustawienia → Konto</s>.",
@@ -1377,9 +1372,9 @@
         "AUTONOMOUS": "Autonomiczna"
       },
       "desc": {
-        "SUPERVISED": "Wstrzymuje działanie i prosi o zatwierdzenie każdej akcji wywołującej skutek zewnętrzny.",
+        "SUPERVISED": "Wstrzymuje działanie i prosi o zatwierdzenie przy wydatkach oraz działaniach o średnim lub wysokim ryzyku. Zmiany o niskim ryzyku, takie jak wpisy kontaktów, są wykonywane bez pytania.",
         "BALANCED": "Wstrzymuje wydatki i ryzykowne działania; rutynowa praca przebiega samodzielnie.",
-        "AUTONOMOUS": "Działa swobodnie — wstrzymać ją mogą tylko wydatki i pięć mechanizmów zatrzymania ryzyka."
+        "AUTONOMOUS": "Działa samodzielnie. Wstrzymać go mogą działania związane z pieniędzmi, wdrożeniem, scalaniem i sekwencjami e-maili oraz mechanizmy zatrzymania ryzyka."
       }
     },
     "revisions": {
@@ -1448,7 +1443,7 @@
       "trialRuns": "{count, plural, one {# uruchomienie próbne} few {# uruchomienia próbne} many {# uruchomień próbnych} other {# uruchomienia próbnego}}"
     },
     "register": {
-      "freePlan": "Plan bezpłatny"
+      "freePlan": "Rejestracja bezpłatna"
     },
     "inbox": {
       "title": "Skrzynka zadań",
@@ -1753,13 +1748,13 @@
       "approvalGate": "To zadanie wymaga zatwierdzenia; jest ono teraz wyłączone.",
       "planChanged": "Plan się zmienił. Zaproponuj plan ponownie.",
       "workspaceRequired": "Najpierw wybierz przestrzeń roboczą.",
-      "replan": "Suggest the plan again",
-      "noCompany": "Create a company first.",
-      "createCompany": "Create a company",
-      "keyConflict": "This request key was used for a different plan. Suggest the plan again.",
-      "companyInactive": "The company is paused or archived; new jobs cannot start.",
-      "noAgent": "This workspace has no agent to run the job.",
-      "validation": "The request could not be validated. Check the message and retry."
+      "replan": "Zaproponuj plan ponownie",
+      "noCompany": "Najpierw utwórz firmę.",
+      "createCompany": "Utwórz firmę",
+      "keyConflict": "Ten klucz żądania został użyty do innego planu. Zaproponuj plan ponownie.",
+      "companyInactive": "Firma jest wstrzymana lub zarchiwizowana; nie można rozpocząć nowych zadań.",
+      "noAgent": "W tym obszarze roboczym nie ma agenta, który wykona zadanie.",
+      "validation": "Nie udało się zweryfikować żądania. Sprawdź wiadomość i spróbuj ponownie."
     },
     "intent": {
       "title": "Start",
@@ -2247,7 +2242,7 @@
         "Logowanie OAuth przez Google i GitHub.",
         "Wzmocnione wdrożenie: webhooki HMAC, blokada konta, CSP, HSTS.",
         "Strumieniowanie wykonań na żywo przez SSE.",
-        "Strony Cookie / KVKK / GDPR dostępne na potrzeby zgodności prawnej."
+        "Dodano strony informacyjne o plikach cookie, KVKK i GDPR."
       ],
       "githubIntro": "Szczegółowe informacje o wydaniach są na GitHub:"
     },
@@ -2429,11 +2424,11 @@
       "title": "O Braavolabs",
       "subtitle": "Tworzymy autonomicznych agentów AI i automatyzacje — bez kosztów agencji.",
       "section1Title": "Dlaczego istniejemy",
-      "section1Body": "Większość założycieli potrzebuje agencji, specjalisty ds. sprzedaży, zespołu treści i kierownika operacyjnego, ale nie stać ich na pięć etatów. Braavolabs zastępuje ten zespół agentami AI wykonującymi pipeline’y opisane zwykłym angielskim. Zatwierdzanie wydatków, dzienniki audytu i mechanizmy zatrzymywania ryzyka są wbudowane, aby zapewnić Ci kontrolę.",
+      "section1Body": "Wielu założycieli potrzebuje pomocy w sprzedaży, treściach i operacjach, ale nie może zatrudnić osoby do każdego z tych zadań. W Braavolabs opisujesz pracę zwykłym językiem, a agenci AI wykonują ją w krokach, które możesz śledzić, z zatwierdzeniami i kontrolą ryzyka tam, gdzie je skonfigurowano.",
       "section2Title": "Co budujemy",
-      "section2Body": "Platformę, na której zwykłym językiem opisujesz potrzeby — agentów, pipeline’y i integracje — a kreator AI tworzy je od zera lub łączy automatyzacje, które już uruchamiasz. Każde działanie jest zapisywane, każdy dolar wydatków wymaga zatwierdzenia, a całość działa przez całą dobę.",
+      "section2Body": "Platforma, na której zwykłym językiem opisujesz potrzeby (agentów, pipeline’y, integracje), a kreator AI przygotowuje szkic lub łączy automatyzacje, które już masz. Możesz sprawdzić, co zrobiło dane uruchomienie, i decydować o działaniach wymagających Twojej zgody. Za korzystanie z modeli płacisz swojemu dostawcy.",
       "section3Title": "Kto za tym stoi",
-      "section3Body": "Braavolabs to niezależny projekt założony w 2026 roku. Tworzymy publicznie — każdy commit, decyzja i aktualizacja planu rozwoju są widoczne. Napisz w dowolnej chwili: hello@braavolabs.com.",
+      "section3Body": "Braavolabs to niezależny projekt założony w 2026 roku. Napisz w dowolnej chwili: hello@braavolabs.com.",
       "section4Title": "Co dalej",
       "section4Body": "Nasz plan rozwoju wynika z rzeczywistych problemów użytkowników, a nie z oderwanego od realiów planu na 12 miesięcy. Przekaż opinię na hello@braavolabs.com lub śledź publiczne aktualizacje prac w mediach społecznościowych."
     },
@@ -2460,7 +2455,7 @@
       "otherTopic": "Inna sprawa"
     },
     "status": {
-      "title": "Wszystkie systemy działają",
+      "title": "API i strona są dostępne",
       "subtitle": "Status zweryfikowany ręcznie. Publiczna strona statusu na żywo w osobnej subdomenie jest w planach.",
       "services": {
         "website": "Witryna publiczna",
@@ -2735,54 +2730,6 @@
     "appSubscribeSignedIn": "Masz już subskrypcję? Zaloguj się, a Twój plan pojawi się automatycznie."
   },
   "uiCopy": {
-    "m938c91ff1f31": "braavolabs",
-    "m13855655e90d": "Ai",
-    "m690e7a5e1383": "Morghulis.",
-    "m158acce5db4b": "Każde zadanie musi się skończyć. Cicho, na Twoim komputerze. Nadzorowane centrum sterowania Twoimi agentami AI.",
-    "mc9be6b254770": "PRZEWIŃ — OTWÓRZ DRZWI ▾",
-    "m68ec9666da44": "wszyscy agenci, jedna sala",
-    "m4d50f5adff67": "Jeden panel.",
-    "m13b0a7147ec5": "Każdy agent.",
-    "md91e25ebff91": "Claude, GPT, Gemini, Twoje modele lokalne — ukryte w alkowach, czekają na wezwanie. Powierz zadanie jednemu i obserwuj, jak przekazuje wątek kolejnemu.",
-    "m14259aa4f184": "trzy ścieżki, jeden rachunek",
-    "mb6063ec6db48": "Skieruj na najtańszą",
-    "mff3010307ebd": "działającą ścieżkę.",
-    "ma02b3af1c791": "Modele lokalne obsługują rutynę, Twoje klucze API trudniejsze zadania, a własna subskrypcja CLI resztę — kaskada wybiera, Ty zachowujesz różnicę.",
-    "m58cb783ef208": "tańsze średnie wykonanie",
-    "m2f71a8cd452e": "routing · pamięć podręczna · kaskada",
-    "md68f4d9658a0": "marża na tokenach",
-    "m19837eca8ef7": "BYOK — Twoje własne klucze",
-    "m61feb77f0448": "ścieżki",
-    "mc161ee232d16": "lokalnie · API · Twoje CLI",
-    "m37570a352f9f": "Pamięć niezależna od modelu",
-    "m4790be82e806": "Twój kontekst pozostaje Twój, niezależnie od uruchomionego modelu.",
-    "md1ab8fe0278c": "Zasady domyślnie",
-    "mcf73c270b403": "Każdy ryzykowny krok przechodzi przez bramkę zatwierdzenia.",
-    "m760df3439c81": "Przekazanie między modelami",
-    "m0ef4c869c13b": "Jeden agent przekazuje wątek kolejnemu.",
-    "m902a479c1449": "AI służy. Ty dowodzisz.",
-    "madfef55cdd3e": "Dohaeris.",
-    "m8917820f4842": "Wykonania działają na Twoim komputerze i nie zatrzymują się, gdy odchodzisz. Wieża czuwa, a Ty dowodzisz z dowolnego miejsca.",
-    "m06818bfad7e5": "Zatwierdzaj z telefonu.",
-    "mcd2afb2517c4": "Ryzykowne kroki powiadamiają telefon — zezwól, odmów lub pokieruj jednym dotknięciem.",
-    "mc918b71360aa": "Każde wykonanie można odtworzyć.",
-    "mec82da18aef9": "Polecenia, różnice i wywołania narzędzi są zapisywane — kontroluj lub cofaj dowolny krok.",
-    "mb634019207be": "Jeden wyłącznik awaryjny.",
-    "m190c6cca4b11": "Poproś o zatrzymanie na obsługiwanych ścieżkach wykonania. Wywołanie dostawcy może już trwać; sprawdź zarejestrowany wynik.",
-    "me050855b0732": "Pobierz na macOS",
-    "m0699722b6c86": "Windows",
-    "mc7916fde8f18": "Linux",
-    "m4721630f3237": "SKOPIOWANO",
-    "m76375004a5c8": "KOPIUJ",
-    "mfa1e83c4875c": "Moneta Braavolabs — awers",
-    "m25dad6b2130d": "Moneta Braavolabs — rewers, monogram BL z linii obwodu",
-    "m25b28440d28a": "najedź, aby obrócić · rewers: monogram BL z linii obwodu",
-    "m4fc929a0a62c": "Nawigacja scen",
-    "m9ee930cb6b09": "Pomiń wstęp",
-    "m154eba8c33b7": "POMIŃ — spacja / kliknięcie",
-    "m227d67016fe0": "braavolabs · valar dohaeris",
-    "m716f677b544d": "dokumentacja",
-    "md86a34679f43": "github",
     "mbb0e90463fc8": "prowadzi",
     "m6a6df1ed4210": "Wdróż",
     "m1c64caa33ba2": "vs",
@@ -2935,8 +2882,8 @@
     "m7acc6a073df0": "Możliwość",
     "m67969942145e": "Dla kogo",
     "m8d6c9af2713e": "Braavolabs to dobry wybór, gdy kontrola, mobilność i prywatność są ważniejsze niż rozmiar katalogu integracji.",
-    "m22f7bc58c61d": "Sprawdź samodzielnie wyliczenia stałej ceny.",
-    "mbf3573b0a3d0": "Porównaj przewidywalną stałą cenę z naliczaniem za zadanie w naszym kalkulatorze kosztów.",
+    "m22f7bc58c61d": "Zobacz, czego nie obejmuje subskrypcja.",
+    "mbf3573b0a3d0": "Subskrypcja jest miesięczna; za korzystanie z modeli płacisz swojemu dostawcy.",
     "m24543c9280b1": "Kalkulator kosztów",
     "m2b56df60312a": "Przejrzyj zarejestrowane kroki, dostępne dane kosztowe i oczekujące decyzje operatora.",
     "m9895a6463bc7": "Steruj agentami AI i automatyzacjami, z których już korzystasz.",
@@ -3052,8 +2999,8 @@
     "md2d886d00f8d": "Zaloguj się",
     "m5622cdb1d573": "Zarejestruj się",
     "mb92a5ff6a3f6": "Kontrakt produktu",
-    "md8d7b7db0cdd": "Uruchamiaj. Kontroluj. Udowadniaj.",
-    "m5c19d5d0e672": "Braavolabs to wielodostawcze środowisko pracy AI i warstwa sterowania. Ten sam kontrakt obejmuje desktop, CLI, zatwierdzanie mobilne i uwierzytelnione sterowanie chmurowe, bez przenoszenia natywnego wykonania na publiczną witrynę.",
+    "md8d7b7db0cdd": "Uruchamiaj. Kontroluj. Sprawdzaj.",
+    "m5c19d5d0e672": "Braavolabs to wielodostawcze środowisko pracy AI i warstwa sterowania dla komputera, wiersza poleceń, zatwierdzeń z telefonu i aplikacji internetowej po zalogowaniu. Możliwości każdego z nich są różne.",
     "md530d8e09e2a": "Private Mode — podgląd",
     "mc015473cee7b": "Pełny kontrakt dotyczący przetwarzania i bezpieczeństwa danych pozostaje w opracowaniu i nie jest przedstawiany jako ogólnie dostępny.",
     "m99e52a77109d": "Cloud Agent Mode — w opracowaniu",
@@ -3237,9 +3184,6 @@
     "m5836e3f6f284": "Plan",
     "m70d993f4aae7": "Wywołania narzędzi",
     "m81a36cd86bb2": "Niestandardowe",
-    "m70488646d660": "Nieograniczone obszary robocze",
-    "mc6572473d51f": "Nieograniczone uruchomienia",
-    "m18629becb717": "Nieograniczone połączone automatyzacje",
     "m9d2f4b435f53": "Obecny",
     "m55b34f1cdcf3": "Kontakt z działem sprzedaży",
     "m245c12189d91": "Zmień na wyższy plan",
@@ -3281,7 +3225,7 @@
     "m13a00239ea2d": "Kopiuj URL",
     "mef57c1e54f93": "Przetestuj webhook",
     "m0f7b30dc841a": "Program poleceń",
-    "mb7cd3f777bef": "Udostępnij kod — Ty i znajomy otrzymacie po 5 dodatkowych uruchomień",
+    "mb7cd3f777bef": "Udostępnij swój kod znajomemu.",
     "m5c91a47132b9": "Twój kod",
     "m724c36053cc8": "Wykorzystaj kod",
     "m0a34e3a598e6": "Wykorzystaj",
@@ -4422,11 +4366,11 @@
     "m804e9858225a": "Funkcje — Braavolabs",
     "mcb18970cc53a": "Publiczny kontrakt produktu Braavolabs obejmujący uruchamianie, sterowanie, tryby danych i interfejsy weryfikacji.",
     "mac377e08a5eb": "Podgląd informacji GDPR",
-    "m49fe3634c177": "Projekt informacji o prywatności zgodnie z GDPR. Dane dotyczące przetwarzania, odbiorców, retencji i zabezpieczeń wymagają uzupełnienia przed publiczną rejestracją.",
+    "m49fe3634c177": "Informacje o GDPR. Niektóre podstawy prawne i zabezpieczenia dostawców nie są jeszcze wymienione.",
     "m617c9c8f521f": "Podgląd informacji GDPR Braavolabs",
     "m5f3c445d83bb": "Podgląd informacji o przetwarzaniu i prawach GDPR; nie jest jeszcze pełną informacją dotyczącą publicznego zbierania danych osobowych.",
     "m6481ac9863e9": "Podgląd informacji KVKK",
-    "m6465a09ee4b0": "Projekt informacji zgodnie z KVKK. Dane dotyczące przetwarzania, odbiorców, retencji i zabezpieczeń wymagają uzupełnienia przed publiczną rejestracją.",
+    "m6465a09ee4b0": "Informacje o KVKK. Niektóre podstawy prawne i zabezpieczenia dostawców nie są jeszcze wymienione.",
     "m4a89104ba3fb": "Podgląd informacji KVKK Braavolabs",
     "m354a5e2b9623": "Podgląd informacji o przetwarzaniu i prawach KVKK; nie jest jeszcze pełną informacją o prywatności.",
     "mc60388ffa286": "Usuwanie konta",
@@ -4488,7 +4432,6 @@
     "m797c03ac6662": "Poleceni",
     "ma571fa84edbc": "Skonwertowani",
     "m48fa986d975f": "Nagrody",
-    "me94e85e1777c": "Przejdź do {value0}",
     "m9b917859a22b": "Przeczytaj wyróżniony wpis: {value0}",
     "m5452b7363001": "Przeczytaj wpis: {value0}",
     "ma735f1949098": "Przeczytaj dokumentację: {value0}",
