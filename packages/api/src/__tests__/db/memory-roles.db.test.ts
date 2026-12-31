@@ -141,6 +141,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("memory by agent role
 
     it("shows the roles of the company, stores a choice with its author and leaves the text and its version alone", async () => {
       await hire("elsewhere", siblingId);
+      // An agent without a role reads what is for every role; there is nothing to choose.
+      await hire("");
       const saved = await item("text");
       const companyRoles = ["Writer", "analyst", "write", "writer"];
       expect(await look(saved.id)).toEqual({ version, id: saved.id, roles: null, companyRoles });

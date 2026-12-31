@@ -36,7 +36,7 @@ const settable = (tenantId: string, companyId: string, id: string) => ({
 }) satisfies Prisma.MemoryItemWhereInput;
 
 const roleNames = async (tx: Tx, tenantId: string, companyId: string) =>
-  [...new Set((await tx.agent.findMany({ where: { companyId, company: { tenantId } }, select: { role: true } })).map(({ role }) => role))].sort();
+  [...new Set((await tx.agent.findMany({ where: { companyId, company: { tenantId } }, select: { role: true } })).map(({ role }) => role))].filter(Boolean).sort();
 
 export async function roleLimit(actor: Actor, id: string, input: unknown) {
   requireSwitch();
