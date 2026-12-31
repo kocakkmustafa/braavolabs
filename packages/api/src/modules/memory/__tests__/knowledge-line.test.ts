@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { findLine } from "../knowledge-line";
+import { findLine, LANGUAGES } from "../knowledge-line";
 
 const line = (question: string, ...lines: string[]) => {
   const found = findLine(lines, question);
@@ -46,6 +46,14 @@ describe("how sure the line for a question is", () => {
     ["Son su faturası", "Elektrik faturası 300"],
     ["Son su faturası nasıl?", "Elektrik faturası nasıl ödenir"],
     ["Qui paie l'eau ?", "Le locataire paie l'air."],
+    ["TV'nin garantisi ne kadar?", "PC'nin garantisi 2 yıl."],
+    ["C'nin cevabı ne?", "E'nin cevabı 4."],
+    ["O'Brien's phone number?", "O'Neill's phone number: 12"],
+    ["Quanto costa dell'acqua?", "Costa dell'olio: 5"],
+    ["Can I come in late?", "You can pay late."],
+    ["Can I come in with a dog?", "Can my dog stay with me?"],
+    ["Kim's birthday?", "Anna's birthday is 3 May."],
+    ["Comment deadline?", "Payment deadline: 5 May."],
     ["When is the flight from Berlin?", "Flight to Berlin: 9:00"],
     ["When is her birthday?", "His birthday is 3 March."],
     ["When is the will signed?", "The lease is signed on 3 May."],
@@ -75,6 +83,11 @@ describe("how sure the line for a question is", () => {
     ["How many weeks is the course?", "The course is 3 weeks."],
     ["Ece'nin telefonu ne?", "Ece Hanım telefonu 12."],
     ["Qui paie l'eau ?", "Le locataire paie l’eau."],
+    ["Quel est le prix d'un repas ?", "Prix du repas : 12"],
+    ["Google'un fiyatı ne?", "Google fiyatı 5."],
+    ["TV garantisi ne kadar?", "TV'nin garantisi 2 yıl."],
+    ["Dove è la chiave?", "Chiave: sotto il tappeto."],
+    ["Su faturası ne kadar?", "Su faturası 120 TL."],
     ["ما هو رقم الحساب؟", "رقم الحساب 12."],
     ["비밀번호는 무엇입니까?", "비밀번호는 1234입니다."],
   ])("every word that matters is sure: %s / %s", (question, only) => {
@@ -102,6 +115,49 @@ describe("how sure the line for a question is", () => {
     expect(line("rent", "Current plan: B", "Deposit: 900")).toEqual([1, "uncertain"]);
     expect(line("rent", "Current plan: B", "Rent: 900")).toEqual([1, "uncertain"]);
     expect(line("what is", "Read what is new.")).toEqual([1, "uncertain"]);
+  });
+});
+
+// Without a mark, every word of the question that is no question word of its language stands on the line. So each small
+// word of every language is put, as the word that parts two lines, into questions of each language that does not leave
+// it out; the line holds all the rest of the question. In the order of LANGUAGES.
+const FRAMES = [
+  ["What _ price?", "How much is the _ price?", "Can I _ late?", "Is the _ price paid?", "Where is the Y _ price?"],
+  ["_ fiyatı ne?", "_ fiyatı ne kadar?", "_ ödendi mi?", "Kapı _ nerede?", "Y'nin _ fiyatı kaç lira?"],
+  ["Was kostet die _ Reise?", "Wann ist _ Reise?", "Ist _ Tür offen?", "Wo ist die _ Tür?"],
+  ["¿Cuánto cuesta _ pan?", "¿Dónde está la _ llave?", "¿Quién paga _ pan?", "¿Hay _ pan?"],
+  ["Combien coûte _ pain ?", "Où est la _ clé ?", "Qui paie _ pain ?", "Est-ce que _ pain est cher ?"],
+  ["Quanto custa o _ pão?", "Onde está a _ chave?", "Quem paga _ pão?", "Qual é o _ preço?"],
+  ["Quanto costa il _ pane?", "Dove è la _ chiave?", "Chi paga _ pane?", "Qual è il _ prezzo?"],
+  ["Сколько стоит _ хлеб?", "Где _ ключ?", "Когда _ поезд?", "Кто платит за _ хлеб?"],
+  ["كم سعر _ الخبز؟", "أين _ المفتاح؟"],
+  ["_ 价格是多少？", "谁付 _ 水费？"],
+  ["_ 価格はいくらですか？", "_ 鍵はどこですか？"],
+  ["_ 가격은 얼마인가요?", "_ 열쇠는 어디에 있나요?"],
+];
+const ATTACHED: Record<number, string[]> = { 0: ["_'s"], 1: ["_'nin", "_'de", "_'ın"], 4: ["l'_", "d'_"], 6: ["l'_", "dell'_"] };
+
+describe("every small word of every language", () => {
+  const small = [...new Set(LANGUAGES.flatMap(({ all }) => [...all]))];
+  const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const letters = [..."ABCDEFGHJKLMNOPQRSTUVWXYZ"];
+
+  it.each(FRAMES.map((frames, i) => [i, frames] as const))("has to stand on the line of a question in another language: %i", (i, frames) => {
+    const others = [...small.filter(word => !LANGUAGES[i]!.dropped.has(word)), ...letters];
+    expect(others.length).toBeGreaterThan(200);
+    const put = (frame: string, form: string, word: string) => frame.replace("_", () => form.replace("_", () => word));
+    // Not a word that stands in the rest of the question already ("está" and "esta", "o" and "O").
+    const parts = (frame: string, word: string) => !plain(frame).split(/[^\p{L}]+/u).includes(plain(word));
+    const unmarked = frames.flatMap(frame => ["_", ...(ATTACHED[i] ?? [])].flatMap(form => others
+      .filter(word => parts(frame, word) && findLine([put(frame, form, "Qzx")], put(frame, form, word))?.sure)
+      .map(word => put(frame, form, word))));
+    expect(unmarked).toEqual([]);
+  });
+
+  it("has to stand on the line of a question without a question word", () => {
+    const asks = (word: string) => LANGUAGES.some(({ asking }) => asking.has(word));
+    const words = [...small.filter(word => !asks(word)), ...letters, "come", "comment", "como", "dove", "kim"];
+    expect(words.filter(word => findLine(["Qzx soap price: 3"], `${word} soap price?`)?.sure)).toEqual([]);
   });
 });
 
