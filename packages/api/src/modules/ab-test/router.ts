@@ -1,6 +1,7 @@
 import { memberCompany } from "../../lib/company-scope";
 import { assertModelChange, authorityOfAgent, modelAuthorityEnabled } from "../company/model-authority";
 import { lockAgentHistory } from "../agent/version-control";
+import { followOwnChange } from "../pipeline/schedule-session";
 /**
  * A/B Test Router — Agent prompt/config variant testing
  *
@@ -421,6 +422,7 @@ abTestRouter.post("/:id/promote-winner", async (req, res, next) => {
         where: { id: test.agentId, company: { tenantId } },
         data: updates,
       });
+      await followOwnChange(tx, { tenantId, userId: req.auth!.userId }, agent);
 
       await tx.activityLog.create({
         data: {

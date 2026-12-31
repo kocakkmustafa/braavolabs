@@ -16,6 +16,7 @@ const enrollmentFindUnique = vi.hoisted(() => vi.fn());
 const enrollmentUpdate = vi.hoisted(() => vi.fn());
 const activityLogCreate = vi.hoisted(() => vi.fn());
 const activityLogCount = vi.hoisted(() => vi.fn());
+const activityLogFindMany = vi.hoisted(() => vi.fn());
 const sendEmail = vi.hoisted(() => vi.fn());
 const queueAdd = vi.hoisted(() => vi.fn());
 const suppressionFindFirst = vi.hoisted(() => vi.fn());
@@ -53,6 +54,7 @@ vi.mock("../../../lib/db", () => ({
     activityLog: {
       create: (...a: unknown[]) => activityLogCreate(...a),
       count: (...a: unknown[]) => activityLogCount(...a),
+      findMany: (...a: unknown[]) => activityLogFindMany(...a),
       findFirst: (...a: unknown[]) => activityLogFindFirst(...a),
     },
   },
@@ -174,6 +176,7 @@ beforeEach(() => {
   enrollmentUpdate.mockResolvedValue({});
   activityLogCreate.mockResolvedValue({});
   activityLogCount.mockResolvedValue(0);
+  activityLogFindMany.mockResolvedValue([]);
   sendEmail.mockResolvedValue({ messageId: "sg-1" });
   vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "false");
   vi.stubEnv("OUTBOUND_EMAIL_ENABLED", "false");
@@ -208,7 +211,7 @@ describe("outreach API — B-06 gate", () => {
   });
 
   it("keeps unsubscribe available while disabled", async () => {
-    enrollmentFindUnique.mockResolvedValue({ id: "enr-1", sequence: { company: { tenantId: "tenant-1" } } });
+    enrollmentFindUnique.mockResolvedValue({ id: "enr-1", sequence: { company: { tenantId: "tenant-1" } }, contact: { id: "contact-1", email: "lead@example.test" } });
     const { error, json } = await invoke("/enrollments/:id/unsubscribe", {}, { id: "enr-1" });
     expect(error).toBeUndefined();
     expect(json).toHaveBeenCalledWith({ success: true });
@@ -497,7 +500,10 @@ describe("enroll endpoint: the first step is queued", () => {
     enrollmentFindFirst.mockResolvedValue({ id: "older" });
     expect((await enroll()).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
     expect((enrollmentFindFirst.mock.calls[0]![0] as { where: object }).where).toMatchObject({
-      OR: [{ status: "UNSUBSCRIBED" }, { unsubscribedAt: { not: null } }], contact: { company: { tenantId: "tenant-1" } },
+      AND: [
+        { OR: [{ status: "UNSUBSCRIBED" }, { unsubscribedAt: { not: null } }] },
+        { contact: { company: { tenantId: "tenant-1" } }, OR: [{ contact: { email: { equals: "lead@example.test", mode: "insensitive" } } }, { id: { in: [] } }] },
+      ],
     });
   });
 

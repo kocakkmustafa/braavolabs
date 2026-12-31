@@ -15,10 +15,11 @@ import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
 import { scopesKey } from "../pipeline/public-pipeline";
 import { bindSchedule } from "../pipeline/schedule-session";
-import { stepAgent } from "../pipeline/step-agent";
+import { agentFields, stepAgent, teamOf, type StepAgent, type Team } from "../pipeline/step-agent";
 import { canonicalJson } from "../skills-registry/signing";
 import { assertSeatToLendComputer } from "../team-seats/gate";
 
+export { teamOf };
 export const bundleId = z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/);
 export const computerScopeSchema = z.strictObject({
   apps: z.array(bundleId).min(1).max(20),
@@ -51,17 +52,6 @@ const canAsk = (steps: ReturnType<typeof ordered>, name: string) => {
   const [step, ...more] = steps.filter(s => s.name === name);
   return step !== undefined && more.length === 0 && own(step.config, "executionHost") !== "computer";
 };
-
-// Everything of an agent that another member can change and that decides what it does in a step.
-const agentFields = { id: true, name: true, role: true, systemPrompt: true, tools: true, model: true, maxTokens: true,
-  autonomy: true, modelMode: true, modelModeConfig: true, reasoningEffort: true } as const satisfies Prisma.AgentSelect;
-type StepAgent = Prisma.AgentGetPayload<{ select: typeof agentFields }>;
-// The name of the company stands in the step's prompt as trusted text, and any member can change it.
-type Team = { name: string; agents: StepAgent[] };
-/** The company and the agents a step of it can name, in the caller's tenant transaction. */
-export const teamOf = async (tx: Prisma.TransactionClient, tenantId: string, companyId: string): Promise<Team> =>
-  await tx.company.findFirst({ where: { id: companyId, tenantId }, select: { name: true, agents: { select: agentFields, orderBy: { id: "asc" } } } })
-    ?? { name: "", agents: [] };
 
 /** The digest of what one step is and who does it. A scope counts only for the definition its owner saw. */
 export function stepDefinition(step: StoredStep, agent: StepAgent, company: string): string {

@@ -8,6 +8,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { env } from "../../config/env";
 import { MAX_CONTENT_BYTES, MAX_PATCHES, MAX_PATH_LENGTH, planWorktree } from "./worktree-planner";
 import { authorityOfAgent } from "../company/model-authority";
+import { followOwnChange } from "../pipeline/schedule-session";
 import { buildWorktreePreview } from "./worktree-preview";
 import {
   createVersion,
@@ -152,9 +153,11 @@ agentVersionRouter.post("/:id/rollback", async (req, res, next) => {
     const result = await tenantTx(async (tx) => {
       await lockAgentHistory(tx, req.params.id, req.auth!.tenantId);
       const { targetVersion } = rollbackSchema.parse(req.body);
+      const before = await tx.agent.findFirst({ where: { id: req.params.id, company: { tenantId: req.auth!.tenantId } } });
       const rolledBack = await rollbackToVersion(req.params.id, targetVersion, req.auth!.userId, tx, {
         tenantId: req.auth!.tenantId, role: req.auth!.role,
       }, authority);
+      if (before) await followOwnChange(tx, req.auth!, before);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId, actor: req.auth!.userId,

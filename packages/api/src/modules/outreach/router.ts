@@ -6,7 +6,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { z } from "zod";
 import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
-import { normalizeEmail, stopEnrollments, suppressEmail } from "../../lib/email-suppression";
+import { normalizeEmail, optOutContact } from "../../lib/email-suppression";
 import { assertSequencesCanSend, enrollContact } from "./enroll";
 import { resumeLost } from "./lost-steps";
 import { consentBasisSchema, MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
@@ -208,23 +208,19 @@ outreachRouter.post("/enrollments/:id/unsubscribe", async (req, res, next) => {
   try {
     const enrollment = await prisma.outreachEnrollment.findUnique({
       where: { id: req.params.id, sequence: { company: memberCompany(req.auth!) } },
-      include: { sequence: { include: { company: true } }, contact: { select: { email: true } } },
+      include: { sequence: { include: { company: true } }, contact: { select: { id: true, email: true } } },
     });
     if (!enrollment || enrollment.sequence.company.tenantId !== req.auth!.tenantId) {
       throw new AppError(404, "Enrollment not found");
     }
 
-    // The person opted out, not one row: the address goes on the list and its other sequences end too.
+    // The person opted out, not one row: every address they were enrolled with goes on the list and their other sequences end too.
     const { tenantId } = req.auth!;
     await prisma.outreachEnrollment.updateMany({
       where: { id: enrollment.id, sequence: { company: { tenantId } } },
       data: { unsubscribedAt: new Date(), status: "UNSUBSCRIBED" },
     });
-    const email = enrollment.contact?.email?.trim();
-    if (email) {
-      await suppressEmail(tenantId, email, "UNSUBSCRIBE");
-      await stopEnrollments(tenantId, email);
-    }
+    await optOutContact(tenantId, enrollment.contact);
 
     res.json({ success: true });
   } catch (err) { next(err); }

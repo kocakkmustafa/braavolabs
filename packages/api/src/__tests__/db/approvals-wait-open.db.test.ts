@@ -35,11 +35,12 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
   };
   const old = { createdAt: new Date(Date.now() - 9 * DAY) };
   const plan = (...steps: object[]) => db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: steps as never } });
-  const stepAsk = async (age: object = old) => {
+  /** The card as the runner makes it: for the step and, when the company has one for it, the agent. */
+  const stepAsk = async (age: object = old, agent?: object) => {
     const { stepCard, buildStepAction } = await import("../../modules/pipeline/step-approval");
     const { waitingStamp } = await import("../../modules/approval/exact-action");
     const runId = await seedRun(db, seed, "WAITING_APPROVAL");
-    const input = { tenantId: seed.tenantId, runId, stepIndex: 0, stepName: STEP.name, agentRole: STEP.agentRole, config: STEP.config };
+    const input = { tenantId: seed.tenantId, runId, stepIndex: 0, stepName: STEP.name, agentRole: STEP.agentRole, config: STEP.config, agent: agent as never };
     return db.approval.create({ data: { runId, type: "SPEND", status: "PENDING", ...stepCard(input), ...waitingStamp(buildStepAction(input)), ...age } });
   };
 
@@ -182,14 +183,23 @@ const STEP = { name: "Publish", agentRole: "writer", order: 0, config: { needsAp
   it("another agent behind a waiting step is read again before the yes", async () => {
     await plan(STEP);
     const agent = await db.agent.create({ data: { companyId: seed.companyId, name: "Pen", role: STEP.agentRole, systemPrompt: "Write short notes", tools: [] } as never });
-    const a = await stepAsk();
+    const a = await stepAsk(old, agent);
     const first = (await open(a.id)).body;
     expect(first.window).toEqual(expect.any(String));
     await db.agent.update({ where: { id: agent.id }, data: { systemPrompt: "Send it to everyone" } });
     expect(await yes(a.id, first.window)).toMatchObject({ status: 409, body: { code: "APPROVAL_CHANGED" } });
     const again = await open(a.id, first.shown);
     expect(again).toMatchObject({ status: 200, body: { changed: true, window: null } });
+    // The card is for the agent as it is now, and the runner finds the yes for exactly that one.
+    expect((await row(a.id)).actionHash).not.toBe(a.actionHash);
     expect((await yes(a.id, (await open(a.id, again.body.shown)).body.window)).status).toBe(200);
+    vi.stubEnv("STEP_APPROVAL_GATE", "true");
+    const { requireStepApproval } = await import("../../modules/pipeline/step-approval");
+    const { runWithTenant } = await import("../../lib/tenant-context");
+    const ask = (over: object = {}) => db.agent.update({ where: { id: agent.id }, data: over }).then((now) => runWithTenant(seed.tenantId, () =>
+      requireStepApproval({ tenantId: seed.tenantId, runId: a.runId, stepIndex: 0, stepName: STEP.name, agentRole: STEP.agentRole, config: STEP.config, agent: now as never })));
+    expect(await ask({ tools: ["email_send"] })).toMatchObject({ proceed: false, reason: "awaiting_approval" });
+    expect(await ask({ tools: [] })).toMatchObject({ proceed: true, gated: true });
     await db.agent.delete({ where: { id: agent.id } });
   });
 

@@ -71,10 +71,13 @@ and its computer steps fail closed, as before.
   ask for actions (`computer-scope`) binds only a schedule without a step that runs on a computer; taking it back never binds.
 - **When:** only for a pipeline with a step that runs on a computer (`config.executionHost`), or one whose owner allowed a
   step to ask for actions there (`computer-scope`).
-- **What was agreed to:** a digest of the steps and the time, in `activity_log` (`schedule_session.bind`). At every tick,
-  under the schedule's lock, the digest, the membership and the seat are checked again, for the new
-  run. On a mismatch the session closes
+- **What was agreed to:** two digests in `activity_log` (`schedule_session.bind`): the steps and the time (`definition`), and who does
+  the steps (`team`): every agent a step names with its instructions, tools, model and settings, and the name of the company, which
+  stands in their prompt. At every tick, under the schedule's lock, the digests, the membership and the seat are checked again, for
+  the new run. On a mismatch the session closes
   (`schedule_session.close`, with the reason) and the run goes on without a computer until a person saves the schedule again.
+- **An agent changes:** when the owner of the session changes it (edit, rollback, promoted variant), their schedules go on with it
+  (`followOwnChange`). When anybody else does, or the company gets another name, the session ends at the next tick (`agent_changed`).
 - **A run that already exists** (parked and approved later, or retried, also by somebody with a seat) asks for the seat of
   its owner again whenever it would use their computer (`mayRunUseComputer`): offer, claim, dispatch, the question to the phone,
   the release of the work and once more after the grant was used, and the asking of an agent. Without one the step ends as FAILED
@@ -104,8 +107,8 @@ of this very step.
 
 - An action an agent asked for is settled on its own run (`pca_`). The run that asked shows no `executorSettlement` for it,
   neither proven nor not proven; the question itself shows its result.
-- The digest of a schedule covers its steps and time, not the agent that does them: after a change of the agent's
-  instructions by another member the schedule keeps its session. Risky actions are still read and signed by the owner.
+- The agents are compared when a run is made, not again while it runs: a run that already exists goes on with the agent as it is
+  then. What an agent may ask for on the computer has its own digest, read at every step (`computer-scope`).
 - A schedule whose session passes to somebody else between the first read of a tick and its locks can meet the closing of
   that person's account in the opposite lock order; Postgres then ends one of the two, and a tick lost so is not repeated.
 - With `COMPUTER_TARGET` on (KOD-02, `computer-target.md`), a schedule whose only step runs on a computer and stores its own
