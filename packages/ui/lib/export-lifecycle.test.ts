@@ -36,6 +36,8 @@ function harness() {
       if (name === "next-intl") return { useTranslations: () => (key: string) => key };
       if (name.endsWith("/useAuthGuard")) return { useAuthGuard: () => ({ token: "synthetic-token", hydrated: true }) };
       if (name.endsWith("/store")) return { captureAuthSession: () => ({ ...h.session }), isAuthSessionCurrent: current };
+      // Its own request and state: lib/company-data-export.test.tsx.
+      if (name.endsWith("/CompanyDataExport")) return { default: "CompanyDataExport" };
       if (name.endsWith("/api")) return { api: { exportBundle: async () => h.bundle } };
       throw new Error(`Unexpected boundary ${name}`);
     },

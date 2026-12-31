@@ -1285,7 +1285,13 @@
       "hooksLabel": "Hooks",
       "formatLabel": "Format du fichier",
       "loadFailed": "L’exportation n’a pas pu être chargée. Réessayez depuis l’espace de travail.",
-      "copyFailed": "Copie impossible. Vérifiez l’autorisation du presse-papiers ou téléchargez le fichier."
+      "copyFailed": "Copie impossible. Vérifiez l’autorisation du presse-papiers ou téléchargez le fichier.",
+      "dataTitle": "Données de cet espace de travail",
+      "dataHelp": "Téléchargez les résultats des exécutions, la mémoire et les contacts dans un ou plusieurs fichiers JSON, avec l’équipe sous forme de fichier importable. Les discussions ne sont pas incluses. Tout ce qui ressemble à un mot de passe ou à une clé est retiré. Les fichiers ne sont pas chiffrés, conservez-les en lieu sûr.",
+      "dataButton": "Télécharger les données de l’espace",
+      "dataBusy": "Récupération de la page {page}…",
+      "dataDone": "Fichiers demandés. Vérifiez les téléchargements de votre navigateur.",
+      "dataFailed": "Le téléchargement s’est arrêté avant la fin. Réessayez plus tard."
     },
     "cmdk": {
       "searchPlaceholder": "Rechercher pages et actions...",

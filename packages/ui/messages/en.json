@@ -1285,7 +1285,13 @@
       "hooksLabel": "Hooks",
       "formatLabel": "File format",
       "loadFailed": "The export could not be loaded. Try again from the workspace.",
-      "copyFailed": "Could not copy. Check clipboard permission or download the file."
+      "copyFailed": "Could not copy. Check clipboard permission or download the file.",
+      "dataTitle": "Data of this workspace",
+      "dataHelp": "Download the results of the runs, the memory and the contacts as one or more JSON files, with the team as a file you can import. Chats are not included. Anything that looks like a password or a key is removed. The files are not encrypted, so store them securely.",
+      "dataButton": "Download workspace data",
+      "dataBusy": "Getting page {page}…",
+      "dataDone": "Files requested. Check your browser downloads.",
+      "dataFailed": "The download stopped before the end. Try again later."
     },
     "cmdk": {
       "searchPlaceholder": "Search pages and actions...",

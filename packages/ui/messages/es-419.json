@@ -1285,7 +1285,13 @@
       "hooksLabel": "Hooks",
       "formatLabel": "Formato de archivo",
       "loadFailed": "No se pudo cargar la exportación. Inténtalo de nuevo desde el espacio de trabajo.",
-      "copyFailed": "No se pudo copiar. Revisa el permiso del portapapeles o descarga el archivo."
+      "copyFailed": "No se pudo copiar. Revisa el permiso del portapapeles o descarga el archivo.",
+      "dataTitle": "Datos de este espacio de trabajo",
+      "dataHelp": "Descarga los resultados de las ejecuciones, la memoria y los contactos en uno o varios archivos JSON, con el equipo como archivo que puedes importar. Los chats no se incluyen. Se elimina todo lo que parezca una contraseña o una clave. Los archivos no están cifrados, guárdalos de forma segura.",
+      "dataButton": "Descargar datos del espacio de trabajo",
+      "dataBusy": "Obteniendo la página {page}…",
+      "dataDone": "Archivos solicitados. Consulta las descargas de tu navegador.",
+      "dataFailed": "La descarga se detuvo antes de terminar. Inténtalo más tarde."
     },
     "cmdk": {
       "searchPlaceholder": "Buscar páginas y acciones...",
