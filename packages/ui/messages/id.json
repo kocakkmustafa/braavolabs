@@ -1281,7 +1281,14 @@
       "hooksLabel": "Hook",
       "formatLabel": "Format berkas",
       "loadFailed": "Ekspor tidak dapat dimuat. Coba lagi dari ruang kerja.",
-      "copyFailed": "Tidak dapat menyalin. Periksa izin papan klip atau unduh berkas."
+      "copyFailed": "Tidak dapat menyalin. Periksa izin papan klip atau unduh berkas.",
+      "dataTitle": "Data ruang kerja ini",
+      "dataHelp": "Unduh hasil eksekusi, memori, dan kontak dalam satu atau beberapa berkas JSON, beserta tim sebagai berkas yang dapat Anda impor. Obrolan tidak disertakan. Semua yang terlihat seperti kata sandi atau kunci dihapus. Berkas tidak dienkripsi, jadi simpan dengan aman.",
+      "dataButton": "Unduh data ruang kerja",
+      "dataBusy": "Mengambil halaman {page}…",
+      "dataDone": "Berkas telah diminta. Periksa unduhan di browser Anda.",
+      "dataNoTeam": "Berkas telah diminta. Periksa unduhan di browser Anda. Tim tidak disertakan: tim ini tidak dapat ditulis sebagai berkas yang dapat diimpor.",
+      "dataFailed": "Unduhan berhenti sebelum selesai. Coba lagi nanti."
     },
     "cmdk": {
       "searchPlaceholder": "Cari halaman dan tindakan…",

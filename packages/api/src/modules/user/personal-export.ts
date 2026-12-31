@@ -6,16 +6,25 @@
  * NEVER exported: password hash, reset/verify token hashes, push tokens and their hashes, provider API keys,
  * TOTP secrets, recovery codes, OAuth tokens, webhook secrets, store receipts/transaction ids, payment-provider ids,
  * request IPs, free-form run/log payloads, and provider account subject ids (only the provider NAME is listed).
+ *
+ * With FULL_DATA_EXPORT, and only for a client that asks (`chats`), two lists more: what the person wrote in the chat of a run,
+ * with the answers in the runs that only this person talks in, and the instructions the person gave to a run. Never a message
+ * of somebody else, nor an answer to one. Texts pass lib/export-mask.ts. A chat of the desktop app or of the command line is
+ * stored on that computer and never reaches this file.
  */
 import { exportWindow } from "./personal-export-cursor";
 import { prisma } from "../../lib/db";
+import { memberCompany } from "../../lib/company-scope";
+import { maskText } from "../../lib/export-mask";
+import { sessionStampEnabled } from "../approval/decision-session";
 import { AppError } from "../../middleware/error";
 
 /** Upper bound per list so one export stays a bounded read. */
 const LIST_CAP = 1000;
 
-export async function buildPersonalExport(userId: string, tenantId: string, options?: { paged: true; cursor?: string }) {
-  const { includes, after, bounded, limits } = exportWindow(userId, tenantId, LIST_CAP, options);
+export async function buildPersonalExport(userId: string, tenantId: string, options?: { paged: true; cursor?: string; chats?: boolean }) {
+  const { includes, chats, after, bounded, limits } = exportWindow(userId, tenantId, LIST_CAP, options);
+  const [withChats, withInstructions] = [chats("chatMessages"), chats("runInstructions")];
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -32,7 +41,7 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
   // The token's tenant must be the user's own; anything else is treated as not found.
   if (!user || user.tenantId !== tenantId) throw new AppError(404, "User not found");
 
-  const [memberships, approvals, runs, devices, prefs, publisher, activity, storeSubs] = await Promise.all([
+  const [memberships, approvals, runs, devices, prefs, publisher, activity, storeSubs, chatMessages, instructions] = await Promise.all([
     includes("companyMemberships") ? prisma.companyMember.findMany({
       where: { ...after("companyMemberships"), userId, tenantId, company: { tenantId } },
       select: { id: true, tenantId: true, companyId: true, role: true, createdAt: true, company: { select: { name: true } }, tenant: { select: { name: true } } },
@@ -41,7 +50,7 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
     }) : [],
     includes("approvalDecisions") ? prisma.approval.findMany({
       where: { ...after("approvalDecisions"), decidedBy: userId, run: { tenantId } },
-      select: { id: true, runId: true, type: true, status: true, amountUsd: true, decidedAt: true, createdAt: true },
+      select: { id: true, runId: true, type: true, status: true, amountUsd: true, decidedAt: true, createdAt: true, decidedFrom: true, decidedChannel: true },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
     }) : [],
@@ -77,6 +86,23 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: LIST_CAP + 1,
     }) : [],
+    withChats ? prisma.jobMessage.findMany({
+      where: { AND: [after("chatMessages"), { tenantId, OR: [
+        { role: "USER", authorUserId: userId },
+        // An answer belongs to the person only where nobody else wrote; a message whose author is gone counts as somebody else.
+        { role: "ASSISTANT", run: { ownerUserId: userId, pipeline: { company: memberCompany({ tenantId, userId }) },
+          chatMessages: { none: { role: "USER", OR: [{ authorUserId: null }, { authorUserId: { not: userId } }] } } } },
+      ] }] },
+      select: { id: true, runId: true, role: true, content: true, editedContent: true, createdAt: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
+    }) : [],
+    withInstructions ? prisma.steeringMessage.findMany({
+      where: { ...after("runInstructions"), createdBy: userId, run: { pipeline: { company: memberCompany({ tenantId, userId }) } } },
+      select: { id: true, runId: true, kind: true, content: true, createdAt: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_CAP + 1,
+    }) : [],
   ]);
 
   const providers = [
@@ -100,6 +126,8 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
     })),
     approvalDecisions: bounded("approvalDecisions", approvals).map((a) => ({
       id: a.id, runId: a.runId, type: a.type, status: a.status, amountUsd: a.amountUsd, decidedAt: a.decidedAt, createdAt: a.createdAt,
+      // ONY-13: only when it is known; "signed" says whether the device proved it.
+      ...(sessionStampEnabled() && (a.decidedChannel ?? a.decidedFrom) ? { decidedOn: a.decidedChannel ?? a.decidedFrom, signed: !!a.decidedChannel } : {}),
     })),
     ownedRuns: bounded("ownedRuns", runs).map((r) => ({
       id: r.id, status: r.status, trigger: r.trigger, createdAt: r.createdAt, completedAt: r.completedAt, deliveryApprovedAt: r.deliveryApprovedAt,
@@ -124,6 +152,12 @@ export async function buildPersonalExport(userId: string, tenantId: string, opti
         provider: s.provider, productId: s.productId, status: s.status, planTier: s.planTier, startedAt: s.startedAt, expiresAt: s.expiresAt, autoRenew: s.autoRenew,
       })),
     },
+    ...(withChats ? { chatMessages: bounded("chatMessages", chatMessages).map((m) => ({
+      runId: m.runId, role: m.role, content: maskText(m.editedContent ?? m.content), createdAt: m.createdAt,
+    })) } : {}),
+    ...(withInstructions ? { runInstructions: bounded("runInstructions", instructions).map((m) => ({
+      runId: m.runId, kind: m.kind, content: maskText(m.content), createdAt: m.createdAt,
+    })) } : {}),
     exportLimits: limits(),
   };
 }

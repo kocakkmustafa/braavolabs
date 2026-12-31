@@ -1281,7 +1281,14 @@
       "hooksLabel": "Kancalar",
       "formatLabel": "Dosya biçimi",
       "loadFailed": "Dışa aktarma yüklenemedi. Çalışma alanından yeniden deneyin.",
-      "copyFailed": "Kopyalanamadı. Pano iznini kontrol edin veya dosyayı indirin."
+      "copyFailed": "Kopyalanamadı. Pano iznini kontrol edin veya dosyayı indirin.",
+      "dataTitle": "Bu çalışma alanının verileri",
+      "dataHelp": "Çalıştırmaların sonuçlarını, hafızayı ve kişileri bir veya daha fazla JSON dosyası olarak indirin; ekip, içe aktarabileceğiniz bir dosya olarak eklenir. Sohbetler dahil değildir. Parola veya anahtar gibi görünen her şey çıkarılır. Dosyalar şifrelenmez, güvenli biçimde saklayın.",
+      "dataButton": "Çalışma alanı verilerini indir",
+      "dataBusy": "{page}. sayfa alınıyor…",
+      "dataDone": "Dosyalar istendi. Tarayıcının indirilenler bölümünü kontrol edin.",
+      "dataNoTeam": "Dosyalar istendi. Tarayıcının indirilenler bölümünü kontrol edin. Ekip eksik: içe aktarılabilir bir dosya olarak yazılamıyor.",
+      "dataFailed": "İndirme bitmeden durdu. Daha sonra tekrar deneyin."
     },
     "cmdk": {
       "searchPlaceholder": "Sayfa ve işlem ara...",

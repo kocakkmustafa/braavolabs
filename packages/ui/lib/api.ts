@@ -438,7 +438,8 @@ export const api = {
     /** Personal data export (JSON document); the caller turns it into a file download. */
     exportMyData: (token: string, cursor: string | null, signal?: AbortSignal) =>
       cursor === null
-        ? apiFetch<unknown>("/users/me/export?paged=1", { token, signal, cache: "no-store", redirect: "error" })
+        // chats: this client knows the lists of EKP-10. A server without them, or with the switch off, ignores it.
+        ? apiFetch<unknown>("/users/me/export?paged=1&chats=1", { token, signal, cache: "no-store", redirect: "error" })
         : apiFetch<unknown>("/users/me/export/page", {
             token, signal, cache: "no-store", redirect: "error", method: "POST", body: JSON.stringify({ cursor }),
           }),
@@ -879,6 +880,13 @@ export const api = {
   /** BRA-P1-07-N3 — pilot paketi (mevcut uç: manifest + sentetik veri). */
   exportMicroApp: (token: string, companyId: string) =>
     apiFetch<unknown>(`/export/${encodeURIComponent(companyId)}/micro-app`, { token }),
+  /** EKP-10: answers only to an owner, and only while the server offers it. */
+  companyDataAvailable: (token: string, companyId: string) =>
+    apiFetch<{ available?: boolean }>(`/export/${encodeURIComponent(companyId)}/data`, { token, cache: "no-store" }),
+  companyData: (token: string, companyId: string, cursor: string | null, signal?: AbortSignal) =>
+    apiFetch<unknown>(`/export/${encodeURIComponent(companyId)}/data${cursor === null ? "" : "/page"}`, {
+      token, signal, cache: "no-store", redirect: "error", method: "POST", body: JSON.stringify(cursor === null ? {} : { cursor }),
+    }),
   exportHooks: (token: string, companyId: string) =>
     apiFetch<any>(`/export/${companyId}/hooks`, { token }),
 

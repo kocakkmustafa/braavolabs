@@ -18,9 +18,11 @@ export function prepareExportPart(
     throw new Error("Unexpected export owner");
   }
   const lists = ["companyMemberships", "approvalDecisions", "ownedRuns", "devices", "activity"];
+  // EKP-10: only in the parts of an export that has them, and only while the server offers them.
+  const optional = ["chatMessages", "runInstructions"];
   const bounded = (rows: unknown) => Array.isArray(rows) && rows.length <= 1000;
   if (typeof data.exportedAt !== "string" || !("notificationPreferences" in data) || !("skillPublisher" in data) ||
-      !lists.every(key => bounded(data[key])) || !record(data.subscription) || !bounded(data.subscription.storeSubscriptions)) {
+      !lists.every(key => bounded(data[key])) || !optional.every(key => !(key in data) || bounded(data[key])) || !record(data.subscription) || !bounded(data.subscription.storeSubscriptions)) {
     throw new Error("Incomplete export");
   }
   const prior = previous?.status === "more" ? previous : null;
@@ -31,7 +33,7 @@ export function prepareExportPart(
   // Servers before list limits had no metadata and cannot confirm completeness.
   if (exportLimits === undefined && !prior) return { filename, payload, progress: null };
   if (!record(exportLimits) || exportLimits.perList !== 1000 || !Array.isArray(exportLimits.truncatedLists) ||
-      !exportLimits.truncatedLists.every(key => lists.includes(key) || key === "subscription.storeSubscriptions")) {
+      !exportLimits.truncatedLists.every(key => lists.includes(key) || (optional.includes(key) && key in data) || key === "subscription.storeSubscriptions")) {
     throw new Error("Invalid export limits");
   }
 

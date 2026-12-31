@@ -44,6 +44,8 @@ export type AppRole = keyof typeof ROLE_RANK;
  */
 export const PRIVILEGED_ACTIONS = {
   "company:delete": "OWNER",
+  // EKP-10: one file with the results, the memory and the contacts of a company.
+  "company:export-data": "OWNER",
   // Tenant administrators already own day-to-day billing operations in the
   // current product contract. Centralize that established policy instead of
   // silently narrowing it while replacing the old inline guards.

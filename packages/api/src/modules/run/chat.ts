@@ -42,7 +42,12 @@ export const chatBodySchema = z.object({ content: z.string().trim().min(1).max(C
  * Repoda yeniden kullanılabilir bir içerik-redact yardımcısı yok (lib/sentry yalnız olay yükü süzer) → kalıplar burada.
  * Hata yanıtı ve loglar içeriği YANKILAMAZ (sabit mesaj).
  */
-const SECRET_PATTERNS: readonly RegExp[] = [
+const JWT = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
+const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const URL_LOGIN = /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/i; // URL içi kimlik (postgres://u:pass@h)
+/** Only for texts with a limit, as here. lib/export-mask.ts has its own form of these for long ones. */
+export const LONG_TEXT_UNSAFE: readonly RegExp[] = [JWT, PEM, URL_LOGIN];
+export const SECRET_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}/,                                   // OpenAI/Anthropic tarzı
   /\bsk_(?:live|test)_[A-Za-z0-9]{8,}/,                        // Stripe
   /\b(?:rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}/,
@@ -54,10 +59,10 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/,                            // Slack
   /\bAKIA[0-9A-Z]{16}\b/,                                      // AWS
   /\bAIza[0-9A-Za-z_-]{30,}/,                                  // Google
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, // JWT
+  JWT,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,                       // Authorization başlığı
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,                         // PEM
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]+@/i,                // URL içi kimlik (postgres://u:pass@h)
+  PEM,
+  URL_LOGIN,
   // key=val / "key": "val". `\b` `_`'yi kelime sayar → DB_PASSWORD/client_secret kaçardı; bu yüzden öne sınırlı önek
   // (en çok 40 karakter, iç içe nicelik yok → ReDoS'suz; girdi zaten 4000 karakterle sınırlı). BİLİNEN YANLIŞ POZİTİF:
   // `const token = getTokenFromRequest(req)` gibi kod satırları bloklanabilir; 400 mesajı açık, kullanıcı değeri çıkarıp tekrar gönderir.
