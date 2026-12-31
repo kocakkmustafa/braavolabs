@@ -41,6 +41,8 @@ test("stop: a running run stopped on screen starts no further step", async ({ re
   await stop.click();
   await waitForRun(request, t, started.id, ["CANCELLED"]);
   await expect(stop).toHaveCount(0);
+  // The model has not answered yet, and still no step shows as running on the page of the stopped run.
+  await expect(page.getByText(msg("surface.states.running"), { exact: true })).toHaveCount(0);
   await snap(page, info, "2-stopped");
 
   // The held first answer arrives after the stop: the second step must not follow it.
