@@ -1,10 +1,10 @@
 import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
 import { runWithTenant } from "../../lib/tenant-context";
 import { computeActionHash } from "../approval/exact-action";
-import { consumeExecutionGrant, executionAction, grantReviews, type Effect } from "./execution-grant";
+import { consumeExecutionGrant, executionAction, grantReviews, signedInputs, type Effect } from "./execution-grant";
 import { uuidSchema, type Actor } from "./executor-contract";
 import { readAssignedWork, readSettlement, signDispatch, verifyFetch, withoutSeat } from "./executor-dispatch";
-import { effectInputRefused, effectReviewed, grantShows } from "./effect-input";
+import { effectInputRefused, effectInputSchema, effectReviewed, grantShows, isEffect } from "./effect-input";
 import { grantClockIn } from "../approval/grant-clock";
 import { closeGrantAnchor } from "./execution-grant-request";
 import { scoped } from "./execution-assignment";
@@ -228,5 +228,36 @@ export async function resultBound(actor: Actor, effectId: string,
     return (await consumedGrantFor(transaction, actor, r)) !== null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Was this carried out effect only sent to the app, without a look at what the app did with it? The same rule as in the
+ * desktop (`reads_back`, computer_focus.rs): it counts a click, a scroll and keys in the background as done only when the
+ * app showed the change; a text, and everything in front, is done when it was sent. The settlement is the same for both, so
+ * the server takes the kind of action from its step and the background from what the phone signed. What cannot be read counts as
+ * only sent. Other work (a command, a plain step) reports its own result: false.
+ */
+export async function onlySent(actor: Actor, effectId: string,
+  transaction: AuthorityTransaction | undefined = pairingAuthority()): Promise<boolean> {
+  try {
+    const r = await readSettlement(actor, effectId);
+    const row = r && await scoped(actor.tenantId, tx => tx.runStep.findFirst({ where: { id: r.stepId, runId: r.runId,
+      run: { tenantId: actor.tenantId } }, select: { input: true } }));
+    if (!r || !row) return true;
+    if (!isEffect(row.input)) return false;
+    const step = effectInputSchema.parse(row.input);
+    if (step.op === "type" || !transaction) return true;
+    // A click has its own review, with its picture; keys and a scroll have theirs in the consumed grant.
+    if (step.op !== "click") {
+      const grant = await consumedGrantFor(transaction, actor, r);
+      return (grant?.review as { target?: { background?: unknown } } | undefined)?.target?.background !== true;
+    }
+    const approvalId = step.approvalId!;
+    const signed = await runWithTenant(actor.tenantId, () => transaction(async tx => await tx.pairedApproval.count({ where: {
+      approvalId, tenantId: actor.tenantId, recipientUserId: actor.userId } }) ? (await signedInputs(tx, actor.tenantId, [approvalId])).get(approvalId) : null));
+    return (signed as { background?: unknown } | null | undefined)?.background !== true;
+  } catch {
+    return true;
   }
 }

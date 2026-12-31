@@ -166,7 +166,7 @@ describe("the supervisor: one look, one action", () => {
     expect(turns.mayAct()).toBeNull();
     turns.acted("declined");
     expect(turns.mayAct()).toBeNull();
-    for (const status of ["done", "failed", "unknown"] as const) {
+    for (const status of ["done", "sent", "failed", "unknown"] as const) {
       turns.acted(status);
       expect(turns.mayAct()).toBe("look_first");
       seen(turns);

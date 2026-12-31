@@ -269,8 +269,7 @@ export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   GROQ:       "openai/gpt-oss-120b",
   OPENROUTER: "openai/gpt-6-sol",
   DEEPSEEK:   "deepseek-flash",
-  // No current Kimi model costs about as much as this one, so none is chosen for the person (lib/retired-models.ts).
-  KIMI:       "moonshot-v1-128k",
+  KIMI:       "kimi-k3.1-pro",
   QWEN:       "qwen4-max",
   CEREBRAS:   "gpt-oss-120b",
   ZHIPU:      "glm-4.7-flash",
@@ -278,7 +277,8 @@ export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   // (runs at ~30 tok/s, ~3GB RAM footprint, beats Llama 3.2 3B on agents).
   OLLAMA:     "gemma3:4b",
   LMSTUDIO:   "google/gemma-3-4b-it",
-  CUSTOM:     "gpt-4o",
+  // A name for an endpoint whose owner named none; most of them stand in for this provider.
+  CUSTOM:     "gpt-6-sol",
 };
 
 // The offered models, from each provider's own model pages (read 2026-12-25). A name that leaves this list goes to

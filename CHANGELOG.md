@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **What is said matches what happens.** A computer step counts as done only where the computer saw the app
+  take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
+  hears `sent`, the step and the audit say that the effect was not checked, its output has
+  `executor.reaction: "not-checked"`, and `executorSettlement.successVerified` is not true for it. The time of an approved draft is
+  shown as a wished time, not as scheduled, because nothing publishes a draft by itself; the tools of the agents say the
+  same. The default model of Kimi is `kimi-k3.1-pro` and that of an own endpoint `gpt-6-sol`; stored names are not changed.
+  No migration.
+
 - **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
   yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner

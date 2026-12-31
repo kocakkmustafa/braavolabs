@@ -454,7 +454,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     });
     const { runId, ended, results } = await agentAsks([actions.click, actions.type, actions.key, actions.scroll]);
     const r = await ended;
-    expect(results.map(x => x.status)).toEqual(["done", "done", "done", "done"]);
+    expect(results.map(x => x.status)).toEqual(["sent", "sent", "sent", "sent"]);
     expect([r.status, JSON.stringify(r.output)]).toEqual(["COMPLETED", expect.stringContaining("went on")]);
     expect(did).toMatchObject([{ op: "click", x: 3, y: 4, pngSha256: picture.pngSha256 }, { op: "type", value: actions.type.text },
       { op: "key", value: "cmd+s" }, { op: "scroll", x: 3, y: 4, value: "0,-120" }]);
@@ -480,6 +480,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(runs.map(x => [x.status, x.ownerUserId, x.steps.map(s => s.status)])).toEqual([
       ["COMPLETED", account.userId, ["COMPLETED", "COMPLETED"]], ...Array(3).fill(["COMPLETED", account.userId, ["COMPLETED"]])]);
     expect(runs.every(x => x.steps.every(s => s.reasoning))).toBe(true);
+    // In front nobody looked at what the app did with it: neither the agent, the step nor the audit says "done".
+    expect(results.every(x => /was not checked/.test(x.message) && !/^Done/.test(x.message))).toBe(true);
+    expect(runs.map(x => x.steps.at(-1)!)).toMatchObject(Array(4).fill({ reasoning: expect.stringMatching(/^Sent\./), output: { executor: { reaction: "not-checked" } } }));
     expect(await db.executionEffect.count({ where: { tenantId: seed.tenantId, assignment: { runId: { in: runs.map(x => x.id) } }, outcome: "succeeded" } })).toBe(4);
     // Logged, without the private text.
     const calls = await db.toolCall.findMany({ where: { runStepId: r.stepId } });
@@ -498,9 +501,15 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       if (review.toolName === "computer.click.v1") await until(async () => (await frame(approvalId)).body?.binding.background === true);
       return "APPROVED" as const;
     });
-    const { ended, results } = await agentAsks([actions.click, actions.type]);
+    const { runId, ended, results } = await agentAsks([actions.click, actions.type, { ...actions.key, keys: "cmd+a" }, actions.scroll]);
     await ended;
-    expect(results.map(x => x.status)).toEqual(["done", "done"]);
+    // There the computer settles a click, keys and a scroll only after the app showed the change. A text shows none.
+    expect(results.map(x => x.status)).toEqual(["done", "sent", "done", "done"]);
+    const runs = await proposals(runId);
+    expect(runs.map(x => [x.status, x.steps.at(-1)!.output, x.steps.at(-1)!.reasoning.split(".")[0]])).toEqual(["Done", "Sent", "Done", "Done"].map(word =>
+      ["COMPLETED", word === "Sent" ? { executor: { reaction: "not-checked" } } : null, word]));
+    const log = await db.activityLog.findMany({ where: { tenantId: seed.tenantId, action: "computer_action.ended", resourceId: { in: runs.map(x => x.id) } }, orderBy: { createdAt: "asc" } });
+    expect(log.map(l => (l.details as { result: string }).result)).toEqual(["done", "sent", "done", "done"]);
     expect(seen[0].input).toMatchObject({ op: "click", background: true });
     expect(seen[2].input.review).toMatchObject({ op: "type", target: { background: true } });
   }, 180_000);
@@ -557,7 +566,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const seen = person(review => review.input.review?.value === "cmd+s" ? "APPROVED" : "REJECTED");
     const { runId, ended, results } = await agentAsks([actions.type, actions.type, actions.click, actions.key]);
     expect((await ended).status).toBe("COMPLETED");
-    expect(results.map(x => x.status)).toEqual(["declined", "declined", "declined", "done"]);
+    expect(results.map(x => x.status)).toEqual(["declined", "declined", "declined", "sent"]);
     expect(seen).toHaveLength(3);
     expect(did).toMatchObject([{ op: "key" }]);
     expect((await proposals(runId)).map(x => x.status)).toEqual(["CANCELLED", "CANCELLED", "COMPLETED"]);
@@ -818,7 +827,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     await db.runStep.update({ where: { id: a.stepId }, data: { startedAt: attempt } });
     const again = { ...a, attempt };
     expect(await writeProposal(again, actions.key as Proposed, 1)).toBe("earlier");
-    expect((await proposals(a.runId)).map(x => [x.status, x.steps[0].reasoning])).toEqual([["COMPLETED", expect.stringContaining("carried out exactly")]]);
+    expect((await proposals(a.runId)).map(x => [x.status, x.steps[0].reasoning])).toEqual([["COMPLETED", expect.stringContaining("sent exactly this action")]]);
     expect(await writeProposal(again, actions.scroll as Proposed, 2, true)).toMatchObject({ click: false });
     const second = (await proposals(a.runId))[1];
     await db.run.update({ where: { id: second.id }, data: { status: "PAUSED", state: "PAUSED" } });
@@ -1095,7 +1104,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         { env: { ...process.env, WORKER_ASKER: JSON.stringify(a), WORKER_ACTION: JSON.stringify(actions.type), WORKER_SCOPE: JSON.stringify({ apps: [app], window }) },
           timeout: 90_000 }, (_error, stdout, stderr) => resolve({ signal: p.signalCode, out: stdout + stderr }));
     });
-    expect([child.signal, child.out]).toEqual(["SIGKILL", expect.stringContaining('"status":"done"')]);
+    expect([child.signal, child.out]).toEqual(["SIGKILL", expect.stringContaining('"status":"sent"')]);
     expect(did).toHaveLength(1);
     expect(seen).toHaveLength(1);
     expect((await db.runStep.findUniqueOrThrow({ where: { id: a.stepId } })).status, "the step was never saved").toBe("RUNNING");
@@ -1104,13 +1113,13 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     // (Its claim first waits half a minute for the row the dead worker left RUNNING.)
     const { ended, results } = await agentAsks([actions.type, actions.key], undefined, step, a.runId);
     expect((await ended).status).toBe("COMPLETED");
-    expect(results.map(x => x.status)).toEqual(["earlier", "done"]);
+    expect(results.map(x => x.status)).toEqual(["earlier", "sent"]);
     expect(did.map(d => d.op), "the text was typed once").toEqual(["type", "key"]);
     expect(seen).toHaveLength(2);
     // Another run of the same step has nothing to do with it.
     const next = await agentAsks([actions.scroll]);
     await next.ended;
-    expect(next.results.map(x => x.status)).toEqual(["done"]);
+    expect(next.results.map(x => x.status)).toEqual(["sent"]);
   }, 180_000);
 
   it("an action whose process went away is closed after its time, also without a schedule", async () => {
@@ -1234,7 +1243,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect((await asked.ended).status).toBe("COMPLETED");
     await vi.waitFor(() => expect(ended).toBeDefined(), { timeout: 30_000 });
     expect(ended!.code, ended!.log).toBe(0);
-    expect(asked.results.map(x => x.status), ended!.log).toEqual(["done"]);
+    expect(asked.results.map(x => x.status), ended!.log).toEqual([background && op !== "type" ? "done" : "sent"]);
     expect(JSON.parse(readFileSync(join(folder, "ended.json"), "utf8"))).toMatchObject({ outcome: "applied", confirmed: true, clicks: 1 });
     expect(seen).toHaveLength(op === "click" ? 2 : 1);
     const told = op === "click" ? seen[0].input : (seen[0].input.review as unknown as { target: Record<string, unknown> }).target;
@@ -1438,8 +1447,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       vi.stubEnv("TEAM_SEATS", "false");
       const off = await agentAsks([actions.key], undefined, step, await scheduledRun(seed.pipelineId));
       await off.ended;
-      expect(await pressIn(await scheduledRun(pressing))).toMatchObject({ status: "COMPLETED" });
-      expect([byHand.results, off.results].map(r => r.map(x => x.status))).toEqual([["done"], ["done"]]);
+      expect(await pressIn(await scheduledRun(pressing)), "a step of the pipeline in front says the same").toMatchObject({ status: "COMPLETED",
+        output: { reaction: "not-checked" }, reasoning: expect.stringMatching(/^Sent once by enrolled computer .* was not checked\.$/) });
+      expect([byHand.results, off.results].map(r => r.map(x => x.status))).toEqual([["sent"], ["sent"]]);
       expect(did).toHaveLength(3);
     }, 180_000);
   });
@@ -1550,7 +1560,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const read = person(() => "APPROVED");
       await a.next();
       expect(a.went[1].guidance).toContain("was NOT done, and this answer allows nothing by itself");
-      expect(a.went[1].said).toEqual([{ status: "COMPLETED", result: "done" }]);
+      expect(a.went[1].said).toEqual([{ status: "COMPLETED", result: "sent" }]);
       expect([did.length, read.length]).toEqual([1, 1]);
       expect((await proposals(a.runId)).map(p => p.status)).toEqual(["CANCELLED", "COMPLETED"]);
     }, 120_000);
@@ -1785,7 +1795,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const a = await agent([[look], [act(actions.type)], [look]]);
       expect((await a.ended).status).toBe("COMPLETED");
       expect(a.offered().sort()).toEqual(["computer_action", "computer_look", "computer_open"]);
-      expect(a.statuses()).toEqual(["looked", "done", "looked"]);
+      expect(a.statuses()).toEqual(["looked", "sent", "looked"]);
       expect(a.carried).toEqual([[], [data], [], [data]]);
       expect(a.results[0].picture).toMatchObject({ number: 1, width: 16, height: 12, windowWidthPoints: 64, windowHeightPoints: 48 });
       expect(did).toMatchObject([{ op: "type" }]);
@@ -1810,7 +1820,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const asked = person(() => "APPROVED");
       const a = await agent([[act(actions.key)], [look, act(actions.key)], [act(actions.key), act(actions.scroll)]]);
       await a.ended;
-      expect(a.statuses()).toEqual(["look_first", "looked", "look_first", "done", "look_first"]);
+      expect(a.statuses()).toEqual(["look_first", "looked", "look_first", "sent", "look_first"]);
       expect([did.length, asked.length]).toEqual([1, 1]);
     }, 180_000);
 
@@ -2053,7 +2063,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       const did = await computer();
       const read = person(() => "APPROVED");
       await a.next();
-      expect(a.went[1].said.map(r => r.result)).toEqual(["look_first", "looked", "done"]);
+      expect(a.went[1].said.map(r => r.result)).toEqual(["look_first", "looked", "sent"]);
       expect([got.length, did.length, read.length]).toEqual([1, 1, 1]);
     }, 120_000);
 
@@ -2097,7 +2107,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     const unasked = "picture this look needs a yes on this computer first";
     type Case = { what: string; no?: true; stopAt?: number; turns: Ask[][]; says: string[]; did: string[]; asked: number; sent: string[]; pictures: number };
     const cases: Case[] = [
-      { what: "open, look, act, look", turns: [[look], [open], [look], [act(actions.key)], [look]], says: ["not_shown", "opened", "looked", "done", "looked"],
+      { what: "open, look, act, look", turns: [[look], [open], [look], [act(actions.key)], [look]], says: ["not_shown", "opened", "looked", "sent", "looked"],
         did: ["picture not_shown", "open opened", "picture picture", "key applied", "picture picture"], asked: 1, sent: ["cmd+s"], pictures: 2 },
       { what: "a no", no: true, turns: [[open], [look], [look], [act(actions.key)]], says: ["opened", "look_declined", "look_declined", "look_first"],
         did: ["open opened", "picture declined"], asked: 1, sent: [], pictures: 0 },
@@ -2108,7 +2118,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       { what: "Stop while the phone is asked, and a late yes", stopAt: 2, turns: [[open], [look], [act(actions.key)], [look]], says: ["opened", "looked", "not_started", "not_started"],
         did: ["open opened", "picture picture", "key stopped", unasked], asked: 1, sent: [], pictures: 1 },
       { what: "Stop during a look nobody started", stopAt: 3, turns: [[open], [look], [act(actions.key)], [look], [act(actions.key)]],
-        says: ["opened", "looked", "done", "not_started", "look_first"], did: ["open opened", "picture picture", "key applied", "picture stopped"], asked: 1, sent: ["cmd+s"], pictures: 1 },
+        says: ["opened", "looked", "sent", "not_started", "look_first"], did: ["open opened", "picture picture", "key applied", "picture stopped"], asked: 1, sent: ["cmd+s"], pictures: 1 },
     ];
     it.skipIf(!desktop).each(cases)("the real desktop client: $what", async c => {
       if (me) { expect((await http("DELETE", `/executor/v1/computers/${me.computerId}`)).status).toBe(200); me = undefined; }
@@ -2168,12 +2178,12 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       person(() => "APPROVED");
       const off = await agent([[act(actions.key)]]);
       await off.ended;
-      expect([off.offered(), off.statuses()]).toEqual([["computer_action"], ["done"]]);
+      expect([off.offered(), off.statuses()]).toEqual([["computer_action"], ["sent"]]);
       vi.stubEnv("COMPUTER_LOOK", "true");
       expect((await allow({ apps: [app], window })).status).toBe(200);
       const without = await agent([[act(actions.key)]]);
       await without.ended;
-      expect([without.offered(), without.statuses()]).toEqual([["computer_action"], ["done"]]);
+      expect([without.offered(), without.statuses()]).toEqual([["computer_action"], ["sent"]]);
       expect((await allow({ apps: [app], window, look: true })).status).toBe(200);
     }, 180_000);
   });

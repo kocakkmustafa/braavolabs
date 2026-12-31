@@ -42,6 +42,9 @@ export const powerSchema = identitySchema.extend({
 // Reserved result hash recorded only by the owner abandon path. An executor
 // can never settle with it, so readback can tell an abandonment apart.
 export const abandonedResultHash = createHash("sha256").update("braavo.execution-effect.abandoned.v1", "utf8").digest("hex");
+/** In a step's output (`executor`): its effect was sent to the app, and nobody looked at what the app did with it. The desktop
+ * says the same word to a program that asks it for a step. */
+export const notChecked = { reaction: "not-checked" } as const;
 export const settleSchema = identitySchema.extend({
   effectId: uuid, outcome: z.enum(["succeeded", "failed"]),
   resultHash: hex64.refine(h => h !== abandonedResultHash), ...proof,
