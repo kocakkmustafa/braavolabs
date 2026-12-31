@@ -79,7 +79,7 @@ export default function StatusPage() {
 
   const bannerTitle: Record<ProbeState, string> = {
     checking: "Checking system status…",
-    ok: t("static.status.title"), // "All systems operational"
+    ok: t("static.status.title"), // only the API probe stands behind it
     degraded: "API degraded — some requests may fail",
     down: "API unreachable",
   };

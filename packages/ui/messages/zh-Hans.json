@@ -29,15 +29,12 @@
     "badge": "平台能力",
     "title": "AI 工作区所需的一切",
     "subtitle": "从智能体编排到记忆、账单和治理，在一个平台上提供完整能力。",
-    "ctaPrimary": "免费开始构建",
     "items": {
       "agents": {
-        "title": "自主智能体",
-        "desc": "基于 Claude 的智能体，支持工具调用、重试逻辑、推理日志和预算控制。每个决策都会记录原因。"
+        "title": "自主智能体"
       },
       "memory": {
-        "title": "记忆引擎",
-        "desc": "提供情景记忆、语义记忆和图记忆。智能体从每次运行中学习。记忆经历候选 → 已批准 → 已弃用的生命周期。"
+        "title": "记忆引擎"
       },
       "pipeline": {
         "title": "流水线运行器",
@@ -52,16 +49,14 @@
         "desc": "支持 HubSpot 集成、交易跟踪、完整运行历史、成本明细和成功率指标。"
       },
       "audit": {
-        "title": "完整审计日志",
-        "desc": "每项操作、每次工具调用和每个决策都会永久记录执行者、时间戳和成本。"
+        "title": "完整审计日志"
       },
       "primitives": {
         "title": "9 类基础能力",
         "desc": "组合客户获取、销售、交付、内容、运营、财务、分析、记忆和治理，构建 AI 公司或自动化流程。"
       },
       "approval": {
-        "title": "支出审批关卡",
-        "desc": "只有涉及花费资金的操作需要人工批准。其余操作自主运行，让您保持控制，同时不拖慢运营。"
+        "title": "支出审批关卡"
       }
     }
   },
@@ -106,9 +101,9 @@
       "handoffIncomplete": "审批已记录，但任务交接未能完成：{reason}。请检查运行情况。",
       "handoffNeedsAttention": "需要处理",
       "title": "待审批事项",
-      "subtitle": "审核并批准 AI 智能体的支出操作",
+      "subtitle": "查看智能体正在等待您批准的操作。",
       "emptyTitle": "已全部处理！",
-      "emptyBody": "没有待审批事项。只有支出操作需要审批。",
+      "emptyBody": "没有待审批事项。",
       "unknownCompany": "未知工作区",
       "runLabel": "运行：",
       "approve": "批准",
@@ -249,7 +244,7 @@
       "noFailedTitle": "没有失败的运行",
       "noFailedBody": "一切运行顺利！",
       "noRiskTitle": "未检测到风险事件",
-      "noRiskBody": "您的智能体均在治理策略范围内运行。",
+      "noRiskBody": "没有记录到风险事件。",
       "unknown": "未知"
     },
     "pipelines": {
@@ -535,7 +530,7 @@
       "byokCloudTitle": "☁ 云端 BYOK（所有套餐）",
       "byokCloudDesc": "Anthropic、OpenAI、Gemini、Mistral、Groq、OpenRouter",
       "byokSelfTitle": "⚡ 自托管本地模型 — 需要配置",
-      "byokSelfDesc": "Ollama / LM Studio · 无按令牌计费成本 · KVKK",
+      "byokSelfDesc": "Ollama / LM Studio · 无按令牌计费成本",
       "addApiKey": "添加 API 密钥",
       "viewCompanies": "查看工作区",
       "dashboard": "仪表盘",
@@ -549,7 +544,7 @@
       "selectIndustryHint": "请选择一个行业以继续",
       "continueButton": "继续 →",
       "step1Title": "介绍一下您的工作区",
-      "step1Subtitle": "用日常语言描述即可，Claude 会理解并自动构建您的智能体配置。",
+      "step1Subtitle": "用日常语言描述即可。AI 会起草您的智能体，供您检查。",
       "fieldCompanyName": "工作区名称",
       "companyNamePlaceholder": "我的 AI 社交媒体代理",
       "fieldDescribeBusiness": "描述您的业务",
@@ -712,7 +707,7 @@
       "runHealth": "运行健康状况",
       "openRiskInbox": "打开风险收件箱",
       "inboxZero": "收件箱已清空，没有待审批事项",
-      "noRisksRaised": "审计记录正常，未发现风险",
+      "noRisksRaised": "没有记录到风险事件。",
       "forecast": {
         "title": "支出预测",
         "loading": "正在加载预测…",
@@ -1253,7 +1248,7 @@
     },
     "authVerified": {
       "okTitle": "邮箱已验证 ✓",
-      "okBody": "感谢您{suffix}。此邮箱已关联到您的 Braavolabs 账户，我们将用它发送审批通知、风险提醒以及恢复账户。",
+      "okBody": "感谢您{suffix}。您的邮箱地址已确认。我们用它发送重置密码等账户邮件。",
       "okCta": "前往仪表盘 →",
       "invalidTitle": "链接已失效",
       "invalidBody": "验证链接会在7天后过期。请登录，我们会从<s>设置 → 账户</s>向您发送新链接。",
@@ -1377,9 +1372,9 @@
         "AUTONOMOUS": "自主"
       },
       "desc": {
-        "SUPERVISED": "每项产生副作用的操作都会暂停并等待您批准。",
+        "SUPERVISED": "在支出以及标记为中风险或高风险的操作上会暂停并等待您批准。联系人记录等低风险更改无需询问即可执行。",
         "BALANCED": "支出和高风险操作会暂停，常规工作自行运行。",
-        "AUTONOMOUS": "自主运行，只有资金操作和五类风险拦截可以使其暂停。"
+        "AUTONOMOUS": "自主运行。资金、部署、合并和邮件序列操作以及风险拦截可以使其暂停。"
       }
     },
     "revisions": {
@@ -1448,7 +1443,7 @@
       "trialRuns": "{count, plural, other {# 次试用运行}}"
     },
     "register": {
-      "freePlan": "免费方案"
+      "freePlan": "免费注册"
     },
     "inbox": {
       "title": "收件箱",
@@ -1753,13 +1748,13 @@
       "approvalGate": "此任务需要审批，但目前已关闭。",
       "planChanged": "方案已变化，请重新建议方案。",
       "workspaceRequired": "请先选择工作区。",
-      "replan": "Suggest the plan again",
-      "noCompany": "Create a company first.",
-      "createCompany": "Create a company",
-      "keyConflict": "This request key was used for a different plan. Suggest the plan again.",
-      "companyInactive": "The company is paused or archived; new jobs cannot start.",
-      "noAgent": "This workspace has no agent to run the job.",
-      "validation": "The request could not be validated. Check the message and retry."
+      "replan": "重新建议计划",
+      "noCompany": "请先创建一家公司。",
+      "createCompany": "创建公司",
+      "keyConflict": "此请求键已用于另一个计划。请重新生成计划建议。",
+      "companyInactive": "公司已暂停或归档，无法开始新任务。",
+      "noAgent": "此工作区没有可执行该任务的智能体。",
+      "validation": "无法验证该请求。请检查消息后重试。"
     },
     "intent": {
       "title": "开始",
@@ -2247,7 +2242,7 @@
         "支持 Google 和 GitHub OAuth 登录。",
         "部署安全加固：HMAC Webhook、账户锁定、CSP、HSTS。",
         "通过 SSE 实时流式传输运行信息。",
-        "Cookie / KVKK / GDPR 页面已上线，用于法律合规。"
+        "已新增 Cookie、KVKK 和 GDPR 说明页面。"
       ],
       "githubIntro": "详细发布说明见 GitHub："
     },
@@ -2429,11 +2424,11 @@
       "title": "关于 Braavolabs",
       "subtitle": "构建自主 AI 智能体和自动化，无需承担代理机构的额外开销。",
       "section1Title": "我们为何存在",
-      "section1Body": "多数创始人需要代理机构、销售开发人员、内容团队和运营经理，却无力聘请五位员工。Braavolabs 用 AI 智能体替代这支团队，执行您用简单英文描述的流水线。内置支出审批、审计日志和风险拦截，让您保持控制。",
+      "section1Body": "许多创始人在销售、内容和运营上需要帮助，却无法为每一项招人。在 Braavolabs，您用日常语言描述工作，AI 智能体按您可以跟踪的步骤执行，并在已配置的环节进行审批和风险检查。",
       "section2Title": "我们正在构建什么",
-      "section2Body": "您可以用日常语言描述所需的智能体、流水线和集成，AI 构建器将从头编写，或连接您已在运行的自动化。每个操作都会记录，每笔支出都经过审批，整套系统全天候运行。",
+      "section2Body": "您可以用日常语言描述所需的智能体、流水线和集成，由 AI 构建器起草，或连接您已在运行的自动化。您可以查看某次运行做了什么，并对需要您审批的操作作出决定。模型使用费由您的模型提供商收取。",
       "section3Title": "背后的团队",
-      "section3Body": "Braavolabs 是成立于2026年的独立项目。我们公开开发，每次提交、每项决策和路线图更新都可见。欢迎随时联系 hello@braavolabs.com。",
+      "section3Body": "Braavolabs 是成立于2026年的独立项目。欢迎随时联系 hello@braavolabs.com。",
       "section4Title": "下一步",
       "section4Body": "我们的路线图由用户实际遇到的问题决定，而非凭空制定的12个月计划。欢迎通过 hello@braavolabs.com 提交反馈，或在社交媒体关注公开开发进展。"
     },
@@ -2460,7 +2455,7 @@
       "otherTopic": "其他事项"
     },
     "status": {
-      "title": "所有系统运行正常",
+      "title": "API 和网站可访问",
       "subtitle": "状态经过人工核查。实时公共状态页（独立子域名）已列入路线图。",
       "services": {
         "website": "公共网站",
@@ -2735,54 +2730,6 @@
     "appSubscribeSignedIn": "已经订阅？登录后，你的套餐会自动显示。"
   },
   "uiCopy": {
-    "m938c91ff1f31": "braavolabs",
-    "m13855655e90d": "AI",
-    "m690e7a5e1383": "Morghulis.",
-    "m158acce5db4b": "每项任务都应结束。安静地，在你的设备上完成。为 AI 智能体提供受控的指挥中心。",
-    "mc9be6b254770": "滚动 — 推门而入 ▾",
-    "m68ec9666da44": "所有智能体，同处一厅",
-    "m4d50f5adff67": "一个面板。",
-    "m13b0a7147ec5": "所有智能体。",
-    "md91e25ebff91": "Claude、GPT、Gemini，以及你的本地模型——各自在壁龛中静候召唤。将任务交给其中一个，看它将工作线索传给下一个。",
-    "m14259aa4f184": "三条路径，一张账单",
-    "mb6063ec6db48": "将任务路由到成本最低的",
-    "mff3010307ebd": "可用路径。",
-    "ma02b3af1c791": "本地模型处理常规工作，你的 API 密钥负责难题，自己的 CLI 订阅覆盖其余部分——由级联机制选择路径，节省下来的费用归你。",
-    "m58cb783ef208": "平均运行成本更低",
-    "m2f71a8cd452e": "路由 · 缓存 · 级联",
-    "md68f4d9658a0": "词元加价",
-    "m19837eca8ef7": "BYOK — 使用自己的密钥",
-    "m61feb77f0448": "路径",
-    "mc161ee232d16": "本地 · API · 你的 CLI",
-    "m37570a352f9f": "不受模型限制的记忆",
-    "m4790be82e806": "无论使用哪个模型，你的上下文始终属于你。",
-    "md1ab8fe0278c": "默认启用治理",
-    "mcf73c270b403": "每个有风险的步骤都需经过审批关卡。",
-    "m760df3439c81": "多模型交接",
-    "m0ef4c869c13b": "一个智能体将工作线索传给下一个。",
-    "m902a479c1449": "AI 执行，你来指挥。",
-    "madfef55cdd3e": "Dohaeris.",
-    "m8917820f4842": "运行在你的设备上进行，即使你离开也会继续。瞭望塔持续关注，你可以随时随地掌控。",
-    "m06818bfad7e5": "随身审批。",
-    "mcd2afb2517c4": "有风险的步骤会提醒你的手机——轻点即可允许、拒绝或调整方向。",
-    "mc918b71360aa": "每次运行都可回放。",
-    "mec82da18aef9": "命令、差异和工具调用均有记录——可审计或回看任意步骤。",
-    "mb634019207be": "一个紧急停止开关。",
-    "m190c6cca4b11": "请求停止受支持的执行路径。提供商调用可能已经在进行中，请验证已记录结果。",
-    "me050855b0732": "下载 macOS 版",
-    "m0699722b6c86": "Windows",
-    "mc7916fde8f18": "Linux",
-    "m4721630f3237": "已复制",
-    "m76375004a5c8": "复制",
-    "mfa1e83c4875c": "Braavolabs 硬币 — 正面",
-    "m25dad6b2130d": "Braavolabs 硬币 — 背面，电路线条 BL 字母标志",
-    "m25b28440d28a": "悬停翻转 · 背面：电路线条 BL 字母标志",
-    "m4fc929a0a62c": "场景导航",
-    "m9ee930cb6b09": "跳过开场",
-    "m154eba8c33b7": "跳过 — 空格键 / 点击",
-    "m227d67016fe0": "braavolabs · valar dohaeris",
-    "m716f677b544d": "文档",
-    "md86a34679f43": "GitHub",
     "mbb0e90463fc8": "领先中",
     "m6a6df1ed4210": "发布",
     "m1c64caa33ba2": "对比",
@@ -2935,8 +2882,8 @@
     "m7acc6a073df0": "能力",
     "m67969942145e": "适合谁",
     "m8d6c9af2713e": "当控制力、移动能力和隐私比集成目录的规模更重要时，Braavolabs 是合适的选择。",
-    "m22f7bc58c61d": "亲自看看固定定价的计算结果。",
-    "mbf3573b0a3d0": "使用成本计算器，比较可预测的固定定价与按任务计费。",
+    "m22f7bc58c61d": "查看订阅不包含的内容。",
+    "mbf3573b0a3d0": "订阅按月计费；模型使用费支付给您的提供商。",
     "m24543c9280b1": "成本计算器",
     "m2b56df60312a": "审查已记录步骤、可用成本数据及待处理的操作者决策。",
     "m9895a6463bc7": "掌控您正在使用的 AI 智能体和自动化。",
@@ -3052,8 +2999,8 @@
     "md2d886d00f8d": "登录",
     "m5622cdb1d573": "注册",
     "mb92a5ff6a3f6": "产品约定",
-    "md8d7b7db0cdd": "运行。控制。举证。",
-    "m5c19d5d0e672": "Braavolabs 是跨供应商的 AI 工作台和控制平面。同一约定涵盖桌面端、CLI、移动审批和经过身份验证的云端控制，而不将原生执行移到公开网站中。",
+    "md8d7b7db0cdd": "运行。控制。查看。",
+    "m5c19d5d0e672": "Braavolabs 是面向桌面端、命令行、手机审批和登录后网页应用的跨供应商 AI 工作台和控制平面。各端能做的事情不同。",
     "md530d8e09e2a": "Private Mode — 预览",
     "mc015473cee7b": "完整的数据处理和安全约定仍在开发中，尚未作为正式可用功能提供。",
     "m99e52a77109d": "Cloud Agent Mode — 开发中",
@@ -3237,9 +3184,6 @@
     "m5836e3f6f284": "套餐",
     "m70d993f4aae7": "工具调用",
     "m81a36cd86bb2": "自定义",
-    "m70488646d660": "不限工作区数量",
-    "mc6572473d51f": "不限运行次数",
-    "m18629becb717": "不限连接的自动化数量",
     "m9d2f4b435f53": "当前",
     "m55b34f1cdcf3": "联系销售",
     "m245c12189d91": "升级",
@@ -3281,7 +3225,7 @@
     "m13a00239ea2d": "复制 URL",
     "mef57c1e54f93": "测试 Webhook",
     "m0f7b30dc841a": "推荐计划",
-    "mb7cd3f777bef": "分享你的代码——你和朋友各获赠 5 次运行",
+    "mb7cd3f777bef": "把你的代码分享给朋友。",
     "m5c91a47132b9": "你的代码",
     "m724c36053cc8": "兑换代码",
     "m0a34e3a598e6": "兑换",
@@ -4422,11 +4366,11 @@
     "m804e9858225a": "功能 — Braavolabs",
     "mcb18970cc53a": "Braavolabs 在运行、控制、数据模式和验证界面上的公开产品约定。",
     "mac377e08a5eb": "GDPR 信息预览",
-    "m49fe3634c177": "GDPR 隐私信息草案。公开注册前，处理、接收方、保留及保护措施详情仍需补全。",
+    "m49fe3634c177": "GDPR 说明。部分法律依据和服务商保障措施尚未列出。",
     "m617c9c8f521f": "Braavolabs GDPR 信息预览",
     "m5f3c445d83bb": "GDPR 处理信息与权利预览；尚不是公开收集个人数据所需的完整告知。",
     "m6481ac9863e9": "KVKK 信息预览",
-    "m6465a09ee4b0": "KVKK 信息草案。公开注册前，处理、接收方、保留及保护措施仍需补全。",
+    "m6465a09ee4b0": "KVKK 说明。部分法律依据和服务商保障措施尚未列出。",
     "m4a89104ba3fb": "Braavolabs KVKK 信息预览",
     "m354a5e2b9623": "KVKK 处理信息与权利预览；尚不是完整隐私告知。",
     "mc60388ffa286": "账户删除",
@@ -4488,7 +4432,6 @@
     "m797c03ac6662": "已推荐",
     "ma571fa84edbc": "已转化",
     "m48fa986d975f": "奖励",
-    "me94e85e1777c": "跳转至 {value0}",
     "m9b917859a22b": "阅读精选帖子：{value0}",
     "m5452b7363001": "阅读帖子：{value0}",
     "ma735f1949098": "阅读文档：{value0}",
