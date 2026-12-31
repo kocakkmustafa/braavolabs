@@ -42,6 +42,8 @@ vi.mock("../../research/research.service", () => ({
   assertSearchProviderConfigured: () => assertSearchProviderConfigured(),
 }));
 
+vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
+
 import { executeTool } from "../tool-executor";
 import { getTool } from "../registry";
 import { PAID_CALLS_PER_MINUTE, resolvePaidMinuteLimit, createPaidSpend } from "../../approval/paid-spend";
@@ -51,6 +53,7 @@ const NAMES = ["generate_image", "generate_video", "text_to_speech", "web_resear
 const est = (name: string, input: unknown) => getTool(name)!.meta!.estimateCostUsd!(input);
 const throwsEst = (name: string, input: unknown) => expect(() => est(name, input), JSON.stringify(input)).toThrow();
 const KEY = ["fake", "provider", "key"].join("-");
+const VIDEO = { companyId: "c", prompt: "p", imageUrl: "https://pictures.example.invalid/first.png" };
 const base = { runId: "run-1", runStepId: "step-1", companyId: "company-a", tenantId: "tenant-a" };
 
 let savedFlag: string | undefined;
@@ -69,15 +72,15 @@ afterEach(() => {
 const inCtx = <T,>(fn: () => Promise<T>) => runWithToolCallContext({ runId: "run-1", runStepId: "step-1", tenantId: "tenant-a", companyId: "company-a" }, fn);
 const runHandler = (name: string, input: unknown) => inCtx(async () => getTool(name)!.handler(input)) as Promise<Record<string, unknown>>;
 
-describe("B1 golden (flag OFF, nothing changes for the model): name, description and input schema of the four tools", () => {
+describe("B1 golden: name, description and input schema of the four tools change only on purpose", () => {
   const GOLDEN: Record<string, { description: string; schema: unknown }> = {
     generate_image: {
-      description: "Generate an image using AI (DALL-E / Midjourney / Flux). Requires OPENAI integration. Returns image URL or indicates missing integration.",
-      schema: { type: "object", properties: { prompt: { type: "string", description: "Image generation prompt" }, style: { type: "string", description: "Style hint: realistic, cartoon, abstract, etc." }, size: { type: "string", enum: ["1024x1024", "1792x1024", "1024x1792"], description: "Image dimensions" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "companyId"] },
+      description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
+      schema: { type: "object", properties: { prompt: { type: "string", description: "Image generation prompt" }, style: { type: "string", description: "Style hint: realistic, cartoon, abstract, etc." }, size: { type: "string", enum: ["1024x1024", "1536x1024", "1024x1536"], description: "Image dimensions" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "companyId"] },
     },
     generate_video: {
-      description: "Generate a video using AI (Runway / Pika). Requires RUNWAY integration. Returns video URL or indicates missing integration.",
-      schema: { type: "object", properties: { prompt: { type: "string", description: "Video generation prompt" }, duration: { type: "number", description: "Duration in seconds (4-16)" }, imageUrl: { type: "string", description: "Optional: source image URL for image-to-video" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "companyId"] },
+      description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and the https address of the picture. The answer holds the id of the task, not the video.",
+      schema: { type: "object", properties: { prompt: { type: "string", description: "What happens in the video, up to 1000 characters" }, duration: { type: "number", description: "Duration in seconds (2-10)" }, imageUrl: { type: "string", description: "https address of the picture the video starts with" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "imageUrl", "companyId"] },
     },
     text_to_speech: {
       description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration.",
@@ -89,7 +92,7 @@ describe("B1 golden (flag OFF, nothing changes for the model): name, description
     },
   };
   for (const n of NAMES) {
-    it(`${n}: description and inputSchema are byte-identical to live`, () => {
+    it(`${n}: description and inputSchema`, () => {
       const t = getTool(n)!;
       expect(t.description).toBe(GOLDEN[n].description);
       expect(JSON.stringify(t.inputSchema)).toBe(JSON.stringify(GOLDEN[n].schema));
@@ -107,14 +110,10 @@ describe("B1 estimate tables", () => {
     }
   });
 
-  it("generate_image: price per size; a missing or unknown size is the MOST expensive; a wrongly typed field refuses", () => {
+  // the figures: paid-tools-models.test.ts
+  it("generate_image: every size the handler may send costs the same; a wrongly typed field refuses", () => {
     const P = (size?: unknown) => est("generate_image", { companyId: "c", prompt: "p", ...(size === undefined ? {} : { size }) });
-    expect(P("1024x1024")).toBeCloseTo(0.08, 9);
-    expect(P("1792x1024")).toBeCloseTo(0.12, 9);
-    expect(P("1024x1792")).toBeCloseTo(0.12, 9);
-    expect(P()).toBeCloseTo(0.12, 9);
-    expect(P("512x512")).toBeCloseTo(0.12, 9);
-    expect(P("")).toBeCloseTo(0.12, 9);
+    for (const size of ["1024x1024", "1536x1024", "1792x1024", "512x512", ""]) expect(P(size), size).toBe(P());
     throwsEst("generate_image", { companyId: "c", prompt: "p", size: { w: 1 } });
     throwsEst("generate_image", { companyId: "c", prompt: "p", size: 1024 });
     throwsEst("generate_image", { companyId: "c", prompt: ["p"] });
@@ -123,26 +122,19 @@ describe("B1 estimate tables", () => {
     throwsEst("generate_image", null);
   });
 
-  it("generate_video: seconds x price, seconds clamped to 4..16, missing = the handler default 5, fractions round UP, wrong types refuse", () => {
-    const P = (duration?: unknown) => est("generate_video", { companyId: "c", prompt: "p", ...(duration === undefined ? {} : { duration }) });
+  it("generate_video: seconds x price, seconds clamped to 2..10, missing = the handler default 5, fractions round UP, wrong types refuse", () => {
+    const P = (duration?: unknown) => est("generate_video", { ...VIDEO, ...(duration === undefined ? {} : { duration }) });
     const per = P(4) / 4;
     expect(per).toBeGreaterThan(0);
-    expect(P()).toBeCloseTo(5 * per, 9);
-    expect(P(4)).toBeCloseTo(4 * per, 9);
-    expect(P(16)).toBeCloseTo(16 * per, 9);
-    expect(P(17)).toBeCloseTo(16 * per, 9);
-    expect(P(1000)).toBeCloseTo(16 * per, 9);
-    expect(P(3)).toBeCloseTo(4 * per, 9);
-    expect(P(0)).toBeCloseTo(4 * per, 9);
-    expect(P(-7)).toBeCloseTo(4 * per, 9);
-    expect(P(4.2)).toBeCloseTo(5 * per, 9);
-    expect(P(15.01)).toBeCloseTo(16 * per, 9);
-    throwsEst("generate_video", { companyId: "c", prompt: "p", duration: "8" });
-    throwsEst("generate_video", { companyId: "c", prompt: "p", duration: {} });
-    throwsEst("generate_video", { companyId: "c", prompt: "p", duration: [8] });
-    throwsEst("generate_video", { companyId: "c", prompt: "p", duration: Number.NaN });
-    throwsEst("generate_video", { companyId: "c", prompt: "p", duration: Number.POSITIVE_INFINITY });
-    throwsEst("generate_video", { companyId: "c", prompt: 7 });
+    for (const [given, seconds] of [[undefined, 5], [4, 4], [10, 10], [11, 10], [1000, 10], [1, 2], [0, 2], [-7, 2], [4.2, 5], [9.01, 10]] as const) {
+      expect(P(given), String(given)).toBeCloseTo(seconds * per, 9);
+    }
+    throwsEst("generate_video", { ...VIDEO, duration: "8" });
+    throwsEst("generate_video", { ...VIDEO, duration: {} });
+    throwsEst("generate_video", { ...VIDEO, duration: [8] });
+    throwsEst("generate_video", { ...VIDEO, duration: Number.NaN });
+    throwsEst("generate_video", { ...VIDEO, duration: Number.POSITIVE_INFINITY });
+    throwsEst("generate_video", { ...VIDEO, prompt: 7 });
     throwsEst("generate_video", { companyId: "c", prompt: "p", imageUrl: 3 });
   });
 
@@ -175,40 +167,14 @@ describe("B1 estimate tables", () => {
   });
 
   it("every estimate is a finite number above zero for a normal input (0 / NaN / negative would refuse in the core)", () => {
-    for (const [n, i] of [["generate_image", { companyId: "c", prompt: "p" }], ["generate_video", { companyId: "c", prompt: "p" }], ["text_to_speech", { companyId: "c", text: "t" }], ["web_research_deep", { companyId: "c", query: "q q q q q" }]] as const) {
+    for (const [n, i] of [["generate_image", { companyId: "c", prompt: "p" }], ["generate_video", VIDEO], ["text_to_speech", { companyId: "c", text: "t" }], ["web_research_deep", { companyId: "c", query: "q q q q q" }]] as const) {
       const v = est(n, i);
       expect(Number.isFinite(v) && v > 0, n).toBe(true);
     }
   });
 });
 
-describe("B1/B2 the handler sends the NORMALISED input (the body of the fake fetch is measured)", () => {
-  const okJson = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
-
-  it("generate_video: duration 1000 -> 16, 4.2 -> 5, missing -> 5, 3 -> 4; body.duration x per-second price == the estimate", async () => {
-    const bodies: Array<{ duration: number }> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return okJson({ id: "task-1" }); }));
-    const per = est("generate_video", { companyId: "c", prompt: "p", duration: 4 }) / 4;
-    for (const [given, sent] of [[1000, 16], [4.2, 5], [undefined, 5], [3, 4], [16, 16]] as const) {
-      bodies.length = 0;
-      const input = { companyId: "c", prompt: "p", ...(given === undefined ? {} : { duration: given }) };
-      await runHandler("generate_video", input);
-      expect(bodies[0].duration, String(given)).toBe(sent);
-      expect(est("generate_video", input), String(given)).toBeCloseTo(sent * per, 9);
-    }
-  });
-
-  it("generate_image: a missing/unknown size is sent as the default size and priced at the most expensive; a known size is sent as is", async () => {
-    const bodies: Array<{ size: string }> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return okJson({ data: [{ url: "u" }] }); }));
-    for (const [given, sent] of [["1792x1024", "1792x1024"], [undefined, "1024x1024"], ["512x512", "1024x1024"]] as const) {
-      bodies.length = 0;
-      await runHandler("generate_image", { companyId: "c", prompt: "p", ...(given === undefined ? {} : { size: given }) });
-      expect(bodies[0].size, String(given)).toBe(sent);
-    }
-    expect(est("generate_image", { companyId: "c", prompt: "p", size: "512x512" })).toBeGreaterThanOrEqual(est("generate_image", { companyId: "c", prompt: "p", size: "1792x1024" }));
-  });
-
+describe("B1/B2 the handler sends the NORMALISED input (the body of the fake fetch is measured; image and video: paid-tools-models.test.ts)", () => {
   it("text_to_speech: the body text is the normalised text and its length x price == the estimate; the voice id goes into the URL only when well-formed", async () => {
     const calls: Array<{ url: string; text: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (u: string, init: { body: string }) => { calls.push({ url: u, text: JSON.parse(init.body).text }); return new Response("audio", { status: 200, headers: { "content-type": "audio/mpeg" } }); }));
@@ -231,13 +197,13 @@ describe("B2 handler hardening: a timeout signal, three outcome classes, no prov
   const MARK = ["leak", "marker", "9f3a"].join("-");
   const cases: Array<[string, Record<string, unknown>]> = [
     ["generate_image", { companyId: "c", prompt: "p" }],
-    ["generate_video", { companyId: "c", prompt: "p" }],
+    ["generate_video", VIDEO],
     ["text_to_speech", { companyId: "c", text: "hello" }],
   ];
   for (const [name, input] of cases) {
     it(`${name}: fetch gets an AbortSignal (a timeout)`, async () => {
       const seen: unknown[] = [];
-      vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { signal?: unknown }) => { seen.push(init.signal); return new Response(JSON.stringify({ id: "x", data: [{ url: "u" }] }), { status: 200 }); }));
+      vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { signal?: unknown }) => { seen.push(init.signal); return new Response(JSON.stringify({ id: "x", data: [{ b64_json: "/9j/" }] }), { status: 200 }); }));
       await runHandler(name, input);
       expect(seen[0]).toBeInstanceOf(AbortSignal);
     });
@@ -262,10 +228,10 @@ describe("B2 handler hardening: a timeout signal, three outcome classes, no prov
   it("an unreadable 200 answer (JSON that does not parse) is UNKNOWN: the provider may have charged", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>not json</html>", { status: 200 })));
     expect((await runHandler("generate_image", { companyId: "c", prompt: "p" })).status).toBe("UNKNOWN");
-    expect((await runHandler("generate_video", { companyId: "c", prompt: "p" })).status).toBe("UNKNOWN");
+    expect((await runHandler("generate_video", VIDEO)).status).toBe("UNKNOWN");
   });
   it("a normal success stays COMPLETED", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ url: "u1" }] }), { status: 200 })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: "/9j/" }] }), { status: 200 })));
     expect((await runHandler("generate_image", { companyId: "c", prompt: "p" })).status).toBe("COMPLETED");
   });
 });

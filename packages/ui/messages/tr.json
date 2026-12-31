@@ -2182,6 +2182,7 @@
       "limitReached": "Bu çalıştırma, bir harcama limitine ulaşıldığı için durdu.",
       "stepLimitReached": "Bir harcama limitine ulaşıldı.",
       "loopLimitReached": "Ajanların tek bir çalıştırmada yapabileceklerinin sınırına ulaşıldı. Daha önce yapılan işler ücretli olmuş olabilir. İşi yeni bir çalıştırma olarak başlatmadan önce bunlara bakın.",
+      "loopLimitsChanged": "Yapay zekâ adımı ve mesaj sınırları bu çalıştırma başladıktan sonra değiştirildiği için çalıştırma devam edemiyor. Daha önce yapılan işler ücretli olmuş olabilir. İşi yeni bir çalıştırma olarak başlatmadan önce bunlara bakın.",
       "expired": "Bu teklifin süresi doldu ve hiçbir şey başlatılmadı. Yeni teklif almak için bu pencereyi kapatıp yeniden başlat.",
       "noticeTitle": "Çalıştırma başlatılırken sorun oluştu",
       "malformed": "Bu çalıştırmanın maliyet sınırı okunamadı. Hiçbir şey başlatılmadı. Sayfayı yenileyip tekrar dene.",

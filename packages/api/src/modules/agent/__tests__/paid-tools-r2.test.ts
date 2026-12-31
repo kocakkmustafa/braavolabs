@@ -32,6 +32,8 @@ vi.mock("../../research/research.service", () => ({
   assertSearchProviderConfigured: () => undefined,
 }));
 
+vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
+
 import { callProvider, roundPaidEstimateMicros } from "../paid-tools";
 import { executeTool, paidHandlerOutcome } from "../tool-executor";
 import { getTool } from "../registry";
@@ -144,19 +146,19 @@ describe("R6 (m02) the provider body carries ONLY the expected keys; extra model
   const okJson = (b: unknown) => new Response(JSON.stringify(b), { status: 200 });
   const bodyOf = async (name: string, input: Record<string, unknown>) => {
     const bodies: Array<Record<string, unknown>> = [];
-    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return okJson({ id: "t", data: [{ url: "u" }] }); }));
+    vi.stubGlobal("fetch", vi.fn(async (_u: unknown, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return okJson({ id: "t", data: [{ b64_json: "/9j/" }] }); }));
     await runHandler(name, { companyId: "company-a", ...input, ...EXTRA });
     return bodies[0];
   };
-  it("generate_image: exactly model, prompt, size, n (n is 1)", async () => {
+  it("generate_image: exactly model, prompt, size, quality, output_format, n (n is 1)", async () => {
     const b = await bodyOf("generate_image", { prompt: "p", size: "1024x1024" });
-    expect(Object.keys(b).sort()).toEqual(["model", "n", "prompt", "size"]);
+    expect(Object.keys(b).sort()).toEqual(["model", "n", "output_format", "prompt", "quality", "size"]);
     expect(b.n).toBe(1);
-    expect(b.model).toBe("dall-e-3");
+    expect(b.model).not.toBe(EXTRA.model);
+    expect(b.quality).not.toBe(EXTRA.quality);
   });
-  it("generate_video: exactly model, promptText, duration (+ promptImage only when imageUrl is given)", async () => {
-    expect(Object.keys(await bodyOf("generate_video", { prompt: "p", duration: 6 })).sort()).toEqual(["duration", "model", "promptText"]);
-    expect(Object.keys(await bodyOf("generate_video", { prompt: "p", duration: 6, imageUrl: "https://x.invalid/i.png" })).sort()).toEqual(["duration", "model", "promptImage", "promptText"]);
+  it("generate_video: exactly model, promptImage, promptText, ratio, duration", async () => {
+    expect(Object.keys(await bodyOf("generate_video", { prompt: "p", duration: 6, imageUrl: "https://x.invalid/i.png" })).sort()).toEqual(["duration", "model", "promptImage", "promptText", "ratio"]);
   });
   it("text_to_speech: exactly text, model_id", async () => {
     const b = await bodyOf("text_to_speech", { text: "hello there" });
