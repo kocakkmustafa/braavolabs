@@ -126,6 +126,7 @@
         "outsideBill": "Das erledigt ein externer Dienst, der selbst abrechnet. Er kann mehr berechnen als den Betrag, den du hier genehmigst. Dann kann auch dein Ausgabenlimit überschritten werden.",
         "makeReplay": "Make wiederholt dies mit den alten Daten in der heutigen Version des Szenarios.",
         "target": "Vollständiges Ziel",
+        "siteTitle": "Erlaubnis für eine Website",
         "agentText": "Text des Agenten",
         "valuesHidden": "Die Werte dieser Felder werden hier nicht angezeigt:",
         "valuesUnnamed": "Weitere Eingabewerte, die hier nicht angezeigt werden: {n}",

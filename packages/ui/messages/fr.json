@@ -126,6 +126,7 @@
         "outsideBill": "C’est un service externe qui s’en charge et qui facture lui-même. Il peut facturer plus que le montant que vous approuvez ici ; votre limite de dépenses peut alors être dépassée elle aussi.",
         "makeReplay": "Make répète ceci avec les anciennes données sur la version actuelle du scénario.",
         "target": "Cible complète",
+        "siteTitle": "Autorisation pour un site web",
         "agentText": "Texte de l’agent",
         "valuesHidden": "Les valeurs de ces champs ne sont pas affichées ici :",
         "valuesUnnamed": "Autres valeurs d’entrée non affichées ici : {n}",
