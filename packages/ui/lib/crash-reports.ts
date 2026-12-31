@@ -3,7 +3,6 @@
  * so a page without that yes never touches it. Before each report the account is asked again: a yes taken back on another
  * device counts here too. What a report holds is decided by `faultOnly`, the same as on the server.
  */
-import { clearToSend, faultOnly, REPORTS_ONLY, sendOnlyCleared } from "@ai-company-os/core";
 import { api } from "./api";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore, type AuthSessionSnapshot } from "./store";
 
@@ -45,7 +44,7 @@ async function mayLeave(): Promise<boolean> {
 }
 
 async function start(): Promise<void> {
-  const Sentry = await import("@sentry/nextjs");
+  const [Sentry, { clearToSend, faultOnly, REPORTS_ONLY, sendOnlyCleared }] = await Promise.all([import("@sentry/nextjs"), import("@ai-company-os/core")]);
   sendOnlyCleared(Sentry.init({
     ...REPORTS_ONLY,
     dsn: DSN,

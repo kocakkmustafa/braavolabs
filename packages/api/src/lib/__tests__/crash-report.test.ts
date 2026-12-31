@@ -16,9 +16,11 @@ const db = vi.hoisted(() => ({
   reads: 0,
 }));
 vi.mock("../db", () => ({ prisma: {
-  crashReportConsent: { findFirst: async ({ where }: { where: { userId: string; tenantId: string } }) => {
+  crashReportConsent: { findFirst: async ({ where }: { where: { userId?: string; tenantId: string } }) => {
     db.reads += 1;
     if (db.down) throw new Error("database away");
+    // Like Prisma: a field that is undefined does not narrow the search.
+    if (where.userId === undefined) return [...db.yes].some((key) => key.startsWith(`${where.tenantId}/`)) ? { userId: "somebody" } : null;
     return db.yes.has(`${where.tenantId}/${where.userId}`) ? { userId: where.userId } : null;
   } },
   run: { findFirst: async ({ where }: { where: { id: string; pipeline: { company: { tenantId: string } } } }) => {
@@ -139,6 +141,11 @@ describe("a fault of a signed-in person", () => {
   });
 });
 
+it("a fault of a request that works for a workspace is not sent, though no person is known", async () => {
+  runWithTenant("t-acme", () => captureException(new Error("somebody's"), {}, { req: { headers: {}, query: {}, body: {}, originalUrl: "/" } as never }));
+  expect(await sent()).toEqual([]);
+});
+
 describe("a fault of the server itself", () => {
   it("is sent, with the kind of the error, the place in the code and nothing of the request", async () => {
     await fail();
@@ -233,6 +240,21 @@ describe("nothing else leaves", () => {
     Sentry.captureMessage(PRIVATE[2]);
     Sentry.captureCheckIn({ monitorSlug: "sweep", status: "ok" });
     expect(await sent()).toEqual([]);
+  });
+
+  it("nothing of the SDK that watches the process, the network or the machine is installed", () => {
+    for (const name of ["Http", "NodeFetch", "Console", "OnUncaughtException", "OnUnhandledRejection", "RequestData", "Context", "LocalVariablesAsync", "ProcessSession"]) {
+      expect(Sentry.getClient()!.getIntegrationByName(name), name).toBeUndefined();
+    }
+  });
+
+  it("no credential that stands in the place of an error", async () => {
+    const error = new Error("own");
+    error.stack = "Error: own\n    at load (/srv/plugin?access_token=synthetic-credential-1/run.js:1:2)";
+    captureException(error);
+    const [envelope] = await sent();
+    expect(envelope).toContain("/srv/plugin");
+    expect(envelope).not.toContain("synthetic-credential-1");
   });
 
   it("no report made past captureException, and none the SDK makes about its own faults", async () => {
