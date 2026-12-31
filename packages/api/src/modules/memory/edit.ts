@@ -138,7 +138,7 @@ export async function editMemory(actor: Actor, id: string, body: unknown) {
             user: { tenantId, role: { in: ["OWNER", "ADMIN"] } },
           },
           select: { id: true },
-        })) throw new AppError(409, "Edit already pending");
+        })) throw new AppError(409, "Edit already pending", undefined, "MEMORY_EDIT_PENDING");
         const orphan = await tx.memoryItem.updateMany({
           where: { id: pending.id, companyId, editParentId: id, editProposerId: proposerId, status: "CANDIDATE" },
           data: { status: "DEPRECATED" },

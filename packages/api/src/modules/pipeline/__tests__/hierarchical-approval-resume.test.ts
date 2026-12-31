@@ -57,6 +57,9 @@ vi.mock("../../../services/ai-client", async (orig) => ({
     chat(config, prompt, structuredClone(messages), ...rest),
 }));
 
+const savedNote = vi.hoisted(() => vi.fn(async (_step: { runStepId: string }) => ""));
+vi.mock("../../memory/prompt-memory", () => ({ savedMemoryNote: savedNote }));
+
 import { buildResumeGuidance, processHierarchicalRun } from "../hierarchical-runner";
 import { registerTool } from "../../agent/registry";
 import { env } from "../../../config/env";
@@ -340,6 +343,16 @@ describe("approval → resume: the same delegation continues from its checkpoint
     expect(delegateRows()[0].status).toBe("PENDING");
     expect(delegateRows()[1].status).toBe("COMPLETED");
     expect(JSON.stringify(chat.mock.calls[1])).not.toContain("APPROVED");
+  });
+
+  it("SOH-06: the saved memory is read when a manager and a worker start, not when they go on", async () => {
+    savedNote.mockClear();
+    await firstAttempt();
+    expect(savedNote.mock.calls.map(([step]) => step.runStepId)).toEqual([managerRows()[0].id, delegateRows()[0].id]);
+    decide("APPROVED");
+    await attempt((n) => n === 1 ? delegate() : resp({ content: "done" }));
+    expect(terminal?.status).toBe("COMPLETED");
+    expect(savedNote).toHaveBeenCalledTimes(2);
   });
 });
 

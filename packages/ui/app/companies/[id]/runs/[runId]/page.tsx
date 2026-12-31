@@ -16,6 +16,7 @@ import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
 import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
+import RunMemoryAsk from "../../../../../components/memory/RunMemoryAsk";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpen";
@@ -350,6 +351,8 @@ export default function RunDetailPage() {
           )}
         </div>
       </div>
+
+      <RunMemoryAsk run={run} className="mb-5" />
 
       {/* ── Run-level failure banner ─────────────────────────── */}
       {run.status === "FAILED" && run.error && (

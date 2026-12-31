@@ -127,7 +127,7 @@ export async function memoryConsent(actor: Actor, id: string, body: unknown) {
             AND t.output->'results' @> jsonb_build_array(jsonb_build_object(
               'id', m.id, 'type', m.type::text, 'content', m.content))
           LIMIT 1 FOR SHARE OF c, p, r, s, t, m SKIP LOCKED`;
-        if (!proof) throw new AppError(409, "Successful use required");
+        if (!proof) throw new AppError(409, "Successful use required", undefined, "MEMORY_USE_REQUIRED");
       }
     }
     if (approved && editParentId !== null && editParentAt) {

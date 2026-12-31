@@ -54,6 +54,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
 
+- **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
+  owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
+  reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
+  whether its agents may keep something: one entry, five minutes, can be taken back. A step that starts
+  can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
+  which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
+  there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
