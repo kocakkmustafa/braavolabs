@@ -1222,6 +1222,7 @@
       "rolesChange": "Ändern",
       "rolesSave": "Diese Auswahl speichern",
       "rolesSaved": "Gespeichert. Es gilt ab jetzt; ein Schritt, der den Eintrag schon hat, behält ihn.",
+      "rolesFirst": "Die Auswahl der Agentenrollen oben ist noch offen. Schließe sie zuerst ab; danach kannst du den Eintrag für Antworten zulassen.",
       "write": "Etwas notieren",
       "writeHelp": "Dein Text wartet auf eine Prüfung, bevor er als gespeichert gilt. Gib keine Passwörter oder Schlüssel ein.",
       "type": "Art",

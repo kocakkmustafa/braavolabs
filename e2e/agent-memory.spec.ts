@@ -383,6 +383,39 @@ test("an owner chooses which agent roles get an entry, saved or still waiting, o
   expect(server.rows[1]).toMatchObject({ status: "APPROVED", roles: ["writer"] });
 });
 
+test("an entry is not allowed while a choice of its roles is open, on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer({ read: true, review: true, roles: true }, [entry("w1", "Waiting", { status: "CANDIDATE" })]);
+  await openMemory(page, server);
+  const box = page.getByTestId("memory-candidates"), allow = box.getByRole("button", { name: "Allow use in replies" });
+  const change = box.getByRole("button", { name: "Change", exact: true }), first = box.getByTestId("roles-first");
+  await expect(allow).toBeEnabled();
+  await expect(first).toHaveCount(0);
+  await change.click();
+  await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await box.getByRole("checkbox", { name: "writer" }).check();
+  await expect(allow).toBeDisabled();
+  await expect(first).toContainText("Finish it first");
+  await noSideways(page);
+  // Not to allow it, or to leave it for later, stays possible.
+  for (const name of ["Do not allow use", "Decide later"]) await expect(box.getByRole("button", { name, exact: true })).toBeEnabled();
+  await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(first).toHaveCount(0);
+  // Opened between the two presses of the yes.
+  await allow.click();
+  await expect(box).toContainText("Confirm this choice?");
+  await change.click();
+  await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await box.getByRole("checkbox", { name: "writer" }).check();
+  await expect(allow).toBeDisabled();
+  expect(server.rows[0]).toMatchObject({ status: "CANDIDATE" });
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+  await allow.click();
+  await expect(box).toContainText("Allowed.");
+  expect(server.rows[0]).toMatchObject({ status: "APPROVED", roles: ["writer"] });
+});
+
 test("the roles are not there while the server does not offer them", async ({ page }) => {
   const server = memoryServer(ALL, [entry("m1", "Saved"), entry("w1", "Waiting", { status: "CANDIDATE" })]);
   await openMemory(page, server);

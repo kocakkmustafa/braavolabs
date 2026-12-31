@@ -266,6 +266,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("memory by agent role
       for (const id of [saved.id, candidateId]) expect(await read(id)).toMatchObject({ roleLimited: false });
     });
 
+    it("and a correction that replaces the one of a former owner do not wait for each other", async () => {
+      const former = randomUUID();
+      await db.user.create({ data: { id: former, tenantId: own.tenantId, role: "ADMIN", email: `${former}@example.invalid` } });
+      for (let turn = 0; turn < 12; turn++) {
+        const saved = await item(`first${turn}`);
+        const old = await item(`old${turn}`, null, { status: "CANDIDATE", editParentId: saved.id, editParentAt: saved.updatedAt, editProposerId: former });
+        const [, proposal] = await Promise.all([set(saved.id, null, ["writer"]), correct(saved, `note second${turn}`)]);
+        for (const id of [saved.id, proposal.candidateId]) expect(await read(id)).toMatchObject({ roleLimited: true, agentRoles: ["writer"] });
+        expect(await read(old.id)).toMatchObject({ status: "DEPRECATED" });
+      }
+    });
+
+    it("takes a role as long as an agent may have it", async () => {
+      const long = "r".repeat(3000);
+      await hire(long);
+      const saved = await item("text");
+      await set(saved.id, null, [long]);
+      expect(await read(saved.id)).toMatchObject({ roleLimited: true, agentRoles: [long] });
+    });
+
     it("leaves no correction behind that is written at the same moment", async () => {
       for (let turn = 0; turn < 8; turn++) {
         const saved = await item(`first${turn}`);

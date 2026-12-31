@@ -13,13 +13,16 @@ export type RolePort = Readonly<{
 export type RoleChoice = Readonly<{ role: string; gone: boolean }>;
 export type RoleOutcome = "done" | "changed" | "failed";
 export type RoleView =
-  | { state: "loading" }
-  | { state: "error"; retry(): void }
+  /** `open`: a choice that was sent, and what stands there now is not known yet. */
+  | { state: "loading"; open?: true }
+  | { state: "error"; open?: true; retry(): void }
   | { state: "shown"; roles: Roles; outcome?: RoleOutcome; choose(): void }
   | { state: "choosing"; roles: Roles; choices: readonly RoleChoice[]; save(to: Roles): void; cancel(): void };
 
 const isRoles = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((role, n) => typeof role === "string" && !!role && (n === 0 || value[n - 1] < role));
+/** Somebody is choosing, or their choice is not known to be kept: nobody can say yet for whom the entry is. */
+export const undecided = (view: RoleView) => view.state === "choosing" || (view.state !== "shown" && !!view.open);
 export const sameRoles = (a: Roles, b: Roles) => JSON.stringify(a) === JSON.stringify(b);
 
 export function parseRoles(raw: unknown, id: string): { roles: Roles; choices: RoleChoice[] } {
@@ -42,7 +45,8 @@ export function roleSetting({ companyId, id, port, valid, publish }: {
 
   async function run(from: RoleView | null, change?: { from: Roles; to: Roles }) {
     if (signal.aborted || !valid() || (from && from !== view)) return;
-    const busy: RoleView = { state: "loading" };
+    const open = from && undecided(from) ? { open: true as const } : {};
+    const busy: RoleView = { state: "loading", ...open };
     show(busy);
     let refused: RoleOutcome | undefined;
     if (change) {
@@ -60,7 +64,7 @@ export function roleSetting({ companyId, id, port, valid, publish }: {
       if (usable(busy)) show(shown(roles, choices, change && (sameRoles(roles, change.to) ? "done" : refused ?? "changed")));
     } catch {
       if (!usable(busy)) return;
-      const failed: RoleView = { state: "error", retry: () => void run(failed) };
+      const failed: RoleView = { state: "error", ...open, retry: () => void run(failed) };
       show(failed);
     }
   }

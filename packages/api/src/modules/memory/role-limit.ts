@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
-import { requireEditor } from "./edit";
+import { lockEntry, requireEditor } from "./edit";
 
 /**
  * SOH-08: which agent roles of a company may read one memory item (agent-memory.md). On the wire `null` is every role and a
@@ -11,7 +11,8 @@ import { requireEditor } from "./edit";
  */
 const version = "memory-roles.v1";
 const companyId = z.string().min(1).max(200);
-const limit = z.array(z.string().min(1).max(1000)).max(200).nullable();
+// As long as the role of an agent may be; only a role that an agent has is ever stored.
+const limit = z.array(z.string().min(1)).max(200).nullable();
 const query = z.strictObject({ companyId });
 // `from` is what the person saw. Somebody else's change in between is never written over.
 const change = z.strictObject({ version: z.literal(version), companyId, confirmed: z.literal(true), from: limit, to: limit });
@@ -56,11 +57,8 @@ export async function changeRoleLimit(actor: Actor, id: string, body: unknown) {
   const [from, to] = [sorted(request.from), sorted(request.to)];
   return tenantTx(async tx => {
     await requireEditor(tx, actor, companyId);
-    // A waiting correction first, then its entry: the order of an approval (consent.ts). PROPOSE waits for the entry (edit.ts),
-    // so a correction that is written meanwhile is either in the read below or copies the new limit.
-    await tx.$queryRaw`SELECT id FROM memory_items WHERE edit_parent_id = ${id} AND company_id = ${companyId}
-      AND status = 'CANDIDATE' ORDER BY id FOR UPDATE`;
-    await tx.$queryRaw`SELECT id FROM memory_items WHERE id = ${id} AND company_id = ${companyId} FOR UPDATE`;
+    // PROPOSE takes the same locks (edit.ts), so a correction that is written meanwhile is either in the read below or copies the new limit.
+    await lockEntry(tx, companyId, id);
     const item = await tx.memoryItem.findFirst({ where: settable(tenantId, companyId, id), select: { id: true, updatedAt: true, roleLimited: true, agentRoles: true } });
     if (!item) throw unavailable();
     const before = stored(item);

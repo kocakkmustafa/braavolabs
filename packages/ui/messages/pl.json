@@ -1222,6 +1222,7 @@
       "rolesChange": "Zmień",
       "rolesSave": "Zapisz ten wybór",
       "rolesSaved": "Zapisano. Obowiązuje od teraz; krok, który już ma ten wpis, zachowuje go.",
+      "rolesFirst": "Wybór ról agentów powyżej nie jest jeszcze zakończony. Najpierw go dokończ; potem możesz zezwolić na użycie w odpowiedziach.",
       "write": "Zanotuj coś",
       "writeHelp": "Twój tekst czeka na sprawdzenie, zanim zostanie uznany za zapisany. Nie wpisuj haseł ani kluczy.",
       "type": "Rodzaj",

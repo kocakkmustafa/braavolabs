@@ -1222,6 +1222,7 @@
       "rolesChange": "Alterar",
       "rolesSave": "Salvar esta escolha",
       "rolesSaved": "Salvo. Vale a partir de agora; uma etapa que já tem a entrada continua com ela.",
+      "rolesFirst": "A escolha das funções dos agentes acima ainda está aberta. Conclua-a primeiro; depois você pode permitir o uso nas respostas.",
       "write": "Anotar algo",
       "writeHelp": "Seu texto aguarda uma revisão antes de contar como salvo. Não digite senhas nem chaves.",
       "type": "Tipo",

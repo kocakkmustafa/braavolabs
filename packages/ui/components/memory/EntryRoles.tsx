@@ -1,9 +1,9 @@
 "use client";
 /** SOH-08: which agent roles get this entry, and the choice of an owner. Drawn once for each entry (`key`). */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
-import { roleSetting, sameRoles, type Roles, type RoleView } from "../../lib/agent-memory/roles";
+import { roleSetting, sameRoles, undecided, type Roles, type RoleView } from "../../lib/agent-memory/roles";
 import { visible } from "../../lib/agent-memory/shape";
 import { Action, Row, Said, useKeptFocus, useMemoryText } from "./parts";
 
@@ -37,12 +37,20 @@ function Choice({ view }: { view: Extract<RoleView, { state: "choosing" }> }) {
   </>;
 }
 
-export function EntryRoles({ connection, companyId, id }: { connection: MemoryConnection; companyId: string; id: string }) {
+/** `onUndecided` tells whether a choice is open, at once with every change. */
+export function EntryRoles({ connection, companyId, id, onUndecided }: {
+  connection: MemoryConnection; companyId: string; id: string; onUndecided?: (undecided: boolean) => void;
+}) {
   const t = useMemoryText();
   const locale = useLocale();
   const [view, setView] = useState<RoleView>({ state: "loading" });
+  const tell = useRef(onUndecided);
+  tell.current = onUndecided;
   useEffect(() => {
-    const setting = roleSetting({ companyId, id, port: connection.roles, valid: connection.valid, publish: setView });
+    const setting = roleSetting({ companyId, id, port: connection.roles, valid: connection.valid, publish: next => {
+      setView(next);
+      tell.current?.(undecided(next));
+    } });
     void setting.load();
     return () => setting.dispose();
   }, [connection, companyId, id]);

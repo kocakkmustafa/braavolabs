@@ -30,7 +30,8 @@ An owner of the company who is also owner or admin of the workspace sets it: `GE
 
 - The switch opens the setting only. A stored limit holds with the switch off.
 - A correction and a return to an earlier version have the roles of the entry, also when these change while it waits. `updatedAt` stays, because the text is the same.
-- A waiting entry can be limited before it is allowed. What an agent stores has no limit until a person sets one.
+- A correction, an approval and a change of roles lock the waiting correction first, then its entry (`lockEntry` in `edit.ts`).
+- A waiting entry can be limited before it is allowed. A page does not take a yes for it while a choice of its roles is open. What an agent stores has no limit until a person sets one.
 - The limit is for agents. Members of the company read every saved item, as before.
 - It is about the item, not about what an agent writes from it: the next step of a run reads the output of the step before.
 - A role is the text in the agent's `role`. Who renames it changes what the agent reads.

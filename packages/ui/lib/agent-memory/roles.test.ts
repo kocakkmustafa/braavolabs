@@ -1,6 +1,6 @@
 /** SOH-08: an owner chooses which agent roles read one entry. */
 import { expect, it, vi } from "vitest";
-import { parseRoles, roleSetting, type RolePort, type Roles, type RoleView } from "./roles";
+import { parseRoles, roleSetting, undecided, type RolePort, type Roles, type RoleView } from "./roles";
 import { companyId } from "./testing";
 
 const version = "memory-roles.v1", id = "m1";
@@ -100,8 +100,32 @@ it("offers a new look after an error, and nothing after leaving or another sign-
   late.setting.dispose();
   finish({ version, id, roles: ["writer"] });
   await new Promise(resolve => setTimeout(resolve));
-  expect(late.view()).toEqual({ state: "loading" });
+  expect(late.view()).toEqual({ state: "loading", open: true });
   expect(late.read).toHaveBeenCalledOnce();
+});
+
+it("is undecided from the choice until it is known what the server holds, also over an error", async () => {
+  const h = await setup();
+  expect(undecided({ state: "loading" })).toBe(false);
+  expect(undecided(h.view())).toBe(false);
+  h.choosing().cancel();
+  expect(undecided(h.view())).toBe(false);
+  const choosing = h.choosing();
+  expect(undecided(h.view())).toBe(true);
+  h.read.mockRejectedValueOnce(new Error("offline"));
+  choosing.save(["writer"]);
+  expect([h.view().state, undecided(h.view())]).toEqual(["loading", true]);
+  await h.settled();
+  const failed = h.at("error");
+  expect(undecided(failed)).toBe(true);
+  failed.retry();
+  expect([h.view().state, undecided(h.view())]).toEqual(["loading", true]);
+  await h.settled();
+  expect([h.view().state, undecided(h.view())]).toEqual(["shown", false]);
+  // An entry that could not be read at first holds nobody up: nothing was chosen.
+  h.read.mockRejectedValueOnce(new Error("offline"));
+  await h.setting.load();
+  expect(undecided(h.at("error"))).toBe(false);
 });
 
 it("refuses a strange answer", () => {

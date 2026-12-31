@@ -34,6 +34,17 @@ export async function requireEditor(tx: Tx, actor: Actor, companyId: string) {
   })) throw new AppError(404, "Edit unavailable");
 }
 
+/**
+ * Locks what a correction, an approval and a change of roles all write: the corrections that wait, then their entry. An approval
+ * (consent.ts) locks its correction first, so everybody does; the other way round two of them could wait for each other.
+ * Rows are read after this, in a statement of their own, to see what the one before has done.
+ */
+export async function lockEntry(tx: Tx, companyId: string, id: string) {
+  await tx.$queryRaw`SELECT id FROM memory_items WHERE edit_parent_id = ${id} AND company_id = ${companyId}
+    AND status = 'CANDIDATE' ORDER BY id FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM memory_items WHERE id = ${id} AND company_id = ${companyId} FOR UPDATE`;
+}
+
 function requireRecovery() {
   if (process.env.MEMORY_SAVED_EDIT !== "true" || process.env.MEMORY_EDIT_RECOVERY !== "true") {
     throw new AppError(404, "Edit unavailable");
@@ -103,14 +114,12 @@ export async function editMemory(actor: Actor, id: string, body: unknown) {
     if (request.action !== "UNDO") {
       // Serialize every proposal on its approved parent. The pending read must
       // be a separate statement after this lock to observe the previous winner.
-      const [parent] = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id FROM memory_items WHERE id = ${id} AND company_id = ${companyId}
-          AND status = 'APPROVED' FOR UPDATE`;
-      if (!parent) throw new AppError(404, "Edit unavailable");
-      const original = await tx.memoryItem.findFirstOrThrow({
+      await lockEntry(tx, companyId, id);
+      const original = await tx.memoryItem.findFirst({
         where: { id, companyId, status: "APPROVED" },
         select: { content: true, type: true, updatedAt: true, roleLimited: true, agentRoles: true },
       });
+      if (!original) throw new AppError(404, "Edit unavailable");
       let content: string;
       if (request.action === "RESTORE") {
         const { previous } = await history(tx, userId, companyId, id);

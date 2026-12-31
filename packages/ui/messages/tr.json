@@ -1222,6 +1222,7 @@
       "rolesChange": "Değiştir",
       "rolesSave": "Bu seçimi kaydet",
       "rolesSaved": "Kaydedildi. Bundan sonra geçerli; kaydı zaten almış olan adımda kayıt kalır.",
+      "rolesFirst": "Yukarıdaki ajan rolü seçimi henüz bitmedi. Önce onu tamamlayın; ardından yanıtlarda kullanımına izin verebilirsiniz.",
       "write": "Bir şey not edin",
       "writeHelp": "Metniniz kayıtlı sayılmadan önce incelenmeyi bekler. Parola veya anahtar yazmayın.",
       "type": "Tür",
