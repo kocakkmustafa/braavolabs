@@ -82,7 +82,7 @@ Consequences, stated plainly:
    the buckets through 500 ms. For cumulative-by-boundary data use the 500 ms
    bucket directly. A share of at least 95% meets the target. Report missing
    data or zero observations as unknown. There is no dashboard or alert rule
-   here, and sampled Sentry traces provide only a rough cross-check.
+   here, and Sentry holds no traces to compare with.
 
 ## 2. Error budget policy
 

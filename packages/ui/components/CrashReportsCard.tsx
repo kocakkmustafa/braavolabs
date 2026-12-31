@@ -2,8 +2,7 @@
 import { useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import { api, ApiRequestError } from "../lib/api";
-import { allowCrashReports, stopCrashReports } from "../lib/crash-reports";
-import { captureAuthSession, isAuthSessionCurrent } from "../lib/store";
+import { changeCrashReports } from "../lib/crash-reports";
 
 export type CrashReportsProblem = "unread" | "failed" | null;
 
@@ -58,17 +57,12 @@ export default function CrashReportsCard({ token }: { token: string }) {
   if (!offered) return null;
 
   async function change(next: boolean) {
-    const session = captureAuthSession();
-    // Off here before the server has answered, and off here even if it does not.
-    if (!next) stopCrashReports();
     setBusy(true);
     setProblem(null);
     try {
-      const saved = (await api.setCrashReports(token, next)).granted === true;
-      if (!isAuthSessionCurrent(session)) return;
-      setGranted(saved);
-      if (saved !== next) setProblem("failed");
-      else if (saved) void allowCrashReports(session);
+      const stored = await changeCrashReports(token, next);
+      setGranted(stored);
+      if (stored !== next) setProblem("failed");
     } catch {
       setProblem("failed");
     } finally {

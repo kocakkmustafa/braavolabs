@@ -2,9 +2,12 @@
  * What the server and the worker send to Sentry, seen from the other end: the real SDK posts to a listener on this machine,
  * and every request that arrives there counts. Synthetic data only.
  */
+import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import * as Sentry from "@sentry/node";
 import express from "express";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,8 +32,23 @@ vi.mock("../db", () => ({ prisma: {
   } },
 } }));
 
+/** The queue without Redis: what `createWorker` hands to BullMQ, to be called here. */
+const queue = vi.hoisted(() => ({
+  process: undefined as undefined | ((job: unknown) => Promise<void>), on: {} as Record<string, (...args: unknown[]) => void>,
+}));
+vi.mock("bullmq", () => ({
+  Queue: class {},
+  Worker: class {
+    constructor(_name: string, process: (job: unknown) => Promise<void>) { queue.process = process; }
+    on(event: string, listener: (...args: unknown[]) => void) { queue.on[event] = listener; return this; }
+  },
+}));
+vi.mock("../redis", () => ({ redis: {} }));
+
 import { runWithTenant, runWithoutTenant } from "../tenant-context";
 import { withFaultSource } from "../crash-consent";
+import { AppError } from "../../middleware/error";
+import { createWorker } from "../queue";
 import { captureException, initSentry, sentryErrorHandler, sentryRequestHandler } from "../sentry";
 
 const arrived: string[] = [];
@@ -41,9 +59,11 @@ const sentry = createServer((req, res) => {
 
 const PRIVATE = ["ada@example.invalid", "Ada Example", "my secret plan", "203.0.113.7", "acme-corp", "private-session", "u-ada", "t-acme"];
 const app = express();
-app.use(express.json());
 app.use((req, _res, next) => { req.id = "0123456789abcdef0123456789abcdef"; next(); });
+/** index.ts has a route in front of the request handler: its faults reach the error handler alone. */
+app.get("/early", (_req, _res, next) => next(new Error(PRIVATE[2])));
 app.use(sentryRequestHandler);
+app.use(express.json());
 const api = express.Router();
 api.use((req, _res, next) => {
   const user = req.headers["x-test-user"];
@@ -55,6 +75,9 @@ api.all("/things/:id/fail", async (req, _res, next) => {
   const cause = Object.assign(new TypeError(`cause of ${PRIVATE[1]}`), { email: PRIVATE[0] });
   next(Object.assign(new Error(`could not save "${PRIVATE[2]}" of ${PRIVATE[0]} in ${PRIVATE[4]}`, { cause }), { code: "SAVE_FAILED", detail: PRIVATE[2] }));
 });
+const forget = () => { void Promise.resolve().then(() => { throw new Error("forgotten"); }); };
+api.post("/forget", (_req, res) => { forget(); res.sendStatus(204); });
+api.get("/refused", (_req, _res, next) => next(new AppError(409, "taken")));
 api.get("/fine", (_req, res) => { res.sendStatus(204); });
 app.use("/api/v1/stuff", api);
 app.use(sentryErrorHandler);
@@ -88,6 +111,22 @@ beforeAll(async () => {
 });
 beforeEach(() => { db.yes.clear(); db.runs.clear(); db.down = false; db.reads = 0; arrived.length = 0; });
 afterAll(async () => { vi.unstubAllEnvs(); await Sentry.close(1_000); sentry.close(); server.close(); });
+
+/** Lets `run` leave a rejected promise behind, and reports it the way index.ts and worker.ts do. */
+async function forgotten(run: () => unknown) {
+  const others = process.listeners("unhandledRejection");
+  process.removeAllListeners("unhandledRejection");
+  try {
+    const seen = new Promise<void>((resolve) => process.once("unhandledRejection", (reason) => {
+      captureException(reason, { source: "unhandledRejection" });
+      resolve();
+    }));
+    await run();
+    await seen;
+  } finally {
+    for (const listener of others) process.on("unhandledRejection", listener);
+  }
+}
 
 describe("a fault of a signed-in person", () => {
   const ada = { "x-test-user": "u-ada" };
@@ -146,7 +185,19 @@ it("a fault of a request that works for a workspace is not sent, though no perso
   expect(await sent()).toEqual([]);
 });
 
+it("a fault in front of the request handler is asked about too", async () => {
+  await fetch(`${base}/early`, { headers: { authorization: "Bearer private-session" } });
+  expect(await sent()).toEqual([]);
+  await fetch(`${base}/early`);
+  expect(await sent()).toHaveLength(1);
+});
+
 describe("a fault of the server itself", () => {
+  it("is not what a refused request is", async () => {
+    await fetch(`${base}/api/v1/stuff/refused`);
+    expect(await sent()).toEqual([]);
+  });
+
   it("is sent, with the kind of the error, the place in the code and nothing of the request", async () => {
     await fail();
     const all = await sent();
@@ -186,6 +237,22 @@ describe("a fault of a job", () => {
     expect(reportIn(envelope).tags).toEqual({ queue: "pipeline-runs", jobName: "execute-run", source: "bullmq-failed" });
   });
 
+  it("is asked about by every worker that createWorker makes: the last failure, and what a job left behind", async () => {
+    db.runs.set("r-1", { tenantId: "t-acme", ownerUserId: "u-ada" });
+    createWorker("pipeline-runs", async () => forget());
+    const run = { id: "j-1", name: "execute-run", attemptsMade: 1, data: { runId: "r-1", tenantId: "t-acme" } };
+    const both = async () => {
+      queue.on.failed!(run, new Error(PRIVATE[2]));
+      queue.on.failed!(undefined, new Error("stalled")); // nobody can be asked
+      await forgotten(() => { void queue.process!(run); });
+      return sent();
+    };
+    expect(await both()).toEqual([]);
+    db.yes.add("t-acme/u-ada");
+    const all = await both();
+    expect(all.map((envelope) => reportIn(envelope).tags.source).sort()).toEqual(["bullmq-failed", "unhandledRejection"]);
+  });
+
   it("is not sent when no person can be asked: started by the clock, another workspace, no run, no job", async () => {
     db.yes.add("t-acme/u-ada");
     db.runs.set("r-clock", { tenantId: "t-acme", ownerUserId: null }).set("r-other", { tenantId: "t-other", ownerUserId: "u-ada" });
@@ -199,32 +266,72 @@ describe("a fault of a job", () => {
 });
 
 describe("a fault nobody caught", () => {
-  /** Leaves a rejected promise behind inside `run`, and reports it the way index.ts and worker.ts do. */
-  async function forgotten(run: (leave: () => void) => void) {
-    const others = process.listeners("unhandledRejection");
-    process.removeAllListeners("unhandledRejection");
-    try {
-      const seen = new Promise<void>((resolve) => process.once("unhandledRejection", (reason) => {
-        captureException(reason, { source: "unhandledRejection" });
-        resolve();
-      }));
-      run(() => { void Promise.resolve().then(() => { throw new Error("forgotten"); }); });
-      await seen;
-    } finally {
-      for (const listener of others) process.on("unhandledRejection", listener);
-    }
-  }
+  const visit = (headers: Record<string, string> = {}) => fetch(`${base}/api/v1/stuff/forget`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ text: PRIVATE[2] }),
+  });
 
-  it("still belongs to the request or the job that left it behind", async () => {
-    const source = { req: { auth: { userId: "u-ada", tenantId: "t-acme" } } as never };
-    await forgotten((leave) => withFaultSource(source, leave));
-    await forgotten((leave) => withFaultSource({ job: { data: {} } }, leave));
+  it("still belongs to the person whose request left it behind", async () => {
+    await forgotten(() => visit({ "x-test-user": "u-ada" }));
+    await forgotten(() => visit({ authorization: "Bearer private-session" }));
     expect(await sent()).toEqual([]);
     db.yes.add("t-acme/u-ada");
-    await forgotten((leave) => withFaultSource(source, leave));
+    await forgotten(() => visit({ "x-test-user": "u-ada" }));
     expect(await sent()).toHaveLength(1);
-    await forgotten((leave) => leave());
-    expect(await sent()).toHaveLength(1);
+  });
+
+  it("is sent without a yes when it belongs to nobody", async () => {
+    await forgotten(() => visit());
+    await forgotten(forget);
+    expect(await sent()).toHaveLength(2);
+  });
+
+  it("is traced in the real server too: index.ts puts the request handler before every route and the error handler after them", () => {
+    const index = readFileSync(join(__dirname, "../../index.ts"), "utf8");
+    const places = ["app.use(sentryRequestHandler);", 'app.use("/api/v1", api);', "app.use(sentryErrorHandler);", "app.use(errorHandler);"]
+      .map((line) => index.indexOf(`\n${line}\n`));
+    expect(places).not.toContain(-1);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
+  });
+});
+
+/** Runs an entry as the build writes it, with imports and calls in their order; tsx alone would move the calls below the imports. */
+const ENTRY = `
+  const Module = require("node:module"), ts = require("typescript"), file = process.argv[1];
+  const entry = new Module(file);
+  entry.filename = file;
+  entry.paths = Module._nodeModulePaths(require("node:path").dirname(file));
+  const compilerOptions = { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true };
+  entry._compile(ts.transpileModule(require("node:fs").readFileSync(file, "utf8"), { compilerOptions }).outputText, file);
+`;
+
+describe("a fault while the process starts", () => {
+  it.each(["index.ts", "worker.ts"])("of %s is sent before the process ends, and holds nothing but its place", async (entry) => {
+    const src = join(__dirname, "../..");
+    // A setting that the start refuses, with something private in the environment around it.
+    const child = spawn(process.execPath, ["--require", "tsx/cjs", "--eval", ENTRY, join(src, entry)], {
+      cwd: src, stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, SENTRY_DSN: process.env.SENTRY_DSN, TEAM_SEATS: "true", TEAM_SINGLE_SEAT_SINCE: "", EMAIL_FROM: PRIVATE[0] },
+    });
+    let said = "";
+    child.stderr.on("data", (part) => { said += part; });
+    const [code] = await once(child, "exit");
+    expect(code).toBe(1);
+    expect(said).toContain("TEAM_SEATS=true needs");
+    const all = arrived.splice(0);
+    expect(all).toHaveLength(1);
+    const report = reportIn(all[0]);
+    expect(report.tags).toEqual({ source: "startup" });
+    expect(report.exception.values.map((v: { type: string }) => v.type)).toEqual(["Error"]);
+    for (const text of [...PRIVATE, "TEAM_SEATS"]) expect(all[0]).not.toContain(text);
+  }, 60_000);
+
+  it("is left to the handlers of the running process once they are there", () => {
+    const [ours] = process.listeners("uncaughtException").filter(({ name }) => name === "endOfStart");
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    ours!(new Error("later"), "uncaughtException");
+    expect(process.listenerCount("uncaughtException")).toBeGreaterThan(1);
+    expect(exit).not.toHaveBeenCalled();
+    exit.mockRestore();
   });
 });
 

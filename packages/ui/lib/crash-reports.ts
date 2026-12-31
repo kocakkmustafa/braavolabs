@@ -89,3 +89,13 @@ export async function followCrashReports(): Promise<void> {
   const session = captureAuthSession();
   if ((await granted()) && mine === turn) await allowCrashReports(session);
 }
+
+/** The person changes the setting. Answers with what the account holds now. */
+export async function changeCrashReports(token: string, granted: boolean): Promise<boolean> {
+  const session = captureAuthSession();
+  // Off here before the server has answered, and off here even if it does not.
+  if (!granted) stopCrashReports();
+  const stored = (await api.setCrashReports(token, granted)).granted === true;
+  if (granted && stored) void allowCrashReports(session);
+  return stored;
+}

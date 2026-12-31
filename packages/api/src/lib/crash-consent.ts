@@ -61,7 +61,7 @@ async function saidYes(tenantId: string, find: () => Promise<string | null | und
 }
 
 /** True at once for a fault of the server itself, false for somebody unknown, a promise where an account has to be asked. */
-export function mayReport(source = currentFaultSource()): boolean | Promise<boolean> {
+export function mayReport(source: FaultSource | undefined): boolean | Promise<boolean> {
   if (source && "req" in source) {
     const { auth } = source.req;
     if (auth) return saidYes(auth.tenantId, async () => auth.userId);

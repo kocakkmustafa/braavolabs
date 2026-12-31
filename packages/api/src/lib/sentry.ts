@@ -443,6 +443,18 @@ export function initSentry(): void {
   });
   sendOnlyCleared(client);
   initialized = true;
+  process.on("uncaughtException", endOfStart);
+}
+
+/**
+ * A fault while the modules load, before index.ts and worker.ts have their own handlers: it belongs to nobody, is reported,
+ * and the process ends as it would without this, once the report has left. As soon as they are there, they decide.
+ */
+function endOfStart(err: unknown): void {
+  if (process.listenerCount("uncaughtException") > 1) return;
+  console.error(err);
+  captureException(err, { source: "startup" });
+  void Sentry.flush(2_000).finally(() => process.exit(1));
 }
 
 export function isSentryEnabled(): boolean {

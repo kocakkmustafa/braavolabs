@@ -16,12 +16,13 @@ vi.mock("@sentry/nextjs", async () => {
 });
 
 import { CrashReportsPanel, type CrashReportsProblem } from "../components/CrashReportsCard";
-import { allowCrashReports, followCrashReports, stopCrashReports } from "./crash-reports";
+import { allowCrashReports, changeCrashReports, followCrashReports, stopCrashReports } from "./crash-reports";
 import { captureAuthSession, useAppStore } from "./store";
 
 const sent: string[] = [];
 let asked = 0;
 let answer: () => Response | Promise<Response>;
+let change: (granted: boolean) => Response | Promise<Response>;
 const says = (granted: unknown) => () => Response.json({ granted });
 
 class SyntheticFault extends Error { override name = "SyntheticFault"; }
@@ -37,7 +38,11 @@ describe("crash reports of the browser", () => {
   beforeAll(() => {
     vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => {
       if (String(url).includes("crash.example.invalid")) { sent.push(String(init?.body)); return new Response("{}"); }
-      if (String(url).endsWith("/users/me/crash-reports")) { asked += 1; return answer(); }
+      if (String(url).endsWith("/users/me/crash-reports")) {
+        if (init?.method === "POST") return change(JSON.parse(String(init.body)).granted);
+        asked += 1;
+        return answer();
+      }
       return new Response(null, { status: 500 });
     }));
   });
@@ -133,6 +138,35 @@ describe("crash reports of the browser", () => {
     fail();
     await settled();
     expect(sent).toEqual([]);
+  });
+
+  it("the switch starts them with the yes the server confirmed, and stops them before the server has answered", async () => {
+    answer = says(true);
+    signIn();
+    const { token } = useAppStore.getState();
+    change = says(false); // the server did not take the yes
+    expect(await changeCrashReports(token!, true)).toBe(false);
+    fail();
+    await settled();
+    expect(sent).toEqual([]);
+
+    change = (granted) => Response.json({ granted });
+    expect(await changeCrashReports(token!, true)).toBe(true);
+    await settled();
+    fail();
+    await settled();
+    expect(sent).toHaveLength(1);
+
+    let give = (_: Response) => undefined as void;
+    change = () => new Promise<Response>((resolve) => { give = resolve; });
+    const waiting = changeCrashReports(token!, false);
+    fail(); // the server still says yes
+    await settled();
+    give(new Response(null, { status: 400 }));
+    await expect(waiting).rejects.toThrow();
+    fail();
+    await settled();
+    expect(sent).toHaveLength(1);
   });
 
   it("nothing but a report leaves: no messages, no traces, no sessions", async () => {
