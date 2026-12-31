@@ -3,6 +3,7 @@ import { unnamedPlan } from "../../team-seats/store";
 import { iapLedgerStreamId } from "../entitlement-mapping";
 import type { EntitlementSource } from "../entitlement-reducer";
 import { refusesTestTeam } from "../test-purchases";
+import { webSubscriptionOver } from "../web-subscription-over";
 import { env } from "../../../config/env";
 import { verifyAppleReceipt } from "./apple";
 
@@ -59,7 +60,7 @@ async function appleSaysOver(m: MobileRow): Promise<boolean> {
 /** What a phone has to know before it sells a plan to a workspace that has none in force. Read only. */
 export async function besidePlan(tenantId: string, now = new Date()): Promise<BesidePlan> {
   const { tenant, rows, mobile, reviews } = await tenantTx(async tx => {
-    const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true } });
+    const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { plan: true, legacyPlan: true, stripeSubscriptionId: true, stripeCustomerId: true } });
     if (!tenant) throw new Error("Tenant not visible");
     const rows = await tx.entitlementEvent.findMany({ where: { tenantId }, distinct: ["streamId"], select: { streamId: true } });
     const mobile = (await tx.mobileSubscription.findMany({
@@ -83,11 +84,14 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   const paused = mobile.filter(m => m.provider === "google" && m.status === "paused" && m.expiresAt.getTime() > now.getTime() - PAUSE_WINDOW_MS
     && !refusesTestTeam(tenantId, m.storeEnvironment));
   const holdEnds = [...retries.map(m => m.expiresAt.getTime() + RETRY_WINDOW_MS), ...paused.map(m => m.expiresAt.getTime() + PAUSE_WINDOW_MS)];
-  // The old plan came from store purchases we know, and they are over: it pays for nothing any more.
-  const boughtAndOver = rows.length === 0 && mobile.length > 0 && mobile.every(over) && tenant.stripeSubscriptionId === null;
+  const unnamed = unnamedPlan(tenantId, tenant, rows, mobile, now);
+  // The old plan came from purchases we know, in a store or on the web, and they are over: it pays for nothing any more.
+  // Stripe is asked last, and only when its answer decides.
+  const boughtAndOver = unnamed && rows.length === 0 && mobile.every(over)
+    && (tenant.stripeSubscriptionId === null ? mobile.length > 0 : await webSubscriptionOver(tenant));
   return {
     storePlanRuns: mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now)) && !refusesTestTeam(tenantId, m.storeEnvironment)),
-    unrecordedPlan: !boughtAndOver && unnamedPlan(tenantId, tenant, rows, mobile, now),
+    unrecordedPlan: unnamed && !boughtAndOver,
     storePlanPaused: paused.length ? "google" : null,
     paymentRetry: (retries[0]?.provider as "apple" | "google" | undefined) ?? null,
     storeHoldEndsAt: holdEnds.length ? new Date(Math.max(...holdEnds)) : null,
