@@ -22,7 +22,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent ma
   let deleteExpiredMedia: typeof import("../media-assets").deleteExpiredMedia;
 
   /** A person of the tenant, in the company when a role there is given. */
-  async function bearer(seed: Seed, inCompany?: "VIEWER") {
+  async function bearer(seed: Seed, inCompany?: "MEMBER") {
     const id = randomUUID();
     await db.user.create({ data: { id, tenantId: seed.tenantId, role: "OWNER", email: id + "@example.invalid", emailVerifiedAt: new Date() } });
     if (inCompany) await db.companyMember.create({ data: { tenantId: seed.tenantId, companyId: seed.companyId, userId: id, role: inCompany } });
@@ -58,7 +58,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent ma
     expect(kept).toMatchObject({ mime: "image/jpeg", sizeBytes: JPEG.length });
     expect(Math.abs(kept.expiresAt.getTime() - Date.now() - 30 * DAY)).toBeLessThan(5 * 60_000);
 
-    const member = await bearer(mine, "VIEWER");
+    const member = await bearer(mine, "MEMBER");
     const res = await open(kept.mediaId, member);
     expect(res.status).toBe(200);
     expect(Buffer.from(await res.arrayBuffer()).equals(JPEG)).toBe(true);
@@ -66,10 +66,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent ma
       .toEqual({ "content-type": "image/jpeg", "x-content-type-options": "nosniff", "cache-control": "private, no-store", "content-disposition": "inline" });
 
     expect((await open(kept.mediaId)).status).toBe(401);
-    for (const [who, authorization] of [["owner of the workspace, not in the company", await bearer(mine)], ["another workspace", await bearer(theirs, "VIEWER")]] as const) {
+    for (const [who, authorization] of [["owner of the workspace, not in the company", await bearer(mine)], ["another workspace", await bearer(theirs, "MEMBER")]] as const) {
       const refused = await open(kept.mediaId, authorization);
       expect(refused.status, who).toBe(404);
-      expect(await refused.text(), who).not.toContain("picture\"}");
+      expect(await refused.text(), who).not.toContain("made-up");
     }
     expect((await open(randomUUID(), member)).status).toBe(404);
 

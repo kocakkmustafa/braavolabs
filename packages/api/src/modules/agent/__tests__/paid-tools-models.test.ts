@@ -113,6 +113,8 @@ describe("generate_video", () => {
     expect(sent[0]).toEqual({ url: "https://api.dev.runwayml.com/v1/image_to_video",
       body: { model: "gen4_turbo", promptImage: FROM, promptText: "p", ratio: "1280:720", duration: 6 } });
     expect(out).toMatchObject({ status: "COMPLETED", taskId: "task-1" });
+    answer = () => Response.json({});
+    expect(await run("generate_video", video())).toEqual({ status: "UNKNOWN", error: "the provider's answer named no task" });
   });
   it("costs 0.05 per second, 2 to 10 whole seconds, 5 when none is given; sent is what was priced", async () => {
     for (const [given, seconds] of [[undefined, 5], [0, 2], [2, 2], [4.2, 5], [10, 10], [16, 10], [1000, 10]] as const) {
