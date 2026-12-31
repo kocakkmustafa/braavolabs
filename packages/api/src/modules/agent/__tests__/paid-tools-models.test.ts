@@ -1,11 +1,14 @@
 /**
- * generate_image and generate_video ask for models their providers offer, in the form these models take, at a price that covers them.
+ * generate_image, generate_video and text_to_speech ask for models their providers offer, in the form these models take, at a price that covers them.
  * Stand-ins only: no request leaves. The sources of names, fields and prices are named in paid-tools.ts.
  */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const getActiveIntegration = vi.hoisted(() => vi.fn());
 const keepPicture = vi.hoisted(() => vi.fn());
+const keepSound = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({ prisma: {}, tenantTx: vi.fn() }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -13,17 +16,20 @@ vi.mock("../../integration/checker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../integration/checker")>();
   return { ...actual, getActiveIntegration: (...a: unknown[]) => getActiveIntegration(...a) };
 });
-vi.mock("../../media/media-assets", () => ({ keepPicture: (...a: unknown[]) => keepPicture(...a) }));
+vi.mock("../../media/media-assets", () => ({ MEDIA_MAX_BYTES: 10 * 1024 * 1024, keepPicture: (...a: unknown[]) => keepPicture(...a), keepSound: (...a: unknown[]) => keepSound(...a) }));
 
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { PROVIDER_INFO } from "../../integration/checker";
 import { isDeniedBeforeSend } from "../../../lib/egress-rules";
+import { callProvider, readProviderBytes } from "../paid-tools";
 import { getTool } from "../registry";
 
 const PICTURE = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64");
+const SOUND = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.from("a made-up sound")]);
 const FROM = "https://pictures.example.invalid/first.png";
 const image = (over: Record<string, unknown> = {}) => ({ companyId: "company-a", prompt: "p", ...over });
 const video = (over: Record<string, unknown> = {}) => ({ companyId: "company-a", prompt: "p", imageUrl: FROM, ...over });
+const speech = (over: Record<string, unknown> = {}) => ({ companyId: "company-a", text: "merhaba", ...over });
 const est = (name: string, input: unknown) => getTool(name)!.meta!.estimateCostUsd!(input);
 const run = (name: string, input: unknown) =>
   runWithToolCallContext({ runId: "r", runStepId: "s", tenantId: "tenant-a", companyId: "company-a" }, async () => getTool(name)!.handler(input)) as Promise<Record<string, unknown>>;
@@ -35,17 +41,20 @@ beforeEach(() => {
   answer = () => Response.json({ id: "task-1", data: [{ b64_json: PICTURE }] });
   getActiveIntegration.mockResolvedValue({ apiKey: "k" });
   keepPicture.mockReset().mockResolvedValue({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 7, expiresAt: new Date("2027-01-30T00:00:00Z") });
+  keepSound.mockReset().mockResolvedValue({ mediaId: "s1", mime: "audio/mpeg", sizeBytes: 19, expiresAt: new Date("2027-01-30T00:00:00Z") });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => { sent.push({ url, body: JSON.parse(init.body) }); return answer(); }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("no ended model is asked for", () => {
-  // OpenAI took dall-e-2 and dall-e-3 away on 2026-05-12, the gpt-image-1 line by 2026-12-01 and ends gpt-image-2 on 2027-02-10; Runway ended Gen-3 on 2026-07-30.
-  const ENDED = /dall-e|gpt-image-1|gpt-image-2(?!\.)|chatgpt-image|gen3|gen-3/i;
+  // OpenAI took dall-e-2 and dall-e-3 away on 2026-05-12, the gpt-image-1 line by 2026-12-01 and ends gpt-image-2 on 2027-02-10; Runway ended Gen-3 on 2026-07-30; ElevenLabs
+  // ended its v1 speech models on 2026-07-09 and names the turbo ones as ended.
+  const ENDED = /dall-e|gpt-image-1|gpt-image-2(?!\.)|chatgpt-image|gen3|gen-3|eleven_(monolingual|multilingual_v1|turbo)/i;
   it("in a request", async () => {
     await run("generate_image", image());
     await run("generate_video", video());
-    expect(sent.map((s) => s.body.model)).toEqual(["gpt-image-2.6-flare", "gen4_turbo"]);
+    await run("text_to_speech", speech());
+    expect(sent.map((s) => s.body.model ?? s.body.model_id)).toEqual(["gpt-image-2.6-flare", "gen4_turbo", "eleven_multilingual_v2"]);
     expect(JSON.stringify(sent)).not.toMatch(ENDED);
   });
   it("in what an agent or a person reads", () => {
@@ -140,6 +149,66 @@ describe("generate_video", () => {
     expect(() => est("generate_video", video({ prompt: "a".repeat(1001) }))).toThrow(/longer than 1000/);
     expect(() => est("generate_video", video({ prompt: "a".repeat(1000) }))).not.toThrow();
     expect(() => est("generate_video", video({ prompt: "" }))).toThrow(/empty/);
+  });
+});
+
+describe("text_to_speech", () => {
+  beforeEach(() => { answer = () => new Response(SOUND, { headers: { "content-type": "audio/mpeg" } }); });
+
+  it("asks for one MP3 in the named voice, or in one that is not about to end, and sends no other field", async () => {
+    await run("text_to_speech", speech({ voiceId: "Voice_123", model_id: "eleven_v4", output_format: "wav_48000", voice_settings: { speed: 2 } }));
+    expect(sent[0]).toEqual({ url: "https://api.elevenlabs.io/v1/text-to-speech/Voice_123?output_format=mp3_44100_64", body: { text: "merhaba", model_id: "eleven_multilingual_v2" } });
+    await run("text_to_speech", speech());
+    expect(sent[1].url).toBe("https://api.elevenlabs.io/v1/text-to-speech/OZ0L6eISlOejga3XjDFt?output_format=mp3_44100_64");
+  });
+  it("the estimate is 0.30 USD per 1,000 characters of the text that is sent", () => {
+    expect(est("text_to_speech", speech({ text: "a".repeat(1000) }))).toBeCloseTo(0.3, 9);
+    expect(est("text_to_speech", speech({ text: "ğ".repeat(5000) }))).toBeCloseTo(1.5, 9);
+  });
+  it("keeps the sound for the company of the call and answers its id, never its bytes", async () => {
+    const out = await run("text_to_speech", speech());
+    expect(keepSound).toHaveBeenCalledExactlyOnceWith({ tenantId: "tenant-a", companyId: "company-a" }, SOUND);
+    expect(out).toEqual({ status: "COMPLETED", mediaId: "s1", mime: "audio/mpeg", sizeBytes: 19, expiresAt: "2027-01-30T00:00:00.000Z" });
+  });
+  it("a sound that could not be kept is an unknown outcome (it is paid), never a success", async () => {
+    const lost = { status: "UNKNOWN", error: "the provider answered, but no sound could be kept" };
+    keepSound.mockResolvedValueOnce(null);
+    expect(await run("text_to_speech", speech())).toEqual(lost);
+    keepSound.mockRejectedValueOnce(new Error("store-secret-7"));
+    expect(await run("text_to_speech", speech())).toEqual(lost);
+  });
+  it("an answer that breaks off or never ends is unknown too, and is not read past 10 MB", async () => {
+    const stream = (pull: (c: ReadableStreamDefaultController<Uint8Array>) => void, cancel?: () => void) => () => new Response(new ReadableStream({ pull, cancel }));
+    answer = stream((c) => c.error(new Error("socket-secret-7")));
+    expect(await run("text_to_speech", speech())).toEqual({ status: "UNKNOWN", error: "the provider's answer could not be read" });
+    let read = 0;
+    const cancelled = vi.fn();
+    answer = stream((c) => { read += 1; if (read > 40) c.close(); else c.enqueue(new Uint8Array(1024 * 1024)); }, cancelled);
+    expect(await run("text_to_speech", speech())).toEqual({ status: "UNKNOWN", error: "the provider's answer is larger than can be kept" });
+    expect(read).toBeLessThan(14);
+    expect(cancelled).toHaveBeenCalledOnce();
+    expect(keepSound).not.toHaveBeenCalled();
+  });
+  it("an answer of exactly 10 MB in pieces is read whole", async () => {
+    let read = 0;
+    answer = () => new Response(new ReadableStream({ pull(c) { read += 1; if (read > 10) c.close(); else c.enqueue(new Uint8Array(1024 * 1024).fill(read)); } }));
+    expect((await run("text_to_speech", speech())).status).toBe("COMPLETED");
+    const kept = keepSound.mock.calls[0][1] as Buffer;
+    expect([kept.length, kept[0], kept[kept.length - 1]]).toEqual([10 * 1024 * 1024, 1, 10]);
+  });
+  it("the time a call may take also ends an answer that has begun and then stands still", async () => {
+    vi.unstubAllGlobals();
+    const server = createServer((_req, res) => { res.writeHead(200); res.write("begun"); });
+    await new Promise<void>((done) => { server.listen(0, "127.0.0.1", done); });
+    try {
+      const call = await callProvider(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`, {}, 300);
+      if (!call.ok) throw new Error("the answer had begun");
+      expect(await readProviderBytes(call.response, 100)).toEqual({ ok: false, failure: { status: "UNKNOWN", error: "the provider's answer could not be read" } });
+    } finally { server.closeAllConnections(); server.close(); }
+  });
+  it("pays for nothing when it is not known whose sound it would be", async () => {
+    await expect(Promise.resolve().then(() => getTool("text_to_speech")!.handler(speech()))).rejects.toThrow();
+    expect(sent).toEqual([]);
   });
 });
 

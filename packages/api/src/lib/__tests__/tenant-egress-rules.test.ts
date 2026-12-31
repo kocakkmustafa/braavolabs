@@ -169,6 +169,9 @@ describe("the integration adapters (global fetch, HubSpot SDK)", () => {
     await runWithTenant("t2", () => refusal(guarded(url, { method: "POST" })));
     await refusal(guarded(url));
     expect(sent).toHaveLength(1);
+    const { signal } = new AbortController();
+    await runWithTenant("t1", () => guarded(url, { method: "POST", signal }));
+    expect(sent[1]!.signal).toBe(signal); // the caller's own: it still ends the answer while that is read
   });
   it("follows no redirect and opens no private address", async () => {
     replies = [{ status: 302, headers: { location: "https://api.github.com/repos/x" } }];

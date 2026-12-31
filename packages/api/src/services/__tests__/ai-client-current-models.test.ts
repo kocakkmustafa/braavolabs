@@ -167,10 +167,10 @@ describe("Chat Completions: fields by model", () => {
   describe("an own endpoint without a named model", () => {
     const own = cfg("CUSTOM", PROVIDER_DEFAULT_MODELS.CUSTOM, { baseUrl: "https://compatible.example/v1" });
     /** A server that refuses the fields it does not take, as its kind does; `unknown` lists them. */
-    const server = (unknown: string[], text: (field: string) => string) => fetchMock.mockImplementation(async (_url, init) => {
+    const server = (unknown: string[], text: (field: string) => string, status = 400) => fetchMock.mockImplementation(async (_url, init) => {
       const body = JSON.parse(init.body as string);
       const field = unknown.find((f) => f in body);
-      return field ? new Response(JSON.stringify({ error: { message: text(field) } }), { status: 400 })
+      return field ? new Response(JSON.stringify({ error: { message: text(field) } }), { status })
         : new Response(JSON.stringify(chat({ content: "OK" })), { status: 200 });
     });
     const forms = () => fetchMock.mock.calls.map((_, i) => { const { model: _m, messages: _s, tools: _t, tool_choice: _c, ...rest } = sent(i); return rest; });
@@ -186,6 +186,18 @@ describe("Chat Completions: fields by model", () => {
       server([field], (f) => `[{'type': 'literal_error', 'loc': ('body', '${f}')}]`);
       expect(await chatCompletion(own, "s", ask, 8, { tools })).toMatchObject({ content: "OK" });
       expect(forms()).toEqual([newer, { max_tokens: 8 }]);
+    });
+
+    it("the refusal may be a 422, as well as a 400", async () => {
+      server(["max_completion_tokens"], (f) => `unknown field ${f}`, 422);
+      expect(await chatCompletion(own, "s", ask, 8)).toMatchObject({ content: "OK" });
+      expect(forms()).toEqual([newer, { max_tokens: 8 }]);
+    });
+
+    it.each([401, 402, 403, 404, 409, 413, 429, 500, 503])("the same words with a %i stay one request", async (status) => {
+      server(["max_completion_tokens"], (f) => `unknown field ${f}`, status);
+      await expect(chatCompletion(own, "s", ask, 8)).rejects.toMatchObject({ status });
+      expect(forms()).toEqual([newer]);
     });
 
     it("the claim lost between the two requests: the second one is not sent", async () => {

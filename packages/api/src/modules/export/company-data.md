@@ -15,6 +15,6 @@ leaves out private names, descriptions and instructions (templates/team-file.ts)
 The web app saves that text unchanged as a file of its own, writes its name into the data file, and says it when there is none.
 
 Not in it: chats (each person gets the own ones, user/personal-export.ts), what a run was given and how it reasoned, records of tools and
-costs, pictures an agent made (media/media-assets.ts), deals, connections, keys, instruction texts of the agents and vectors of the memory.
+costs, pictures and sounds an agent made (media/media-assets.ts), deals, connections, keys, instruction texts of the agents and vectors of the memory.
 
 Every text passes lib/export-mask.ts. It masks what looks like a key or a password. It cannot see a password that is written as an ordinary word.

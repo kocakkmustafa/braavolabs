@@ -61,6 +61,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
 
+- **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
+  owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
+  reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
+  whether its agents may keep something: one entry, five minutes, can be taken back. A step that starts
+  can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
+  which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
+  there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
@@ -76,6 +84,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
+
+- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
+  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
+  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
+  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
 
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
@@ -101,6 +114,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `GET /api/v1/media/assets/:id`; the agent gets its id. `generate_video` asks Runway for `gen4_turbo`, 2 to 10 seconds, and needs
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
+
+- **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
+  The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
+  agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
+  0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
+  as off. The tool stays closed for every plan. No migration.
 
 ## 2026-07-18
 

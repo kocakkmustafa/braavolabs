@@ -12,7 +12,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { Router } from "express";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, signedWith } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, holdSchema, makeClient, seedRun, seedTenant, type Seed, signedWith } from "./db-harness";
 
 bindEnvToTestDb();
 
@@ -313,27 +313,30 @@ describe.skipIf(!hasTestDb)("ONY-06 durable permissions", () => {
       const { policy, a, b, decide, save, works, revoke } = await people();
       // A call that is already running keeps its answer; the revoke waits for it and then ends everything.
       const [p, q, theirs] = [await save(a), await save(a), await save(b)];
-      let revoking!: Promise<boolean>;
-      await transact(async tx => {
-        expect(await policy.checkPermission(tx, q.scope, q.id)).toBe(true);
-        revoking = revoke(a, p.id);
-        expect(await settled(revoking)).toBe(false);
-        expect(await works(theirs)).toBe(true);
-      });
-      expect(await revoking).toBe(true);
-      expect([await works(p), await works(q), await works(theirs)]).toEqual([false, false, true]);
+      const letSchemaGo = await holdSchema(db); // others read the same tables while these transactions are open
+      try {
+        let revoking!: Promise<boolean>;
+        await transact(async tx => {
+          expect(await policy.checkPermission(tx, q.scope, q.id)).toBe(true);
+          revoking = revoke(a, p.id);
+          expect(await settled(revoking)).toBe(false);
+          expect(await works(theirs)).toBe(true);
+        });
+        expect(await revoking).toBe(true);
+        expect([await works(p), await works(q), await works(theirs)]).toEqual([false, false, true]);
 
-      // The other way round: a check or a claim that meets an open revoke waits and is refused.
-      const [r, s, open] = [await save(a), await save(a), await decide(a)];
-      let checking!: Promise<boolean>;
-      let claiming!: Promise<boolean>;
-      await transact(async tx => {
-        expect(await policy.revokePermission(tx, { tenantId: seed.tenantId, userId: a }, r.id)).toBe(true);
-        checking = works(s);
-        claiming = open.claim();
-        expect(await settled(Promise.race([checking, claiming]))).toBe(false);
-      });
-      expect([await checking, await claiming]).toEqual([false, false]);
+        // The other way round: a check or a claim that meets an open revoke waits and is refused.
+        const [r, s, open] = [await save(a), await save(a), await decide(a)];
+        let checking!: Promise<boolean>;
+        let claiming!: Promise<boolean>;
+        await transact(async tx => {
+          expect(await policy.revokePermission(tx, { tenantId: seed.tenantId, userId: a }, r.id)).toBe(true);
+          checking = works(s);
+          claiming = open.claim();
+          expect(await settled(Promise.race([checking, claiming]))).toBe(false);
+        });
+        expect([await checking, await claiming]).toEqual([false, false]);
+      } finally { await letSchemaGo(); }
 
       // Raced freely, nothing survives and nothing deadlocks.
       for (let i = 0; i < 5; i++) {

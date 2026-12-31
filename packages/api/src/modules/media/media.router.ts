@@ -11,7 +11,7 @@
  *   POST   /generate            maliyet-ack zorunlu üretim
  *   GET    /generations         tenant geçmişi
  *   GET    /generations/:id     tek kayıt (cross-tenant 404)
- *   GET    /assets/:id          a picture an agent made (media-assets.ts)
+ *   GET    /assets/:id          a picture or a sound an agent made (media-assets.ts)
  *   /caller-grants              EK1-06: models an installation may use (caller-grants.ts)
  *   /phone-installations        EK1-06: the lasting key of a phone (phone-installations.ts)
  */

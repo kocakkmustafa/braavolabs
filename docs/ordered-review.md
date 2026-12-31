@@ -32,7 +32,8 @@ starts by itself is checked at the step only. None of this gives a right: the st
 1. The run reaches the step. The step gate (`requireStepApproval`) parks the run as `WAITING_APPROVAL` / `NEEDS_APPROVAL`,
    writes `resume_cursor`, creates the `ordered_step_reviews` row and notifies the first reviewer.
 2. The reviewer whose turn it is calls `GET /api/v1/pipelines/ordered-reviews/:runId?deviceId=&keyId=`. It returns the card
-   (everything the signature covers, see below) and the exact fields to sign for each decision.
+   (everything the signature covers, see below), the exact fields to sign for each decision and the text the signed hash
+   is made of (`signedText`).
 3. That reviewer calls `POST /api/v1/pipelines/ordered-reviews/:runId/decide` with
    `{ stepIndex, position, challenge, decision, envelope }`. The signature is checked against their live key.
 4. A rejection cancels the run. The last approval resumes and re-enqueues it, unless another approval is still open.
@@ -56,7 +57,7 @@ the step starts, the step is not started: its reviewers are asked again (`.asked
 
 ## What the signatures cover
 
-`actionHash` is a SHA-256 (`ordered-review.v3`) of:
+`actionHash` is a SHA-256 (`ordered-review.v4`, see "The signed text") of:
 
 - the whole plan, and the agent that will run the step: its id, name, role, prompt, tool list, model, token limit, autonomy
   and model mode;
@@ -64,11 +65,11 @@ the step starts, the step is not started: its reviewers are asked again (`.asked
   it reads, and the company name;
 - the models that may answer: the company's model settings and its providers in failover order, with their addresses;
 - its connector tools: name, title, description, parameters and server of each (all of them are on the card);
-- the number of the attempt.
+- the run, the position of the step and the number of the attempt.
 
-The input and memory values enter it through an HMAC with the server's `JWT_SECRET`, so nobody can test guesses of a hidden
-value against it. Rotating that secret therefore voids every open review, and a signed
-step that is parked cannot go on.
+A value that the card hides, the full address of a provider and what identifies a connector enter it through an HMAC with the
+server's `JWT_SECRET`, so nobody can test guesses of them against it. Rotating that secret therefore voids every open review
+that has one of these, and a signed step of such a review that is parked cannot go on.
 
 It is computed on the server; the signed envelope only carries it. A change to any of these voids the signatures: the review
 can no longer be signed or spent, and the run needs a new start. While the step works, the agent loop refuses a model outside
@@ -79,6 +80,37 @@ The card shows the same values with the redaction of the run view. A text longer
 `cut`; its `sha256` is the digest of the whole value. A hidden value is marked `redacted` and has no digest (`sha256` null).
 The card names the providers whose key is the owner's own. `changed` on a closed review means that the values shown now are
 not the ones that were signed.
+
+### The signed text
+
+The card to sign has `signedText: { version: 4, text }`. `text` is JSON in one fixed form: no spaces, the keys of every object
+sorted by their UTF-16 units, strings and numbers as `JSON.stringify` writes them. The hash is
+
+    actionHash = "v1:" + hex(SHA-256(UTF-8("ordered-review.v4\n" + text)))
+
+A client that shows a card and signs it can check, in this order:
+
+1. The hash of `text`, computed as above, is the `actionHash` in the fields to sign.
+2. `text`, parsed and written again in the fixed form, is the same text (no key twice, nothing else in it).
+3. Every part is what the card shows. `runId`, `stepIndex`, `attempt`, `step`, `agent`, `companyName` and `inputFrom` are equal to
+   those of the card. `input`, each of `memory` (same order, same `key`) and the `parameters` of each connector are
+   `{ sha256 }` with the card's `sha256`, or, exactly where the card says `redacted`, `{ hmac, shown: { sha256 } }`, where
+   `shown.sha256` is the digest of what the card shows of it. `models` has the card's fields; `ownerProviders` can also be `null`,
+   where the card has an empty list. `connectors` have the card's `name`, `title`, `description` and `server`.
+
+The digest of a value is the SHA-256 of its fixed form; for a text on the card that is not cut this is the form of the string
+itself, or of the parsed JSON when the value was not a string.
+
+What cannot be compared with the card: `planHash` (SHA-256 of `ordered-review.plan.v1\n` and the fixed form of the plan),
+`memberInput` (whether a member of the workspace typed the input), and the `hmac` values: of a hidden value, of the full address
+of a provider (`address`, `null` without one) and of a connector as a whole (`source`). Each `hmac` is made for its place in
+this run, step and attempt, so equal values cannot be recognised elsewhere.
+
+`signedText` is only in the card to sign, not in `/view`. It is `null` for a review that was issued before version 4
+(`ordered-review.v3`): that one keeps its hash, can be signed and spent as before, and the next review of the step has the text.
+A server from before version 4 does not send the field, and refuses a review that was issued with version 4: before going back
+to such a release stop the runs that wait on a review. `packages/api/src/modules/pipeline/__tests__/ordered-review-v4.json` is a
+card with its text and hash to test a client with.
 
 Not covered: what a tool does on the other side, and what a model answers.
 

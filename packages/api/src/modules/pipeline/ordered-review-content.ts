@@ -38,6 +38,12 @@ export function groupOf(steps: readonly Step[], stepIndex: number): number[] {
   return steps.flatMap((s, i) => s.order === steps[stepIndex]?.order ? [i] : []);
 }
 
+/** Names of the steps whose results are this step's input. None: it gets the run's own input. */
+export function inputSteps(steps: readonly Step[], stepIndex: number): string[] {
+  const start = groupOf(steps, stepIndex)[0];
+  return start > 0 ? groupOf(steps, start - 1).map(i => steps[i].name) : [];
+}
+
 /**
  * The steps that must have completed before this one may start: every earlier group, then of its own group the steps
  * without reviewers and the reviewed ones before it. The runner starts them in exactly this order (runner.ts).
