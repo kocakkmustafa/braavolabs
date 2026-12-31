@@ -190,7 +190,7 @@ export default function PipelinesPage() {
       {/* ── Page head ── */}
       <div className="bv-page-head mb-6">
         <div>
-          <p className="bv-micro mb-1" style={{ color: "var(--bv-steel-mid)" }}>{uiText("md076a8cff280")}</p>
+          <p className="bv-micro mb-1">{uiText("md076a8cff280")}</p>
           <h1 className="bv-headline" style={{ color: "var(--color-on-surface)" }}>
             {t("app.pipelines.title")}
           </h1>
@@ -258,6 +258,7 @@ export default function PipelinesPage() {
           />
         </div>
         <select
+          aria-label={t("app.pipelines.nlCompanyLabel")}
           value={filterCompany}
           onChange={(e) => setFilterCompany(e.target.value)}
           className="px-4 py-2.5 rounded-xl text-sm outline-none"
@@ -470,7 +471,7 @@ export default function PipelinesPage() {
                 </span>
               </div>
               <div>
-                <p className="bv-micro" style={{ color: "var(--bv-steel-mid)" }}>{uiText("m6c64bc8fd052")}</p>
+                <p className="bv-micro">{uiText("m6c64bc8fd052")}</p>
                 <h2 className="bv-title">{t(codeForm ? "app.pipelines.codeJob.title" : "app.pipelines.nlTitle")}</h2>
               </div>
               <button

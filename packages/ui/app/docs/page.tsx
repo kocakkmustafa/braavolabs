@@ -107,7 +107,6 @@ export default function DocsIndexPage() {
                     key={doc.slug}
                     href={`/docs/${doc.slug}`}
                     className="bv-glass flex flex-col p-6 cursor-pointer group no-underline"
-                    aria-label={runtimeCopy("ma735f1949098", { value0: doc.title })}
                   >
                     <div className="flex items-center justify-between mb-4">
                       <div

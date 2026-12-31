@@ -24,7 +24,7 @@
   --color-primary-container:       #3B82F6;
   --color-primary-fixed:           #93C5FD;
   --color-primary-fixed-dim:       #3B82F6;
-  --color-on-primary:              #FFFFFF;
+  --color-on-primary:              #0B1220;
   --color-on-primary-container:    #DBEAFE;
   --color-on-primary-fixed:        #FFFFFF;
   --color-inverse-primary:         #2563EB;
@@ -90,6 +90,7 @@ html.light {
   --color-primary:                 #006880;
   --color-primary-container:       #93C5FD;
   --color-on-primary:              #ffffff;
+  --color-primary-fixed:           #1D4ED8;
   --color-on-primary-container:    #001f28;
 
   --color-secondary:               #2563EB;
@@ -1141,6 +1142,7 @@ html.light .bv-fpill { background: rgba(15,23,42,0.02); border-color: rgba(15,23
 html.light .bv-fpill.active { color: #006880; border-color: rgba(0,104,128,0.45); background: rgba(0, 104, 128, 0.08); }
 .bv-fpill-count { font-family: var(--bv-font-mono); font-size: 10px; color: var(--color-outline); padding: 0 5px; border-radius: 4px; background: rgba(255,255,255,0.04); }
 .bv-fpill.active .bv-fpill-count { background: rgba(59,130,246,0.10); color: #60A5FA; }
+html.light .bv-fpill.active .bv-fpill-count { color: #006880; }
 
 /* ───── Avatar ───── */
 .bv-avatar {
@@ -1309,6 +1311,12 @@ html.light .bv-metric-delta.neutral { background: rgba(15,23,42,0.04); }
 .bv-runs-row:not(.bv-runs-head):hover { background: rgba(59,130,246,0.04); }
 .bv-runs-pipeline { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--color-on-surface); }
 .bv-runs-pipeline .material-symbols-outlined { color: var(--color-outline); font-size: 16px; }
+.bv-runs-row:not(.bv-runs-head) { position: relative; }
+/* The name cell wraps the link: without this a long name widens it and pushes the other columns out. */
+.bv-runs-row > :first-child { min-width: 0; }
+.bv-runs-link { text-decoration: none; }
+.bv-runs-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.bv-runs-row:has(.bv-runs-link:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: -2px; }
 .bv-runs-company { color: var(--color-on-surface-variant); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bv-runs-started { font-family: var(--bv-font-mono); font-size: 12px; color: var(--color-outline); }
 
@@ -1549,3 +1557,9 @@ body { padding-bottom: var(--cookie-banner-h, 0px); }
   .bv-cookie-banner > div { gap: 8px !important; }
   .bv-cookie-banner button { flex: 1 1 0; min-width: 0; padding: 8px 10px !important; font-size: 12px !important; }
 }
+
+/* A permalink is hidden until the pointer is on its heading: with the keyboard on it, it shows. */
+h2 a[href^="#"]:focus-visible { opacity: 1 !important; }
+
+/* A logo mark is a picture: drawn from an attribute, it is no part of the words of its link. */
+.bv-mark::before { content: attr(data-mark); }

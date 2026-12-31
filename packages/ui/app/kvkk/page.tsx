@@ -157,7 +157,7 @@ export default function KvkkPage() {
                 <p className="bv-caption">{uiText("md16b7b8e76f6")}{" "}
                   <a
                     href="mailto:kvkk@braavolabs.com"
-                    className="text-primary hover:underline transition-colors"
+                    className="text-primary underline transition-colors"
                   >
                     kvkk@braavolabs.com
                   </a>{" "}{uiText("md2e44bfde665")}</p>
