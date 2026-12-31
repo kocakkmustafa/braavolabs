@@ -264,6 +264,21 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
   }
   const refused = { statusCode: 409, code: "RECIPIENT_SUPPRESSED" };
 
+  it("the link pressed several times at the same moment: every press gets the page, the address stands on the list once", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const { answer } = await t.enroll();
+    const { suppressEmail } = await import("../../lib/email-suppression");
+    // Addresses of their own as well, so that there are enough first presses for two to meet.
+    const addresses = [t.contact.email!, ...Array.from({ length: 9 }, (_, i) => `press-${i}-${t.userId}@example.invalid`)];
+    for (const address of addresses) await Promise.all(Array.from({ length: 4 }, () => followLink(t.tenantId, address)));
+    const rows = await db.emailSuppression.findMany({ where: { tenantId: t.tenantId } });
+    expect(rows.map((r) => r.email).sort()).toEqual(addresses.map((a) => a.toLowerCase()).sort());
+    expect((await t.row(answer.id)).status).toBe("UNSUBSCRIBED");
+    // A later reason does not replace the first one.
+    await runWithTenant(t.tenantId, () => suppressEmail(t.tenantId, addresses[0]!, "BOUNCE"));
+    expect(await db.emailSuppression.findMany({ where: { tenantId: t.tenantId, email: rows[0]!.email } })).toMatchObject([{ reason: "UNSUBSCRIBE" }]);
+  }, 60_000);
+
   it("the link in a mail: what was enrolled for that address ends, also when the contact has another one by now", async () => {
     const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
     const first = t.contact.email!;

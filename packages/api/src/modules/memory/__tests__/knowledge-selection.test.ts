@@ -329,6 +329,79 @@ describe("knowledge selection bridge", () => {
       expect(await ask(query)).toBeNull();
     });
 
+    const lease = [
+      "The lease of the office ends on 31 March 2027.",
+      "Rent: 900 a month.",
+      "Office of Ms O'Brien: second floor.",
+      "Launch party on Friday.",
+      "Budget 2026: 300.",
+      "Kira bedeli 450 birimdir.",
+      "Ankara'daki ofis 12 kişiliktir.",
+      "Kurs salı günü başlar.",
+      "Die Miete beträgt 700.",
+      "Adresse : 5 rue Verte.",
+      "Contratto dell'anno 2025.",
+      "El alquiler es de 800.",
+      "Аренда 650 в месяц.",
+      "租金为七百。",
+      "家賃は八万円。",
+      "임대료는 500 입니다.",
+    ].join("\n");
+
+    it.each([
+      "launch budget",
+      "What is the launch budget?",
+      "budget 2027",
+      "Is the office heated?",
+      "rent deposit",
+      "Kira sözleşmesi nerede?",
+      "Ankara bütçesi ne kadar?",
+      "Kurs ücreti ne kadar?",
+      "Wie hoch ist die Kaution der Miete?",
+      "¿Cuál es la fianza del alquiler?",
+      "Где договор аренды?",
+      "租金押金是多少？",
+    ])("one word of two is no answer: %s", async query => {
+      expect(await ask(query, lease)).toBeNull();
+    });
+
+    it.each([
+      ["office lease", 1],
+      ["When does the lease end?", 1],
+      ["How long is the lease?", 1],
+      ["What's the rent?", 2],
+      ["How much is the rent?", 2],
+      ["I don't know the rent, what’s it?", 2],
+      ["Where is O’Brien's office?", 3],
+      ["What day is the party?", 4],
+      ["Which year is the budget for?", 5],
+      ["Kira ne kadar?", 6],
+      ["Ankara'da ofis var mı?", 7],
+      ["Kurs hangi gün başlıyor?", 8],
+      ["Kurs ne zaman başlayacak?", 8],
+      ["Wie hoch ist die Miete?", 9],
+      ["Quelle est l'adresse, s'il vous plaît ?", 10],
+      ["Qual è il contratto dell’anno?", 11],
+      ["¿Cuánto es el alquiler, por favor?", 12],
+      ["Какова аренда?", 13],
+      ["请问租金是多少？", 14],
+      ["家賃はいくらですか？教えてください", 15],
+      ["임대료는 얼마인가요?", 16],
+    ])("the words around the subject do not count: %s", async (query, line) => {
+      expect((await ask(query, lease))?.citation.line).toBe(line);
+    });
+
+    it("two words are no answer to a question of five", async () => {
+      expect(await ask("Is the deposit for the office lease insured and refundable?", lease)).toBeNull();
+    });
+
+    it("another tense is the same word, a word that only looks like it is not", async () => {
+      const content = "The hangar door is green.\nBanka yazar.\nKapı kapandı.";
+      expect(await ask("hanger door", content)).toBeNull();
+      expect((await ask("Kapı ne zaman kapanacak?", content))?.citation.line).toBe(3);
+      expect(await ask("Banka kapanacak mı?", content)).toBeNull();
+    });
+
     it("prefers the typed words as written, then the line that shares most words", async () => {
       const content = "budget draft\nTravel budget\nTravel budget approval date";
       expect((await ask("Travel budget", content))?.citation.line).toBe(2);

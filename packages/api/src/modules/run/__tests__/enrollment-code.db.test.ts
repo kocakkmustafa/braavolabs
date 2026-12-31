@@ -240,6 +240,39 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     }
   });
 
+  it("sends ten to one login and thirty to one person in any 24 hours, and leaves a third for another login", async () => {
+    const me = await person();
+    const [one, other] = [signIn(me), signIn(me)];
+    const all = async (p: Person, hours: number) => {
+      let sent = 0;
+      for (let h = 0; h < hours; h++) {
+        for (let i = 0; i < 6; i++) if ((await (await computer(p)).ask()).status === 202) sent++;
+        await pass(61);
+      }
+      return sent;
+    };
+    // One login asks hour after hour, with its id and then without it.
+    expect(await all(one, 5)).toBe(10);
+    expect(await all(me, 5)).toBe(10);
+    expect(await all(other, 3)).toBe(10);
+    // The person's thirty are out, for a new login too, until the first ones are a day old.
+    expect(await asks(await computer(signIn(me)), 1)).toEqual([429]);
+    expect(await asks(await computer(await person()), 1)).toEqual([202]);
+    await pass(24 * 60 - 13 * 61 - 1);
+    expect(await asks(await computer(one), 1)).toEqual([429]);
+    await pass(1);
+    expect(await asks(await computer(one), 6)).toEqual([202, 202, 202, 202, 202, 429]);
+    expect(sendEmail).toHaveBeenCalledTimes(36);
+  });
+
+  it("keeps the list for the whole day, not only for the hour", async () => {
+    const { redis } = await import("../../../lib/redis");
+    const before = new Set(await redis.keys("executor:enroll-code-mails:*"));
+    await (await computer(await person())).ask();
+    const [key] = (await redis.keys("executor:enroll-code-mails:*")).filter(k => !before.has(k));
+    expect(await redis.pttl(key!)).toBeGreaterThan(23 * 3_600_000);
+  });
+
   it("does not count what the person's limit refused against the key", async () => {
     const p = await person();
     for (let k = 0; k < 3; k++) {
