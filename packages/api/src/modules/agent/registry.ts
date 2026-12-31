@@ -3,13 +3,14 @@ import { companyScope, webhookId } from "../external/webhook";
 import { executionControlEnabled, retryStopEnabled } from "../external/adapters/types";
 import { listAgentTargets, TARGET_LIST_TOOL, targetListEnabled } from "../external/agent-targets";
 import { prisma } from "../../lib/db";
+import { errorForLog } from "../../lib/error-log";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
 import { withMemoryTool } from "../memory/access";
 import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
-  IMAGE_DEFAULT_SIZE, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_TIMEOUT_MS,
+  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_TIMEOUT_MS, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
   callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
   normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderJson,
 } from "./paid-tools";
@@ -1016,7 +1017,7 @@ registerTool({
 
 registerTool({
   name: "content_generate_image_prompt",
-  description: "Generate an image generation prompt for DALL-E, Midjourney, or similar tools.",
+  description: "Generate a prompt for an image generation tool.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -1210,24 +1211,25 @@ registerTool({
 
 registerTool({
   name: "generate_image",
-  description: "Generate an image using AI (DALL-E / Midjourney / Flux). Requires OPENAI integration. Returns image URL or indicates missing integration.",
+  description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
   inputSchema: {
     type: "object" as const,
     properties: {
       prompt: { type: "string", description: "Image generation prompt" },
       style: { type: "string", description: "Style hint: realistic, cartoon, abstract, etc." },
-      size: { type: "string", enum: ["1024x1024", "1792x1024", "1024x1792"], description: "Image dimensions" },
+      size: { type: "string", enum: [...IMAGE_SIZES], description: "Image dimensions" },
       companyId: { type: "string", description: "Company ID for integration lookup" },
     },
     required: ["prompt", "companyId"],
   },
   // PR-4b: estimateCostUsd + moneyTouching + paidBy. paidExternalCall stays (the plan tier, the ungoverned paths and the B3 refusal read it).
-  // description and inputSchema are unchanged (the model sees the same tool as before).
   meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateImageUsd },
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
-    // the SAME normaliser the estimate prices: what is sent is what was priced (an unknown / missing size is sent as the default)
+    // the SAME normaliser the estimate prices: what is sent is what was priced
     const n = normalizeImageInput(input);
+    const tenantId = getToolCallContext()?.tenantId;
+    if (!tenantId) throw new Error("No workspace to keep the picture for");
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "OPENAI");
     if (!creds) {
@@ -1235,45 +1237,48 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "OPENAI",
         message: "OpenAI integration not configured. Please add your OpenAI API key in Settings > Integrations.",
-        draft: { prompt: n.prompt, style: n.style, size: n.size ?? undefined, note: "Image will be generated once OpenAI is connected" },
+        draft: { prompt: n.prompt, size: n.size, note: "Image will be generated once OpenAI is connected" },
       };
     }
-    // Real OpenAI DALL-E call (PR-4b: timeout; HTTP refusal = FAILED, timeout / dropped connection / unreadable answer = UNKNOWN; no provider text returned)
+    // PR-4b: timeout; HTTP refusal = FAILED, timeout / dropped connection / unreadable answer = UNKNOWN; no provider text returned
     const call = await callProvider("https://api.openai.com/v1/images/generations", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}` },
-      body: JSON.stringify({
-        model: "dall-e-3",
-        prompt: n.style ? `${n.prompt}. Style: ${n.style}` : n.prompt,
-        size: n.size ?? IMAGE_DEFAULT_SIZE,
-        n: 1,
-      }),
+      body: JSON.stringify({ model: IMAGE_MODEL, prompt: n.prompt, size: n.size, quality: IMAGE_QUALITY, output_format: "jpeg", n: 1 }),
     }, IMAGE_TIMEOUT_MS);
     if (!call.ok) return call.failure;
     const body = await readProviderJson(call.response);
     if (!body.ok) return body.failure;
-    const first = (body.data.data as Array<{ url?: unknown; revised_prompt?: unknown }> | undefined)?.[0];
-    return { status: "COMPLETED", imageUrl: first?.url, revisedPrompt: first?.revised_prompt };
+    // The answer holds the picture itself. It is paid from here on: without it the outcome is unknown, never "completed".
+    const base64 = (body.data.data as Array<{ b64_json?: unknown } | null> | undefined)?.[0]?.b64_json;
+    if (typeof base64 !== "string") return { status: "UNKNOWN", error: "the provider's answer held no picture" };
+    const { keepPicture } = await import("../media/media-assets");
+    const kept = await keepPicture({ tenantId, companyId }, base64).catch((err: unknown) => {
+      logger.error({ errInfo: errorForLog(err), companyId }, "A generated picture could not be kept");
+      return null;
+    });
+    if (!kept) return { status: "UNKNOWN", error: "the picture was made, but could not be kept" };
+    return { status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString() };
   },
 });
 
 registerTool({
   name: "generate_video",
-  description: "Generate a video using AI (Runway / Pika). Requires RUNWAY integration. Returns video URL or indicates missing integration.",
+  description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and the https address of the picture. The answer holds the id of the task, not the video.",
   inputSchema: {
     type: "object" as const,
     properties: {
-      prompt: { type: "string", description: "Video generation prompt" },
-      duration: { type: "number", description: "Duration in seconds (4-16)" },
-      imageUrl: { type: "string", description: "Optional: source image URL for image-to-video" },
+      prompt: { type: "string", description: "What happens in the video, up to 1000 characters" },
+      duration: { type: "number", description: "Duration in seconds (2-10)" },
+      imageUrl: { type: "string", description: "https address of the picture the video starts with" },
       companyId: { type: "string", description: "Company ID for integration lookup" },
     },
-    required: ["prompt", "companyId"],
+    required: ["prompt", "imageUrl", "companyId"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateVideoUsd },
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
-    // the SAME normaliser the estimate prices: the duration is clamped to 4-16 s (fractions round up; none = 5) before it is sent
+    // the SAME normaliser the estimate prices: the duration is clamped to 2-10 s (fractions round up; none = 5) before it is sent
     const n = normalizeVideoInput(input);
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "RUNWAY");
@@ -1288,17 +1293,13 @@ registerTool({
     const call = await callProvider("https://api.dev.runwayml.com/v1/image_to_video", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}`, "X-Runway-Version": "2024-11-06" },
-      body: JSON.stringify({
-        model: "gen3a_turbo",
-        promptText: n.prompt,
-        duration: n.durationSec,
-        ...(n.imageUrl ? { promptImage: n.imageUrl } : {}),
-      }),
+      body: JSON.stringify({ model: VIDEO_MODEL, promptImage: n.imageUrl, promptText: n.prompt, ratio: VIDEO_RATIO, duration: n.durationSec }),
     }, VIDEO_TIMEOUT_MS);
     if (!call.ok) return call.failure;
     const body = await readProviderJson(call.response);
     if (!body.ok) return body.failure;
-    return { status: "COMPLETED", taskId: body.data.id, message: "Video generation started. Poll for completion." };
+    if (typeof body.data.id !== "string") return { status: "UNKNOWN", error: "the provider's answer named no task" };
+    return { status: "COMPLETED", taskId: body.data.id, message: "Video generation started at Runway. No tool here fetches the finished video." };
   },
 });
 

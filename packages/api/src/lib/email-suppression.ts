@@ -127,16 +127,13 @@ export async function optOutAddress(tenantId: string, email: string): Promise<nu
   return ended;
 }
 
-/** Idempotent: an existing row keeps its original reason. */
+/** Idempotent, also when two ask at the same moment: an existing row keeps its original reason. */
 export async function suppressEmail(
   tenantId: string,
   email: string,
   reason: SuppressionReason,
 ): Promise<void> {
   const normalized = normalizeEmail(email);
-  await prisma.emailSuppression.upsert({
-    where: { tenantId_email: { tenantId, email: normalized } },
-    create: { tenantId, email: normalized, reason },
-    update: {},
-  });
+  // One statement (ON CONFLICT DO NOTHING). An upsert reads first, so the second of two at once ran into the unique key.
+  await prisma.emailSuppression.createMany({ data: [{ tenantId, email: normalized, reason }], skipDuplicates: true });
 }

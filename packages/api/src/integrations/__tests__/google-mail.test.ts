@@ -272,6 +272,19 @@ describe("the daily number", () => {
     }
   });
 
+  it("a computer code that did not leave gives back both its places, and its counter names nobody", async () => {
+    vi.stubEnv("ACCOUNT_MAIL_DAILY_CAP", "10");
+    answerSend = () => new Response(null, { status: 403 });
+    for (let i = 0; i < 5; i++) expect(await reason(sendAccountEmail("connect", mail))).toBe("http_403");
+    answerSend = () => Response.json({ id: "g-1" });
+    for (let i = 0; i < 3; i++) await sendAccountEmail("connect", { ...mail, to: `person-${i}@example.test` });
+    const refused = await sendAccountEmail("connect", mail).catch((err: unknown) => err);
+    expect(refused).toMatchObject({ reason: "daily_cap" });
+    expect(accountMailMayArrive(refused)).toBe(false);
+    expect(places).toHaveLength(3);
+    expect([...perAddress.keys()]).toEqual(["account-mail:google:kind:connect"]);
+  });
+
   it("one address gets ten address checks a day, without a pause", async () => {
     for (let i = 0; i < 10; i++) await sendAccountEmail("verify", mail);
     expect(await reason(sendAccountEmail("verify", mail))).toBe("address_cap");

@@ -2182,6 +2182,7 @@
       "limitReached": "Esta ejecución se detuvo porque se alcanzó un límite de gasto.",
       "stepLimitReached": "Se alcanzó un límite de gasto.",
       "loopLimitReached": "Se alcanzó el límite de lo que los agentes pueden hacer en una sola ejecución. El trabajo ya realizado puede haber costado dinero. Revísalo antes de iniciar el trabajo como una nueva ejecución.",
+      "loopLimitsChanged": "Los límites de turnos de IA y de mensajes se cambiaron después de que comenzara esta ejecución, así que no puede continuar. El trabajo ya realizado puede haber costado dinero. Revísalo antes de iniciar el trabajo como una nueva ejecución.",
       "expired": "Esta oferta caducó y no se inició nada. Cierra esta ventana y vuelve a iniciar para obtener una nueva.",
       "noticeTitle": "Problema al iniciar la ejecución",
       "malformed": "No se pudo leer el límite de costo de esta ejecución. No se inició nada. Recarga la página e inténtalo de nuevo.",

@@ -134,6 +134,14 @@ describe("a stored text of a run", () => {
   });
 });
 
+describe("a run stopped because its ceilings changed", () => {
+  it.each(locales)("%s says that, on the run and on its step, in its own words", locale => {
+    const text = "Step failed: Provider spend blocked: the limits of AI turns and messages were changed after this run had begun. Start the job as a new run to go on.";
+    for (const kind of ["run", "step", "note"] as const)
+      expect(saidRefusal(kind, text, { code: "CALL_NOT_SENT", params: {} }, say(locale), locale)).toEqual({ said: messages(locale).app.runCost.loopLimitsChanged, detail: null });
+  });
+});
+
 describe("a refused request", () => {
   const failure = (over: Record<string, unknown>) => useLocalizedFailure()(Object.assign(new Error("PRIVATE"), over), "Action failed");
   it("says the refusal instead of the general failure", () => {
