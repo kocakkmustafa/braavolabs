@@ -7,6 +7,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
+  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
+  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
+  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
   hears `sent`, the step and the audit say that the effect was not checked, its output has

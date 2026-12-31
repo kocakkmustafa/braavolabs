@@ -3,8 +3,9 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { canonicalize } from "../approval/exact-action";
-import { companyModels, digest, loadConnectors, loadModels, receivedFrom, stepsBefore, type Received, type SignedConnector,
-  type SignedModels } from "./ordered-review-content";
+import { publicStepInput } from "../run/effect-input";
+import { companyModels, connectorTitle, digest, inputSteps, loadConnectors, loadModels, receivedFrom, stepsBefore, type Received,
+  type SignedConnector, type SignedModels } from "./ordered-review-content";
 import { verifyOrderedSigner } from "./ordered-review-signer";
 
 // Private evidence only. Caller owns a tenant transaction and must authenticate
@@ -64,7 +65,7 @@ export function planHash(plan: unknown) {
 
 /** What the reviewers sign: the plan, the agent that will execute the step and everything the step will work with. */
 export type ReviewContent = {
-  plan: unknown; agent: ReviewedAgent;
+  runId: string; stepIndex: number; plan: unknown; agent: ReviewedAgent;
   /** 1 for the first review of the step in this run, one more each time a cut attempt is reviewed again. */
   attempt: number;
   received: Received; models: SignedModels; connectors: SignedConnector[];
@@ -74,17 +75,60 @@ export type ReviewContent = {
  * A value inside the signed hash. Keyed with the server's own key: the card hides a private value (the text of a supervised
  * computer effect), and with a plain digest a reviewer could find a short one by trying.
  */
-function sealed(value: unknown): string {
+function sealed(domain: string, value: unknown): string {
   const key = process.env.JWT_SECRET;
   if (!key) deny();
-  return createHmac("sha256", key).update("ordered-review.value.v1\n").update(canonicalize(value ?? null)).digest("hex");
+  return createHmac("sha256", key).update(`ordered-review.value.${domain}\n`).update(canonicalize(value)).digest("hex");
 }
 
-export function reviewHash({ plan, agent, attempt, received, models, connectors }: ReviewContent) {
+/**
+ * Exactly what the reviewers' hash is made of (docs/ordered-review.md, "The signed text"). The card to sign carries it, so a
+ * phone can compute the hash itself and compare every part with what it shows. It says no more than the card does: a value
+ * that is shown stands here by the digest the card names, one that is hidden (also the rest of an address, and what else
+ * tells one connector from another) only by a keyed one. That one is made for this place in this attempt alone: the same
+ * value anywhere else gives another, so nobody can try a guess by having it reviewed.
+ */
+export function signedText({ runId, stepIndex, plan, agent, attempt, received, models, connectors }: ReviewContent): string {
+  const hidden = (place: string, value: unknown) => sealed("v2", [runId, stepIndex, attempt, place, value ?? null]);
+  const named = (place: string, value: unknown) => {
+    const open = publicStepInput(value);
+    return open === value ? { sha256: digest(value) } : { hmac: hidden(place, value), shown: { sha256: digest(open) } };
+  };
+  const sorted = planSteps(plan);
+  const step = sorted[stepIndex];
+  return canonicalize({
+    runId, stepIndex, attempt, planHash: planHash(plan),
+    step: step ? { name: step.name, agentRole: step.agentRole, config: step.config ?? null } : null,
+    agent: reviewedAgent(agent), companyName: received.companyName, memberInput: received.memberInput,
+    inputFrom: inputSteps(sorted, stepIndex), input: named("input", received.input),
+    memory: Object.entries(received.memory).map(([key, value]) => ({ key, ...named(`memory:${key}`, value) })),
+    models: { mode: models.mode, autoSelection: models.autoSelection, localEngine: models.localEngine, ownerProviders: models.ownerKeys,
+      providers: models.providers.map(({ provider, model, endpoint, endpointDigest }, i) => ({ provider, model, endpoint,
+        address: endpointDigest === null ? null : { hmac: hidden(`provider:${i}`, endpointDigest) } })) },
+    connectors: connectors.map(({ name, title, profile, description, server, parameters, digest: whole }, i) => ({ name,
+      title: connectorTitle({ title, profile }), description, server, parameters: named(`parameters:${i}`, parameters),
+      source: { hmac: hidden(`connector:${i}`, whole) } })),
+  });
+}
+
+const hashOfText = (text: string) => createHash("sha256").update("ordered-review.v4\n").update(text).digest("hex");
+
+/** What the reviewers of a review that is issued now sign. */
+export const reviewHash = (content: ReviewContent) => hashOfText(signedText(content));
+
+/** The hash of a review that was issued before version 4: it covers the same things and stays valid, but no card can bring its text. */
+export function reviewHashV3({ plan, agent, attempt, received, models, connectors }: ReviewContent) {
+  const value = (v: unknown) => sealed("v1", v ?? null);
   return createHash("sha256").update("ordered-review.v3\n").update(canonicalize({ plan, agent: reviewedAgent(agent), attempt,
-    received: { input: sealed(received.input), memory: Object.fromEntries(Object.entries(received.memory).map(([k, v]) => [k, sealed(v)])),
+    received: { input: value(received.input), memory: Object.fromEntries(Object.entries(received.memory).map(([k, v]) => [k, value(v)])),
       companyName: received.companyName, memberInput: received.memberInput },
     models, connectors })).digest("hex");
+}
+
+/** The text behind a hash, for the card to sign. null: a review from before version 4. */
+export function signedTextOf(content: ReviewContent, actionHash: string): { version: 4; text: string } | null {
+  const text = signedText(content);
+  return hashOfText(text) === actionHash ? { version: 4, text } : null;
 }
 
 export type ReviewScope = z.infer<typeof scope>;
@@ -214,7 +258,7 @@ export async function loadReviewContent(tx: Tx, tenantId: string,
   const agent = await loadReviewedAgent(tx, tenantId, companyId, agentId);
   const history = await tx.runStep.findMany({ where: { runId, run: { tenantId } },
     select: { id: true, stepIndex: true, status: true, output: true, completedAt: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
-  const content: ReviewContent = { plan, agent, attempt,
+  const content: ReviewContent = { runId, stepIndex, plan, agent, attempt,
     received: receivedFrom(run, sorted, stepIndex, history, company.name),
     models: await loadModels(tx, tenantId, companyId, company.config, run.ownerUserId),
     connectors: await loadConnectors(tx, tenantId, agent.tools) };
@@ -267,7 +311,7 @@ export async function lockReviewScope(tx: Tx, tenantId: string, s: ReviewScope, 
     FOR UPDATE OF r FOR SHARE OF p, c`;
   if (!run || runId.startsWith("pr16_")) deny();
   const { content, sorted, history } = await loadReviewContent(tx, tenantId, s);
-  if (reviewHash(content) !== actionHash) deny();
+  if (reviewHash(content) !== actionHash && reviewHashV3(content) !== actionHash) deny();
   const owner = await requesterOf(tx, tenantId, runId);
   const step = sorted[stepIndex];
   if (!step) deny();

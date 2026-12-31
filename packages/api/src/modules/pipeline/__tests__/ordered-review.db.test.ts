@@ -164,7 +164,7 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
 
     for (const scenario of ["reject", "cancel", "expire", "remove", "edit", "advance"]) {
       const request = await setup();
-      const raw = { ...unsigned, runId: request.runId, challenge: (await act(owner, request)).challenge, decision: "REJECTED" };
+      const raw = { ...unsigned, runId: request.runId, actionHash: request.actionHash, challenge: (await act(owner, request)).challenge, decision: "REJECTED" };
       const reject = await sign(raw, k(first));
       const where = { id: request.runId, tenantId };
       if (scenario === "reject") {

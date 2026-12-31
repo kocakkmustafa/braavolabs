@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { publicStepInput } from "../run/effect-input";
 import { deny, isSpent, planSteps, reviewedAgent, type ReviewContent } from "./ordered-review";
-import { connectorTitle, digest, groupOf } from "./ordered-review-content";
+import { connectorTitle, digest, inputSteps } from "./ordered-review-content";
 import { currentReviewScope } from "./ordered-review-gate";
 import { givenDeadlines, reviewWaits } from "./ordered-review-time";
 import { approvalsWait } from "../approval/wait-switch";
@@ -38,7 +38,6 @@ const stateOf = (row: Row) => {
 export async function reviewCard(tx: Tx, tenantId: string, runId: string, row: Row, content: ReviewContent) {
   const steps = planSteps(content.plan);
   const step = steps[row.stepIndex] ?? deny();
-  const start = groupOf(steps, row.stepIndex)[0];
   const { received, models, connectors } = content;
   const members = await tx.companyMember.findMany({ where: { tenantId, id: { in: row.memberships } },
     select: { id: true, userId: true, user: { select: { name: true, email: true } } } });
@@ -56,7 +55,7 @@ export async function reviewCard(tx: Tx, tenantId: string, runId: string, row: R
     agent: reviewedAgent(content.agent),
     companyName: received.companyName,
     // Where the input comes from: the run itself or the steps right before this one.
-    inputFrom: start > 0 ? groupOf(steps, start - 1).map(i => steps[i].name) : [],
+    inputFrom: inputSteps(steps, row.stepIndex),
     input: shown(received.input),
     memory: Object.entries(received.memory).map(([key, value]) => ({ key, ...shown(value) })),
     models: { mode: models.mode, autoSelection: models.autoSelection, localEngine: models.localEngine, ownerProviders: models.ownerKeys ?? [],
