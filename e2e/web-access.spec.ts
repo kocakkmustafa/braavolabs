@@ -246,7 +246,9 @@ for (const path of ["/runs", "/dashboard"]) {
   for (const state of ["none", "loading", "failed"] as const) {
     test(`scan ${path}, runs ${state}`, async ({ page }) => {
       await open(page, path, "dark", undefined, state);
-      await expect(page.locator(".bv-runs-head")).toBeVisible();
+      // what says that the page has settled into this state; the panel of the dashboard drops the list when it cannot load it
+      const sign = state !== "failed" ? page.locator(".bv-runs-head") : path === "/runs" ? page.getByTestId("runs-load-error") : page.getByText(en.surface.loadFailed).first();
+      await expect(sign).toBeVisible();
       if (state !== "loading") await page.waitForLoadState("networkidle");
       expect(await scan(page)).toEqual([]);
     });
