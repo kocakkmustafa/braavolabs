@@ -6,9 +6,9 @@
  * share the same normaliser (the handler sends the normalised value, the estimate prices it); a field of the wrong type is refused
  * (PaidInputError), never "clamped" into something else. A throw here is a refusal in the core (the call is not run, no card).
  *
- * PRICES: every figure below is a named constant and an UPPER-BOUND ESTIMATE. The provider list prices are NOT VERIFIED; they are
- * verified before EXACT_ACTION_APPROVAL is opened (and before the plan tier `paid` is opened, a founder decision). Nothing here
- * runs while the flag is off.
+ * PRICES: every figure below is a named constant and an UPPER-BOUND ESTIMATE. Image and video: read on 2026-12-31 (sources beside
+ * them), never tried with a real call. Speech and research: NOT VERIFIED. All are verified before EXACT_ACTION_APPROVAL is opened
+ * (and before the plan tier `paid` is opened, a founder decision). Nothing here runs while the flag is off.
  */
 import { RESEARCH_LIMITS } from "../research/research-limits";
 import { isDeniedBeforeSend } from "../../lib/egress-rules";
@@ -20,19 +20,37 @@ export class PaidInputError extends Error {
   }
 }
 
-// ── price constants (USD; tahmini üst sınır; liste fiyatı DOĞRULANMADI, bayraktan önce doğrulanır) ──
-/** generate_image (dall-e-3): per image by size. The handler sends no quality field; these are the higher (HD) figures. */
-export const IMAGE_PRICE_USD_BY_SIZE = Object.freeze({ "1024x1024": 0.08, "1792x1024": 0.12, "1024x1792": 0.12 } as const);
-export type ImageSize = keyof typeof IMAGE_PRICE_USD_BY_SIZE;
+// ── models and price constants (USD, upper bounds) ──
+/**
+ * generate_image. gpt-image-2.6-flare costs 30 USD per million image tokens and 5 per million text tokens
+ * (developers.openai.com/api/docs/pricing). OpenAI prints no table per size; its own example of 824 tokens is 0.0247 USD, which others
+ * measured for 1024x1024 at quality "low", and less for the two wider sizes. 0.05 leaves room for twice that. The quality is always
+ * named: without it the provider chooses, and "max" costs about eight times as much. Request form: OpenAI's own client, openai 7.83.0.
+ */
+export const IMAGE_MODEL = "gpt-image-2.6-flare";
+export const IMAGE_QUALITY = "low";
+export const IMAGE_PRICE_USD = 0.05;
+/** A token is at least one byte, so the bytes of the text are never fewer than its tokens. */
+export const IMAGE_TEXT_PRICE_USD_PER_BYTE = 5 / 1_000_000;
+export const IMAGE_PROMPT_MAX_CHARS = 32_000;
+export const IMAGE_SIZES = ["1024x1024", "1536x1024", "1024x1536"] as const;
+export type ImageSize = (typeof IMAGE_SIZES)[number];
 /** The size the handler sends when none (or an unknown one) was given. */
 export const IMAGE_DEFAULT_SIZE: ImageSize = "1024x1024";
-/** A missing or unknown size is priced at the most expensive known size. */
-export const IMAGE_MAX_PRICE_USD = Math.max(...Object.values(IMAGE_PRICE_USD_BY_SIZE));
-/** generate_video (gen3a_turbo): per second of video. */
-export const VIDEO_PRICE_USD_PER_SECOND = 0.1;
-export const VIDEO_MIN_SECONDS = 4;
-export const VIDEO_MAX_SECONDS = 16;
-/** What the handler used before when no duration was given. */
+/** The names of the earlier model, still in stored prompts: the nearest size of today. */
+const EARLIER_IMAGE_SIZES = new Map<string, ImageSize>([["1792x1024", "1536x1024"], ["1024x1792", "1024x1536"]]);
+/**
+ * generate_video. gen4_turbo costs 5 credits of 0.01 USD per second, at least 10 credits (docs.dev.runwayml.com/guides/pricing), what
+ * the ended gen3a_turbo cost. It needs a picture to start from. For text alone Runway has gen4.5 at 12 credits per second: dearer, so it is
+ * not asked for. Request form: Runway's own client, @runwayml/sdk 4.32.0.
+ */
+export const VIDEO_MODEL = "gen4_turbo";
+export const VIDEO_RATIO = "1280:720";
+export const VIDEO_PRICE_USD_PER_SECOND = 0.05;
+export const VIDEO_MIN_SECONDS = 2;
+export const VIDEO_MAX_SECONDS = 10;
+export const VIDEO_PROMPT_MAX_CHARS = 1000;
+/** Used when no duration was given. */
 export const VIDEO_DEFAULT_SECONDS = 5;
 /** text_to_speech (ElevenLabs): per character (UTF-16 unit, `text.length`). */
 export const SPEECH_PRICE_USD_PER_CHAR = 0.0003;
@@ -68,38 +86,42 @@ const requireString = (v: unknown, field: string): string => {
   if (typeof v !== "string") throw new PaidInputError(`${field} must be a string`);
   return v;
 };
+const requirePrompt = (v: unknown): string => {
+  const prompt = requireString(v, "prompt");
+  if (!prompt.trim()) throw new PaidInputError("prompt is empty");
+  return prompt;
+};
 const optionalString = (v: unknown, field: string): string | undefined => (v === undefined || v === null ? undefined : requireString(v, field));
 
 // ── generate_image ──
-export interface NormalizedImageInput { prompt: string; style?: string; size: ImageSize | null }
+export interface NormalizedImageInput { prompt: string; size: ImageSize }
+/** `prompt` is the text that is sent, the style in it. */
 export function normalizeImageInput(input: unknown): NormalizedImageInput {
   const i = asRecord(input);
-  const prompt = requireString(i.prompt, "prompt");
   const style = optionalString(i.style, "style");
-  let size: ImageSize | null = null;
-  if (i.size !== undefined && i.size !== null) {
-    const s = requireString(i.size, "size");
-    size = Object.prototype.hasOwnProperty.call(IMAGE_PRICE_USD_BY_SIZE, s) ? (s as ImageSize) : null;
-  }
-  return { prompt, ...(style !== undefined ? { style } : {}), size };
+  const prompt = requirePrompt(i.prompt) + (style ? `. Style: ${style}` : "");
+  if (prompt.length > IMAGE_PROMPT_MAX_CHARS) throw new PaidInputError(`prompt and style are longer than ${IMAGE_PROMPT_MAX_CHARS} characters`);
+  const asked = optionalString(i.size, "size") ?? "";
+  const size = IMAGE_SIZES.find((s) => s === asked) ?? EARLIER_IMAGE_SIZES.get(asked) ?? IMAGE_DEFAULT_SIZE;
+  return { prompt, size };
 }
-export const estimateImageUsd = (input: unknown): number => {
-  const n = normalizeImageInput(input);
-  return n.size === null ? IMAGE_MAX_PRICE_USD : IMAGE_PRICE_USD_BY_SIZE[n.size];
-};
+export const estimateImageUsd = (input: unknown): number =>
+  IMAGE_PRICE_USD + Buffer.byteLength(normalizeImageInput(input).prompt) * IMAGE_TEXT_PRICE_USD_PER_BYTE;
 
 // ── generate_video ──
-export interface NormalizedVideoInput { prompt: string; durationSec: number; imageUrl?: string }
+export interface NormalizedVideoInput { prompt: string; durationSec: number; imageUrl: string }
 export function normalizeVideoInput(input: unknown): NormalizedVideoInput {
   const i = asRecord(input);
-  const prompt = requireString(i.prompt, "prompt");
-  const imageUrl = optionalString(i.imageUrl, "imageUrl");
+  const prompt = requirePrompt(i.prompt);
+  if (prompt.length > VIDEO_PROMPT_MAX_CHARS) throw new PaidInputError(`prompt is longer than ${VIDEO_PROMPT_MAX_CHARS} characters`);
+  const imageUrl = optionalString(i.imageUrl, "imageUrl") ?? "";
+  if (!/^(https:\/\/|data:image\/)/.test(imageUrl)) throw new PaidInputError("imageUrl must be the https address of the picture the video starts with");
   let durationSec = VIDEO_DEFAULT_SECONDS;
   if (i.duration !== undefined && i.duration !== null) {
     if (typeof i.duration !== "number" || !Number.isFinite(i.duration)) throw new PaidInputError("duration must be a finite number");
     durationSec = Math.min(VIDEO_MAX_SECONDS, Math.max(VIDEO_MIN_SECONDS, Math.ceil(i.duration)));
   }
-  return { prompt, durationSec, ...(imageUrl !== undefined ? { imageUrl } : {}) };
+  return { prompt, durationSec, imageUrl };
 }
 export const estimateVideoUsd = (input: unknown): number => normalizeVideoInput(input).durationSec * VIDEO_PRICE_USD_PER_SECOND;
 
