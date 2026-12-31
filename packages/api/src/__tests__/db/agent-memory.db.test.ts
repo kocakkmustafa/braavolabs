@@ -246,7 +246,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
     expect(await settled(() => candidate)).toMatchObject({ state: "review", outcome: { failure: "useRequired" } });
     candidate.choose("REJECT");
     candidate.confirm();
-    expect(await settled(() => candidate)).toEqual({ state: "empty", outcome: { done: "REJECT" } });
+    expect(await settled(() => candidate)).toEqual({ state: "empty", later: false, outcome: { done: "REJECT" } });
 
     const old = await item("Our colour is red.", { status: "DEPRECATED" });
     const saved = await item("Our colour is blue.");

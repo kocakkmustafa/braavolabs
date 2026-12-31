@@ -11,8 +11,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
   reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
   whether its agents may keep something: one entry, five minutes, can be taken back. A step that starts
-  can get up to ten approved entries of its own workspace. `GET /memory/options` says which parts are
-  open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
+  can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
+  which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
