@@ -7,6 +7,16 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
+  sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
+  model of the person who took it over. A change of the run limits is named as the reason a run stops, and a
+  template install that meets a database deadlock is tried again. The per-minute limit of a tool also counts
+  calls that start at the same moment. Site questions close after a week without a word from the computer
+  that asked, paused runs whose owner left end (behind `APPROVALS_WAIT`, OFF), and the site card has a title
+  in every language. A relay queue that is full of commands the computer never had answers
+  `RELAY_QUEUE_FULL` to a new one, and an instruction that expires while no computer is connected is
+  reported (behind `RELAY_COMMAND_RECEIPTS`, OFF). No migration.
+
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The
   deletion does not wait for a provider that is away: the order is stored with it and tried again until
