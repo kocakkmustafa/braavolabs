@@ -65,6 +65,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
   let base = "";
   let env: typeof import("../../config/env").env;
   let tokenOf: (who: Person) => string;
+  let besidePlan: typeof import("../../modules/billing/iap/beside-plan").besidePlan;
+  let runWithTenant: typeof import("../../lib/tenant-context").runWithTenant;
   let sweep: (tenantId: string) => ReturnType<typeof import("../../modules/billing/iap/reverify-sweeper").sweepIapReverify>;
   beforeAll(async () => {
     for (const [name, value] of Object.entries({
@@ -77,7 +79,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
     const { purchaseAccountToken } = await import("../../modules/billing/iap/purchase-account");
     tokenOf = ({ tenantId, userId }) => purchaseAccountToken(tenantId, userId);
     const { sweepIapReverify } = await import("../../modules/billing/iap/reverify-sweeper");
-    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const { runWithoutTenant, ...context } = await import("../../lib/tenant-context");
+    ({ runWithTenant } = context);
+    ({ besidePlan } = await import("../../modules/billing/iap/beside-plan"));
     sweep = (tenantId) => runWithoutTenant("test:purchase-account", () => sweepIapReverify({
       enabled: true, dryRun: false, configured: true, tenantId, claim: async () => true, pause: async () => undefined }));
     const { iapRouter } = await import("../../modules/billing/iap/router");
@@ -311,6 +315,58 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
       expect(await has(s.anna)).toMatchObject({ rows: over(s), plan: "MANUAL_REVIEW" });
     });
 
+    /** The other purchase is over, too. */
+    const otherOver = (s: Scene, type: string) => {
+      s.chain.status = type === "REFUND" ? 5 : 2;
+      if (type === "REFUND") s.other.refunded = true; else s.other.ends = Date.now() - 1000;
+      return notice(s.id, type, s.other);
+    };
+
+    it.each([["EXPIRED", TEAM], ["EXPIRED", SMALL], ["REFUND", TEAM], ["REFUND", SMALL]])("a row whose own end is on record takes nothing of the other purchase when that is over (%s, %s)", async (type, next) => {
+      const s = await goesOn({ next });
+      await deliver(refund(s));
+      const closed = await has(s.anna);
+      expect(closed).toMatchObject({ rows: over(s) });
+      expect(await deliver(otherOver(s, type))).toMatchObject(refused);
+      expect(await has(s.anna)).toEqual(closed);
+      // Nothing of it renews, also when the time is over and the store does not answer.
+      const beside = () => runWithTenant(s.anna.tenantId, () => besidePlan(s.anna.tenantId, new Date(Date.now() + 40 * DAY)));
+      const chain = store.get(s.id)!;
+      store.delete(s.id);
+      expect(await beside()).toMatchObject({ paymentRetry: null, storeHoldEndsAt: null });
+      store.set(s.id, chain);
+      s.own.refunded = false;
+      expect(await deliver(notice(s.id, "REFUND_REVERSED", s.own))).toMatchObject(taken);
+      expect(await has(s.anna)).toMatchObject({ rows: [{ status: "active", autoRenew: false, expiresAt: new Date(s.own.ends), productId: SMALL }], plan: "INDIVIDUAL" });
+    });
+
+    it.each([["EXPIRED", TEAM], ["EXPIRED", SMALL], ["REFUND", TEAM], ["REFUND", SMALL]])("the own time that is over is closed as its own when the other purchase is over too (%s, %s)", async (type, next) => {
+      const s = await goesOn({ next });
+      const ends = new Date(Date.now() - DAY);
+      await db.mobileSubscription.updateMany({ where: { tenantId: s.anna.tenantId }, data: { expiresAt: ends } });
+      expect(await deliver(otherOver(s, type))).toMatchObject(taken);
+      expect(await has(s.anna)).toMatchObject({ rows: [{ status: "expired", autoRenew: false, expiresAt: ends, productId: SMALL }], events: ["purchase", "revoke"], plan: "MANUAL_REVIEW" });
+      expect(histories()).toEqual([]);
+    });
+
+    it.each(["EXPIRED", "REFUND"])("where the store knows no history an end closes the own time, with its own data (%s)", async (type) => {
+      const s = await goesOn();
+      s.chain.history = 404;
+      expect(await deliver(otherOver(s, type))).toMatchObject(taken);
+      expect(await has(s.anna)).toMatchObject({ rows: over(s), events: ["purchase", "revoke"], plan: "MANUAL_REVIEW" });
+      s.chain.history = undefined;
+      expect(await deliver(notice(s.id, "REFUND_REVERSED", s.own))).toMatchObject(taken);
+      expect(await has(s.anna)).toMatchObject({ rows: [{ status: "active" }], plan: "INDIVIDUAL" });
+    });
+
+    it.each([["the same product", SMALL], ["another product", TEAM]])("a refund of the other purchase that is taken back says nothing here: %s", async (_what, next) => {
+      const s = await goesOn({ next });
+      expect(await deliver(notice(s.id, "REFUND_REVERSED", s.other))).toMatchObject(refused);
+      expect(await deliver(notice(s.id, "REFUND_REVERSED", { ...s.other, ends: s.own.ends, productId: TEAM }))).toMatchObject(refused);
+      expect(await has(s.anna)).toEqual(s.before);
+      expect(histories()).toEqual([]);
+    });
+
     it("the buyer's own chain is as before: a refund of the product before the change is not the one that runs", async () => {
       const s = await goesOn();
       s.other.token = tokenOf(s.anna);
@@ -396,6 +452,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
       const s = await goesOn({ next: SMALL });
       await due(s);
       s.chain.history = 404;
+      expect(await sweep(s.anna.tenantId)).toMatchObject({ held: 1, closed: 0, updated: 0 });
+      s.chain.status = 5;
       expect(await sweep(s.anna.tenantId)).toMatchObject({ held: 1, closed: 0, updated: 0 });
       expect(await has(s.anna)).toEqual(s.before);
     });

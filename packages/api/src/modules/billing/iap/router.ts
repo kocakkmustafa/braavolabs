@@ -1307,13 +1307,14 @@ async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> 
 }
 
 /**
- * The last purchase of this chain was made for another workspace. Null: it was not, nobody has the chain here, or its end
- * is what there is to record. The workspace that has the row keeps its own paid time and gets nothing of the other
- * purchase: refused while that time runs or when its end is on record already, otherwise that end is what there is to
- * record. The row is closed before the ledger, so a closed row alone does not say that the end is on record: a notice that
+ * The last purchase of this chain was made for another workspace. Null: it was not, or nobody has the chain here. The
+ * workspace that has the row keeps its own paid time, and neither what the other purchase gives nor what it is ever stands
+ * on the row: refused while the own time runs or when its end is on record already, otherwise that end is what there is
+ * to record. The row is closed before the ledger, so a closed row alone does not say that the end is on record: a notice that
  * was cut in between is finished here by its repetition or by the next one.
  * A refund of the own paid time ends it at once, a refund that is taken back gives it back, and the end of the other
- * purchase leaves it alone. The answer about the chain names only the last purchase, so the App Store's history decides.
+ * purchase leaves it alone. The answer about the chain names only the last purchase, so the App Store's history decides;
+ * where it does not tell, an end is taken for the end of the own time too.
  */
 async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedReceipt, observedAt: Date) {
   // The end is an event of its own: the same notice may have recorded something else before.
@@ -1337,8 +1338,9 @@ async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedRecei
   const otherRuns = isGrantingStatus(verified.status);
   const own = { row, note: { ...end, productId: row.productId }, verified: ownPeriodOnly(verified, row) };
   const refund = note.status === "revoked";
-  // Also when the row is open: a notice that was cut short after the row comes again.
-  const back = note.notificationType === "REFUND_REVERSED" && (row.status === "revoked" || row.status === "active");
+  // Also when the row is open: a notice that was cut short after the row comes again. It names the payment it is about.
+  const back = note.notificationType === "REFUND_REVERSED" && (row.status === "revoked" || row.status === "active")
+    && note.productId === row.productId && note.expiresAt.getTime() === row.expiresAt.getTime();
   if (runs && (back || (open && (refund || !otherRuns)))) {
     const told = await ownPaidTimeOf(row, verified);
     if (open && told === "refunded") return { ...own, verified: { ...own.verified, status: "revoked" as const } };
@@ -1347,9 +1349,8 @@ async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedRecei
     }
     if (open && told === "paid") throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
   }
-  if (!otherRuns && (open || recorded)) return null;
-  if (open ? runs : recorded) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
-  return own;
+  if (open ? runs && otherRuns : recorded) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
+  return open && runs ? { ...own, verified: { ...own.verified, status: "revoked" as const } } : own;
 }
 
 async function ownPaidTimeOf(row: { id: string; tenantId: string; productId: string; expiresAt: Date }, verified: VerifiedReceipt) {
