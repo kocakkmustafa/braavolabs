@@ -39,7 +39,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
   };
 }
 
-async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }) {
+async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some") {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript((t) => {
     try {
@@ -61,6 +61,9 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
     }
     // as a server without the opening of a card: the answer goes straight through
     if (/^\/approvals\/[^/]+\/open$/.test(path)) return route.fulfill({ status: 404, headers: cors, json: { error: "not found" } });
+    if (path === "/dashboard/runs" && runs === "loading") return; // never answered
+    if (path === "/dashboard/runs" && runs === "failed") return route.fulfill({ status: 500, headers: cors, json: { error: "invented" } });
+    if (path === "/dashboard/runs" && runs === "none") return route.fulfill({ status: 200, headers: cors, json: { runs: [], total: 0 } });
     const json = path in data ? data[path] : req.method() === "GET" ? [] : {};
     return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(json) });
   });
@@ -186,7 +189,7 @@ test.describe("names", () => {
 });
 
 // Only the rules this spec is about; landmarks, headings and page titles are not checked here.
-const RULES = ["button-name", "select-name", "label", "aria-required-children", "aria-allowed-role", "color-contrast", "label-content-name-mismatch", "scrollable-region-focusable", "link-in-text-block"];
+const RULES = ["button-name", "select-name", "label", "aria-required-children", "aria-required-parent", "aria-allowed-role", "color-contrast", "label-content-name-mismatch", "scrollable-region-focusable", "link-in-text-block"];
 
 async function scan(page: Page): Promise<string[]> {
   // entrance animations would be measured half faded
@@ -228,4 +231,16 @@ for (const theme of ["dark", "light"] as const) {
       expect(await scan(page)).toEqual([]);
     });
   });
+}
+
+// a list without rows must not be half a table
+for (const path of ["/runs", "/dashboard"]) {
+  for (const state of ["none", "loading", "failed"] as const) {
+    test(`scan ${path}, runs ${state}`, async ({ page }) => {
+      await open(page, path, "dark", undefined, state);
+      await expect(page.locator(".bv-runs-head")).toBeVisible();
+      if (state !== "loading") await page.waitForLoadState("networkidle");
+      expect(await scan(page)).toEqual([]);
+    });
+  }
 }

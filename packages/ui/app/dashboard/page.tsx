@@ -430,6 +430,9 @@ function RecentRunsPanel(props: {
   const { runs, loaded, filter, setFilter, counts } = props;
   const t = useTranslations();
 
+  // a table only while it has rows: otherwise its header row would have no table around it
+  const hasRows = loaded && runs.length > 0;
+
   return (
     <section className="bv-glass bv-panel">
       <header className="bv-panel-head" style={{ flexWrap: "wrap" }}>
@@ -461,15 +464,15 @@ function RecentRunsPanel(props: {
         ))}
       </div>
 
-      <div className="bv-runs-table" role={loaded && runs.length > 0 ? "table" : undefined} aria-label={loaded && runs.length > 0 ? uiText("mef4047de09c7") : undefined}>
+      <div className="bv-runs-table" role={hasRows ? "table" : undefined} aria-label={hasRows ? uiText("mef4047de09c7") : undefined}>
         {/* header row */}
-        <div className="bv-runs-row bv-runs-head" role="row">
-          <span role="columnheader">{uiText("m9332d1be8fe2")}</span>
-          <span role="columnheader">{uiText("m098593629f8e")}</span>
-          <span role="columnheader">{uiText("m286c98c9029c")}</span>
-          <span role="columnheader">{uiText("m207013f4c387")}</span>
-          <span role="columnheader">{uiText("md1d31b068fc2")}</span>
-          <span role="columnheader" style={{ textAlign: "end" }}>{uiText("m701b95d1d46a")}</span>
+        <div className="bv-runs-row bv-runs-head" role={hasRows ? "row" : undefined}>
+          <span role={hasRows ? "columnheader" : undefined}>{uiText("m9332d1be8fe2")}</span>
+          <span role={hasRows ? "columnheader" : undefined}>{uiText("m098593629f8e")}</span>
+          <span role={hasRows ? "columnheader" : undefined}>{uiText("m286c98c9029c")}</span>
+          <span role={hasRows ? "columnheader" : undefined}>{uiText("m207013f4c387")}</span>
+          <span role={hasRows ? "columnheader" : undefined}>{uiText("md1d31b068fc2")}</span>
+          <span role={hasRows ? "columnheader" : undefined} style={{ textAlign: "end" }}>{uiText("m701b95d1d46a")}</span>
         </div>
 
         {!loaded ? (

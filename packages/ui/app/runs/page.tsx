@@ -105,6 +105,9 @@ export default function RunsPage() {
     );
   }
 
+  // a table only while it has rows: otherwise its header row would have no table around it
+  const hasRows = loaded && !loadFailed && filtered.length > 0;
+
   return (
     <div className="bv-dash bv-dash-shell">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
@@ -216,20 +219,20 @@ export default function RunsPage() {
         {/* ── Runs table card ── */}
         <section className="bv-glass bv-panel" style={{ padding: 0, overflow: "hidden" }}>
           {/* Table */}
-          <div className="bv-runs-table" role={loaded && !loadFailed && filtered.length > 0 ? "table" : undefined} aria-label={loaded && !loadFailed && filtered.length > 0 ? t("app.runsList.colPipeline") : undefined}>
+          <div className="bv-runs-table" role={hasRows ? "table" : undefined} aria-label={hasRows ? t("app.runsList.colPipeline") : undefined}>
             {/* Header */}
-            <div className="bv-runs-row bv-runs-head" role="row" style={{ padding: "12px 20px" }}>
-              <span role="columnheader">
+            <div className="bv-runs-row bv-runs-head" role={hasRows ? "row" : undefined} style={{ padding: "12px 20px" }}>
+              <span role={hasRows ? "columnheader" : undefined}>
                 <span className="material-symbols-outlined" aria-hidden style={{ fontSize: 12, marginInlineEnd: 6 }}>
                   play_circle
                 </span>
                 {t("app.runsList.colPipeline")}
               </span>
-              <span role="columnheader">{t("app.runsList.colCompany")}</span>
-              <span role="columnheader">{t("app.runsList.colStatus")}</span>
-              <span role="columnheader">{t("app.runsList.colStarted")}</span>
-              <span role="columnheader">{t("app.runsList.colSteps")}</span>
-              <span role="columnheader" style={{ textAlign: "end" }}>{t("app.runsList.colSpend")}</span>
+              <span role={hasRows ? "columnheader" : undefined}>{t("app.runsList.colCompany")}</span>
+              <span role={hasRows ? "columnheader" : undefined}>{t("app.runsList.colStatus")}</span>
+              <span role={hasRows ? "columnheader" : undefined}>{t("app.runsList.colStarted")}</span>
+              <span role={hasRows ? "columnheader" : undefined}>{t("app.runsList.colSteps")}</span>
+              <span role={hasRows ? "columnheader" : undefined} style={{ textAlign: "end" }}>{t("app.runsList.colSpend")}</span>
             </div>
 
             {/* Body */}
