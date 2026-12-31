@@ -7,6 +7,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
+  `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
+  without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
+  writes the settings of every mail service, no longer one that nothing reads, and says how a changed `.env` takes effect.
+  The sample files for nginx and Caddy write addresses into their logs without the query. The look before a deploy
+  compares its switches with v0.2.13. No migration.
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
   hears `sent`, the step and the audit say that the effect was not checked, its output has
