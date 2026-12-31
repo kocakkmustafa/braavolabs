@@ -126,6 +126,7 @@
         "outsideBill": "Se ne occupa un servizio esterno, che addebita i costi per conto proprio. Può addebitare più dell’importo che approvi qui e, in quel caso, anche il tuo limite di spesa può essere superato.",
         "makeReplay": "Make lo ripete con i vecchi dati sulla versione attuale dello scenario.",
         "target": "Destinazione completa",
+        "siteTitle": "Autorizzazione per un sito web",
         "agentText": "Testo dell’agente",
         "valuesHidden": "I valori di questi campi non sono mostrati qui:",
         "valuesUnnamed": "Altri valori di input non mostrati qui: {n}",

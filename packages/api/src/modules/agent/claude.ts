@@ -1720,6 +1720,8 @@ async function runProviderAgentLoopInner(
       // budgets (lib/session-call-hold.ts); any other call proceeds only while no customer budget applies.
       const ungoverned = !govContext && capped && !LOCAL_PROVIDERS.has(callConfig.provider);
       if (ungoverned) {
+        // The Stop first: a budget that refuses as well would name a limit whose raise lets nothing through. The transport asks again.
+        if (stopScope !== false) await refuseStoppedWork({ tenantId: toolTenant, companyId: stopScope?.companyId });
         const free = routeOf(activeSource, callConfig.provider);
         if (free !== "tenant-key") throw new SpendBlocked(free === "subscription" ? "unbounded" : "platform-off");
         const budgeted = config.callSession ? !toolTenant : toolTenant

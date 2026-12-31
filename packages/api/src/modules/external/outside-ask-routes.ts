@@ -5,6 +5,7 @@
 import crypto from "node:crypto";
 import { Router, raw, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
+import type { Prisma } from "@prisma/client";
 import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -117,6 +118,19 @@ outsideAskGrantRouter.use((_req, _res, next) => next(outsideAsksEnabled() ? unde
 type Person = { tenantId: string; userId: string };
 const COMPANY = { id: true, tenantId: true, name: true, slug: true, config: true, updatedAt: true } as const;
 
+/** Takes back every credential of a connection that goes away. Call after the tenant and the connection are held; the companies it was for. */
+export async function revokeFlowCredentials(tx: Prisma.TransactionClient, tenantId: string, connectionId: string, actor: string): Promise<string[]> {
+  const rows = await tx.webhookCredential.findMany({
+    where: { tenantId, kind: "intake_source", slot: flowSlot(connectionId), revokedAt: null },
+    select: { id: true, tenantId: true, companyId: true, epoch: true }, orderBy: { companyId: "asc" },
+  });
+  for (const row of rows) {
+    const company = await tx.company.findFirst({ where: { id: row.companyId, tenantId }, select: { id: true, tenantId: true, config: true, updatedAt: true } });
+    if (!company || !await revokeStored(tx, company, row, actor)) throw new AppError(409, "Company changed concurrently, retry");
+  }
+  return rows.map((row) => row.companyId);
+}
+
 /** The connection, when this person may see it: it belongs to the workspace or to a company of theirs. */
 async function connectionOf(req: Request) {
   const person = req.auth! as Person;
@@ -142,6 +156,9 @@ async function change(req: Request, connectionId: string, company: Awaited<Retur
   try {
     await tenantTx(async (tx) => {
       await holdTenant(tx, tenantId); // before the company, as every change of a webhook credential
+      // A connection that is being removed takes no credential any more, and its removal waits for this one.
+      const held = await tx.$queryRaw<unknown[]>`SELECT 1 FROM external_connections WHERE id = ${connectionId} AND tenant_id = ${tenantId} FOR KEY SHARE`;
+      if (held.length !== 1) throw new AppError(404, "Connection not found");
       if (!await write(tx)) throw conflict;
       await tx.activityLog.create({ data: { tenantId, actor: userId, action: `external.asks.${action}`, resource: "external_connection",
         resourceId: connectionId, details: { companyId: company.id } } });

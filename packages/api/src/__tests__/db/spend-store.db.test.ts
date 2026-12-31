@@ -252,7 +252,7 @@ describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
       expect(await claim(winner)).toMatchObject({ reason: "duplicate" });
       expect(await claim({ ...winner, binding: "b".repeat(64) })).toMatchObject({ reason: "conflict" });
       vi.stubEnv("RUN_MAX_TURNS", "2");
-      expect(await claim(event("3"))).toMatchObject({ reason: "unknown" });
+      expect(await claim(event("3"))).toMatchObject({ action: "stop", reason: "limitsChanged" });
       vi.stubEnv("RUN_MAX_TURNS", "1");
       expect(await claim({ ...event("4"), kind: kind === "turn" ? "agent_message" : "turn" })).toMatchObject({
         action: "allow", usage: { turns: 1, agentMessages: 1 },

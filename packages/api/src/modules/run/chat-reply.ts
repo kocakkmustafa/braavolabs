@@ -63,9 +63,11 @@ export async function recordAssistantReply(
     // (consume CAS'ına göre daha az invaziv: mevcut çift-tüketim davranışı ve updateMany çağrısı değişmez).
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${runId}))`;
     if (!await ownsRunIn(tx, runId)) return null; // GUV-03: another worker has the run and answers
-    // Kiracı kapsamı + yazımdan hemen önce durum yeniden okunur: iptal/duraklatma/onay beklemede yazma.
+    // Tenant scope, and the status is read again right before the write. Only a cancelled run takes no answer: this is
+    // called once, for the closing turn of a step that then counts as done, so a run that was paused (or waits for an
+    // approval of another step) in that last call would never ask for the answer again.
     const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { id: true, status: true } });
-    if (!run || NO_WRITE_STATUSES.includes(run.status)) return null;
+    if (!run || run.status === "CANCELLED") return null;
     // En yeni -> eski; her steer, aynı içerikli EN YENİ ve henüz yanıtsız kullanıcı mesajına bağlanır.
     const users: Array<{ id: string; content: string }> = await tx.jobMessage.findMany({
       where: { tenantId, runId, role: "USER", content: { in: chatSteers.map((s) => s.content) } },
@@ -99,4 +101,3 @@ export async function recordAssistantReply(
 export function replyLogWhere(tenantId: string, runId: string, userMessageId: string) {
   return { tenantId, action: CHAT_REPLY_ACTION, resourceId: runId, details: { path: ["replyToMessageIds"], array_contains: [userMessageId] } };
 }
-const NO_WRITE_STATUSES: readonly string[] = ["CANCELLED", "PAUSED", "WAITING_APPROVAL"];

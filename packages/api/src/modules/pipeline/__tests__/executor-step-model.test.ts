@@ -210,6 +210,21 @@ describe("executor → RunStep.modelMode/modeDetail (BRA-P0-06a-2)", () => {
     expect(d.modelMode).toBe("DIRECT");
     expect(d.modeDetail).toMatchObject({ requested: "COMPARE", fallback: "takeover" });
   });
+  it("a handoff runs the model it was picked with, not the agent's own", async () => {
+    withAgent({ model: "agent-own-model" });
+    handoffFindFirst.mockImplementation(async (q: any) => q?.where?.status === "CLAIMED"
+      ? { id: "hl-1", stepIndex: 0, status: "CLAIMED", fromProvider: "ANTHROPIC", toModel: "gemma3:4b", contextSummary: "x", checkpoint: { messages: [{ role: "user", content: "p" }], turn: 1 } }
+      : null);
+    runAgentLoopMock.mockResolvedValue(loopResult({ provider: "OLLAMA", model: "gemma3:4b" }));
+    await executeStep("run-1", STEP_DEF, 0, {});
+    const sent = runAgentLoopMock.mock.calls[0][0];
+    expect(sent.aiConfigOverride.model).toBe("gemma3:4b"); // the mocked target
+    expect(sent.model).toBe("gemma3:4b");
+    // Without a handoff the agent's own model stays the first choice.
+    runAgentLoopMock.mockClear(); handoffFindFirst.mockResolvedValue(null);
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(runAgentLoopMock.mock.calls[0][0].model).toBe("agent-own-model");
+  });
   it("(b) CASCADE ajan executor'dan geçer: modelMode CASCADE, costUsd toplam", async () => {
     withAgent({ model: "claude-sonnet-5-5", modelMode: "CASCADE", modelModeConfig: { cheapModel: "cheap-x" } });
     runAgentLoopMock.mockImplementation(async (p: any) =>

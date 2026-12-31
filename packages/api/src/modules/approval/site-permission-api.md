@@ -77,7 +77,7 @@ OFF: `/open`, `/withdraw` and `/approvals/:id/paired/site` are 404 and no answer
 - `/claim` can add `over: true` to `refused` (nobody refused: the run is over, or the minutes of the yes ended before the run went on) and `granted: { actionHash, expiresAt, principal }` to `claimed`.
 - **Phone:** `POST /approvals/:id/paired/site` with `{}` and the phone's pairing handle gives `{ approvalId }`, a new `p16_` grant to review and sign, or the same one while it can still be signed. 404 for every refusal, also when the computer has not asked `/claim` for a minute: a yes would reach nobody. No push.
 - In the approval list the row has the type `SITE_PERMISSION` (also in the run detail) and `siteQuestion: { surface, mine }`, without the site; `POST /approvals/:id/open` answers `blocked: "other_device"`: there it can only be refused.
-- Nothing is held meanwhile: no run, no lock, no budget. The hourly look closes a question whose run is over.
+- Nothing is held meanwhile: no run, no lock, no budget. The hourly look closes a question whose run is over, and one whose asking computer sent no word (`/open`, `/claim`, a new question) for 7 days: its reason is `asker_gone`.
 
 ## Phone decisions (`phone-permission.ts`)
 1. `/request` calls `requestPhonePermission` for a pending scoped approval with `surface: "phone"`, duration `once` or `task` (never `always`). The phone gets its own `p16_` grant, tool `site.permission.v1`, input `{ op: "allow-site", approvalId, authority, choice }`, on a separate waiting run. With `PAIRED_PRIVATE_PUSH` on, the phone is woken once after the commit; a push that fails changes nothing.
