@@ -54,7 +54,7 @@ import { sendAccountEmail } from "../account-mail";
     if (names.length) await first.del(...names);
   });
 
-  const ask = (to: string, kind: "reset" | "welcome" | "second-step" = "reset") =>
+  const ask = (to: string, kind: "reset" | "welcome" | "second-step" | "connect" = "reset") =>
     sendAccountEmail(kind, { to, subject: "S", body: "B" }).then(() => "sent", (err: { reason?: string }) => err.reason);
 
   it("seventeen people asked for all day long: everybody still gets one, and nobody waits longer than four hours", async () => {
@@ -99,6 +99,28 @@ import { sendAccountEmail } from "../account-mail";
     expect(await ask("late@example.test", "second-step")).toBe("sent");
     vi.setSystemTime(start + 24 * HOUR + 1);
     expect(await ask("late@example.test")).toBe("sent");
+  });
+
+  it("computer codes take 30 % of the day at most, whoever asks, and the rest stays for the other mails", async () => {
+    for (let i = 0; i < 60; i++) expect(await ask(`computer-${i % 7}@example.test`, "connect")).toBe("sent");
+    expect(await ask("computer-0@example.test", "connect")).toBe("daily_cap");
+    expect(await ask("new@example.test", "connect")).toBe("daily_cap");
+    // Sign-ups up to 60 % and resets up to 85 % as before.
+    for (let i = 0; i < 60; i++) expect(await ask(`welcome-${i}@example.test`, "welcome")).toBe("sent");
+    expect(await ask("late@example.test", "welcome")).toBe("daily_cap");
+    for (let i = 0; i < 50; i++) expect(await ask(`reset-${i}@example.test`)).toBe("sent");
+    expect(await ask("late@example.test")).toBe("daily_cap");
+    expect(await ask("late@example.test", "second-step")).toBe("sent");
+    expect(sent).toBe(171);
+    vi.setSystemTime(start + 24 * HOUR + 1);
+    expect(await ask("new@example.test", "connect")).toBe("sent");
+  });
+
+  it("a day full of sign-ups and resets still has codes", async () => {
+    for (let i = 0; i < 120; i++) expect(await ask(`welcome-${i}@example.test`, "welcome")).toBe("sent");
+    for (let i = 0; i < 50; i++) expect(await ask(`reset-${i}@example.test`)).toBe("sent");
+    expect(await ask("late@example.test")).toBe("daily_cap");
+    for (let i = 0; i < 12; i++) expect(await ask("computer@example.test", "connect")).toBe("sent");
   });
 
   it("two workers in the same moment send no more than the rule allows", async () => {

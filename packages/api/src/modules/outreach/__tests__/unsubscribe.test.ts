@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Router } from "express";
 
-const upsert = vi.hoisted(() => vi.fn());
+const list = vi.hoisted(() => vi.fn());
 const updateMany = vi.hoisted(() => vi.fn());
 const activityCreate = vi.hoisted(() => vi.fn());
 const activityFindMany = vi.hoisted(() => vi.fn());
@@ -9,7 +9,7 @@ const contactFindMany = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    emailSuppression: { upsert: (...a: unknown[]) => upsert(...a) },
+    emailSuppression: { createMany: (...a: unknown[]) => list(...a) },
     outreachEnrollment: { updateMany: (...a: unknown[]) => updateMany(...a) },
     contact: { findMany: (...a: unknown[]) => contactFindMany(...a) },
     activityLog: { create: (...a: unknown[]) => activityCreate(...a), findMany: (...a: unknown[]) => activityFindMany(...a) },
@@ -42,7 +42,7 @@ function run(method: "get" | "post", token: unknown, body?: Record<string, unkno
 
 beforeEach(() => {
   vi.clearAllMocks();
-  upsert.mockResolvedValue({});
+  list.mockResolvedValue({ count: 1 });
   updateMany.mockResolvedValue({ count: 2 });
   activityCreate.mockResolvedValue({});
   activityFindMany.mockResolvedValue([{ resourceId: "enr-before" }]);
@@ -55,10 +55,9 @@ describe("public unsubscribe", () => {
     expect(error).toBeUndefined();
     expect(res.status).toHaveBeenCalledWith(200);
     expect(json).toHaveBeenCalledWith({ success: true });
-    expect(upsert).toHaveBeenCalledWith({
-      where: { tenantId_email: { tenantId: "tenant-1", email: "lead@example.test" } },
-      create: { tenantId: "tenant-1", email: "lead@example.test", reason: "UNSUBSCRIBE" },
-      update: {},
+    expect(list).toHaveBeenCalledWith({
+      data: [{ tenantId: "tenant-1", email: "lead@example.test", reason: "UNSUBSCRIBE" }],
+      skipDuplicates: true,
     });
     expect(updateMany).toHaveBeenCalledWith({
       where: {
@@ -77,7 +76,7 @@ describe("public unsubscribe", () => {
     const { res, json } = await run("post", undefined, { token: createUnsubscribeToken("tenant-1", "lead@example.test") });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(json).toHaveBeenCalledWith({ success: true });
-    expect(upsert).toHaveBeenCalledOnce();
+    expect(list).toHaveBeenCalledOnce();
   });
 
   it("GET with a valid token changes NOTHING and returns the confirmation page", async () => {
@@ -89,7 +88,7 @@ describe("public unsubscribe", () => {
     expect(html).toContain("Confirm unsubscribe");
     expect(html).toContain('method="post"');
     expect(html).toContain(`name="token" value="${token}"`);
-    expect(upsert).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
     expect(activityCreate).not.toHaveBeenCalled();
   });
@@ -113,13 +112,13 @@ describe("public unsubscribe", () => {
       const { res } = await run(method, token);
       expect(res.status).toHaveBeenCalledWith(404);
     }
-    expect(upsert).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
     expect(updateMany).not.toHaveBeenCalled();
     expect(activityCreate).not.toHaveBeenCalled();
   });
 
   it("a signed token for a deleted tenant (FK error) is a 404, not a 500", async () => {
-    upsert.mockRejectedValue(Object.assign(new Error("fk"), { code: "P2003" }));
+    list.mockRejectedValue(Object.assign(new Error("fk"), { code: "P2003" }));
     const { res, error } = await run("post", createUnsubscribeToken("gone", "a@b.test"));
     expect(error).toBeUndefined();
     expect(res.status).toHaveBeenCalledWith(404);

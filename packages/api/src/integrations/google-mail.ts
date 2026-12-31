@@ -69,6 +69,13 @@ const PER_ADDRESS = 10;
  */
 const RESET = { atOnce: 2, pauseMs: 4 * 60 * 60 * 1000, repeats: 0.7 };
 
+/**
+ * Codes for connecting a computer have a part of their own, counted by itself: they are never held back by a flood of
+ * sign-ups, and however many are asked for, the rest of the day stays for the other mails. How many one person and one
+ * login get is counted where the code is made (modules/run/enrollment-code.ts).
+ */
+const OWN_PART: Record<string, number> = { connect: 0.3 };
+
 /** For any 24 hours, as Google counts. A value that is not a whole number from 1 to 1000 is the default. */
 export function googleMailCap(): number {
   const value = Number(process.env.ACCOUNT_MAIL_DAILY_CAP?.trim() || DEFAULT_CAP);
@@ -81,7 +88,10 @@ export function googleMailDay(): { cap: number; used: number | null } {
   return { cap: googleMailCap(), used: lastCount };
 }
 
-/** ARGV: start of the 24 hours, now, limit, id, most for the address, how many at once, pause after them, limit for a repeat. */
+/**
+ * KEYS: the day, and the address (or the kind, where it has a part of its own).
+ * ARGV: start of the 24 hours, now, limit, id, most for the second key, how many at once, pause after them, limit for a repeat.
+ */
 const CLAIM = `redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[1])
 local n = redis.call('ZCARD', KEYS[1])
@@ -123,9 +133,10 @@ async function takePlace(kind: string, to: string): Promise<() => Promise<void>>
   const [{ redis }, { env }] = await Promise.all([import("../lib/redis"), import("../config/env")]);
   const part = PART_OF_THE_DAY[kind];
   const share = (of?: number) => of ? Math.max(1, Math.floor(cap * of)) : cap;
-  const most = part ? PER_ADDRESS : MAX_CAP;
+  const own = OWN_PART[kind];
+  const most = own ? share(own) : part ? PER_ADDRESS : MAX_CAP;
   const rule = kind === "reset" ? [RESET.atOnce, RESET.pauseMs, share(RESET.repeats)] : [most, 0, share(part)];
-  const keys = [COUNT_KEY, addressKey(env.JWT_SECRET, kind, to)] as const;
+  const keys = [COUNT_KEY, own ? `account-mail:google:kind:${kind}` : addressKey(env.JWT_SECRET, kind, to)] as const;
   const id = randomUUID();
   const now = Date.now();
   const remove = async (): Promise<void> => {
@@ -142,6 +153,7 @@ async function takePlace(kind: string, to: string): Promise<() => Promise<void>>
     throw new EmailSendError("cap_unknown", "The daily number of account mails cannot be read; nothing is sent");
   }
   lastCount = Number(answer[1]);
+  if (Number(answer[0]) === -1 && own) throw new EmailSendError("daily_cap", "The part of the day for this kind of account mail is used up; nothing is sent");
   if (Number(answer[0]) === -1) throw new EmailSendError("address_cap", "The address had enough of these mails for now; nothing is sent");
   if (Number(answer[0]) !== 1) throw new EmailSendError("daily_cap", "The daily number of account mails is used up; nothing is sent");
   return () => counted(remove()).catch(() => undefined);
