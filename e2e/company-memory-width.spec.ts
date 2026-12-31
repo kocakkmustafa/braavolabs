@@ -28,6 +28,11 @@ async function openMemory(page: Page, lists?: "empty" | "filled") {
     if (path === "/memory") return json(rows);
     if (path === "/memory/candidates/pending") return json({ version: "memory-candidates.v1", items: rows.map(({ id }) => ({ id })), nextCursor: null });
     if (path === "/memory/edits/pending") return json({ version: "memory-edit.v1", items: [], nextCursor: null });
+    const waiting = rows.find(one => path === `/memory/${one.id}/consent`);
+    if (waiting) {
+      const now = Date.now();
+      return json({ version: "memory-consent.v1", serverNowMs: now, expiresAtMs: now + 300_000, review: "a".repeat(64), item: { ...waiting, companyId: "c1", confidence: 0.5 } });
+    }
     const row = rows.find(one => path === `/memory/${one.id}`);
     return row ? json(row) : json([]);
   });
@@ -68,6 +73,8 @@ for (const width of [320, 390]) {
         await expect(page.getByTestId("saved-memory")).toBeVisible();
         await expect(page.getByTestId("write-memory")).toBeVisible();
         if (lists === "filled") await expect(page.getByTestId("saved-memory").getByRole("button", { name: /1 An invented entry/ })).toBeVisible();
+        // The entry that waits for a yes is on the screen with its whole text, not a note that it could not be loaded.
+        if (lists === "filled") await expect(page.getByTestId("memory-candidates").getByTestId("memory-text")).toHaveText(`1 ${text}`);
         await fits(page, `${lists}-${width}`);
       });
     }
