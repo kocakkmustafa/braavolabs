@@ -1094,7 +1094,8 @@ export async function executeStep(
     // An empty list means that the step starts from its prompt, which has the note already.
     const goesOnWith = (messages: ChatMessage[]) => messages.length > 0 ? withNote(messages, withheld?.agent ?? null) : messages;
     const modeRun = await runStepWithModelMode({
-      agent,
+      // Whoever handed the run over picked provider and model together: the agent's own model must not win over that one.
+      agent: takeover ? { ...agent, model: takeover.aiConfig.model } : agent,
       companyConfig: run.pipeline.company.config,
       runLoop: (p) => runAgentLoop(p),
       // Keep the original run limit for the minimum escalation threshold.

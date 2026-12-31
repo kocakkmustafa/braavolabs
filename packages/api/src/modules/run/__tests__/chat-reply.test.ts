@@ -84,10 +84,15 @@ describe("recordAssistantReply", () => {
     expect(execRaw).toHaveBeenCalledOnce();
     expect(msgFindMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
   });
-  it.each(["CANCELLED", "PAUSED", "WAITING_APPROVAL"])("koşu %s ise yazmaz", async (status) => {
-    runFindFirst.mockResolvedValue({ id: "r1", status });
+  it("koşu CANCELLED ise yazmaz", async () => {
+    runFindFirst.mockResolvedValue({ id: "r1", status: "CANCELLED" });
     expect(await recordAssistantReply(db, base)).toBeNull();
     expect(msgCreate).not.toHaveBeenCalled();
+  });
+  it.each(["PAUSED", "WAITING_APPROVAL"])("a run that became %s during its last call keeps the answer", async (status) => {
+    runFindFirst.mockResolvedValue({ id: "r1", status });
+    expect(await recordAssistantReply(db, base)).toBe("a-msg");
+    expect(msgCreate.mock.calls[0][0].data).toMatchObject({ runId: "r1", role: "ASSISTANT", content: "Tamam, kısalttım." });
   });
   it("aynı içerikli iki kullanıcı mesajı: en yenisine bağlanır; yanıtlanmışsa sıradakine", async () => {
     msgFindMany.mockResolvedValue([{ id: "new", content: "Lütfen kısalt" }, { id: "old", content: "Lütfen kısalt" }]);

@@ -78,6 +78,8 @@ import {
   instructionExpired,
   noteCommandAnswered,
   reportExpiredCommand,
+  reportWaitingExpired,
+  noteCommandsTaken,
   publishSealedFrame,
   relayCommandChannel,
   relayHostEnd,
@@ -276,7 +278,9 @@ async function postSealed(req: any, res: any, direction: "events" | "commands"):
     throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
   }
   if (refusal) throw new AppError(409, "refused", undefined, refusal === "refused" ? undefined : refusal);
-  if (!await publishSealedFrame(record, direction, frame) && (direction === "commands" || frame.type === SEALED_KEY)) {
+  const sent = await publishSealedFrame(record, direction, frame);
+  if (sent === "full") throw queueFull();
+  if (!sent && (direction === "commands" || frame.type === SEALED_KEY)) {
     throw new AppError(503, "Delivery could not be confirmed. Check the session before retrying.");
   }
   await persistSession(relayState, registry, record, warnRegistry);
@@ -469,6 +473,8 @@ relayRouter.get("/sessions/:id/events", async (req, res) => {
   const heartbeat = setInterval(() => {
     if (closed) return;
     try { res.write(`: keepalive ${Date.now()}\n\n`); } catch { cleanup(); }
+    const live = included.has(COMMAND_RECEIPT) && getSession(relayState, sessionId);
+    if (live) void reportWaitingExpired(live);
     void accountEnded(req.auth!).then((ended) => { if (ended) cleanup(); }, cleanup);
   }, 25_000);
 
@@ -509,6 +515,8 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
     return;
   }
   const after = Number(req.query.after ?? 0) || 0;
+  // Who asks for receipts also hears of an instruction that no computer came for. Looked at first, so this answer has it.
+  if (parseIncludedEventTypes(req.query.include).has(COMMAND_RECEIPT)) await reportWaitingExpired(getSession(relayState, sessionId)!);
   const buffered = await getBufferedSessionEvents(sessionId, tenantId, after);
   // lastSeq covers filtered events too, so an older companion moves past them instead of re-polling.
   const lastSeq = buffered.length ? buffered[buffered.length - 1]!.seq : after;
@@ -528,6 +536,10 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   const record = getSession(relayState, sessionId);
   res.json({ events, lastSeq, ended: record?.status === "ended", ...(sealed && !may ? { sealed: "refused" } : {}) });
 });
+
+/** Nothing was sent and nothing that waits was lost. A `5xx`, so the phone keeps the words and their id for another try. */
+const queueFull = () => new AppError(503, "The computer is not connected and too many messages already wait for it. This one was not sent. Try again when it is back.",
+  undefined, "RELAY_QUEUE_FULL");
 
 /** v2 answer for a commandId that is already claimed: only the confirmed, identical command succeeds. */
 function answerClaimed(res: any, claim: Exclude<CommandClaim, "new">, commandId: string): void {
@@ -575,12 +587,14 @@ relayRouter.post("/sessions/:id/commands", async (req, res, next) => {
       // An unsettled claim never holds a Stop back: repeating one is harmless, losing one is not.
       if (claim !== "new" && !(claim === "unconfirmed" && parsed.type === "kill")) return answerClaimed(res, claim, commandId);
     }
-    const delivered = await publishControlCommand(record, parsed);
+    const sent = await publishControlCommand(record, parsed);
+    const delivered = sent === true;
     // The same Stop, sent twice at once: the other request delivered it and ended the session.
     if (!delivered && commandId && parsed.type === "kill" && await findCommandClaim(record, commandId, parsed) === "duplicate") {
       return answerClaimed(res, "duplicate", commandId);
     }
     if (commandId) await settleCommandClaim(record, commandId, parsed, delivered);
+    if (sent === "full") throw queueFull();
     if (!delivered) {
       throw new AppError(503, "Command delivery could not be confirmed. Check the session before retrying.");
     }
@@ -644,7 +658,25 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
   }
 
   const sealed = sealedOptIn(req.query.include);
+  // What the computer has, kept beside the queue: only a command it had may make room in a full one, and only one it never had is
+  // told as expired while it is away (bus.ts). One write at a time, always the newest number; what fails is tried again in check().
+  let had = 0, noted = 0;
+  let noting: Promise<void> | null = null;
+  const noteTaken = (): Promise<void> => noting ??= (async () => {
+    try {
+      while (noted < had) {
+        const upTo = had;
+        if (!await noteCommandsTaken(record, upTo)) return;
+        noted = upTo;
+      }
+    } finally { noting = null; }
+  })();
   const write = (cmd: ControlCommandMessage) => {
+    handOver(cmd);
+    if (maxSeqWritten === cmd.seq) had = cmd.seq;
+    if (noted < had) void noteTaken();
+  };
+  const handOver = (cmd: ControlCommandMessage) => {
     if (closed) return;
     // ONY-15: a host that did not opt in never receives sealed commands.
     if (isSealedBody(cmd) && !sealed) {
@@ -748,6 +780,7 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
         }
         return finish();
       }
+      if (noted < had) void noteTaken();
       if (record.sequence.commands > maxSeqWritten) await reread();
       if (closed) return;
       res.write(`: keepalive ${Date.now()}\n\n`);
@@ -782,6 +815,9 @@ relayRouter.get("/sessions/:id/commands", async (req, res) => {
         return finish();
       }
     }
+    // The number a computer comes back with says what it has. No more than there was: a wrong one must not hide what waits.
+    had = Math.max(had, Math.min(lastEventId, record.sequence.commands));
+    if (noted < had) void noteTaken();
     for (const cmd of backlog) write(cmd);
     if (stale) await reread();
     else {

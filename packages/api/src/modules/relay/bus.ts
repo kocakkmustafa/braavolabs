@@ -31,6 +31,7 @@ import { redis } from "../../lib/redis";
 import { logger } from "../../lib/logger";
 import {
   COMMAND_RECEIPT,
+  relayCommandReceiptsEnabled,
   redactSessionEventInput,
   redactControlCommand,
   type SessionEvent,
@@ -50,6 +51,8 @@ const EVENTS_BUFFER_KEY = (tenantId: string, sessionId: string) => `relay:sess:e
 
 const CMDS_CHANNEL = (tenantId: string, sessionId: string) => `relay:sess:cmds:${ns(tenantId, sessionId)}`;
 const CMDS_BUFFER_KEY = (tenantId: string, sessionId: string) => `relay:sess:cmds:buf:${ns(tenantId, sessionId)}`;
+/** The highest command sequence that was handed to the computer. Begins with the queue, one below its first command. */
+const CMDS_TAKEN_KEY = (tenantId: string, sessionId: string) => `relay:sess:cmds:taken:${ns(tenantId, sessionId)}`;
 
 export const relayEventChannel = EVENTS_CHANNEL;
 export const relayCommandChannel = CMDS_CHANNEL;
@@ -121,6 +124,17 @@ const BUFFER_AND_PUBLISH = `
   local once = direction == "commands" and ARGV[12]
   local before = once and redis.call("GET", once)
   if before then return tonumber(before) end
+  local max = tonumber(ARGV[3])
+  local taken = direction == "commands" and ARGV[13]
+  -- The oldest command makes room only when the computer had it already. One that still waits is never dropped without a word: the
+  -- new one is refused instead. A Stop is always taken, on top of the full queue. Without a mark (a queue from before it): as before.
+  if taken and redis.call("LLEN", buf) >= max then
+    local mark = redis.call("ZSCORE", taken, "seq")
+    if mark and cjson.decode(redis.call("LINDEX", buf, 0)).seq > tonumber(mark) then
+      if ARGV[14] ~= "stop" then return "full" end
+      max = max * 2
+    end
+  end
   local raw = redis.call("GET", registry)
   local terminal
   if raw then
@@ -144,7 +158,11 @@ const BUFFER_AND_PUBLISH = `
   local buffered = pcall(function()
     redis.call("EXPIRE", buf, ARGV[2])
     if once then redis.call("SET", once, string.format("%.0f", seq), "EX", ARGV[2]) end
-    if size > tonumber(ARGV[3]) then displaced = redis.call("LPOP", buf) end
+    if taken then
+      if size == 1 then redis.call("ZADD", taken, "NX", seq - 1, "seq") end
+      redis.call("EXPIRE", taken, ARGV[2])
+    end
+    if size > max then displaced = redis.call("LPOP", buf) end
   end)
   local ok = buffered and pcall(redis.call, "PUBLISH", ARGV[11], payload)
   -- Rejected commands must never be replayed. Events are best effort:
@@ -168,6 +186,9 @@ const BUFFER_AND_PUBLISH = `
   return ok and seq or 0
 `;
 
+/** Not sent: as many commands as the queue holds still wait for the computer. */
+class QueueFull extends Error {}
+
 async function publishFrame(session: SessionRecord, direction: "commands" | "events",
   redacted: ControlCommand | SessionEventInput | SealedInput, hostEnd = false, once?: string): Promise<void> {
   const { tenantId, sessionId, userId } = session;
@@ -181,7 +202,8 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
   const result = await redis.eval(BUFFER_AND_PUBLISH, keys.length, ...keys,
     payload, TTL_SECONDS, BUFFER_MAX, direction, proposed, tenantId, sessionId, userId,
     isPersisted(session) ? "durable" : "local", terminal ? REGISTRY_ENDED_TTL_SECONDS : 0, channel(tenantId, sessionId),
-    `relay:sess:cmds:once:${once ?? randomUUID()}`);
+    `relay:sess:cmds:once:${once ?? randomUUID()}`, CMDS_TAKEN_KEY(tenantId, sessionId), redacted.type === "kill" ? "stop" : "");
+  if (result === "full") throw new QueueFull();
   if (typeof result !== "number" || !Number.isSafeInteger(result) || Math.abs(result) < (once ? 1 : proposed)) {
     throw new Error("Relay publish transaction failed");
   }
@@ -200,18 +222,25 @@ async function publishFrame(session: SessionRecord, direction: "commands" | "eve
  * silently-lost `approve`/`reject` leaves a governed action stuck forever.
  * Still never THROWS (a Redis blip must not crash the request handler) —
  * failure is reported via the boolean return, and the router turns a
- * `false` into an honest 503 instead of a false-positive 202.
+ * `false` into an honest 503 instead of a false-positive 202. `"full"`: not
+ * sent either, because the queue is full of commands the computer never had.
  */
-export async function publishControlCommand(session: SessionRecord, cmd: ControlCommand): Promise<boolean> {
+export async function publishControlCommand(session: SessionRecord, cmd: ControlCommand): Promise<boolean | "full"> {
   const { sessionId, tenantId } = session;
   try {
     // The same instruction again after its claim lapsed (an API died before settling it) is still one entry.
     // A Stop is always published again.
     const once = cmd.type === "steer" && cmd.commandId
       ? `${ns(tenantId, sessionId)}:${cmd.commandId}:${commandHash(cmd)}` : undefined;
-    await publishFrame(session, "commands", redactControlCommand(cmd), false, once);
+    const publish = () => publishFrame(session, "commands", redactControlCommand(cmd), false, once);
+    // Instructions that waited too long go first, each with its answer to the phone.
+    await publish().catch(async (err) => {
+      if (!(err instanceof QueueFull) || !await reportWaitingExpired(session, true)) throw err;
+      await publish();
+    });
     return true;
   } catch (err) {
+    if (err instanceof QueueFull) return "full";
     logger.warn(
       { sessionId, tenantId, type: cmd.type, err },
       "Relay command delivery could not be confirmed",
@@ -283,12 +312,13 @@ export async function settleCommandClaim(session: SessionRecord, commandId: stri
  * (a Stop stays a cleartext `kill`). Reports delivery like
  * publishControlCommand; never throws.
  */
-export async function publishSealedFrame(session: SessionRecord, direction: SealedDirection, frame: SealedInput): Promise<boolean> {
+export async function publishSealedFrame(session: SessionRecord, direction: SealedDirection, frame: SealedInput): Promise<boolean | "full"> {
   const { sessionId, tenantId } = session;
   try {
     await publishFrame(session, direction, frame);
     return true;
   } catch (err) {
+    if (err instanceof QueueFull) return "full";
     logger.warn({ sessionId, tenantId, direction, type: frame.type, err }, "Relay sealed frame delivery could not be confirmed");
     return false;
   }
@@ -315,17 +345,64 @@ export async function noteCommandAnswered(session: SessionRecord, commandId: str
 }
 
 /** Tell the companion, once, that an instruction expired before the computer could take it. Never throws. */
-export async function reportExpiredCommand(session: SessionRecord, commandId: string): Promise<void> {
+export async function reportExpiredCommand(session: SessionRecord, commandId: string): Promise<boolean> {
   const { tenantId, sessionId } = session;
   const key = ANSWERED_KEY(tenantId, sessionId, commandId), mine = randomUUID();
   try {
     // Sent again after a lost connection, NX finds its own first write: that is still this call's answer.
-    if (!await redis.set(key, mine, "EX", TTL_SECONDS, "NX") && await redis.get(key) !== mine) return;
+    if (!await redis.set(key, mine, "EX", TTL_SECONDS, "NX") && await redis.get(key) !== mine) return true;
   } catch (err) {
     logger.warn({ sessionId, tenantId, err }, "Relay command expiry could not be reported");
-    return;
+    return false;
   }
   await publishSessionEvent(session, { type: COMMAND_RECEIPT, commandId, outcome: "refused_expired" });
+  return true;
+}
+
+/**
+ * The computer was handed everything up to `seq`. Only ever raised, so an older stream of the same session takes nothing back.
+ * False when it could not be kept: the stream tries again. Never throws.
+ */
+export async function noteCommandsTaken(session: SessionRecord, seq: number): Promise<boolean> {
+  const { tenantId, sessionId } = session, key = CMDS_TAKEN_KEY(tenantId, sessionId);
+  try {
+    await redis.zadd(key, "GT", seq, "seq");
+    await redis.expire(key, TTL_SECONDS);
+    return true;
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Relay command hand-over could not be noted");
+    return false;
+  }
+}
+
+/** Longer than a stream needs to note (again) what it handed over in the last moment before an instruction expired. */
+const HANDOVER_GRACE_MS = 60_000;
+const LOOK_SECONDS = 10;
+
+/**
+ * Receipts switch ON: tells the phone about instructions that expired while no computer took them, and takes them out of the queue.
+ * Asked by the phone's own poll and stream, one look per session in ten seconds, or `now` when a full queue needs the room.
+ * Returns how many left. Never throws.
+ */
+export async function reportWaitingExpired(session: SessionRecord, now = false): Promise<number> {
+  const { tenantId, sessionId } = session;
+  if (!relayCommandReceiptsEnabled() || session.status !== "active") return 0;
+  let left = 0;
+  try {
+    if (!now && !await redis.set(`relay:sess:cmds:look:${ns(tenantId, sessionId)}`, "1", "EX", LOOK_SECONDS, "NX")) return 0;
+    const mark = await redis.zscore(CMDS_TAKEN_KEY(tenantId, sessionId), "seq");
+    if (mark === null) return 0;
+    const buffer = CMDS_BUFFER_KEY(tenantId, sessionId);
+    for (const raw of await redis.lrange(buffer, 0, -1)) {
+      const cmd = JSON.parse(raw) as ControlCommandMessage;
+      if (cmd.seq <= Number(mark) || !instructionExpired(cmd, Date.now() - HANDOVER_GRACE_MS)) continue;
+      if (!await reportExpiredCommand(session, (cmd as { commandId: string }).commandId)) continue;
+      left += await redis.lrem(buffer, 1, raw);
+    }
+  } catch (err) {
+    logger.warn({ sessionId, tenantId, err }, "Waiting relay commands could not be looked at");
+  }
+  return left;
 }
 
 /** Read the queue: commands with seq greater than `afterSeq` (0 = all), in order. THROWS when it cannot be read. */

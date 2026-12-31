@@ -285,6 +285,24 @@ d("webhook intake with every switch on", () => {
     expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(ok.length);
   });
 
+  it("a template install that the database ends for another transaction is made again", async () => {
+    await owner.pipeline.update({ where: { id: a.pipelineId }, data: { trigger: "MANUAL", enabled: false } });
+    await owner.activityLog.deleteMany({ where: { tenantId: a.tenantId, action: "webhook.template.install" } });
+    let first!: ReturnType<typeof api>;
+    // The other one holds the pipeline and then wants the tenant, which the install holds: the install waited first, so it is the one that ends.
+    await owner.$transaction(async (tx) => {
+      await tx.$executeRaw`SET LOCAL deadlock_timeout = '20s'`;
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      await tx.$queryRaw`SELECT 1 FROM pipelines WHERE id = ${a.pipelineId} FOR UPDATE`;
+      first = api("POST", "/templates/github-push/install", { pipelineId: a.pipelineId });
+      await vi.waitFor(async () => expect(await owner.$queryRaw`SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`).toHaveLength(1), { timeout: 5_000, interval: 10 });
+      await tx.$queryRaw`SELECT 1 FROM tenants WHERE id = ${a.tenantId} FOR UPDATE`;
+    }, { timeout: 15_000 });
+    expect((await first).status).toBe(201);
+    expect(await owner.pipeline.findUniqueOrThrow({ where: { id: a.pipelineId } })).toMatchObject({ trigger: "WEBHOOK", enabled: true });
+    expect(await owner.activityLog.count({ where: { tenantId: a.tenantId, action: "webhook.template.install" } })).toBe(1);
+  });
+
   it("SW-3: with the schedule policy on, installs on different pipelines of one company do not end each other", async () => {
     process.env.SCHEDULE_FAILURE_POLICY = "true";
     try {

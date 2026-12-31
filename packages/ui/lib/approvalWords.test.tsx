@@ -1,7 +1,7 @@
 /** ENT-10, OTO-03: the approval of an n8n or Make control in words, with the exact target; what is transferred without the words of one language. */
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
@@ -68,6 +68,20 @@ describe("the title of a control", () => {
     expect(withTarget("wf-7")).not.toContain("app.approvalCenter.field.data");
     expect(withTarget("wf-8")).toContain("conn-1 · wf-8");
     expect(sheet(row({ details: null }))).toContain("app.approvalCenter.field.data");
+  });
+  it("a question about a site has its title in the language of the reader, wherever it stands", () => {
+    const site = row({ type: "SITE_PERMISSION", description: "Site permission", siteQuestion: { surface: "desktop", mine: true } });
+    expect(titleInWords(site, t)).toBe("app.approvals.reading.siteTitle");
+    expect(lineInWords(site, t)).toBe("app.approvals.reading.siteTitle");
+    for (const draw of [sheet, inbox]) {
+      expect(draw(site)).toContain("app.approvals.reading.siteTitle");
+      expect(draw(site)).not.toContain("Site permission");
+    }
+    const files = readdirSync(resolve(__dirname, "../messages")).filter((file) => file.endsWith(".json"));
+    const said = files.map((file) => JSON.parse(readFileSync(resolve(__dirname, "../messages", file), "utf8")).app.approvals.reading.siteTitle);
+    expect(said.every((text) => typeof text === "string" && text.trim())).toBe(true);
+    // The two kinds of Spanish say the same.
+    expect(new Set(said).size).toBe(files.length - 1);
   });
   it("stands wherever an outside ask already had its own title", () => {
     for (const file of ["components/NotificationBell.tsx", "app/dashboard/page.tsx", "components/runs/RunDetailLegacy.tsx", "components/approvals/ApprovalCenter.tsx"]) {

@@ -535,6 +535,7 @@ export function takeMcpDispatch(permit: object, args: unknown): Pin {
 
 import { createHash } from "node:crypto";
 import { ResumeClaimError } from "./resume-claim";
+import { ToolSlot } from "./tool-slots";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { CONNECTOR_CAP_GONE } from "../spend-cap/refusal-reason";
 import { markRefusal } from "../spend-cap/refusal-mark";
@@ -545,7 +546,16 @@ import type { RerunStand } from "../run/rerun-stand";
 
 /** `limit`: a rerun met the limit of one tool in a row; its run is over and cannot be paused, so the step ends. */
 export type ToolGuard = { agentId:string; paused:boolean; waiting?:boolean; limit?:boolean };
-export async function executeTool(
+export async function executeTool(toolName: string, input: unknown, context: Parameters<typeof runTool>[2]): Promise<ToolExecResult> {
+  const slot = new ToolSlot();
+  try {
+    return await runTool(toolName, input, context, slot);
+  } finally {
+    slot.end();
+  }
+}
+
+async function runTool(
   toolName: string,
   input: unknown,
   context: {
@@ -602,6 +612,7 @@ export async function executeTool(
     /** PR-4a (A4): the replay spends the grant of THIS approval (by id), never "the oldest eligible one". Replay only. */
     replayApprovalId?: string;
   },
+  slot: ToolSlot,
 ): Promise<ToolExecResult> {
   const start = Date.now();
   input = controlInput(toolName, input);
@@ -1306,6 +1317,7 @@ export async function executeTool(
       }
       rateLimitChecked = true;
       let inputBound = false;
+      let minuteFull: string | null = null;
       try {
         const action: ExactAction = {
           tenantId: context.tenantId,
@@ -1330,6 +1342,11 @@ export async function executeTool(
         if (askScope && !context.replayApproved) {
           // Never pick up a prior approval on a new request.
           exactStamp = waitingStamp(action);
+        } else if (meta?.rateLimit && await hasGrantCandidate(prisma, expectedGrant, context.replayApprovalId) &&
+            (minuteFull = await slot.take(toolName, meta.rateLimit, context.companyId))) {
+          // Calls that begin together: the last free one is taken before the approval is spent, so this one keeps its own. A call
+          // that will only ask a person takes none.
+          return { output: null, status: "FAILED", durationMs: Date.now() - start, error: minuteFull, rateLimited: true };
         } else if (paidTool && context.spend && paidEstimateMicros !== null) {
           // PR-4a (A1-A4): a paid call spends its grant INSIDE the reservation transaction (locks, record, minute counter, grant
           // CAS on the database clock, spend row). Without a candidate grant there is nothing to open a transaction for.
@@ -1555,7 +1572,8 @@ export async function executeTool(
 
   // --- Rate limit check ---
   // (a spent grant was already checked against the limit before it was spent: re-checking now could burn it, md.18 (13))
-  const rateLimited = rateLimitChecked ? null : await toolRateLimitError(toolName, meta?.rateLimit, context.companyId);
+  const rateLimited = rateLimitChecked ? null : await toolRateLimitError(toolName, meta?.rateLimit, context.companyId)
+    ?? await slot.take(toolName, meta?.rateLimit, context.companyId);
   if (rateLimited) {
     return { output: null, status: "FAILED", durationMs: Date.now() - start, error: rateLimited };
   }
@@ -1616,6 +1634,7 @@ export async function executeTool(
       if (claim === "unknown") throw new Error("Action outcome unknown. Verify externally before retrying.");
       ({ acknowledge, release } = claim);
     }
+    slot.began();
     const returned = await runWithToolCallContext(
       callContext,
       async () => {
