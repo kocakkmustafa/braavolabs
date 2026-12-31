@@ -53,6 +53,21 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, what:
   }
 }
 
+/**
+ * The list reads every pipeline of the shared test database, so another file may delete a company or a connector between two of its
+ * queries. Only that error asks for the list again, and only a few times.
+ */
+const DELETED_MEANWHILE = /Inconsistent query result: Field (company|connector) is required to return data, got `null` instead\./;
+async function listedAgain<T>(list: () => Promise<T>): Promise<T> {
+  for (let again = 4; ; again--) {
+    try {
+      return await list();
+    } catch (error) {
+      if (again === 0 || !(error instanceof Error && DELETED_MEANWHILE.test(error.message))) throw error;
+    }
+  }
+}
+
 describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes without its connector tools without a word", () => {
   let db: PrismaClient;
   let seed: Seed;
@@ -439,7 +454,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
   it("the list before the switch: the schedule, the webhook and the open run it touches, by id only", async () => {
     const { inventory, main } = await import("../../scripts/connector-run-inventory");
     await db.run.create({ data: { pipelineId: pipes.both, tenantId: seed.tenantId, workspaceId: seed.companyId, trigger: "manual", status: "PAUSED", input: {}, ownerUserId: userId } });
-    const listed = await inventory(db);
+    const listed = await listedAgain(() => inventory(db));
     // By hand: at least the two pipelines whose agents list connector tools, one of them of a signed-in connector.
     expect(listed.summary.byHand).toBeGreaterThanOrEqual(2);
     expect(listed.summary.byHandSignedIn).toBeGreaterThanOrEqual(1);
@@ -451,7 +466,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MCP_RUN_AUTHORITY: no run goes w
     ]);
     const env = { INVENTORY_DATABASE_URL: process.env.TEST_DATABASE_URL } as unknown as NodeJS.ProcessEnv;
     expect(await main([], env)).toContain("DRY RUN");
-    const text = await main(["--execute"], env);
+    const text = await listedAgain(() => main(["--execute"], env));
     expect(text).toContain(`SCHEDULED on · company ${seed.companyId} · pipeline ${pipes.scheduled} · tools 1`);
     expect(text).toMatch(/started by a person: \d+ pipelines use connector tools/);
     for (const name of [read, "Demo", "P-research", slugs.key, companySlug]) expect(text).not.toContain(name);
