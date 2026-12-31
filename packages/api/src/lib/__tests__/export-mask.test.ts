@@ -27,6 +27,20 @@ describe("maskText", () => {
     expect(masked).not.toMatch(random);
   });
 
+  it("takes out a login without a name, a login in a header, and a name inside JSON inside JSON", () => {
+    const value = hex(8);
+    const twice = JSON.stringify(JSON.stringify(JSON.stringify({ client_secret: value, note: "kept" })));
+    for (const text of [["redis:/", `:${value}@cache.example.invalid`].join("/"), "Authorization: Basic " + value, JSON.stringify({ Authorization: "Basic " + value }),
+      JSON.stringify(JSON.stringify({ client_secret: value })), twice]) {
+      const masked = maskText(`Before it. ${text} after`);
+      expect(masked, text.replace(value, "")).toContain(MASK);
+      expect(masked).not.toMatch(random);
+      expect(masked).toMatch(/^Before it\. .* after$/);
+    }
+    expect(maskText(twice)).toContain("kept");
+    expect(maskText("The Basic plan and Basic authorization")).toBe("The Basic plan and Basic authorization");
+  });
+
   it("takes out every one of several, also in one long line", () => {
     const all = Object.entries(secrets).filter(([name]) => name !== "openPem").map(([, secret]) => secret).join(" , ");
     expect(maskText(all + " end")).not.toMatch(random);
@@ -41,7 +55,7 @@ describe("maskText", () => {
   it("stays quick on long texts made to be slow", () => {
     const n = 400_000;
     const started = performance.now();
-    for (const piece of ["-eyJ", "a.", "a+", "://a", "token ", "_token", line("BEGIN").slice(0, -5), "Bearer ", "\"", "sk-", " \t"]) maskText(piece.repeat(n / piece.length));
+    for (const piece of ["-eyJ", "a.", "a+", "://a", "token ", "_token", line("BEGIN").slice(0, -5), "Bearer ", "\"", "sk-", " \t", "Authorization:", "Authorization: Basic ", "token\\", "token\\\":\\", "\\"]) maskText(piece.repeat(n / piece.length));
     expect(performance.now() - started).toBeLessThan(10_000);
   });
 });
