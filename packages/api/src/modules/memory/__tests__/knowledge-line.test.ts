@@ -30,6 +30,22 @@ describe("how sure the line for a question is", () => {
     ["¿Cuál es el precio con IVA?", "Precio sin IVA: 12"],
     ["Qual é o preço com IVA?", "Preço sem IVA: 12"],
     ["Какая цена с доставкой?", "Цена без доставки: 12"],
+    ["Wann fährt der Bus zum Bahnhof?", "Der Bus vom Bahnhof fährt um 9."],
+    ["Wann fährt der Bus vom Bahnhof?", "Der Bus zum Bahnhof fährt um 9."],
+    ["Ist das Licht an?", "Das Licht ist aus."],
+    ["Ist der Laden zu?", "Der Laden ist auf."],
+    ["Wie komme ich zur Schule?", "Wie komme ich von Schule"],
+    ["¿Cuándo sale el tren para Madrid?", "El tren de Madrid sale a las 9."],
+    ["Quando sai o trem para Santos?", "O trem de Santos sai às 9."],
+    ["Quand part le train pour Lyon ?", "Le train de Lyon part à 9 heures."],
+    ["Quando parte il treno per Roma?", "Il treno da Roma parte alle 9."],
+    ["Quando parte il treno da Roma?", "Il treno per Roma parte alle 9."],
+    ["Что лежит на столе?", "Лежит под столе ключ."],
+    ["Su dahil mi?", "Elektrik dahil."],
+    ["Para iade edilir mi?", "Ürün iade edilir."],
+    ["Son su faturası", "Elektrik faturası 300"],
+    ["Son su faturası nasıl?", "Elektrik faturası nasıl ödenir"],
+    ["Qui paie l'eau ?", "Le locataire paie l'air."],
     ["When is the flight from Berlin?", "Flight to Berlin: 9:00"],
     ["When is her birthday?", "His birthday is 3 March."],
     ["When is the will signed?", "The lease is signed on 3 May."],
@@ -54,7 +70,8 @@ describe("how sure the line for a question is", () => {
     ["What is the price with VAT?", "Price with VAT: 120"],
     ["When is the will signed?", "The will is signed on 3 May."],
     ["O blok nerede?", "O blok girişte."],
-    ["¿La visita es a las nueve?", "Visita: nueve."],
+    ["Que paga la casa?", "La casa paga 10."],
+    ["¿Quién abre a la visita?", "Ana abre, visita libre."],
     ["How many weeks is the course?", "The course is 3 weeks."],
     ["Ece'nin telefonu ne?", "Ece Hanım telefonu 12."],
     ["Qui paie l'eau ?", "Le locataire paie l’eau."],
@@ -69,6 +86,11 @@ describe("how sure the line for a question is", () => {
     expect(line("Where is the IT office?", "The office is new.", "The IT office is new.")).toEqual([2, "sure"]);
     // None holds every word: the first of the equal ones, not the one that shares a small word.
     expect(line("Öffnungszeiten am Samstag?", "Samstag: 9 bis 13 Uhr", "Am Samstag keine Annahme.")).toEqual([1, "uncertain"]);
+  });
+
+  it("is uncertain where the subject is a small word of another language, with the right line below", () => {
+    const lines = ["Elektrik faturası ödendi.", "Su borcu 9 Martta kapandı."];
+    expect(line("Su faturası ödendi mi?", ...lines)).toEqual([1, "uncertain"]);
   });
 
   it("finds nothing by small words alone", () => {

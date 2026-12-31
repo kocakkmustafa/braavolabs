@@ -40,7 +40,7 @@ const FILLER = new Set(words(fold(`
 // then the others. A spelling without accents is listed only where it is no other
 // word ("su" is water, "şu" is that). A word missing here makes an answer less
 // sure, it never hides one. Left out on purpose, because they part two lines: with,
-// from, to, in, on, his, her and the like, and the Turkish "o" ("O blok").
+// from, to, in, on, his, her and the like in each language, and the Turkish "o" ("O blok").
 const LANGUAGES = [
   [`how many much what when where which who whose why`,
     `a an and are about any at be been can could did do does for give had has have i is it its me my of or our please say
@@ -48,21 +48,21 @@ const LANGUAGES = [
   [`hangi kaç kac kaçı kaçta kacta kaçıncı kim kimin kimde kimdir nasıl ne neden nedir nerde nerede nereden neresi nereye niçin niye`,
     `acaba bana ben bir biz bizim bu da de hakkında için icin kadar lütfen lutfen mı mi mu mü şu var ve yok zaman`],
   [`wann warum was welche welchen welcher welches wem wen wer wessen wie wieviel wieviele wo woher wohin`,
-    `als am an bei bitte das dem den der des dich die du ein eine einem einen einer er es für gab gibt haben habe hat hatte ich
-    ihr im ist man mein meine mir muss oder sie sind und unser unsere viel viele vom war waren wir zu zum zur`],
+    `als am bitte das dem den der des dich die du ein eine einem einen einer er es für gab gibt haben habe hat hatte ich
+    ihr im ist man mein meine mir muss oder sie sind und unser unsere viel viele war waren wir`],
   [`cómo como cuál cual cuáles cuales cuándo cuando cuánta cuanta cuántas cuantas cuánto cuanto cuántos cuantos dónde donde qué que
     quién quien quiénes quienes`,
-    `a al de del dime el en era es está esta están estan fue ha hay la las lo los me mi mis nuestra nuestro para por porque
+    `a al de del dime el en era es está esta están estan fue ha hay la las lo los me mi mis nuestra nuestro por porque
     se son su sus tiene tu un una y`],
   [`combien comment où ou pourquoi quand quel quelle quelles quels qui quoi`,
-    `a à au aux avons ce ces dans de des du elle en est et était il ils je la le les ma mes moi mon nos notre nous on pour que
+    `a à au aux avons ce ces dans de des du elle en est et était il ils je la le les ma mes moi mon nos notre nous on que
     son sont t un une vous y`],
   [`como onde qual quais quando quanta quantas quanto quantos que quem`,
-    `a à as ao da das de do dos e é em está estão foi há meu minha na no nas nos o os para por são sao se seu sua tem um uma`],
+    `a à as ao da das de do dos e é em está estão foi há meu minha na no nas nos o os por são sao se seu sua tem um uma`],
   [`che chi come cosa dove dov quale quali quando quant quanta quante quanti quanto`,
-    `a al alla c da dei del della di e è era gli ha ho i il in la le lo mi mia mio nel nella nostro per si sono un una uno`],
+    `a al alla c dei del della di e è era gli ha ho i il in la le lo mi mia mio nel nella nostro si sono un una uno`],
   ["где зачем как какая какие какого какое какой какую когда кого кому кто куда откуда почему сколько чей что",
-    "в во для и ли мне мой моя на нам наш наша о по у это"],
+    "в во для и ли мне мой моя нам наш наша о по у это"],
   ["أين كم كيف لماذا ما ماذا متى من هل", "أن عن في هذا هذه هو هي"],
   ["什么 何时 几 哪 哪个 哪里 哪儿 多少 多久 怎么 怎么样 谁 时候", "了 会 呢 吗 和 在 是 有 的 请"],
   ["いくら いくつ いつ だれ どう どこ どの なに なん 何 誰", "あり ある あります か が した た です で と に の は ます も を"],
@@ -82,9 +82,12 @@ function sameWord(a: string, b: string) {
 const core = (word: string) => word.split(/['\u2019]/).reduce((a, b) => b.length > a.length ? b : a);
 
 // The words a line has to hold before it is a sure answer: all but the question
-// words of the language the question is written in. "Son" is a question word in
-// Spanish and means "last" in Turkish. "IT" or "A" in capitals is a name, and what
-// follows an English article is a thing: "the will", "a can".
+// words of the language the question is written in. That language is the one with
+// the most words here (among equals only what all of them share is left out), and it
+// counts only when one of them asks: "Su dahil mi?" has
+// two Spanish words and none that asks in Spanish, so every word stays. "IT" or "A"
+// in capitals is a name, and what follows an English article is a thing: "the
+// will", "a can".
 function subject(query: string) {
   const mixed = /\p{Ll}/u.test(query);
   const typed = segments(query).map(core).map((word, i, all) => ({
@@ -95,9 +98,11 @@ function subject(query: string) {
   const open = typed.filter(t => !t.name);
   const counts = LANGUAGES.map(({ all }) => open.filter(t => all.has(t.plain)).length);
   const most = Math.max(...counts);
-  // One word alone tells the language only when it asks: "para cezası" is Turkish.
-  const spoken = LANGUAGES.filter((_, i) => counts[i] === most).map(({ asking, all }) => most > 1 ? all : asking);
-  return [...new Set(typed.filter(t => t.name || !spoken.every(row => row.has(t.plain))).map(t => bare(fold(t.word))))];
+  const spoken = LANGUAGES.filter((_, i) => counts[i] === most);
+  const known = spoken.some(({ asking }) => open.some(t => asking.has(t.plain)));
+  return [...new Set(typed
+    .filter(t => t.name || !known || !spoken.every(({ all }) => all.has(t.plain)))
+    .map(t => bare(fold(t.word))))];
 }
 
 // The typed words as written, then in any case, then the first of the lines that
