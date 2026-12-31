@@ -48,6 +48,11 @@ describe("the drafts page (its own code)", () => {
     await h.press("app.drafts.approve");
     expect(approvals(h)).toEqual([["d1", false, "2026-12-02T00:00:00Z"]]);
   });
+  it("the time of an approved post is a wish that nothing carries out, never a schedule", async () => {
+    const h = await page(draft({ content: { body: "Hello" }, type: "SOCIAL_POST", status: "APPROVED", scheduledAt: "2027-01-05T09:00:00Z" }));
+    expect(h.shows("app.drafts.approvedTimeLabel")).toBe(true);
+    expect(h.shows("app.drafts.wishedLabel")).toBe(false);
+  });
   it("only text: approve at once", async () => {
     const h = await page(draft({ content: { body: "Hello" }, type: "SOCIAL_POST" }));
     expect(h.shows("app.drafts.showAll")).toBe(false);

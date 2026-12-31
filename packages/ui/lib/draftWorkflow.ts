@@ -12,9 +12,9 @@ export function draftActions(draft: DraftForActions, company: CompanyForActions)
   };
 }
 
-/** The time of a draft is a wish until a person has approved the draft. */
+/** The time of a draft is a wish, before the approval and after it: nothing sends or publishes a draft at its time. */
 export const draftTimeLabel = (status?: string) =>
-  status === "APPROVED" || status === "PUBLISHED" ? "app.drafts.scheduledLabel" : "app.drafts.wishedLabel";
+  status === "APPROVED" ? "app.drafts.approvedTimeLabel" : status === "PUBLISHED" ? "app.drafts.timeLabel" : "app.drafts.wishedLabel";
 
 /** Display authored text, never the complete JSON (which can include recipients and private metadata). */
 export function previewDraftContent(value: unknown): string | null {

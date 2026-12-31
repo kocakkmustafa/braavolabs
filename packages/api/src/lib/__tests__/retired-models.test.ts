@@ -25,11 +25,18 @@ describe("offered and retired models", () => {
   it("no name is both, and every default is offered and can use tools", () => {
     for (const p of cloud) {
       for (const m of PROVIDER_MODELS[p]) expect([p, m, isRetiredModel(p, m)]).toEqual([p, m, false]);
-      if (p === "KIMI") continue; // none chosen yet: see PROVIDER_DEFAULT_MODELS
       expect(PROVIDER_MODELS[p]).toContain(PROVIDER_DEFAULT_MODELS[p]);
       expect(supportsNativeToolUse(p, PROVIDER_DEFAULT_MODELS[p])).toBe(true);
     }
     expect(PROVIDER_MODELS.ANTHROPIC).toContain(NEW_AGENT_MODEL);
+  });
+
+  it("no default is a name that any provider has ended, a local or own endpoint included; a stored old name still stays", () => {
+    const ended = Object.entries(PROVIDER_DEFAULT_MODELS).filter(([, m]) => cloud.some((p) => isRetiredModel(p, m)));
+    expect(ended).toEqual([]);
+    expect(resolveModelForProvider("KIMI", null, null)).toBe("kimi-k3.1-pro");
+    expect(resolveModelForProvider("KIMI", null, "moonshot-v1-128k")).toBe("moonshot-v1-128k");
+    expect(resolveModelForProvider("CUSTOM", null, "gpt-4o")).toBe("gpt-4o");
   });
 
   it("every offered cloud model has a price of its own; the free ones and one with a changing price stay unknown to the limit", () => {
