@@ -1296,6 +1296,8 @@ html.light .bv-metric-delta.neutral { background: rgba(15,23,42,0.04); }
 .bv-runs-pipeline { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--color-on-surface); }
 .bv-runs-pipeline .material-symbols-outlined { color: var(--color-outline); font-size: 16px; }
 .bv-runs-row:not(.bv-runs-head) { position: relative; }
+/* The name cell wraps the link: without this a long name widens it and pushes the other columns out. */
+.bv-runs-row > :first-child { min-width: 0; }
 .bv-runs-link { text-decoration: none; }
 .bv-runs-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .bv-runs-row:has(.bv-runs-link:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: -2px; }

@@ -40,7 +40,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
   };
 }
 
-async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some") {
+async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript((t) => {
     try {
@@ -50,6 +50,11 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
     } catch { /* storage unavailable */ }
   }, theme);
   const data = answers(waiting);
+  if (longName) {
+    const rows = [{ ...run("run-aaaaaaaaaaaa1", "COMPLETED"), pipelineName: longName, pipeline: { name: longName, companyName: longName }, companyName: longName }];
+    data["/dashboard/runs"] = { runs: rows, total: 1 };
+    data["/companies/c1"] = { ...company, agents: [{ ...agent, name: longName, role: longName }] };
+  }
   await page.route(isApi, async (route: Route) => {
     const req = route.request();
     const cors = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
@@ -245,5 +250,27 @@ for (const path of ["/runs", "/dashboard"]) {
       if (state !== "loading") await page.waitForLoadState("networkidle");
       expect(await scan(page)).toEqual([]);
     });
+  }
+}
+
+// long names at phone width: nothing may be pushed off the screen
+const LONG = "Quarterly-customer-research-digest-and-follow-up-pipeline-for-the-whole-sales-organisation";
+for (const theme of ["dark", "light"] as const) {
+  for (const width of [320, 360, 390]) {
+    for (const path of ["/runs", "/dashboard", "/companies/c1"]) {
+      test(`long names, ${theme} ${width} ${path}`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await open(page, path, theme, undefined, "some", LONG);
+        const items = page.locator(path === "/companies/c1" ? 'button[aria-expanded] >> xpath=..' : ".bv-runs-row:not(.bv-runs-head)");
+        await expect(items.filter({ hasText: new RegExp(LONG, "i") }).first()).toBeVisible();
+        // every shown part of a row or card ends inside it, and it ends inside the screen
+        const outside = await items.evaluateAll((nodes, w) => nodes.flatMap((node) => {
+          const box = node.getBoundingClientRect();
+          const bad = Array.from(node.children).filter((c) => c.getClientRects().length > 0 && c.getBoundingClientRect().right > box.right + 1).map((c) => c.textContent?.slice(0, 40));
+          return box.right > w + 1 ? [...bad, "the box itself"] : bad;
+        }), width);
+        expect(outside).toEqual([]);
+      });
+    }
   }
 }
