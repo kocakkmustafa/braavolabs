@@ -72,7 +72,7 @@ describe("how sure the line for a question is", () => {
     ["what is the it budget", "Travel budget 10, it is final."],
     ["What does plan I cost?", "Plan B costs 10, I think."],
     ["C'deki asansör nerede?", "D'deki asansör bozuk."],
-    ["C'un kapısı nerede?", "D'un kapısı solda."],
+    ["C'un kapısı nerede ve nasıl?", "D'un kapısı solda."],
     ["7'deki oda nerede?", "8'deki oda solda, 7 numara sağda."],
     ["Quel est le prix de l'A ?", "Le prix de l'E est 3."],
     ["Où est la porte L ?", "La porte B, l'autre à gauche."],
