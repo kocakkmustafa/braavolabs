@@ -166,6 +166,16 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       const run = (id: string) => db.run.findUniqueOrThrow({ where: { id } });
       const mark = async (id: string) => (await db.activityLog.findFirst({ where: { tenantId, resource: "approval", resourceId: id,
         action: { in: ["approval.approved", "approval.rejected"] } } }))?.details as Record<string, unknown> | undefined;
+      // ONY-13: the decision file of a control says what the phone signed, not that nothing was signed.
+      const file = async (approvalId: string) => {
+        vi.stubEnv("APPROVAL_SESSION_STAMP", "true");
+        const response = await request("/approvals/paired/audit-export", "", { approvalId, challenge: "a".repeat(64) });
+        vi.stubEnv("APPROVAL_SESSION_STAMP", "false");
+        if (response.status !== 200) return response.status;
+        const [head, row] = (await response.text()).split("\r\n").map(line => line.split(","));
+        return Object.fromEntries(head!.map((name, i) => [name, row![i]]));
+      };
+      const byPhone = { channel: "phone", signed: "signed", device: expect.stringMatching(/^ref_[0-9a-f]{32}$/), session: "none" };
       const told = async (runId: string) => (await db.steeringMessage.findMany({ where: { runId } })).map(m => m.content);
       const anchors = () => db.run.count({ where: { tenantId, id: { startsWith: "pex_" }, status: "WAITING_APPROVAL" } });
       const reset = () => { calls.length = 0; enqueue.mockReset().mockResolvedValue(undefined); };
@@ -233,6 +243,15 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect(calls).toEqual([`${second.targetId}/activate`]);
       expect(await run(second.runId)).toMatchObject({ status: "RUNNING", state: "RUNNING" });
       expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(await approval(second.id)).toMatchObject({ decidedChannel: null, decidedClientId: null });
+      expect(await file(second.id)).toMatchObject({ ...byPhone, decision: "APPROVED" });
+      // The grant that it names is not the one that this control spent, or cannot be read: no file instead of a guess.
+      const named = await db.activityLog.findFirstOrThrow({ where: { tenantId, resourceId: second.id, action: "approval.approved" } });
+      for (const phoneApprovalId of [grant, "p16_" + randomUUID()]) {
+        await db.activityLog.update({ where: { id: named.id }, data: { details: { ...named.details as object, phoneApprovalId } } });
+        expect(await file(second.id)).toBe(404);
+      }
+      await db.activityLog.update({ where: { id: named.id }, data: { details: named.details as object } });
 
       // Another question of the run is still open: the order goes out, the run keeps waiting for that one.
       reset();
@@ -256,6 +275,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect((await run(refused.runId)).status).toBe("CANCELLED");
       expect(await mark(refused.id)).not.toHaveProperty("resume");
       expect(await mark(refused.id)).toMatchObject({ cancel: "done" });
+      expect(await file(refused.id)).toMatchObject({ ...byPhone, decision: "REJECTED" });
 
       // AJS-10: the same decision asked for from the linked Telegram chat. `ask` stores what the webhook stores for a yes or a no.
       const chatId = String(5_000_000 + Math.floor(Math.random() * 1_000_000_000));
@@ -389,6 +409,7 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
       expect((await run((await approval(elsewhereGrant)).runId)).status).toBe("CANCELLED");
       expect(await decide(elsewhereGrant, elsewhereYes)).toBe(404);
       expect(await approval(elsewhere.id)).toMatchObject({ status: "REJECTED" });
+      expect(await file(elsewhere.id)).toMatchObject({ channel: "unknown", signed: "not_signed", device: "none", session: "none", decision: "REJECTED" });
       expect((await run(elsewhere.runId)).status).toBe("CANCELLED");
 
       // Asked several times at the same moment: one waiting run, one grant, and asking again returns it.
@@ -561,6 +582,11 @@ it.skipIf(!hasTestDb || !process.env.TEST_PAIRING_DATABASE_URL || !process.env.T
           const next = await open(raced.id) as string;
           expect(await decide(next, await signed(next, "APPROVED"))).toBe(200);
           expect(calls).toEqual([`${raced.targetId}/deactivate`]);
+          expect(await file(raced.id)).toMatchObject({ ...byPhone, decision: "APPROVED" });
+        } else {
+          // Signed, waited again, then answered the ordinary way: the old signature does not count for the new answer.
+          expect((await request(`/approvals/${raced.id}/decide`, "", { decision: "REJECTED" })).status).toBe(200);
+          expect(await file(raced.id)).toMatchObject({ channel: "unknown", signed: "not_signed", decision: "REJECTED" });
         }
         await db.run.update({ where: { id: raced.runId }, data: { status: "COMPLETED", completedAt: new Date() } });
       }

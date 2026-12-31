@@ -81,6 +81,9 @@ belongs to the company.
   phone or watch for one that carried a proof.
 - signed: not_signed or signed. not_signed means that the server read the
   channel from the session. It proves no device, and no permission rests on it.
+- A control of an outside workflow that was answered with the key of the paired
+  phone: signed, with the channel and the device of the grant that the phone
+  signed for it. When that grant can no longer be read there is no file (404).
 - device: a reference for a signed decision, otherwise none.
 - session: a reference for a decision that is not signed, otherwise none. The
   same sign-in gives the same reference. A person and a workspace never share one.

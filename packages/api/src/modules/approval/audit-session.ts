@@ -36,6 +36,31 @@ export function sessionCsv(actor: { tenantId: string; userId: string }, value: u
   return header + cells + ",sha256_" + hash(cells) + "\r\n";
 }
 
+/**
+ * OTO-02: a control answered with the key of the paired phone carries no channel itself. The phone signed a grant of its own, and
+ * the decision's activity row, written in the same transaction, names it (phone-control.ts, recordPhoneControl). The newest
+ * decision counts: a control can wait again after a yes. Null: that cannot be told any more, and then there is no file.
+ */
+async function controlProof(actor: { tenantId: string; userId: string }, control: { id: string; status: string; decidedAt: Date | null }) {
+  const { tenantId, userId } = actor;
+  const last = await prisma.activityLog.findFirst({
+    where: { tenantId, resource: "approval", resourceId: control.id, action: { in: ["approval.approved", "approval.rejected"] } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { actor: true, action: true, details: true },
+  });
+  if (!last || last.actor !== userId || last.action !== `approval.${control.status.toLowerCase()}`) return null;
+  const details = z.object({ phoneApprovalId: z.string().startsWith("p16_").optional() }).safeParse(last.details).data;
+  if (!details) return null;
+  if (!details.phoneApprovalId) return {};
+  const grant = await prisma.approval.findFirst({
+    where: { id: details.phoneApprovalId, tenantId, decidedBy: userId, status: control.status as "APPROVED" | "REJECTED",
+      decidedChannel: { not: null }, decidedClientId: { not: null },
+      // A yes is spent by the control in the same moment; a no is never spent.
+      consumedAt: control.status === "APPROVED" ? control.decidedAt : null },
+    select: { decidedChannel: true, decidedClientId: true },
+  });
+  return grant && { ...grant, decidedFrom: null, decidedSession: null };
+}
+
 /** Null: not this person's decision, not decided, or the switch is off. The caller answers all of them the same way. */
 export async function sessionDecisionCsv(req: Request, input: { approvalId: string; challenge: string }): Promise<string | null> {
   const actor = req.auth;
@@ -45,8 +70,10 @@ export async function sessionDecisionCsv(req: Request, input: { approvalId: stri
   const found = await prisma.approval.findFirst({
     where: { id: input.approvalId, decidedBy: userId, status: { in: ["APPROVED", "REJECTED"] }, decidedAt: { not: null },
       run: { pipeline: { company: memberCompany({ tenantId, userId }) } } },
-    select: { id: true, runId: true, status: true, decidedAt: true, decidedChannel: true, decidedClientId: true,
+    select: { id: true, runId: true, type: true, status: true, decidedAt: true, decidedChannel: true, decidedClientId: true,
       decidedFrom: true, decidedSession: true },
   });
-  return found && sessionCsv({ tenantId, userId }, found, input.challenge);
+  if (!found) return null;
+  const proof = found.type === "EXTERNAL_CONTROL" && !found.decidedChannel && !found.decidedFrom ? await controlProof(actor, found) : {};
+  return proof && sessionCsv({ tenantId, userId }, { ...found, ...proof }, input.challenge);
 }
