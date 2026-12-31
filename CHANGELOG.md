@@ -13,10 +13,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. An App
   Store chain that goes on for another workspace is read in the App Store's history too: a refund of the first
   buyer's own paid time ends it, a refund that is taken back gives it back, the end of the other purchase leaves it
-  alone, and once it is over a new plan can be bought at once. A purchase without a token is handled as before.
-  OFF by default; the phone app
-  sends the token behind its own switch. A chain that another workspace holds answers that same 409 under the
-  restricted database role too. No migration.
+  alone, and once it is over a new plan can be bought at once. A purchase without a token is handled as before. OFF
+  by default; the phone app sends the token behind its own switch. A chain that another workspace holds answers that
+  same 409 under the restricted database role too. No migration.
 
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
