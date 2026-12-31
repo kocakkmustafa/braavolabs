@@ -123,6 +123,12 @@ Production uses `prisma-store.ts` over the table `skill_install_approvals` and i
 - The tenant is bound from the request context, not from the row, so the functions compare two independent values. A call without a tenant context is refused.
 - `consume` runs in `READ COMMITTED`. A stricter level would turn a concurrent second spend into a serialization error instead of a refusal.
 
+### Retention
+
+An approval is deleted 30 days after its `expires_at`, spent or not. `approval-cleanup.ts` calls the `SECURITY DEFINER` function `delete_expired_skill_install_approvals` (migration `20261231200000_skill_install_approval_retention`) when the API starts and then once a day, in batches of 1000. The function takes no argument: the age is fixed in the database and counted on its clock. The `activity_log` entries `skill.install.approved` and `skill.install.consumed` stay.
+
+It runs only with `SKILL_INSTALL_APPROVAL_CLEANUP=true` (default off, independent of `SKILL_INSTALL_AUTHORITY`). Before that: the migration, then `app-role-setup.sql` again, which grants `EXECUTE` to `aicos_app`; `ENV/compose.prod.yaml` does not pass the variable yet. The first run deletes every approval that is already past its 30 days. Way back: switch it off; deleted rows do not come back.
+
 The migration and then `app-role-setup.sql` (which grants `EXECUTE` to `aicos_app`) must have run before the flag is turned on. `SKILL_INSTALL_AUTHORITY` and `SKILL_REGISTRY_PRIVATE_KEY` must also reach the API container: `ENV/compose.prod.yaml` lists its variables one by one; it passes the flag (default `false`) but not the key. With the flag alone, every request is refused because signing is not configured.
 
 ## What the CLI ENT-03 binding must wire next
