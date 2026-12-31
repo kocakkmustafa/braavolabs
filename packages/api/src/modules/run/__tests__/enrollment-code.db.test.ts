@@ -29,6 +29,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     return { id, email, bearer: jwt.sign({ userId: id, tenantId, role }, process.env.JWT_SECRET!, { expiresIn: "10m" }) };
   }
   type Person = Awaited<ReturnType<typeof person>>;
+  /** The same person, signed in once more. */
+  const signIn = (p: Person): Person =>
+    ({ ...p, bearer: jwt.sign({ userId: p.id, tenantId, role: "OWNER", pushSessionId: randomUUID() }, process.env.JWT_SECRET!, { expiresIn: "10m" }) });
   async function computer(p: Person) {
     const { computerIdFor, statement } = await import("../executor-contract");
     const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
@@ -163,18 +166,36 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
 
   it("counts per key, so another key does not use up the real computer's codes, and per person", async () => {
     const p = await person();
-    const [other, real, third] = [await computer(p), await computer(p), await computer(p)];
+    const [other, real, third] = [await computer(p), await computer(p), await computer(signIn(p))];
     for (let i = 0; i < 12; i++) await other.ask();
     expect(sendEmail).toHaveBeenCalledTimes(5);
     for (const c of [real, third]) for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
-    expect((await (await computer(p)).ask()).status).toBe(429);
+    expect((await (await computer(signIn(p))).ask()).status).toBe(429);
     expect(sendEmail).toHaveBeenCalledTimes(15);
+  });
+
+  it("counts per login, and one login leaves a whole key's worth for another, also without an id", async () => {
+    const [p, q] = [await person(), await person()];
+    for (const [one, next] of [[p, signIn(p)], [signIn(q), signIn(q)]]) {
+      sendEmail.mockClear();
+      const answers: number[] = [];
+      for (let k = 0; k < 4; k++) {
+        const c = await computer(one);
+        for (let i = 0; i < 5; i++) answers.push((await c.ask()).status);
+      }
+      expect(answers).toEqual([...Array(10).fill(202), ...Array(10).fill(429)]);
+      const real = await computer(next);
+      for (let i = 0; i < 5; i++) expect((await real.ask()).status).toBe(202);
+      expect((await real.ask()).status).toBe(429);
+      expect((await real.enroll(mailed())).status).toBe(201);
+      expect(sendEmail).toHaveBeenCalledTimes(15);
+    }
   });
 
   it("does not count what the person's limit refused against the key", async () => {
     const p = await person();
     for (let k = 0; k < 3; k++) {
-      const other = await computer(p);
+      const other = await computer(signIn(p));
       for (let i = 0; i < 5; i++) expect((await other.ask()).status).toBe(202);
     }
     const { redis } = await import("../../../lib/redis");
@@ -182,7 +203,8 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     const real = await computer(p);
     for (let i = 0; i < 6; i++) expect((await real.ask()).status).toBe(429);
     const own = (await redis.keys("executor:enroll-code-sends:*")).filter(key => !before.has(key));
-    expect([own.length, await redis.get(own[0])]).toEqual([1, "0"]);
+    // Of the key and of its login.
+    expect(await Promise.all(own.map(key => redis.get(key)))).toEqual(["0", "0"]);
   });
 
   it("sends nothing to an unverified address or to somebody who may not enroll", async () => {

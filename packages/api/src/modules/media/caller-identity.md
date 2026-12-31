@@ -129,7 +129,15 @@ it was granted: a key enrolled later, or two live keys with one id, get nothing.
 The id of a lasting key follows from the key and needs no such rule.
 
 `/media/caller-grants`, 404 while the flag is off; ADMIN or OWNER with a
-verified e-mail, read from the database and not from the session:
+verified e-mail, read from the database and not from the session (else 403). The two lists
+also answer while only `GENERATION_CALLER_IDENTITY` is on: the apps read them together, and a
+lost phone is removed by its id. With only `RELAY_SEALED_ENVELOPE` the list of installations answers.
+
+`POST` and `DELETE` need the request proof of any one of the person's own live installations
+(`operation` = `POST /media/caller-grants` or `DELETE /media/caller-grants/<id>`), else
+`403 CALLER_IDENTITY_REQUIRED`, before the body is looked at. A browser is no exception: the
+website changes no grants. The proof is in `activity_log` as `caller.verified`. A person without
+any app that can sign ends the grants of an installation by removing it, which needs no proof.
 
 - `GET /`: `{ grants }`, one's own live ones; for the OWNER the whole workspace's (at most 1000).
 - `POST /` `{ applicationId, operation: "media.generate", provider, model, voice? }`:
@@ -177,7 +185,7 @@ without a body signs the hash of `null`.
 - While the switch is on, a path with a doubled slash answers 404: the routers
   would read it as another route than the gate does.
 - A proof covers a JSON body only. Any other content type beside it gets 403.
-- Grants can be changed without a proof: only an owner or admin may do so.
+- Not in this list: changes of a grant. They always need a proof, also from a browser ("Grants").
 - Not listed: decisions on approvals (saying no must never depend on a proof),
   `/telegram/v1/confirm` (asks for the live session of the paired phone), commands to a
   session on a computer (`/relay`, they also carry the stop), the
@@ -198,7 +206,7 @@ after a lost reply needs a new `requestId` and signature.
 
 ## Open
 
-- `GET /media/caller-grants/installations` lists what a grant can be given to: `{ installations: [{ applicationId, app, name, enrolledAt }] }`, one's own live ones; the one grant route that is also open with only `RELAY_SEALED_ENVELOPE`. A phone with a live paired key and a lasting key appears twice, as `device:` and `phone:`.
+- `GET /media/caller-grants/installations` lists what a grant can be given to: `{ installations: [{ applicationId, app, name, enrolledAt }] }`, one's own live ones. A phone with a live paired key and a lasting key appears twice, as `device:` and `phone:`.
 - Desktop and CLI are told apart by the signed `app` of the enroll statement
   (executor-contract.md); empty for computers enrolled before.
 - No device, live or usability evidence.

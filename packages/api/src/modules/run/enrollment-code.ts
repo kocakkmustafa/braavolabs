@@ -15,9 +15,10 @@ export const enrollmentCodeEnabled = () => process.env.ENROLLMENT_CODE === "true
 export const enrollmentCodeTtlMs = 600_000;
 const maxTries = 5;
 // An hour. Per key, so that asking for one key does not use up the codes of another;
-// per person, so that no mailbox is flooded. A stolen session with several keys can still
-// use up the person's hour: then nobody gets a code, and nothing is enrolled.
+// per person, so that no mailbox is flooded; and per login less than that, so that one login
+// leaves a whole key's worth for the others. A login without an id shares one place with its like.
 const maxSendsPerKey = 5;
+const maxSendsPerLogin = 10;
 const maxSendsPerPerson = 15;
 const storeTimeoutMs = 1_500;
 
@@ -48,16 +49,16 @@ async function countSend(counter: string, max: number): Promise<boolean> {
   return false;
 }
 
-/** Sends a new code for this key; an earlier one stops working. */
-export async function sendEnrollmentCode(actor: Actor, computerId: string, locale?: string): Promise<"sent" | "limited" | null> {
+/** Sends a new code for this key; an earlier one stops working. `login`: the id of the login that asks (req.auth.pushSessionId). */
+export async function sendEnrollmentCode(actor: Actor, computerId: string, login: string | undefined, locale?: string): Promise<"sent" | "limited" | null> {
   const user = await prisma.user.findFirst({
     where: { id: actor.userId, tenantId: actor.tenantId, emailVerifiedAt: { not: null }, role: { in: ["ADMIN", "OWNER"] } },
     select: { email: true },
   });
   if (!user) return null;
   const counter = (...of: string[]) => "executor:enroll-code-sends:" + mac("sends", actor.tenantId, actor.userId, ...of);
-  // The key first: one over its own limit takes nothing from the person's.
-  const counters = [[counter(computerId), maxSendsPerKey], [counter(), maxSendsPerPerson]] as const;
+  // The narrow ones first: a key or a login over its own limit takes nothing from the person's.
+  const counters = [[counter(computerId), maxSendsPerKey], [counter("login", login ?? ""), maxSendsPerLogin], [counter(), maxSendsPerPerson]] as const;
   // Only a mail that went out, or that may have, stays counted. (Not below zero if the hour ended meanwhile.)
   const giveBack = async (names: string[]) => {
     for (const name of names) if (await bounded(redis.decr(name)) < 0) await bounded(redis.del(name));

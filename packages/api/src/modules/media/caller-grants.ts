@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
@@ -9,6 +9,8 @@ import { rateLimit } from "../../middleware/rateLimit";
 import { relaySealedEnvelopeEnabled } from "../relay/sealed";
 import { holdTenant } from "../telegram/ownership";
 import { unsafeTemplateText } from "../templates/micro-app-manifest";
+import { recordCaller, verifyCaller } from "./caller-identity";
+import { generationCallerEnabled } from "./generation-caller";
 
 // EK1-06: which model, provider and voice one of a person's own installations
 // may use (caller-identity.md, "Grants"). No row, no access: there is no
@@ -95,11 +97,28 @@ const fields = { id: true, userId: true, applicationId: true, operation: true, p
 
 export const callerGrantsRouter = Router();
 callerGrantsRouter.use(authMiddleware);
-// ONY-15: with only the sealed relay on, one's own installations can be listed (a lost phone is removed by its id), no grant.
-const mayList = (method: string, path: string) =>
-  relaySealedEnvelopeEnabled() && method === "GET" && /^\/installations\/?$/.test(path);
+// Every switch that lets an installation be made also lists one's own (a lost phone is removed by its id). With the
+// proof on the other routes the apps read both lists together, so both answer. No grant can be changed.
+const mayList = (method: string, path: string) => method === "GET" &&
+  (generationCallerEnabled() && /^\/(installations\/?)?$/.test(path) || relaySealedEnvelopeEnabled() && /^\/installations\/?$/.test(path));
 callerGrantsRouter.use((req, _res, next) => next(enabled() || mayList(req.method, req.path) ? undefined : new AppError(404, "Not found")));
 callerGrantsRouter.use(rateLimit({ keyPrefix: "rl:caller-grants", windowMs: 60_000, maxRequests: 60 }));
+
+// A change needs the proof of one of the person's own apps, for exactly this request; which app it is about does not
+// matter. No exception for a browser: the website changes no grants. Without any app that can sign, removing the
+// installation itself ends all its grants.
+async function appProof(req: Request, _res: Response, next: NextFunction) {
+  try {
+    const { tenantId, userId } = req.auth!;
+    // Who may change no grant at all is told that first: an app would not help.
+    await tenantTx(tx => manager(tx, { tenantId, userId }));
+    const operation = req.method + " " + req.originalUrl.replace(/^\/api\/v1(?=\/)/, "");
+    const caller = await verifyCaller(req, operation).catch(() => null); // never say which check failed
+    if (!caller) throw new AppError(403, "Caller identity required", undefined, "CALLER_IDENTITY_REQUIRED");
+    await recordCaller(caller, `${req.method} /media/caller-grants${req.method === "DELETE" ? "/:id" : ""}`);
+    next();
+  } catch (err) { next(err); }
+}
 
 // The person's own live grants; the workspace owner sees everybody's.
 callerGrantsRouter.get("/", async (req, res, next) => {
@@ -143,7 +162,7 @@ callerGrantsRouter.get("/installations", async (req, res, next) => {
 });
 
 // Only for an installation of one's own.
-callerGrantsRouter.post("/", async (req, res, next) => {
+callerGrantsRouter.post("/", appProof, async (req, res, next) => {
   try {
     const g = grantSchema.parse(req.body);
     const actor = { tenantId: req.auth!.tenantId, userId: req.auth!.userId };
@@ -174,7 +193,7 @@ callerGrantsRouter.post("/", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-callerGrantsRouter.delete("/:id", async (req, res, next) => {
+callerGrantsRouter.delete("/:id", appProof, async (req, res, next) => {
   try {
     const id = z.string().uuid().safeParse(req.params.id);
     if (!id.success) throw new AppError(404, "Grant not found");
