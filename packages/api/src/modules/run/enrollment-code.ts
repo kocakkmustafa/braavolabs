@@ -15,10 +15,11 @@ export const enrollmentCodeEnabled = () => process.env.ENROLLMENT_CODE === "true
 export const enrollmentCodeTtlMs = 600_000;
 const maxTries = 5;
 // An hour. Per key, so that asking for one key does not use up the codes of another;
-// per person, so that no mailbox is flooded; and per login less than that, so that one login
-// leaves a whole key's worth for the others. A login without an id shares one place with its like.
+// per person, so that no mailbox is flooded; and per login a third of that. All logins without an
+// id share one place. A login can go on without its id (its push session has ended), so it can take
+// from two places, ten in all: a whole key's worth stays for the others.
 const maxSendsPerKey = 5;
-const maxSendsPerLogin = 10;
+const maxSendsPerLogin = 5;
 const maxSendsPerPerson = 15;
 const storeTimeoutMs = 1_500;
 

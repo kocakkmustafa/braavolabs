@@ -166,7 +166,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
 
   it("counts per key, so another key does not use up the real computer's codes, and per person", async () => {
     const p = await person();
-    const [other, real, third] = [await computer(p), await computer(p), await computer(signIn(p))];
+    const [other, real, third] = [await computer(p), await computer(signIn(p)), await computer(signIn(p))];
     for (let i = 0; i < 12; i++) await other.ask();
     expect(sendEmail).toHaveBeenCalledTimes(5);
     for (const c of [real, third]) for (let i = 0; i < 5; i++) expect((await c.ask()).status).toBe(202);
@@ -174,22 +174,27 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 code at enrol
     expect(sendEmail).toHaveBeenCalledTimes(15);
   });
 
-  it("counts per login, and one login leaves a whole key's worth for another, also without an id", async () => {
-    const [p, q] = [await person(), await person()];
-    for (const [one, next] of [[p, signIn(p)], [signIn(q), signIn(q)]]) {
-      sendEmail.mockClear();
+  it("counts per login, and one login leaves a whole key's worth for another, with its id and without", async () => {
+    const me = await person();
+    const one = signIn(me);
+    const asked = async (p: Person) => {
       const answers: number[] = [];
-      for (let k = 0; k < 4; k++) {
-        const c = await computer(one);
-        for (let i = 0; i < 5; i++) answers.push((await c.ask()).status);
+      for (let k = 0; k < 3; k++) {
+        const c = await computer(p);
+        for (let i = 0; i < 4; i++) answers.push((await c.ask()).status);
       }
-      expect(answers).toEqual([...Array(10).fill(202), ...Array(10).fill(429)]);
-      const real = await computer(next);
-      for (let i = 0; i < 5; i++) expect((await real.ask()).status).toBe(202);
-      expect((await real.ask()).status).toBe(429);
-      expect((await real.enroll(mailed())).status).toBe(201);
-      expect(sendEmail).toHaveBeenCalledTimes(15);
-    }
+      return answers;
+    };
+    const five = [...Array(5).fill(202), ...Array(7).fill(429)];
+    expect(await asked(one)).toEqual(five);
+    // A login whose push session has ended goes on without its id after the next renewal; all of these count as one.
+    expect(await asked(me)).toEqual(five);
+    expect(await asked({ ...one, bearer: me.bearer })).toEqual(Array(12).fill(429));
+    const real = await computer(signIn(me));
+    for (let i = 0; i < 5; i++) expect((await real.ask()).status).toBe(202);
+    expect((await real.ask()).status).toBe(429);
+    expect((await real.enroll(mailed())).status).toBe(201);
+    expect(sendEmail).toHaveBeenCalledTimes(15);
   });
 
   it("does not count what the person's limit refused against the key", async () => {
