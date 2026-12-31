@@ -53,7 +53,7 @@ export function executorRouter() {
     if (!enrollmentCodeEnabled()) return res.sendStatus(404);
     const b = enrollCodeSchema.safeParse(req.body);
     if (!b.success || b.data.computerId !== computerIdFor(actorOf(req), b.data.publicKey)) return refused(res);
-    const out = await sendEnrollmentCode(actorOf(req), b.data.computerId, notificationLocaleFromHeader(req.headers["accept-language"]));
+    const out = await sendEnrollmentCode(actorOf(req), b.data.computerId, req.auth!.pushSessionId, notificationLocaleFromHeader(req.headers["accept-language"]));
     if (out === "limited") return res.status(429).json({ error: "Too many requests" });
     return out ? res.status(202).json({ expiresInSeconds: enrollmentCodeTtlMs / 1000 }) : refused(res);
   }));
