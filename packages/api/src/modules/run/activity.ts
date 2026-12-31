@@ -51,6 +51,7 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.hierarchical_completed": "Run completed",
   "run.provider_failover": "Another AI provider took over",
   "run.local_fallback_failed": "The local model could not go on",
+  "model.turn.local": "A local model took over a paused turn",
   "run.refusal_reason": "Reason of a refusal recorded",
   "run_step.rollback": "Step rolled back",
   "run_step.rerun": "Step rerun",
