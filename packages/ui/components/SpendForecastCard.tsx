@@ -52,9 +52,9 @@ type Forecast = {
 
 const STATUS_COLOR: Record<Forecast["status"], string> = {
   no_budget: "var(--color-on-surface-variant)",
-  under_budget: "#34d399",
-  nearing_budget: "#fbbf24",
-  over_budget: "#f87171",
+  under_budget: "var(--color-success)",
+  nearing_budget: "var(--color-warning)",
+  over_budget: "var(--color-error)",
 };
 
 function fmtUsd(n: number, locale: string): string {
