@@ -167,7 +167,7 @@ const pageLimiter = rateLimit({
 async function sendExport(
   res: Response,
   { userId, tenantId }: { userId: string; tenantId: string },
-  options?: { paged: true; cursor?: string },
+  options?: { paged: true; cursor?: string; chats?: boolean },
 ) {
   const data = options
     ? await buildPersonalExport(userId, tenantId, options)
@@ -186,7 +186,7 @@ async function sendExport(
 
 userRouter.get("/me/export", exportLimiter, async (req, res, next) => {
   try {
-    await sendExport(res, req.auth!, req.query?.paged === "1" ? { paged: true } : undefined);
+    await sendExport(res, req.auth!, req.query?.paged === "1" ? { paged: true, chats: req.query?.chats === "1" } : undefined);
   } catch (err) { next(err); }
 });
 
