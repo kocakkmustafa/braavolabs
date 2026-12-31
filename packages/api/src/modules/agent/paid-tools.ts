@@ -44,6 +44,7 @@ const EARLIER_IMAGE_SIZES = new Map<string, ImageSize>([["1792x1024", "1536x1024
  * the ended gen3a_turbo cost. It needs a picture to start from. For text alone Runway has gen4.5 at 12 credits per second: dearer, so it is
  * not asked for. Request form: Runway's own client, @runwayml/sdk 4.32.0.
  */
+export const RUNWAY_VERSION = "2024-11-06";
 export const VIDEO_MODEL = "gen4_turbo";
 export const VIDEO_RATIO = "1280:720";
 export const VIDEO_PRICE_USD_PER_SECOND = 0.05;
@@ -120,19 +121,24 @@ export const estimateImageUsd = (input: unknown): number =>
   IMAGE_PRICE_USD + Buffer.byteLength(normalizeImageInput(input).prompt) * IMAGE_TEXT_PRICE_USD_PER_BYTE;
 
 // ── generate_video ──
-export interface NormalizedVideoInput { prompt: string; durationSec: number; imageUrl: string }
+/** A picture goes into the request itself as text; Runway takes 5 MB of it (its client package, `promptImage`). */
+export const VIDEO_PICTURE_MAX_CHARS = 5_000_000;
+/** The picture the video starts with: a kept one (`mediaId`), or one at an address. Exactly one of the two. */
+export type NormalizedVideoInput = { prompt: string; durationSec: number } & ({ imageUrl: string; mediaId?: undefined } | { mediaId: string; imageUrl?: undefined });
 export function normalizeVideoInput(input: unknown): NormalizedVideoInput {
   const i = asRecord(input);
   const prompt = requirePrompt(i.prompt);
   if (prompt.length > VIDEO_PROMPT_MAX_CHARS) throw new PaidInputError(`prompt is longer than ${VIDEO_PROMPT_MAX_CHARS} characters`);
   const imageUrl = optionalString(i.imageUrl, "imageUrl") ?? "";
-  if (!/^(https:\/\/|data:image\/)/.test(imageUrl)) throw new PaidInputError("imageUrl must be the https address of the picture the video starts with");
+  const mediaId = optionalString(i.mediaId, "mediaId") ?? "";
+  if (mediaId && imageUrl) throw new PaidInputError("give mediaId or imageUrl, not both");
+  if (!mediaId && !/^(https:\/\/|data:image\/)/.test(imageUrl)) throw new PaidInputError("the video needs a picture to start with: the mediaId of a kept one, or its https address in imageUrl");
   let durationSec = VIDEO_DEFAULT_SECONDS;
   if (i.duration !== undefined && i.duration !== null) {
     if (typeof i.duration !== "number" || !Number.isFinite(i.duration)) throw new PaidInputError("duration must be a finite number");
     durationSec = Math.min(VIDEO_MAX_SECONDS, Math.max(VIDEO_MIN_SECONDS, Math.ceil(i.duration)));
   }
-  return { prompt, durationSec, imageUrl };
+  return { prompt, durationSec, ...(mediaId ? { mediaId } : { imageUrl }) };
 }
 export const estimateVideoUsd = (input: unknown): number => normalizeVideoInput(input).durationSec * VIDEO_PRICE_USD_PER_SECOND;
 

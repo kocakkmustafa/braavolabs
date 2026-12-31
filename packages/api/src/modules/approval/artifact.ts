@@ -34,6 +34,8 @@ export interface ApprovalArtifact {
   changed?: true;
   /** For the content of the pending action itself: the input fields that are shown here. The values of all others stay on the server. */
   shows?: string[];
+  /** The kept picture or video the action would use (`GET /media/assets/:id`). Not in `shows`: a client that does not draw it still names the field. */
+  mediaId?: string;
 }
 
 /** Bound the body so a runaway generation can't bloat the approvals payload. */
@@ -86,7 +88,7 @@ export function extractArtifactFromInput(input: unknown): ApprovalArtifact | nul
     clampStr(obj.platform, 50) ??
     title;
 
-  return { kind: inferKind(hint), title, body, source: "action", shows: [...(titleField ? [titleField] : []), bodyField], ...cutMark([title, MAX_TITLE], [body, MAX_BODY]) };
+  return { kind: inferKind(hint), title, body, source: "action", ...(typeof obj.mediaId === "string" && /^[a-z0-9]{1,64}$/i.test(obj.mediaId) ? { mediaId: obj.mediaId } : {}), shows: [...(titleField ? [titleField] : []), bodyField], ...cutMark([title, MAX_TITLE], [body, MAX_BODY]) };
 }
 
 /**

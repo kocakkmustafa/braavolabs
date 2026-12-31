@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const getActiveIntegration = vi.hoisted(() => vi.fn());
 const keepPicture = vi.hoisted(() => vi.fn());
 const keepSound = vi.hoisted(() => vi.fn());
+const keptPicture = vi.hoisted(() => vi.fn());
+const awaitVideo = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({ prisma: {}, tenantTx: vi.fn() }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -16,7 +18,8 @@ vi.mock("../../integration/checker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../integration/checker")>();
   return { ...actual, getActiveIntegration: (...a: unknown[]) => getActiveIntegration(...a) };
 });
-vi.mock("../../media/media-assets", () => ({ MEDIA_MAX_BYTES: 10 * 1024 * 1024, keepPicture: (...a: unknown[]) => keepPicture(...a), keepSound: (...a: unknown[]) => keepSound(...a) }));
+vi.mock("../../media/media-assets", () => ({ MEDIA_MAX_BYTES: 10 * 1024 * 1024, keepPicture: (...a: unknown[]) => keepPicture(...a), keepSound: (...a: unknown[]) => keepSound(...a), keptPicture: (...a: unknown[]) => keptPicture(...a) }));
+vi.mock("../../media/kept-video", () => ({ awaitVideo: (...a: unknown[]) => awaitVideo(...a) }));
 
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { PROVIDER_INFO } from "../../integration/checker";
@@ -42,6 +45,8 @@ beforeEach(() => {
   getActiveIntegration.mockResolvedValue({ apiKey: "k" });
   keepPicture.mockReset().mockResolvedValue({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 7, expiresAt: new Date("2027-01-30T00:00:00Z") });
   keepSound.mockReset().mockResolvedValue({ mediaId: "s1", mime: "audio/mpeg", sizeBytes: 19, expiresAt: new Date("2027-01-30T00:00:00Z") });
+  keptPicture.mockReset().mockResolvedValue(PICTURE);
+  awaitVideo.mockReset().mockResolvedValue({ mediaId: "v1" });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: { body: string }) => { sent.push({ url, body: JSON.parse(init.body) }); return answer(); }));
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -121,9 +126,35 @@ describe("generate_video", () => {
     const out = await run("generate_video", video({ duration: 6, model: "gen4.5", outputFormat: "hdr10", ratio: "9:16" }));
     expect(sent[0]).toEqual({ url: "https://api.dev.runwayml.com/v1/image_to_video",
       body: { model: "gen4_turbo", promptImage: FROM, promptText: "p", ratio: "1280:720", duration: 6 } });
-    expect(out).toMatchObject({ status: "COMPLETED", taskId: "task-1" });
+    expect(out).toMatchObject({ status: "COMPLETED", taskId: "task-1", mediaId: "v1" });
+    expect(awaitVideo).toHaveBeenCalledExactlyOnceWith({ tenantId: "tenant-a", companyId: "company-a" }, "task-1");
     answer = () => Response.json({});
     expect(await run("generate_video", video())).toEqual({ status: "UNKNOWN", error: "the provider's answer named no task" });
+  });
+  it("starts from a kept picture of the acting company: the picture itself goes along, at the same price", async () => {
+    const input = video({ imageUrl: undefined, mediaId: "m1", duration: 6 });
+    expect(est("generate_video", input)).toBeCloseTo(0.3, 9);
+    expect(await run("generate_video", input)).toMatchObject({ status: "COMPLETED" });
+    expect(keptPicture).toHaveBeenCalledExactlyOnceWith({ tenantId: "tenant-a", companyId: "company-a" }, "m1");
+    expect(sent[0].body.promptImage).toBe(`data:image/jpeg;base64,${PICTURE}`);
+  });
+  it("a picture that is not kept any more, or too large for the provider, is refused before anything is sent", async () => {
+    for (const [found, why] of [[null, /no picture that is kept/], ["A".repeat(5_000_000), /too large/]] as const) {
+      keptPicture.mockResolvedValue(found);
+      const err = await run("generate_video", video({ imageUrl: undefined, mediaId: "m1" })).catch((e: unknown) => e);
+      expect(String(err)).toMatch(why);
+      expect(isDeniedBeforeSend(err)).toBe(true);
+    }
+    expect(sent).toEqual([]);
+    expect(() => est("generate_video", video({ mediaId: "m1" }))).toThrow(/not both/);
+    expect(() => est("generate_video", video({ imageUrl: undefined, mediaId: 7 }))).toThrow(/string/);
+  });
+  it("a started video that nothing would fetch is an unknown outcome, never a success", async () => {
+    const unknown = { status: "UNKNOWN", error: "the video was started, but cannot be fetched", taskId: "task-1" };
+    awaitVideo.mockResolvedValueOnce(null);
+    expect(await run("generate_video", video())).toEqual(unknown);
+    awaitVideo.mockRejectedValueOnce(new Error("database away"));
+    expect(await run("generate_video", video())).toEqual(unknown);
   });
   it("costs 0.05 per second, 2 to 10 whole seconds, 5 when none is given; sent is what was priced", async () => {
     for (const [given, seconds] of [[undefined, 5], [0, 2], [2, 2], [4.2, 5], [10, 10], [16, 10], [1000, 10]] as const) {
@@ -142,7 +173,8 @@ describe("generate_video", () => {
     }
     expect(sent).toEqual([]);
     const tool = getTool("generate_video")!;
-    expect((tool.inputSchema as { required: string[] }).required).toContain("imageUrl");
+    expect((tool.inputSchema as { required: string[] }).required).toEqual(["prompt", "companyId"]);
+    expect(tool.description).toMatch(/Requires RUNWAY integration and a picture/);
     expect(() => est("generate_video", video({ imageUrl: "data:image/png;base64,AAAA" }))).not.toThrow();
   });
   it("a text longer than the provider takes is refused before anybody is asked", () => {
