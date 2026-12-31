@@ -97,11 +97,15 @@ const fields = { id: true, userId: true, applicationId: true, operation: true, p
 
 export const callerGrantsRouter = Router();
 callerGrantsRouter.use(authMiddleware);
-// Every switch that lets an installation be made also lists one's own (a lost phone is removed by its id). With the
-// proof on the other routes the apps read both lists together, so both answer. No grant can be changed.
-const mayList = (method: string, path: string) => method === "GET" &&
-  (generationCallerEnabled() && /^\/(installations\/?)?$/.test(path) || relaySealedEnvelopeEnabled() && /^\/installations\/?$/.test(path));
-callerGrantsRouter.use((req, _res, next) => next(enabled() || mayList(req.method, req.path) ? undefined : new AppError(404, "Not found")));
+// Every switch that lets an installation be made also lists one's own (a lost phone is removed by its id). With only the
+// proof on the other routes the grants can be read and taken back too, but none is given: nothing would use it. That
+// is said with a 409, because the apps read a 404 to a change as "this grant or installation is gone".
+callerGrantsRouter.use((req, _res, next) => {
+  if (enabled()) return next();
+  if (generationCallerEnabled()) return next(req.method === "POST" ? new AppError(409, "Grants are not in use", undefined, "CALLER_GRANTS_OFF") : undefined);
+  const mayList = relaySealedEnvelopeEnabled() && req.method === "GET" && /^\/installations\/?$/.test(req.path);
+  next(mayList ? undefined : new AppError(404, "Not found"));
+});
 callerGrantsRouter.use(rateLimit({ keyPrefix: "rl:caller-grants", windowMs: 60_000, maxRequests: 60 }));
 
 // A change needs the proof of one of the person's own apps, for exactly this request; which app it is about does not

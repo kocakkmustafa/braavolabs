@@ -125,7 +125,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 grants per in
       [me.id, "executor:" + app.computerId, add], [me.id, "executor:" + app.computerId, "DELETE /media/caller-grants/:id"]]);
   });
 
-  it("answers both lists, and changes nothing, with only the proof on the other routes", async () => {
+  it("answers both lists and takes a grant back, but gives none, with only the proof on the other routes", async () => {
     const { tenantId } = await seedTenant(db, "ek106-grants-lists");
     tenants.push(tenantId);
     const [me, member] = [await person(tenantId, "OWNER"), await person(tenantId, "MEMBER")];
@@ -140,9 +140,15 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 grants per in
       expect([status, body.installations.map((i: { applicationId: string }) => i.applicationId)]).toEqual([200, expect.arrayContaining([mine])]);
       expect((await call(me, "GET")).body.grants.map((g: { id: string }) => g.id)).toEqual([id]);
       for (const path of ["", "/installations"]) expect((await call(member, "GET", path)).status).toBe(403);
-      expect((await call(me, "POST", "", { ...image(mine), model: "fal-ai/flux/dev" })).status).toBe(404);
-      expect((await call(me, "DELETE", "/" + id)).status).toBe(404);
+      // No 404 to a change while the grant is still in the list: the apps read that as "gone".
+      const given = await call(me, "POST", "", { ...image(mine), model: "fal-ai/flux/dev" });
+      expect([given.status, given.body.code]).toEqual([409, "CALLER_GRANTS_OFF"]);
+      const unproven = await call(me, "DELETE", "/" + id, undefined, {});
+      expect([unproven.status, unproven.body.code]).toEqual([403, "CALLER_IDENTITY_REQUIRED"]);
       expect((await call(me, "GET")).body.grants).toHaveLength(1);
+      expect((await call(me, "DELETE", "/" + id)).status).toBe(204);
+      expect((await call(me, "GET")).body.grants).toEqual([]);
+      expect(await db.callerModelGrant.count({ where: { tenantId, revokedAt: null } })).toBe(0);
     } finally { vi.stubEnv("GENERATION_CALLER_IDENTITY", ""); }
   });
 

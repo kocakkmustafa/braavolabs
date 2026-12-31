@@ -129,9 +129,10 @@ it was granted: a key enrolled later, or two live keys with one id, get nothing.
 The id of a lasting key follows from the key and needs no such rule.
 
 `/media/caller-grants`, 404 while the flag is off; ADMIN or OWNER with a
-verified e-mail, read from the database and not from the session (else 403). The two lists
-also answer while only `GENERATION_CALLER_IDENTITY` is on: the apps read them together, and a
-lost phone is removed by its id. With only `RELAY_SEALED_ENVELOPE` the list of installations answers.
+verified e-mail, read from the database and not from the session (else 403). While only
+`GENERATION_CALLER_IDENTITY` is on, both lists answer (the apps read them together, and a lost
+phone is removed by its id) and a grant can be taken back; `POST` is `409 CALLER_GRANTS_OFF`, not 404,
+which the apps read as "gone". With only `RELAY_SEALED_ENVELOPE` the list of installations answers.
 
 `POST` and `DELETE` need the request proof of any one of the person's own live installations
 (`operation` = `POST /media/caller-grants` or `DELETE /media/caller-grants/<id>`), else
