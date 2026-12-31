@@ -71,8 +71,8 @@ import { mapAppleReverify, type EntitlementEventInput } from "../entitlement-map
 import { observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
 import { teamSeatsEnabled } from "../../team-seats/settings";
 import { getIapProduct, type IapSaleClass } from "./catalog";
-import { ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
-import { verifyAppleReceipt, type VerifiedReceipt, type VerifyAppleReceiptOptions } from "./apple";
+import { accountTokenCheck, isForAnotherWorkspace, ownPaidTime, ownPeriodOnly } from "./purchase-account";
+import { readAppleHistory, verifyAppleReceipt, type VerifiedReceipt, type VerifyAppleReceiptOptions } from "./apple";
 
 export const REVERIFY_LEAD_MS = 2 * 3_600_000;
 export const REVERIFY_RECENT_LAPSE_MS = 24 * 3_600_000;
@@ -418,13 +418,29 @@ async function reverifyOne(
     verified = await verify(row.originalTransactionId, row.productId, {
       timeoutMs: REVERIFY_APPLE_TIMEOUT_MS,
       verifySignature: true,
+      ...(accountTokenCheck() ? { anyProduct: true } : {}),
     });
   } catch (err) {
     return { providerError: classifyProviderError(err) }; // uncertain → nothing written
   }
-  if (await runWithTenant(row.tenantId, () => runsForAnotherWorkspace(prisma, { tenantId: row.tenantId, subscriptionId: row.id }, verified))) {
-    verified = ownPeriodOnly(verified, row);
+  const owner = { tenantId: row.tenantId, subscriptionId: row.id };
+  if (await runWithTenant(row.tenantId, () => isForAnotherWorkspace(prisma, owner, verified.accountToken))) {
+    const otherRuns = verified.status === "active" || verified.status === "in_grace_period";
+    const ownRuns = row.expiresAt.getTime() > now;
+    let told: Awaited<ReturnType<typeof ownPaidTime>> = null;
+    if (ownRuns) {
+      let history: Awaited<ReturnType<typeof readAppleHistory>>;
+      try {
+        history = await readAppleHistory({ ...row, storeEnvironment: verified.storeEnvironment });
+      } catch (err) {
+        return { providerError: classifyProviderError(err) };
+      }
+      told = await runWithTenant(row.tenantId, () => ownPaidTime(prisma, owner, history));
+    }
+    if (told === "paid") return "held"; // the end of the other purchase is not the end of this one's paid time
+    if (told || otherRuns || !ownRuns) verified = { ...ownPeriodOnly(verified, row), ...(told ? { status: "revoked" } : {}), productId: row.productId };
   }
+  if (verified.productId !== undefined && verified.productId !== row.productId) return { providerError: "product_mismatch" };
   const product = getIapProduct(row.productId);
   const decision = decideReverify({
     row,

@@ -34,7 +34,7 @@ import { prisma, tenantTx } from "../../../lib/db";
 import { AppError } from "../../../middleware/error";
 import { env } from "../../../config/env";
 import { logger } from "../../../lib/logger";
-import { verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
+import { readAppleHistory, verifyAppleReceipt, parseAppleNotification, type VerifiedReceipt } from "./apple";
 import { restoreOwnedApple } from "./restore-owned";
 import { besidePlan } from "./beside-plan";
 import { AppleNotificationScopeError } from "./apple-scope";
@@ -94,7 +94,7 @@ import {
   validateManualReviewReason,
   type ManualReviewStore,
 } from "./manual-review.service";
-import { accountTokenCheck, isOthersPurchase, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
+import { accountTokenCheck, isForAnotherWorkspace, isOthersPurchase, ownPaidTime, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
 import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
@@ -1307,11 +1307,13 @@ async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> 
 }
 
 /**
- * What runs in this chain now was bought for another workspace. Null: it was not, or nobody has the chain here. The
- * workspace that has the row keeps its own paid time and gets nothing of the new purchase: refused while that time runs or
- * when its end is on record already, otherwise that end is what there is to record. The row is closed before the ledger,
- * so a closed row alone does not say that the end is on record: a notice that was cut in between is finished here by its
- * repetition or by the next one.
+ * The last purchase of this chain was made for another workspace. Null: it was not, nobody has the chain here, or its end
+ * is what there is to record. The workspace that has the row keeps its own paid time and gets nothing of the other
+ * purchase: refused while that time runs or when its end is on record already, otherwise that end is what there is to
+ * record. The row is closed before the ledger, so a closed row alone does not say that the end is on record: a notice that
+ * was cut in between is finished here by its repetition or by the next one.
+ * A refund of the own paid time ends it at once, a refund that is taken back gives it back, and the end of the other
+ * purchase leaves it alone. The answer about the chain names only the last purchase, so the App Store's history decides.
  */
 async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedReceipt, observedAt: Date) {
   // The end is an event of its own: the same notice may have recorded something else before.
@@ -1325,14 +1327,45 @@ async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedRecei
     });
     if (!row) return null;
     const owner = { tenantId: row.tenantId, subscriptionId: row.id };
-    if (!await runWithTenant(owner.tenantId, () => runsForAnotherWorkspace(prisma, owner, verified))) return null;
+    if (!await runWithTenant(owner.tenantId, () => isForAnotherWorkspace(prisma, owner, verified.accountToken))) return null;
     recorded = await runWithTenant(owner.tenantId, () => appleEndOnRecord(owner.tenantId, verified.originalTransactionId, end.notificationUUID));
   } catch {
     throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
   }
   const open = row.status === "active" || row.status === "in_grace_period";
-  if (open ? row.expiresAt.getTime() > Date.now() : recorded) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
-  return { row, note: { ...end, productId: row.productId }, verified: ownPeriodOnly(verified, row) };
+  const runs = row.expiresAt.getTime() > Date.now();
+  const otherRuns = isGrantingStatus(verified.status);
+  const own = { row, note: { ...end, productId: row.productId }, verified: ownPeriodOnly(verified, row) };
+  const refund = note.status === "revoked";
+  // Also when the row is open: a notice that was cut short after the row comes again.
+  const back = note.notificationType === "REFUND_REVERSED" && (row.status === "revoked" || row.status === "active");
+  if (runs && (back || (open && (refund || !otherRuns)))) {
+    const told = await ownPaidTimeOf(row, verified);
+    if (open && told === "refunded") return { ...own, verified: { ...own.verified, status: "revoked" as const } };
+    if (back && told === "paid") {
+      return { ...own, note: { ...own.note, notificationUUID: `${note.notificationUUID}:own-back` }, verified: { ...own.verified, status: "active" as const } };
+    }
+    if (open && told === "paid") throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
+  }
+  if (!otherRuns && (open || recorded)) return null;
+  if (open ? runs : recorded) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
+  return own;
+}
+
+async function ownPaidTimeOf(row: { id: string; tenantId: string; productId: string; expiresAt: Date }, verified: VerifiedReceipt) {
+  let history: Awaited<ReturnType<typeof readAppleHistory>>;
+  try {
+    history = await readAppleHistory({
+      originalTransactionId: verified.originalTransactionId, productId: row.productId, expiresAt: row.expiresAt, storeEnvironment: verified.storeEnvironment,
+    });
+  } catch (error) {
+    providerFailure(error, "APPLE");
+  }
+  try {
+    return await runWithTenant(row.tenantId, () => ownPaidTime(prisma, { tenantId: row.tenantId, subscriptionId: row.id }, history));
+  } catch {
+    throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
 }
 
 async function applyAppleReliable(note: AppleNotification): Promise<void> {
@@ -1340,12 +1373,15 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
   const observedAt = new Date(); // before the read: a purchase handed in meanwhile sorts after what is recorded here
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
   try {
-    verified = await verifyAppleReceipt(note.originalTransactionId, note.productId);
+    // A refund names the purchase that was given back, while the chain may go on with another product for somebody else.
+    const aboutRefund = note.status === "revoked" || note.notificationType === "REFUND_REVERSED";
+    verified = await verifyAppleReceipt(note.originalTransactionId, note.productId, accountTokenCheck() && aboutRefund ? { anyProduct: true } : {});
   } catch (error) {
     providerFailure(error, "APPLE");
   }
 
   const own = await ownPeriodOfApple(note, verified, observedAt);
+  if (!own && verified.productId !== undefined && verified.productId !== note.productId) throw new IapPoisonDeliveryError("APPLE_PROVIDER_REJECTED");
   if (own) ({ note, verified } = own);
 
   const catalogProduct = getIapProduct(note.productId);
@@ -1470,7 +1506,8 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
 
   // EK4-04: every notification of a Team purchase with several seats is a reason to count again (added seats, a
   // smaller renewal, a partial refund). A failed count is retried by Apple; the steps above are all repeatable.
-  if (teamSeatsEnabled() && catalogProduct.publicTier === "TEAM") {
+  // The seats of a chain that goes on for another workspace are not this one's.
+  if (!own && teamSeatsEnabled() && catalogProduct.publicTier === "TEAM") {
     try {
       await runWithTenant(updated.tenantId, async () => {
         const counted = await observeAppleSeats({ tenantId: updated.tenantId, verified, eventId: note.notificationUUID });

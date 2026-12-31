@@ -38,22 +38,23 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
   /** Google: purchase -> the purchase it replaced. A forgotten one answers 410. */
   const google = { linked: new Map<string, string | null>(), forgotten: new Set<string>() };
   /** Apple: purchase -> what it says about it. Without an entry it does not answer. */
-  const apple = new Map<string, { status: number; autoRenew: boolean; environment?: string; bundleId?: string; productId?: string }>();
+  const apple = new Map<string, { status: number; autoRenew: boolean; environment?: string; bundleId?: string; productId?: string; token?: string }>();
   const signed = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
   function appleServer(url: string): Response {
     const id = decodeURIComponent(url.split("/subscriptions/")[1] ?? "");
     const said = apple.get(id);
     if (!said) return new Response("{}", { status: 500 });
-    const { status, autoRenew, environment = "Production", bundleId = BUNDLE, productId = PRODUCT } = said;
+    const { status, autoRenew, environment = "Production", bundleId = BUNDLE, productId = PRODUCT, token } = said;
     if ((environment === "Sandbox") !== url.includes("sandbox")) return new Response("{}", { status: 404 });
     return Response.json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: id, status,
-      signedTransactionInfo: signed({ originalTransactionId: id, bundleId, productId, environment, originalPurchaseDate: Date.now() - 90 * DAY, expiresDate: Date.now() - 3 * DAY }),
+      signedTransactionInfo: signed({ originalTransactionId: id, bundleId, productId, environment, originalPurchaseDate: Date.now() - 90 * DAY, expiresDate: Date.now() - 3 * DAY, ...(token ? { appAccountToken: token } : {}) }),
       signedRenewalInfo: signed({ originalTransactionId: id, autoRenewStatus: autoRenew ? 1 : 0 }) }] }] });
   }
   let server: Server;
   let base = "";
   let env: typeof import("../../config/env").env;
   let streamOf: typeof import("../../modules/billing/entitlement-mapping").iapLedgerStreamId;
+  let tokenOf: typeof import("../../modules/billing/iap/purchase-account").purchaseAccountToken;
 
   beforeAll(async () => {
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
@@ -84,6 +85,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     });
     ({ env } = await import("../../config/env"));
     ({ iapLedgerStreamId: streamOf } = await import("../../modules/billing/entitlement-mapping"));
+    ({ purchaseAccountToken: tokenOf } = await import("../../modules/billing/iap/purchase-account"));
     const { billingRouter } = await import("../../modules/billing/router");
     const { iapRouter } = await import("../../modules/billing/iap/router");
     const { errorHandler } = await import("../../middleware/error");
@@ -95,7 +97,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, refused: false, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
+  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, refused: false, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -133,7 +135,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       const { effectiveTier, unrecordedPlan, paymentRetry, storePlanPaused, hasManualReview, manualReviewEnded } = body;
       return Object.fromEntries(Object.entries({ effectiveTier, unrecordedPlan, paymentRetry, storePlanPaused, hasManualReview, manualReviewEnded }).filter(([, v]) => v !== undefined));
     };
-    return { tenantId, call, bought, review, said };
+    return { tenantId, userId, call, bought, review, said };
   }
   const nothing = { effectiveTier: null, hasManualReview: false };
 
@@ -285,6 +287,36 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
       // Only read: what the store says is written by its own notices and the sweeper.
       expect(await db.mobileSubscription.findUnique({ where: { id: row.id } })).toMatchObject({ status, autoRenew: true });
     }
+  });
+
+  describe("the App Store chain goes on, with the account of the purchase compared", () => {
+    const TEAM = "com.braavolabs.team.monthly";
+    it.each([
+      ["for somebody else", { status: 1, autoRenew: true }, "other", true],
+      ["for somebody else, with another product", { status: 1, autoRenew: true, productId: TEAM }, "other", true],
+      ["for somebody else, whose payment is tried again", { status: 3, autoRenew: true }, "other", true],
+      ["for somebody else, in grace", { status: 4, autoRenew: true }, "other", true],
+      ["for this buyer", { status: 1, autoRenew: true }, "own", false],
+      ["for this buyer, with another product", { status: 1, autoRenew: true, productId: TEAM }, "own", false],
+      ["for this buyer, who ended another product", { status: 2, autoRenew: false, productId: TEAM }, "own", false],
+      ["for a purchase that names nobody", { status: 1, autoRenew: true }, "none", false],
+      ["for somebody else in another app", { status: 1, autoRenew: true, bundleId: "com.example.other" }, "other", false],
+      ["for somebody else in the test store", { status: 1, autoRenew: true, environment: "Sandbox" }, "other", false],
+    ] as const)("%s", async (_what, answer, whose, free) => {
+      for (const check of ["true", ""]) {
+        vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", check);
+        for (const status of ["active", "expired"]) {
+          const [w, other] = [await workspace(), await workspace()];
+          const row = await w.bought(status, 3);
+          const buyer = whose === "own" ? w : other;
+          apple.set(row.originalTransactionId, { ...answer, ...(whose === "none" ? {} : { token: tokenOf(buyer.tenantId, buyer.userId) }) });
+          const sold = free && check === "true";
+          expect(await w.said()).toEqual({ ...nothing, ...(sold ? {} : { paymentRetry: "apple" }) });
+          expect(await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).toMatchObject(sold ? { status: 200 } : { status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+          expect(await db.mobileSubscription.findUnique({ where: { id: row.id } })).toMatchObject({ status, autoRenew: true, expiresAt: row.expiresAt });
+        }
+      }
+    });
   });
 
   it("the web sells no second plan beside one that pays, or may pay, somewhere else, seats on or off", async () => {

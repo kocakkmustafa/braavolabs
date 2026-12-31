@@ -102,7 +102,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", "true"); env.IAP_DELIVERY_RELIABILITY_ENABLED = false; store.clear(); acknowledged = []; });
+  beforeEach(async () => {
+    // The notices of all these tests together would pass the number one address may send in a minute.
+    await (await import("../../lib/redis")).redis.del("rl:iap:webhook:127.0.0.1");
+    vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", "true"); env.IAP_DELIVERY_RELIABILITY_ENABLED = false; store.clear(); acknowledged = [];
+  });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();

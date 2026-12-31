@@ -6,6 +6,7 @@ import { refusesTestTeam } from "../test-purchases";
 import { webSubscriptionOver } from "../web-subscription-over";
 import { env } from "../../../config/env";
 import { verifyAppleReceipt } from "./apple";
+import { accountTokenCheck, isForAnotherWorkspace } from "./purchase-account";
 
 /** Both stores try a failed payment again for at most 60 days. */
 const RETRY_WINDOW_MS = 60 * 86_400_000;
@@ -42,16 +43,19 @@ const mayRenew = (m: MobileRow, now: Date) => (m.status === "expired" || m.statu
   && m.expiresAt.getTime() > now.getTime() - RETRY_WINDOW_MS;
 
 /**
- * The App Store's own signed answer that this purchase takes no money any more: a cancel we were never told of. Anything
- * else, no answer included, leaves the row as it is. Google cannot be asked: its purchase token is not kept.
+ * The App Store's own signed answer that this purchase takes no money any more: a cancel we were never told of, or the
+ * chain goes on for somebody outside this workspace, who then pays. Anything else, no answer included, leaves the row as
+ * it is. Google cannot be asked: its purchase token is not kept.
  */
-async function appleSaysOver(m: MobileRow): Promise<boolean> {
+async function appleSaysOver(tenantId: string, m: MobileRow): Promise<boolean> {
   if (!env.APPLE_ISSUER_ID || !env.APPLE_KEY_ID || !env.APPLE_PRIVATE_KEY || !env.APPLE_BUNDLE_ID) return false;
   try {
-    const told = await verifyAppleReceipt(m.originalTransactionId, m.productId, { timeoutMs: ASK_STORE_MS, verifySignature: true });
-    return told.originalTransactionId === m.originalTransactionId && told.bundleId === env.APPLE_BUNDLE_ID
-      && told.storeEnvironment === (m.storeEnvironment ?? "production")
-      && (told.status === "revoked" || (told.status === "expired" && !told.autoRenew));
+    const told = await verifyAppleReceipt(m.originalTransactionId, m.productId, { timeoutMs: ASK_STORE_MS, verifySignature: true, anyProduct: accountTokenCheck() });
+    if (told.originalTransactionId !== m.originalTransactionId || told.bundleId !== env.APPLE_BUNDLE_ID
+      || told.storeEnvironment !== (m.storeEnvironment ?? "production")) return false;
+    // Whose it is matters here also while a payment of theirs is tried again.
+    if (await tenantTx(tx => isForAnotherWorkspace(tx, { tenantId, subscriptionId: m.id }, told.accountToken))) return true;
+    return (told.productId ?? m.productId) === m.productId && (told.status === "revoked" || (told.status === "expired" && !told.autoRenew));
   } catch {
     return false;
   }
@@ -76,7 +80,7 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   // Asked outside the transaction. Newest first: that is the one a missed notice is about.
   const doubtful = mobile.filter(m => m.provider === "apple" && mayRenew(m, now) && m.expiresAt <= now)
     .sort((a, b) => b.expiresAt.getTime() - a.expiresAt.getTime()).slice(0, 3);
-  const toldOver = new Set((await Promise.all(doubtful.map(async m => await appleSaysOver(m) ? [m.id] : []))).flat());
+  const toldOver = new Set((await Promise.all(doubtful.map(async m => await appleSaysOver(tenantId, m) ? [m.id] : []))).flat());
 
   const renews = (m: MobileRow) => mayRenew(m, now) && !toldOver.has(m.id);
   const over = (m: MobileRow) => m.status !== "in_grace_period" && !(m.status === "active" && m.expiresAt > now) && !renews(m);
