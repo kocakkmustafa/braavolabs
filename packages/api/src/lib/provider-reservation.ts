@@ -2,19 +2,26 @@ import type { Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import type { ChatCompletionResult } from "../services/ai-client";
 import type { ProviderChainSource } from "../services/provider-chain";
-import { reserve, resolveHold, type Call } from "../modules/spend-cap/reservation";
+import { reserve, resolveHold, type Call, type Scope } from "../modules/spend-cap/reservation";
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
 import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
-import { loopRefusal } from "../modules/spend-cap/spend-stop";
+import { loopRefusal, spendStopScope } from "../modules/spend-cap/spend-stop";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
 export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
 
+/** A limit the customer set: one of the ledger's, or `step`, the allowance the caller gave this one loop. */
+export type SpendLimit = Scope | "step";
+
 export class SpendBlocked extends Error {
-  constructor(readonly reason: string) { super("Provider spend blocked: " + reason); }
+  /**
+   * `limit`: set only for a call of a governed step that a limit of the customer does not cover; the step may then go on with a
+   * local model (MAL-05), because there the person sees the switch. Every other refusal leaves it out.
+   */
+  constructor(readonly reason: string, readonly limit?: SpendLimit) { super("Provider spend blocked: " + reason); }
 }
 
 /**
@@ -230,7 +237,8 @@ export async function reservedProviderCall(
     claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker"; rerun?: RerunStand },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[];
     bound?: CallBound;
-    /** Set only when `remaining` comes from the run's own limit and nothing narrower. */ runLimit?: RunLimit },
+    /** Set only when `remaining` comes from the run's own limit and nothing narrower. */ runLimit?: RunLimit;
+    /** `remaining` was given by the caller, not the loop's own default. */ customerAllowance?: boolean },
   beforeSend?: () => Promise<void>,
 ) {
   const { tenantId, runId, runStepId: stepId, companyId, claimStartedAt, providerAuthority, rerun } = scope;
@@ -260,10 +268,11 @@ export async function reservedProviderCall(
     ...(bound ? { bound } : {}), ...(rerun ? { rerun } : {}) });
   let permit: Permit | undefined;
   let tooSmall: string | undefined;
+  let limit: SpendLimit | undefined;
   const store = spendStore({
     target: () => runId,
     async admit(tx, call, period) {
-      tooSmall = undefined; // a transaction may run again
+      tooSmall = limit = undefined; // a transaction may run again
       const a = await providerAuthority.approved(tx, attempt, period);
       // The route and the approved key source must name the same payer: member key or company key, never swapped.
       const expected = source === "member-key" ? "member" : "tenant";
@@ -279,6 +288,7 @@ export async function reservedProviderCall(
         const left = BigInt(Math.floor(request.remaining * 1e6));
         if (a.maximum > left) {
           tooSmall = request.runLimit && limitTooSmall(request.runLimit, a.maximum, left);
+          limit = request.runLimit ? "run" : request.customerAllowance ? "step" : undefined;
           return null;
         }
       }
@@ -328,7 +338,7 @@ export async function reservedProviderCall(
   }
   const decision = await runWithTenant(tenantId, () => reserve(store, attempt));
   if (decision.decision !== "allow") {
-    const blocked = new SpendBlocked(tooSmall ?? decision.reason);
+    const blocked = new SpendBlocked(tooSmall ?? decision.reason, limit ?? spendStopScope(decision.reason) ?? undefined);
     // "forbidden" is all the ledger says about a run that is not at work. A limit has a reason of its own.
     throw tooSmall === undefined && decision.reason === "forbidden" ? await refusal(scope, blocked) : blocked;
   }

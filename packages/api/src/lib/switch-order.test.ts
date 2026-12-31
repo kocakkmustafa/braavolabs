@@ -46,6 +46,11 @@ describe("switches that only work together", () => {
     expect(switchOrderNotes({ CAPPED_CONNECTOR_CALLS: "true" })).toHaveLength(3);
   });
 
+  it("says that the local model at a limit needs the limit", () => {
+    expect(switchOrderNotes({ SPEND_CAP_LOCAL_FALLBACK: "true" })).toEqual([expect.stringMatching(/^SPEND_CAP_LOCAL_FALLBACK is on and PROVIDER_SPEND_CAP is off: /)]);
+    expect(switchOrderNotes({ SPEND_CAP_LOCAL_FALLBACK: "true", PROVIDER_SPEND_CAP: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
+  });
+
   it.each(["", "TRUE", "1", "false", undefined])("counts only the literal true as on: %s", (value) => {
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: value })).toEqual([]);
     expect(switchOrderNotes({ RUN_LOOP_BUDGET: "true", PROVIDER_SPEND_CAP: value })).toHaveLength(1);

@@ -138,6 +138,29 @@ the month turns between the fence and the hold, the transaction rolls back and i
 decided once more against the limits of the new month; nothing was sent and the
 hold exists once.
 
+## Local model at a limit (MAL-05, `local-fallback.ts`)
+
+`SPEND_CAP_LOCAL_FALLBACK` (OFF by default, only together with `PROVIDER_SPEND_CAP`). When a limit the customer set does not
+cover the next model call of a governed step, the same turn, with the same messages, goes to the next link of the customer's own
+chain that runs on their own machine.
+
+- **Which refusals.** `SpendBlocked.limit` is set for the six limits of the ledger, for the run's own USD limit (`run`) and for
+  the allowance the step was given (`step`). Every other refusal stays a refusal: unknown price, halted account, platform key,
+  loop ceiling, and the default allowance of a loop nobody gave a budget.
+- **Which model.** `runsOnOwnMachine` (`services/provider-chain.ts`): OLLAMA or LMSTUDIO, not a model that Ollama runs in its
+  cloud, not a known paid address. The model checked is the one that would be sent. A CUSTOM endpoint never takes over: it may be
+  a paid service. Cloud links in between are passed over, and the loop asks none of them afterwards.
+- **When none answers** (or the team's rules leave it out) the step ends with the refusal of the limit, as without the switch, so
+  the offer to raise it stays. No handoff is opened.
+- **Shown.** `run.provider_failover` with `cause: "spend_limit"` is written before the local model is asked; if it cannot be
+  written, the switch does not happen. Then the run event `PROVIDER_FAILOVER` with the same cause, a sentence in the note of the
+  step, and a line in the activity of the run. A failed local model leaves `run.local_fallback_failed`.
+- **Taken up again.** A step that waited starts with the first link again, so a raised limit brings the paid model back.
+- **Never the other way.** A local default has no cloud link in its chain (SEC-BRA-04); nothing here changes that.
+- **Not covered.** Runs on a member's own key (one link, no chain), a handoff to a named provider, and research, compare and chat,
+  which have no step that could show the switch: they are refused as before. A run whose own budget is used up before a step
+  begins, or that is not admitted at its start, ends there as before.
+
 ## Metadata-only contract (`budget-contract.ts`)
 
 For an executor on the customer's machine (CLI, desktop) that holds the key

@@ -49,6 +49,8 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.pending_requeued": "Run requeued",
   "run.hierarchical_failed": "Run failed",
   "run.hierarchical_completed": "Run completed",
+  "run.provider_failover": "Another AI provider took over",
+  "run.local_fallback_failed": "The local model could not go on",
   "run.refusal_reason": "Reason of a refusal recorded",
   "run_step.rollback": "Step rolled back",
   "run_step.rerun": "Step rerun",
@@ -98,6 +100,7 @@ export function summarize(action: unknown, details: unknown): string {
     if (isInt(d.retryCount)) parts.push(`attempt ${d.retryCount}`);
     if (d.gate === "step") parts.push("step gate");
     if (d.cause === "job_budget") parts.push("budget limit");
+    if (d.cause === "spend_limit" && action === "run.provider_failover") parts.push("spend limit reached, local model");
     if (d.runCancelled === true) parts.push("run cancelled");
     if (typeof d.result === "string" && Object.prototype.hasOwnProperty.call(RESULTS, d.result)) parts.push(`result ${RESULTS[d.result]}`);
   }
