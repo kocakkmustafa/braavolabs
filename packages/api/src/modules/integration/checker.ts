@@ -146,8 +146,8 @@ export const PROVIDER_INFO: Record<string, {
     setupGuide: "1. Apply for Twitter Developer Account\n2. Create a project and app\n3. Generate API Key, Secret, Access Token, and Access Token Secret",
   },
   OPENAI: {
-    name: "OpenAI (DALL-E)",
-    description: "Generate images using DALL-E 3",
+    name: "OpenAI",
+    description: "Generate images with OpenAI",
     icon: "🎨",
     fields: [
       { key: "apiKey", label: "API Key", type: "password", placeholder: "sk-..." },
@@ -157,7 +157,7 @@ export const PROVIDER_INFO: Record<string, {
   },
   RUNWAY: {
     name: "Runway ML",
-    description: "Generate videos from text or images using Gen-3",
+    description: "Generate videos that start from a picture",
     icon: "🎬",
     fields: [
       { key: "apiKey", label: "API Key", type: "password", placeholder: "Your Runway API key" },

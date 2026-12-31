@@ -1275,7 +1275,7 @@ const CATALOG: IntegrationConnector[] = [
   {
     id: "openai",
     name: "OpenAI",
-    description: "GPT models, DALL-E image generation, Whisper speech recognition",
+    description: "GPT models, image generation, Whisper speech recognition",
     category: "ai_ml",
     icon: "\uD83E\uDDE0",
     status: "available",
