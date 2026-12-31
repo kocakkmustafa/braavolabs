@@ -59,12 +59,12 @@ export const LANGUAGES = [
     se son su sus tiene tu un una y`, `con no para si sin`],
   [`combien comment où ou pourquoi quand quel quelle quelles quels qui quoi`,
     `a à au aux avons ce ces dans de des du elle en est et était il ils je la le les ma mes moi mon nos notre nous on que
-    son sont t un une vous y`, `avec pas pour sans se sur`],
+    son sont un une vous y`, `avec pas pour sans se sur`],
   [`como onde qual quais quando quanta quantas quanto quantos que quem`,
     `a à as ao da das de do dos e é em está estão foi há meu minha na no nas nos o os por são sao se seu sua tem um uma`,
     `com para sem`],
   [`che chi come cosa dove dov quale quali quando quant quanta quante quanti quanto`,
-    `a al alla c dei del della di e è era gli ha ho i il la le lo mia mio nel nella nostro si sono un una uno`,
+    `a al alla dei del della di e è era gli ha ho i il la le lo mia mio nel nella nostro si sono un una uno`,
     `con da in non per`],
   ["где зачем как какая какие какого какое какой какую когда кого кому кто куда откуда почему сколько чей что",
     "в во для и ли мне мой моя нам наш наша о по у это", "до из к на не от с"],
@@ -89,37 +89,74 @@ function sameWord(a: string, b: string) {
   return !/\p{N}/u.test(short) && short.length >= stem && long.length - short.length <= 5 && long.startsWith(short);
 }
 
-// What a word with an apostrophe says: "l'eau" is "eau", "TV'nin" is "TV", "O'Brien's"
-// is "O" and "Brien". Only an article before it and an ending after it are left out.
+// What a word with an apostrophe says: "l'eau" is "eau", "TV'nin" is "TV". An article is
+// left out only before a vowel and an ending only where no article can stand before it;
+// where both can be meant ("C'deki", "l'A") every part counts.
+const ARTICLE = /^(?:[cdjlmnst]|qu|(?:a|co|da|de|ne|su)ll|un|quest)$/i;
 const ENDING = /^(?:s|t|re|ve|ll|d|m|n?[iu]n|n?[dt][ae]n?|[ny]?[aeiu]|y?l[ae]|l[ae]r\p{L}*|[dt][iu]r|s[iu])$/u;
 function core(word: string) {
   const parts = word.split(/['\u2019]/);
-  const article = /^(?:[cdjlmnst]|qu|(?:a|co|da|de|ne|su)ll|un|quest)$/i.test(parts[0]!);
-  const kept = parts.filter((part, i) => i === 0 || !ENDING.test(fold(part)) || (article && /^une?$/i.test(part)));
-  return article && kept.length > 1 ? kept.slice(1) : kept;
+  if (parts.length === 1) return parts;
+  if (!ARTICLE.test(parts[0]!)) return parts.filter((part, i) => i === 0 || !ENDING.test(fold(part)));
+  const next = fold(parts[1]!);
+  return /^(?:d|l|qu)['\u2019]une?$/.test(word) || (!/^quest/i.test(word) && /^[aeiouh\u0153\u00e6]/.test(next) && !ENDING.test(next)) ? parts.slice(1) : parts;
 }
+// `tied`: it stood in a word with an apostrophe.
+type Token = { typed: string; plain: string; folded: string; tied: boolean };
+// An ending behind a number is a word of its own to the segmenter: "3'te" is "3".
+const tokens = (text: string): Token[] => segments(text
+  .replace(/(?<=\p{N})['\u2019](\p{L}+)/gu, (_, end: string) => ENDING.test(fold(end)) ? "" : ` ${end}`))
+  .flatMap(word => core(word).map(typed => ({ typed, plain: bare(lower(typed)), folded: bare(fold(typed)), tied: /['\u2019]/.test(word) })));
+
+const ONE_LETTER = /^[\p{Script=Latin}\p{Script=Cyrillic}]$/u;
+
+// One word of the question, and whether the word at `at` of a line is that word.
+type Needed = { folded: string; stands(line: Token[], at: number): boolean };
 
 // The words a line has to hold before it is a sure answer: all but the question
 // words of the language the question is written in. That language is the one with
 // the most words here (of equals only what all of them drop is left out), and it
 // counts only when one of them asks: "Su dahil mi?" has a Spanish word and none that
-// asks, so every word stays. "IT" or "A" in capitals is a name, and what follows an
-// English article is a thing: "the will", "a can".
-function subject(query: string) {
+// asks, so every word stays. "IT" or "A" in capitals and a last single letter ("gate
+// a") are names, and what follows an English article is a thing: "the will", "a can".
+function subject(query: string): Needed[] {
   const mixed = /\p{Ll}/u.test(query);
-  const typed = segments(query).flatMap(core).map((word, i, all) => ({
-    word, plain: bare(lower(word)),
-    name: (mixed && /^[\p{Lu}\p{N}]+$/u.test(word) && word !== "I") ||
-      (/^(?:the|an?)$/i.test(all[i - 1] ?? "") && LANGUAGES[0]!.all.has(lower(word))),
+  const all = tokens(query).map((token, i, words) => ({
+    ...token,
+    name: (mixed && /^[\p{Lu}\p{N}]+$/u.test(token.typed) && token.typed !== "I") ||
+      (i === words.length - 1 && ONE_LETTER.test(token.typed)) ||
+      (/^(?:the|an?)$/i.test(words[i - 1]?.typed ?? "") && LANGUAGES[0]!.all.has(token.plain)),
   }));
-  const open = typed.filter(t => !t.name);
+  const open = all.filter(t => !t.name);
   const counts = LANGUAGES.map(({ all }) => open.filter(t => all.has(t.plain)).length);
   const most = Math.max(...counts);
   const spoken = LANGUAGES.filter((_, i) => counts[i] === most);
   const known = spoken.some(({ asking }) => open.some(t => asking.has(t.plain) && (most > 1 || !ALSO_NAMES.has(t.plain))));
-  return [...new Set(typed
-    .filter(t => t.name || !known || !spoken.every(({ dropped }) => dropped.has(t.plain)))
-    .map(t => bare(fold(t.word))))];
+  // One letter is a small word only where it stands alone behind another small word: "do
+  // I", "is a". In "plan I", "plan a cost" and "a's" it is a name; "I" is a word in English only.
+  const english = spoken.includes(LANGUAGES[0]!);
+  const letter = (t: Token, before?: Token) => ONE_LETTER.test(t.typed) && ((t.typed === "I" ? !english : t.tied) ||
+    (!!before && !LANGUAGES.some(row => row.all.has(before.plain))));
+  const needed = all.filter((t, i) => t.name || !known || letter(t, all[i - 1]) || !spoken.every(({ dropped }) => dropped.has(t.plain)));
+
+  return needed.map((token, i) => {
+    const { typed, plain, folded, name } = token;
+    // Right behind another word that matters it belongs to that one: "plan a cost" is not "a cost".
+    const follows = i > 0 && all[all.indexOf(token) - 1] === needed[i - 1];
+    // A name in capitals is not the small word on the line: "Block B has a lift" does not hold "A".
+    const same = (token: Token) => name && /\p{Lu}/u.test(typed) ? token.typed === typed : token.plain === plain;
+    const tiny = /^[\p{Script=Latin}\p{Script=Cyrillic}\p{N}]{1,2}$/u.test(typed);
+    // One letter, a short number or a tiny small word stands on many lines by chance ("Block B
+    // has a lift"): it counts only beside the same word as in the question.
+    if (tiny && (typed.length === 1 || /^\p{N}+$/u.test(typed) || spoken.some(({ all }) => all.has(plain)))) {
+      const beside = (line: Token[], at: number, word?: Token) => !!word && !!line[at] && sameWord(word.folded, line[at].folded);
+      return { folded, stands: (line, at) => same(line[at]!) &&
+        (beside(line, at - 1, needed[i - 1]) || (!follows && beside(line, at + 1, needed[i + 1]))) };
+    }
+    // Two letters and small words only as typed: "su" is not "şu", "US" is not "us", "with" is not "without".
+    if (tiny || FILLER.has(folded)) return { folded, stands: (line, at) => same(line[at]!) };
+    return { folded, stands: (line, at) => !FILLER.has(line[at]!.folded) && sameWord(folded, line[at]!.folded) };
+  });
 }
 
 // The typed words as written, then in any case, then the first of the lines that
@@ -129,12 +166,11 @@ function subject(query: string) {
 export function findLine(lines: string[], query: string): { index: number; sure: boolean } | null {
   const folded = lines.map(fold);
   const needed = subject(query);
-  const parts = folded.map(segments);
-  const full = parts.map(line => {
-    const present = line.flatMap(core).map(bare);
-    // A small word only as written: "with" is not "without".
-    const same = (a: string, b: string) => a === b || (!FILLER.has(a) && !FILLER.has(b) && sameWord(a, b));
-    return needed.length > 0 && needed.every(word => present.some(other => same(word, other)));
+  const full = folded.map((text, i) => {
+    // Two first letters are enough to pass most lines by.
+    if (needed.length === 0 || !needed.every(word => text.includes(word.folded.slice(0, 2)))) return false;
+    const line = tokens(lines[i]!);
+    return needed.every(word => line.some((_, at) => word.stands(line, at)));
   });
   const answer = (index: number) => ({ index, sure: full[index]! && full.filter(Boolean).length === 1 });
 
@@ -147,8 +183,8 @@ export function findLine(lines: string[], query: string): { index: number; sure:
   const asked = [...new Set(words(phrase))].filter(word => !FILLER.has(word));
   let best = -1;
   let most = 0;
-  parts.forEach((line, index) => {
-    const present = line.map(bare);
+  folded.forEach((line, index) => {
+    const present = words(line);
     const shared = asked.filter(word => present.some(other => sameWord(word, other))).length;
     if (shared === 0 || shared * 2 < asked.length) return;
     if (shared > most || (shared === most && full[index] && !full[best])) [best, most] = [index, shared];

@@ -62,6 +62,27 @@ describe("how sure the line for a question is", () => {
     ["O blok nerede?", "A blok girişte."],
     ["o blok nerede?", "A blok girişte."],
     ["A blok nerede?", "B blok girişte."],
+    // A single letter or a short name, and a small word, an ending or another letter in its place.
+    ["Where is block A?", "Block B has a lift."],
+    ["What does plan A cost?", "Plan B has a cost of 10."],
+    ["What does plan a cost?", "Plan B has a cost of 10."],
+    ["WHAT DOES PLAN A COST?", "Plan B has a cost of 10."],
+    ["Who sits in a?", "Anna sits in b."],
+    ["5'lik paket ne kadar?", "5'li paket 30."],
+    ["what is the it budget", "Travel budget 10, it is final."],
+    ["What does plan I cost?", "Plan B costs 10, I think."],
+    ["C'deki asansör nerede?", "D'deki asansör bozuk."],
+    ["C'un kapısı nerede?", "D'un kapısı solda."],
+    ["7'deki oda nerede?", "8'deki oda solda, 7 numara sağda."],
+    ["Quel est le prix de l'A ?", "Le prix de l'E est 3."],
+    ["Où est la porte L ?", "La porte B, l'autre à gauche."],
+    ["Su faturası ne kadar?", "Şu elektrik faturası 300."],
+    ["Blok C nerede?", "Blok Ç girişte."],
+    ["What is the IT budget?", "Travel budget 10, it is final."],
+    ["What is the US price?", "Ask us for the price."],
+    ["Quanto è l'affitto quest'anno?", "L'affitto l'anno scorso era 900."],
+    ["¿Cuándo sale el tren a Madrid?", "El tren de Madrid sale a las 9."],
+    ["Quand part le train à Paris ?", "Le train de Paris part à 9 heures."],
   ])("one word of two is uncertain: %s / %s", (question, only) => {
     expect(line(question, only)).toEqual([1, "uncertain"]);
   });
@@ -79,7 +100,16 @@ describe("how sure the line for a question is", () => {
     ["When is the will signed?", "The will is signed on 3 May."],
     ["O blok nerede?", "O blok girişte."],
     ["Que paga la casa?", "La casa paga 10."],
-    ["¿Quién abre a la visita?", "Ana abre, visita libre."],
+    ["¿Quién abre en la visita?", "Ana abre, visita libre."],
+    ["¿Quién está a la puerta?", "Ana está, puerta libre."],
+    ["When I'm late?", "Late: 5."],
+    ["Su faturası ne kadar?", "Bu ay su faturası 120 TL."],
+    ["How much is plan A?", "Plan A is 5 a month."],
+    ["C'deki asansör nerede?", "C'deki asansör girişte."],
+    ["3'teki oda kimin?", "3'teki oda Ali'nin."],
+    ["Where do I park?", "Park behind the house."],
+    ["What does a permit cost?", "The permit cost is 5."],
+    ["What is the US price?", "US price: 5"],
     ["How many weeks is the course?", "The course is 3 weeks."],
     ["Ece'nin telefonu ne?", "Ece Hanım telefonu 12."],
     ["Qui paie l'eau ?", "Le locataire paie l’eau."],
@@ -151,6 +181,39 @@ describe("every small word of every language", () => {
     const unmarked = frames.flatMap(frame => ["_", ...(ATTACHED[i] ?? [])].flatMap(form => others
       .filter(word => parts(frame, word) && findLine([put(frame, form, "Qzx")], put(frame, form, word))?.sure)
       .map(word => put(frame, form, word))));
+    expect(unmarked).toEqual([]);
+  });
+
+  // The line names another letter or number in the same place, and holds the asked one elsewhere in every spelling.
+  const LETTER_FRAMES = [
+    ["Where is block _?", "How much is the _ plan?", "When does _ class start?"],
+    ["_ blok nerede?", "Blok _ nerede?", "_ fiyatı ne kadar?", "Kapı _"],
+    ["Wo ist Halle _?", "Was kostet die _ Klasse?"],
+    ["¿Dónde está la sala _?", "¿Cuánto cuesta el plan _ hoy?"],
+    ["Où est la porte _ ?", "Quel est le prix du plan _ ici ?"],
+    ["Onde fica a sala _?", "Quanto custa o plano _ hoje?"],
+    ["Dove è la porta _?", "Quanto costa il piano _ oggi?"],
+    ["Где корпус _?", "Сколько стоит план _ сейчас?"],
+  ];
+  const ENDINGS: Record<number, string[]> = {
+    0: ["_'s"],
+    1: "nin nın ın un ün de da deki daki teki dekiler ninki li lı lik siz ye ya e a yi i ı le la yle dır si ler lerin ydi ce ken".split(" ").map(end => `_'${end}`),
+    2: ["_'s"], 3: ["l'_"], 4: ["l'_", "d'_", "qu'_", "c'_"], 5: ["d'_"], 6: ["l'_", "d'_", "dell'_", "quest'_", "un'_"],
+  };
+  // "When does a class start?" and "does I" say no name.
+  const article = (frame: string, name: string) => frame === "When does _ class start?" && ["a", "i", "I"].includes(name);
+  // "d'un" and "l'un" are French.
+  const french = (form: string, name: string) => form === "_'un" && (name === "d" || name === "l");
+  it.each(LETTER_FRAMES.map((frames, i) => [i, frames] as const))("so does a single letter or a short number: %i", (i, frames) => {
+    const names = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZÇÖŞÜ", ..."abcdefghijklmnopqrstuvwxyz", "1", "3", "10", "24"];
+    const unmarked = frames.flatMap(frame => ["_", ...(ENDINGS[i] ?? [])].flatMap(form => names.flatMap(name => ["X", "E", "7"]
+      .filter(other => plain(other) !== plain(name) && !(i === 0 && article(frame, name)) && !french(form, name))
+      .filter(other => {
+        const elsewhere = [name, name.toLowerCase(), plain(name), `${plain(name)}'zz`].join(" zz ");
+        const said = (word: string) => frame.replace("_", () => form.replace("_", () => word));
+        return findLine([`${said(other)} zz ${elsewhere} zz`], said(name))?.sure;
+      })
+      .map(other => `${frame.replace("_", () => form.replace("_", () => name))} / ${other}`))));
     expect(unmarked).toEqual([]);
   });
 
