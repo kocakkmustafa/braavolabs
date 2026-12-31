@@ -133,6 +133,8 @@ RUN chmod -R a+rX /app
 
 # Run as non-root user
 RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 aicos
+# compose.prod.yaml mounts the erasure ledger here; an empty named volume takes the owner and mode of this folder.
+RUN install -d -o aicos -m 0700 /var/lib/braavolabs/erasure-ledger
 # Declared after every COPY/RUN layer so a new commit SHA only invalidates the
 # metadata layer, never the node_modules/dist copies above. Surfaced by /health.
 ARG RELEASE_COMMIT=unknown

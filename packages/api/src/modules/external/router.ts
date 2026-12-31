@@ -22,7 +22,8 @@ import { pollConnection, credentialsAad, validateConnectionCredentials } from ".
 import { capabilitiesFor, listExternalWorkflows, runControlAction } from "./control";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { connectionHealth, healthEnabled } from "./health";
-import { outsideAskGrantRouter } from "./outside-ask-routes";
+import { outsideAskGrantRouter, revokeFlowCredentials } from "./outside-ask-routes";
+import { holdTenant } from "../telegram/ownership";
 import { outsideAsksEnabled } from "./outside-ask";
 import { alreadyRetried, executionActions, personControlEnabled, personControls, reviewPersonControl, sendPersonControl } from "./person-control";
 import { roleCan, type AppRole } from "../../lib/rbac";
@@ -226,15 +227,18 @@ externalRouter.delete("/:id", requirePermission("integration:credentials-manage"
       where: { id: req.params.id, ...await connectionScope(req.auth!) },
     });
     if (!conn) throw new AppError(404, "Connection not found");
-    await prisma.externalConnection.delete({ where: { id: conn.id } });
-    await prisma.activityLog.create({
-      data: {
-        tenantId: req.auth!.tenantId,
-        actor: req.auth!.userId,
-        action: "external.disconnect",
-        resource: "external_connection",
-        resourceId: conn.id,
-      },
+    const { tenantId, userId } = req.auth!;
+    await tenantTx(async (tx) => {
+      await holdTenant(tx, tenantId); // before connection, company and credential, as when a flow credential is given
+      const held = await tx.$queryRaw<unknown[]>`SELECT 1 FROM external_connections WHERE id = ${conn.id} AND tenant_id = ${tenantId} FOR UPDATE`;
+      if (held.length !== 1) throw new AppError(404, "Connection not found");
+      // Its credentials for asking (OTO-02) end with it, whatever the switch for asking says now. The rows stay, without a value.
+      for (const companyId of await revokeFlowCredentials(tx, tenantId, conn.id, userId)) {
+        await tx.activityLog.create({ data: { tenantId, actor: userId, action: "external.asks.revoke", resource: "external_connection",
+          resourceId: conn.id, details: { companyId, reason: "disconnected" } } });
+      }
+      await tx.externalConnection.delete({ where: { id: conn.id } });
+      await tx.activityLog.create({ data: { tenantId, actor: userId, action: "external.disconnect", resource: "external_connection", resourceId: conn.id } });
     });
     res.json({ success: true });
   } catch (err) { next(err); }

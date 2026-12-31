@@ -126,6 +126,7 @@
         "outsideBill": "An outside service does this and bills for it itself. It can charge more than the amount you approve here, and then your spending limit can be exceeded too.",
         "makeReplay": "Make repeats this with the old data on today's version of the scenario.",
         "target": "Full target",
+        "siteTitle": "Permission for a website",
         "agentText": "Text from the agent",
         "valuesHidden": "Not shown here are the values of these fields:",
         "valuesUnnamed": "Further input values that are not shown here: {n}",

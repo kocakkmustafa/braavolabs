@@ -165,6 +165,14 @@ services:
       # identifier from the iOS bundle id so the same Apple `sub`
       # works across both surfaces.
       APPLE_SIWA_BUNDLE_ID: ${APPLE_SIWA_BUNDLE_ID:-com.braavolabs.mobile}
+      # Sign in with Apple key: revokes the Apple tokens of a deleted account. The key is one line, line breaks written
+      # as \n. Unless all three are set, the deletion asks the person to remove the access in their Apple settings.
+      APPLE_SIWA_TEAM_ID: ${APPLE_SIWA_TEAM_ID:-}
+      APPLE_SIWA_KEY_ID: ${APPLE_SIWA_KEY_ID:-}
+      APPLE_SIWA_PRIVATE_KEY: ${APPLE_SIWA_PRIVATE_KEY:-}
+      # Erasure ledger (hashes only), replayed after a restore: docs/runbooks/backup-restore.md, section 4, step 8. A file in
+      # the volume below, /var/lib/braavolabs/erasure-ledger/<name>.jsonl; no other folder keeps it. Empty: no ledger.
+      ERASURE_LEDGER_PATH: ${ERASURE_LEDGER_PATH:-}
       APPLE_WEB_SERVICE_ID: ${APPLE_WEB_SERVICE_ID:-}
       APPLE_WEB_REDIRECT_URI: ${APPLE_WEB_REDIRECT_URI:-}
       # Mobile in-app purchase (IAP) verification credentials. Apple
@@ -417,10 +425,13 @@ services:
     # Unset, the path is no directory and every goal review is refused. The API only reads it.
     volumes:
       - ${GOAL_REVIEW_DIR:-/dev/null}:/run/braavolabs/goal-verification:ro
+      # The one folder on disk the API writes to (ERASURE_LEDGER_PATH). Its own volume: a restored database does not
+      # roll it back, a new container keeps it. The image makes the folder for the API's user (Dockerfile.api).
+      - erasure_ledger:/var/lib/braavolabs/erasure-ledger
       # AJS-09: stage evidence of the independent verifier (scripts/milestone-verification.mjs). Unset, the path is
       # no directory and, with MILESTONE_EVIDENCE_GATE on, no later stage runs. Same mount in the worker service.
       - ${MILESTONE_EVIDENCE_DIR:-/dev/null}:/run/braavolabs/milestone-verification:ro
-    # Read-only root filesystem — API doesn't write to disk (logs go to stdout, data to Postgres)
+    # Read-only root filesystem — apart from the erasure ledger the API doesn't write to disk (logs go to stdout, data to Postgres)
     read_only: true
     tmpfs:
       - /tmp:size=64m
@@ -942,5 +953,6 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  erasure_ledger:
   postgres_backup_offsite_state:
   postgres_backup_data:
