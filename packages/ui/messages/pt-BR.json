@@ -2193,6 +2193,12 @@
       "cancel": "Cancelar",
       "busy": "Saindo…",
       "failed": "O servidor não confirmou. Tente de novo."
+    },
+    "crashReports": {
+      "title": "Enviar relatórios de falhas",
+      "note": "Desativado até você ativar. Se algo falhar enquanto você usa o Braavolabs, recebemos pelo serviço Sentry o tipo de erro, o ponto no nosso código, a versão e o número da solicitação. Um relatório nunca contém suas mensagens, seus arquivos, seu nome ou seu endereço de e-mail. Você pode desativar a qualquer momento.",
+      "unread": "Não foi possível ler a configuração. Recarregue a página.",
+      "failed": "O servidor não confirmou. Tente de novo."
     }
   },
   "static": {

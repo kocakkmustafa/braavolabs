@@ -22,7 +22,6 @@ const read = (p) => readFileSync(join(ROOT, p), "utf8");
 // stops being read (or becomes wired) fails the test so the list cannot rot.
 const STATIC_EXCLUDED = {
   NEXT_PUBLIC_PLAUSIBLE_DOMAIN: "analytics domain is intentionally unset in production builds (tag omitted); wire it before enabling analytics",
-  NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE: "code default 0.05 is the intended production value; no override is deployed",
 };
 const API_FLAGS = [
   "EXACT_ACTION_APPROVAL",
@@ -224,6 +223,8 @@ const NOT_PASSED = [
   "EXTERNAL_ALLOW_INSECURE_HTTP",
   // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
+  // Deletes rows once it is on; compose passes it when that is decided, and then the name moves into API_FLAGS.
+  "SKILL_INSTALL_APPROVAL_CLEANUP",
 ];
 
 function walk(dir, out = []) {

@@ -195,6 +195,7 @@ const envShape = z.object({
   // Empty string tolerated (docker-compose default substitution).
   SENTRY_DSN: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().optional()),
   SENTRY_RELEASE: z.string().optional(),
+  // Without effect since crash reports hold no traces; still accepted, so that an older .env starts.
   SENTRY_TRACES_SAMPLE_RATE: z.preprocess(
     (v) => (v === "" ? undefined : v),
     z.coerce.number().min(0).max(1).optional(),
@@ -324,6 +325,9 @@ const envShape = z.object({
   // AJS-03: push committed budget alerts to company admins (modules/spend-cap/scope-limits.md). Default OFF;
   // read from process.env at start, declared here so a mistyped value stops the boot.
   BUDGET_ALERT_DELIVERY: z.enum(["true", "false", ""]).optional(),
+  // ENT-03: delete skill install approvals 30 days after their expiry (docs/ent-03-skill-install-authority.md). Default OFF;
+  // read from process.env at start, declared here so a mistyped value stops the boot.
+  SKILL_INSTALL_APPROVAL_CLEANUP: z.enum(["true", "false", ""]).optional(),
   // BIL-02: an agent may ask for one action on its owner's computer (modules/run/executor-contract.md). Default OFF; also needs the
   // execution grants with all their switches. Read from process.env per step, declared here so a mistyped value stops the boot.
   COMPUTER_ACTIONS: z.enum(["true", "false", ""]).optional(),
