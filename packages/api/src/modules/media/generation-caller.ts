@@ -4,7 +4,7 @@ import { webOrigins } from "../../lib/cors";
 import { prisma } from "../../lib/db";
 import { authMiddleware } from "../../middleware/auth";
 import { AppError } from "../../middleware/error";
-import { callerHeader, verifyCaller } from "./caller-identity";
+import { callerHeader, recordCaller, verifyCaller } from "./caller-identity";
 
 // EK1-06: every route that makes a model answer, starts or steers a run, turns
 // on something that starts runs by itself, or places a call. A new route of
@@ -93,11 +93,7 @@ async function check(req: Request, _res: Response, next: NextFunction) {
       if (unverified) throw new AppError(403, "Verify your e-mail address first", undefined, "EMAIL_VERIFICATION_REQUIRED");
       throw new AppError(403, "Caller identity required", undefined, "CALLER_IDENTITY_REQUIRED");
     }
-    await prisma.activityLog.create({ select: { id: true }, data: {
-      tenantId: caller.tenantId, actor: caller.userId, action: "caller.verified",
-      resource: "caller", resourceId: caller.applicationId,
-      details: { operation: req.method + " " + req.route.path, requestId: caller.claim.requestId },
-    } });
+    await recordCaller(caller, req.method + " " + req.route.path);
     next();
   } catch (err) { next(err); }
 }

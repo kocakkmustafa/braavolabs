@@ -1,20 +1,23 @@
 /** The step or stage behind a waiting card, read again from the stored plan: what the runner would ask about now (open-ended.ts). */
-import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { prisma } from "../../lib/db";
 import { isMilestoneEvidenceGateEnabled, inRunnerOrder, pinnedPlanIn } from "../pipeline/milestone-evidence";
 import { stageActionNow, stageCard } from "../pipeline/stage-approval";
-import { reviewedAgent, type ReviewedAgent } from "../pipeline/ordered-review";
+import { agentDigest, type ReviewedAgent } from "../pipeline/ordered-review";
 import { stepAgent } from "../pipeline/step-agent";
 import { buildStepAction, stepCard } from "../pipeline/step-approval";
-import { canonicalize, type ExactAction } from "./exact-action";
+import type { ExactAction } from "./exact-action";
 
 type Card = { description: string; metadata: Prisma.InputJsonValue };
 export type StepNow = { gone?: true; planChanged?: true; action?: ExactAction; card?: Card };
 
+/** The agent that would do a step of this company, as the executor picks it. */
+const agentsOf = (tx: Prisma.TransactionClient | typeof prisma, tenantId: string, companyIds: string[]) =>
+  tx.agent.findMany({ where: { companyId: { in: companyIds }, company: { tenantId } }, orderBy: { id: "asc" } });
+
 /**
- * The agent that would do the step of each waiting card, as one value (prompt, tools, model). The runner binds a stage to its agents
- * but not a single step, so only the opening of the card can notice that another agent stands behind it. One query for all cards.
+ * The agent that would do the step of each waiting card, as one value (prompt, tools, model): a card reads differently when another
+ * agent stands behind it. One query for all cards.
  */
 export async function stepAgentsNow(tx: Prisma.TransactionClient | typeof prisma, tenantId: string,
   rows: ReadonlyArray<{ id: string; status: string; openEnded: boolean; metadata: unknown; run: { pipeline: { company: { id: string } } } }>): Promise<Map<string, string>> {
@@ -24,17 +27,14 @@ export async function stepAgentsNow(tx: Prisma.TransactionClient | typeof prisma
       ? [{ id: r.id, companyId: r.run.pipeline.company.id, role: m.agentRole }] : [];
   });
   if (asks.length === 0) return new Map();
-  const agents = await tx.agent.findMany({ where: { companyId: { in: [...new Set(asks.map((a) => a.companyId))] }, company: { tenantId } }, orderBy: { id: "asc" } });
-  return new Map(asks.map(({ id, companyId, role }) => {
-    const agent = stepAgent(agents.filter((a) => a.companyId === companyId), role);
-    const value: unknown = JSON.parse(JSON.stringify(agent ? reviewedAgent(agent as unknown as ReviewedAgent) : null));
-    return [id, createHash("sha256").update("approval-agent.v1\n").update(canonicalize(value)).digest("hex")];
-  }));
+  const agents = await agentsOf(tx, tenantId, [...new Set(asks.map((a) => a.companyId))]);
+  return new Map(asks.map(({ id, companyId, role }) =>
+    [id, agentDigest(stepAgent(agents.filter((a) => a.companyId === companyId), role) as ReviewedAgent | undefined)]));
 }
 
 /** Empty for every card that is not about a step. Hold the run lock. */
 export async function cardNow(tx: Prisma.TransactionClient, tenantId: string,
-  row: { runId: string; metadata: unknown; run: { pipeline: { steps: unknown } } }): Promise<StepNow> {
+  row: { runId: string; metadata: unknown; run: { pipeline: { steps: unknown; company: { id: string } } } }): Promise<StepNow> {
   const m = (row.metadata ?? {}) as { gate?: unknown; stage?: unknown; stepIndex?: unknown; stepName?: unknown };
   if (m.gate !== "step") return {};
   const { stepIndex, stepName } = m;
@@ -50,7 +50,8 @@ export async function cardNow(tx: Prisma.TransactionClient, tenantId: string,
   }
   const def = inRunnerOrder(row.run.pipeline.steps)[stepIndex]?.def as { name?: unknown; agentRole?: unknown; config?: Record<string, unknown> | null } | null | undefined;
   if (!def || typeof def.agentRole !== "string" || (def.name ?? `step ${stepIndex + 1}`) !== stepName) return { gone: true };
-  const input = { tenantId, runId: row.runId, stepIndex, stepName: String(stepName), agentRole: def.agentRole, config: def.config };
+  const agent = stepAgent(await agentsOf(tx, tenantId, [row.run.pipeline.company.id]), def.agentRole) as ReviewedAgent | undefined;
+  const input = { tenantId, runId: row.runId, stepIndex, stepName: String(stepName), agentRole: def.agentRole, config: def.config, agent };
   try {
     return { action: buildStepAction(input), card: stepCard(input) as Card };
   } catch {

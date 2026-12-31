@@ -16,6 +16,7 @@ import { canonicalJson } from "../skills-registry/signing";
 import { mayAutomate } from "../team-seats/gate";
 import { scopesKey } from "./public-pipeline";
 import { lockSchedule } from "./schedule-policy";
+import { agentFields, stepAgent, teamOf, type StepAgent, type Team } from "./step-agent";
 
 type Tx = Prisma.TransactionClient;
 type Scope = { tenantId: string; companyId: string; pipelineId: string };
@@ -32,9 +33,20 @@ export const scheduleSessionsEnabled = () => sessionsEnabled() && executorContra
 const object = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-/** What the owner agreed to: the steps and when they run. Through JSON once: a key without a value is no key. */
-export const definitionOf = (p: { schedule: string | null; steps: unknown }) => createHash("sha256")
-  .update("braavo.schedule.v1\n" + canonicalJson(JSON.parse(JSON.stringify({ schedule: p.schedule, steps: p.steps ?? [] })))).digest("hex");
+// Through JSON once: a key without a value is no key.
+const digest = (label: string, value: unknown) => createHash("sha256").update(label + "\n" + canonicalJson(JSON.parse(JSON.stringify(value)))).digest("hex");
+
+/** The first half of what the owner agreed to: the steps and when they run. */
+export const definitionOf = (p: { schedule: string | null; steps: unknown }) =>
+  digest("braavo.schedule.v1", { schedule: p.schedule, steps: p.steps ?? [] });
+
+/** The other half: who does the steps, with their instructions, tools and model, and the name of the company, which stands in their prompt. */
+const teamDigest = (steps: unknown, team: Team) => digest("braavo.schedule-team.v1", { company: team.name,
+  agents: (Array.isArray(steps) ? steps : []).map(step => {
+    const role = object(step).agentRole;
+    const agent = typeof role === "string" && role ? stepAgent(team.agents, role) : undefined;
+    return agent ? Object.keys(agentFields).map(key => agent[key as keyof StepAgent]) : null;
+  }) });
 
 /** Has the pipeline anything for this person's computer: a step that runs there, or one that may ask for an action there? */
 const computerStep = (p: { steps: unknown }) =>
@@ -54,8 +66,13 @@ async function close(tx: Tx, scope: Scope, id: string, actor: string, reason: st
     details: { pipelineId: scope.pipelineId, reason } } });
 }
 
-const record = (tx: Tx, scope: Scope, id: string, actor: string, definition: string) => tx.activityLog.create({ data: {
-  tenantId: scope.tenantId, actor, action: BOUND, resource, resourceId: id, details: { pipelineId: scope.pipelineId, definition } } });
+type Agreed = { definition: string; team: string };
+const record = (tx: Tx, scope: Scope, id: string, actor: string, { definition, team }: Agreed) => tx.activityLog.create({ data: {
+  tenantId: scope.tenantId, actor, action: BOUND, resource, resourceId: id, details: { pipelineId: scope.pipelineId, definition, team } } });
+
+/** What the owner of this session agreed to last. */
+const agreedTo = async (tx: Tx, tenantId: string, id: string): Promise<Record<string, unknown>> => object((await tx.activityLog.findFirst({
+  where: { tenantId, action: BOUND, resource, resourceId: id }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { details: true } }))?.details);
 
 const open = (tx: Tx, { tenantId, companyId, pipelineId }: Scope, ownerId: string) => tx.workSession.create({
   data: { tenantId, companyId, ownerId, schedulePipelineId: pipelineId }, select: { id: true },
@@ -79,7 +96,8 @@ async function mayOwn(tx: Tx, { tenantId, companyId }: Scope, userId: string): P
  *   save      set the schedule up or changed it: it is theirs from now on
  *   keep      nothing about it changed (saved again, resumed while running): a session of somebody else stays
  *   allow     let one step ask for actions on their computer. That is no yes to steps that run there: such a
- *             schedule needs a save, and what they agreed to before stays as it was
+ *             schedule needs a save, and what they agreed to before stays as it was. Without such steps it is a yes to the
+ *             agents as they are now
  *   withdraw  took such a permission back: may end their session, never opens one
  * Never fails the request: a session that no longer fits is found by its definition at the next tick.
  */
@@ -103,11 +121,35 @@ export async function bindSchedule(actor: { tenantId: string; userId: string }, 
       const wanted = now.trigger === "SCHEDULED" && now.schedule !== null && usesComputer(now, userId) && await mayOwn(tx, scope, userId)
         && await mayAutomate(actor, now, tx);
       if (session && !(mine && wanted)) await close(tx, scope, session.id, userId, wanted ? "owner_changed" : "not_on_a_computer");
-      if (!wanted || (mine && act !== "save" && act !== "keep")) return;
-      await record(tx, scope, session && mine ? session.id : (await open(tx, scope, userId)).id, userId, definition);
+      if (!wanted || (mine && (act === "withdraw" || (act === "allow" && computerStep(now))))) return;
+      const team = teamDigest(now.steps, await teamOf(tx, tenantId, saved.companyId));
+      await record(tx, scope, session && mine ? session.id : (await open(tx, scope, userId)).id, userId, { definition, team });
     }, { isolationLevel: "ReadCommitted" }));
   } catch (err) {
     logger.warn({ pipelineId: saved.id, err }, "Schedule not bound to a computer; its computer steps will not run");
+  }
+}
+
+/**
+ * In the transaction in which a person changes an agent, with its row locked; `before` is that row as it was. Their own schedules
+ * go on with it, when what they agreed to stood until now. A schedule of anybody else ends at its next tick (admitToSession).
+ */
+export async function followOwnChange(tx: Tx, { tenantId, userId }: { tenantId: string; userId: string }, before: StepAgent & { companyId: string }): Promise<void> {
+  if (!scheduleSessionsEnabled()) return;
+  const { companyId } = before;
+  const mine = await tx.workSession.findMany({ where: { tenantId, companyId, ownerId: userId, closed: false, schedulePipelineId: { not: null } },
+    select: { id: true, schedulePipelineId: true } });
+  if (!mine.length) return;
+  // Both from one read: what somebody else changed at another agent meanwhile stands in both and is not agreed to here.
+  const now = await teamOf(tx, tenantId, companyId);
+  const then = { ...now, agents: now.agents.map(a => a.id === before.id ? before : a) };
+  for (const { id, schedulePipelineId } of mine) {
+    const pipelineId = schedulePipelineId!;
+    const row = await tx.pipeline.findFirst({ where: { id: pipelineId, companyId, company: { tenantId } }, select: { steps: true } });
+    const agreed = await agreedTo(tx, tenantId, id);
+    if (!row || typeof agreed.definition !== "string" || agreed.team !== teamDigest(row.steps, then)) continue;
+    const team = teamDigest(row.steps, now);
+    if (team !== agreed.team) await record(tx, { tenantId, companyId, pipelineId }, id, userId, { definition: agreed.definition, team });
   }
 }
 
@@ -154,16 +196,17 @@ Promise<{ sessionId: string; ownerUserId: string } | null> {
   // Whoever has no seat (any more) lends no computer, whenever they set this up (EK4-04).
   if (!await mayAutomate({ tenantId, userId: ownerUserId }, { trigger: "SCHEDULED" }, tx)) return end("owner_without_seat");
   const definition = definitionOf(current);
-  const [agreed] = await tx.activityLog.findMany({ where: { tenantId, action: BOUND, resource, resourceId: session.id },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { details: true }, take: 1 });
-  if (object(agreed?.details).definition !== definition) return end("definition_changed");
+  const agreed = await agreedTo(tx, tenantId, session.id);
+  if (agreed.definition !== definition) return end("definition_changed");
+  const team = teamDigest(current.steps, await teamOf(tx, tenantId, companyId));
+  if (agreed.team !== team) return end("agent_changed");
   // One run whose owner was changed makes the whole session unreadable (readWorkSession): start a new one.
   const members = await tx.workSessionRun.findMany({ where: { tenantId, sessionId: session.id }, select: { runId: true } });
   const readable = await tx.run.count({ where: { tenantId, workspaceId: companyId, ownerUserId, pipelineId, id: { in: members.map(m => m.runId) } } });
   if (members.length < MEMBERS && readable === members.length) return { sessionId: session.id, ownerUserId };
   await close(tx, scope, session.id, "system", "renewed");
   const next = await open(tx, scope, ownerUserId);
-  await record(tx, scope, next.id, "system", definition);
+  await record(tx, scope, next.id, "system", { definition, team });
   return { sessionId: next.id, ownerUserId };
 }
 

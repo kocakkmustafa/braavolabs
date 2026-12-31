@@ -2194,6 +2194,12 @@
       "cancel": "Batal",
       "busy": "Sedang keluar…",
       "failed": "Server tidak mengonfirmasinya. Silakan coba lagi."
+    },
+    "crashReports": {
+      "title": "Kirim laporan kerusakan",
+      "note": "Nonaktif sampai Anda mengaktifkannya. Jika ada yang rusak saat Anda memakai Braavolabs, kami menerima jenis kesalahan, letaknya di kode kami, versi, dan nomor permintaan melalui layanan Sentry. Laporan tidak pernah memuat pesan, berkas, nama, atau alamat email Anda. Anda dapat menonaktifkannya kapan saja.",
+      "unread": "Setelan tidak dapat dibaca. Silakan muat ulang halaman.",
+      "failed": "Server tidak mengonfirmasinya. Silakan coba lagi."
     }
   },
   "static": {

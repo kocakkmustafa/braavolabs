@@ -90,4 +90,6 @@ export default withSentryConfig(withNextIntl(nextConfig), {
   // Disable the Vercel-specific telemetry chatter that complains in
   // our standalone Docker output.
   disableLogger: true,
+  // Faults are reported by onRequestError in instrumentation.ts alone; there are no traces for the wrappers to feed.
+  webpack: { autoInstrumentServerFunctions: false, autoInstrumentMiddleware: false, autoInstrumentAppDirectory: false },
 });

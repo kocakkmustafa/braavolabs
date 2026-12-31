@@ -1,3 +1,5 @@
+export * from "./crash-report";
+
 /**
  * Generate a URL-safe slug from a string.
  */

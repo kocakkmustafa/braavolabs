@@ -10,6 +10,7 @@ import OnboardingChecklist from "../components/OnboardingChecklist";
 import Breadcrumb from "../components/Breadcrumb";
 import PageSlot from "../components/PageSlot";
 import PresenceBar from "../components/PresenceBar";
+import CrashReports from "../components/CrashReports";
 import WaitingCountProvider from "../components/inbox/WaitingCountProvider";
 
 // Landing page renders its own nav — skip sidebar offset.
@@ -104,6 +105,7 @@ export default function AuthLayout({
 
       {/* Global overlays */}
       <CommandPalette />
+      <CrashReports />
       {!isFullWidth && <PresenceBar />}
       {!isFullWidth && <NotificationBell unified={uxInbox} />}
       {!isFullWidth && <OnboardingChecklist />}

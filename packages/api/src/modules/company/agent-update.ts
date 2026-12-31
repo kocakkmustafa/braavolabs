@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
 import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
+import { followOwnChange } from "../pipeline/schedule-session";
 import type { ReasoningEffort } from "../../services/reasoning-effort";
 import { assertModelChange, loadModelAuthority, modelAuthorityEnabled, touchesModel } from "./model-authority";
 
@@ -99,6 +100,7 @@ export async function updateAgentWithHistory(input: {
       },
     });
     const updated = await tx.agent.update({ where: { id: agent.id, company: { tenantId: input.tenantId } }, data });
+    await followOwnChange(tx, { tenantId: input.tenantId, userId: input.actor }, agent);
     const changed = modelAuthorityEnabled() ? {
       ...(updated.model !== agent.model ? { model: { from: agent.model, to: updated.model } } : {}),
       ...(updated.reasoningEffort !== agent.reasoningEffort

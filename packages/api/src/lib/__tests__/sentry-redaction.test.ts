@@ -13,6 +13,8 @@ const sentryMocks = vi.hoisted(() => ({
 
 vi.mock("@sentry/node", () => sentryMocks);
 
+import { scrubErrorEvent, initSentry } from "../sentry";
+
 const RAW_RECEIPT = "apple-receipt-secret-sentinel";
 const RAW_TOKEN = "google-purchase-token-secret-sentinel";
 const RAW_ORIGINAL_TRANSACTION_ID = "apple-original-transaction-secret-sentinel";
@@ -20,16 +22,22 @@ const RAW_SERVICE_ACCOUNT = "service-account-private-key-secret-sentinel";
 const REDACTED = "[REDACTED]";
 
 let sentryOptions: Record<string, any>;
+/**
+ * The three hooks of the SDK. For an error this is the scrubbing step alone, so that each case sees what it takes out;
+ * what a finished report holds at all is in crash-report.test.ts. Traces and breadcrumbs never leave.
+ */
+const HOOKS = ["beforeSend", "beforeBreadcrumb", "beforeSendTransaction"] as const;
+const hook = (name: (typeof HOOKS)[number], payload: unknown): any =>
+  name === "beforeSend" ? scrubErrorEvent(payload as never) : sentryOptions[name](payload, {});
 let priorDsn: string | undefined;
 let priorTraceSampleRate: string | undefined;
 
-beforeAll(async () => {
+beforeAll(() => {
   priorDsn = process.env.SENTRY_DSN;
   priorTraceSampleRate = process.env.SENTRY_TRACES_SAMPLE_RATE;
   process.env.SENTRY_DSN = "https://public@example.invalid/1";
   process.env.SENTRY_TRACES_SAMPLE_RATE = "0.25";
 
-  const { initSentry } = await import("../sentry");
   initSentry();
   sentryOptions = sentryMocks.init.mock.calls[0]![0];
 });
@@ -52,7 +60,7 @@ function expectNoRawCredentials(value: unknown): void {
 
 describe("Sentry credential boundary", () => {
   it("scrubs unsafe request ID headers sampled before Express runs", () => {
-    const scrubbed = sentryOptions.beforeSend({
+    const scrubbed = scrubErrorEvent({
       request: { headers: { "X-Request-Id": "fake-private-token" } },
       tags: { requestId: "fcf0731b-864a-442b-b12c-f1aaaca089fd" },
       extra: { headers: [["x-request-id", "unsafe-pair-id"]], copy: "unsafe-pair-id" },
@@ -100,7 +108,7 @@ describe("Sentry credential boundary", () => {
       },
     };
 
-    const scrubbed = sentryOptions.beforeSend(event, {});
+    const scrubbed = scrubErrorEvent(event);
 
     expectNoRawCredentials(scrubbed);
     expect(scrubbed.request.headers.authorization).toBe(REDACTED);
@@ -110,7 +118,7 @@ describe("Sentry credential boundary", () => {
     expect(JSON.stringify(scrubbed)).toContain(REDACTED);
   });
 
-  it("scrubs Apple and Google outbound breadcrumb URLs and credential-bearing data", () => {
+  it("keeps no breadcrumb, whatever it holds", () => {
     const breadcrumb = {
       type: "http",
       category: "fetch",
@@ -123,15 +131,10 @@ describe("Sentry credential boundary", () => {
       },
     };
 
-    const scrubbed = sentryOptions.beforeBreadcrumb(breadcrumb, {});
-
-    expectNoRawCredentials(scrubbed);
-    expect(scrubbed.data.method).toBe("GET");
-    expect(scrubbed.category).toBe("fetch");
-    expect(JSON.stringify(scrubbed)).toContain(REDACTED);
+    expect(sentryOptions.beforeBreadcrumb(breadcrumb, {})).toBeNull();
   });
 
-  it("scrubs credential-bearing transaction and span payloads", () => {
+  it("sends no transaction and records no span, whatever the environment asks for", () => {
     const transaction = {
       type: "transaction",
       transaction: "GET /api/v1/health",
@@ -150,24 +153,10 @@ describe("Sentry credential boundary", () => {
       }],
     };
 
-    const scrubbedTransaction = sentryOptions.beforeSendTransaction(transaction, {});
-    const scrubbedSpan = sentryOptions.beforeSendSpan({
-      span_id: "abcdef1234567890",
-      trace_id: "abcdef1234567890abcdef1234567890",
-      start_timestamp: 1,
-      description: `GET https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.braavolabs.mobile/purchases/subscriptionsv2/tokens/${RAW_TOKEN}`,
-      data: {
-        receipt: RAW_RECEIPT,
-        originalTransactionId: RAW_ORIGINAL_TRANSACTION_ID,
-        private_key: RAW_SERVICE_ACCOUNT,
-      },
-    });
-
-    expectNoRawCredentials(scrubbedTransaction);
-    expectNoRawCredentials(scrubbedSpan);
-    expect(scrubbedTransaction.transaction).toBe("GET /api/v1/health");
-    expect(JSON.stringify(scrubbedTransaction)).toContain(REDACTED);
-    expect(JSON.stringify(scrubbedSpan)).toContain(REDACTED);
+    expect(sentryOptions.beforeSendTransaction(transaction, {})).toBeNull();
+    expect(process.env.SENTRY_TRACES_SAMPLE_RATE).toBe("0.25");
+    expect(sentryOptions.tracesSampleRate).toBe(0);
+    expect(sentryOptions.tracesSampler).toBeUndefined();
   });
 
   it("scrubs receipt-data aliases and serialized passwords without damaging benign prose", () => {
@@ -197,7 +186,7 @@ describe("Sentry credential boundary", () => {
       extra: { benign },
     };
 
-    const scrubbed = sentryOptions.beforeSend(event, {});
+    const scrubbed = scrubErrorEvent(event);
     const serialized = JSON.stringify(scrubbed);
 
     expect(serialized).not.toContain(receiptDataKebab);
@@ -212,8 +201,8 @@ describe("Sentry credential boundary", () => {
     expect(scrubbed.extra.benign).toBe(benign);
   });
 
-  it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
-    "%s handles getter-only and frozen payloads without retaining credentials", (hook) => {
+  it.each(HOOKS)(
+    "%s handles getter-only and frozen payloads without retaining credentials", (name) => {
       const extra = Object.freeze({ purchaseToken: RAW_TOKEN,
         nested: Object.freeze([Object.freeze({ receipt: RAW_RECEIPT }),
           Object.freeze(["private_key", RAW_SERVICE_ACCOUNT])]) });
@@ -221,14 +210,10 @@ describe("Sentry credential boundary", () => {
       const payload = Object.freeze(Object.defineProperty({ extra, message: RAW_TOKEN }, "$", {
         enumerable: true, get: getter,
       }));
-      const scrubbed = sentryOptions[hook](payload, {});
+      const scrubbed = hook(name, payload);
       expectNoRawCredentials(scrubbed);
       expect(getter).not.toHaveBeenCalled();
-      if (hook === "beforeSendSpan") {
-        expect(scrubbed.data).toEqual({ "sentry.redaction_reason": "unreadable-payload" });
-        expect(scrubbed.span_id).toMatch(/^[a-f0-9]{16}$/);
-        expect(scrubbed.trace_id).toMatch(/^[a-f0-9]{32}$/);
-      } else expect(scrubbed).toBeNull();
+      expect(scrubbed).toBeNull();
       expect(extra.purchaseToken).toBe(RAW_TOKEN);
     },
   );
@@ -239,12 +224,12 @@ describe("Sentry credential boundary", () => {
       : Object.defineProperty({ receipt: RAW_RECEIPT }, "$", kind === "getter-only"
         ? { enumerable: true, get: () => "sdk metadata" }
         : { enumerable: true, value: "sdk metadata", writable: false });
-    expectNoRawCredentials(sentryOptions.beforeSend(payload, {}));
+    expectNoRawCredentials(scrubErrorEvent(payload));
   });
 
   it("preserves ordinary dates and collects their own credential properties", () => {
     const date = Object.assign(new Date(0), { receipt: RAW_RECEIPT });
-    const scrubbed = sentryOptions.beforeSend({ extra: { date, ordinary: new Date(0) }, message: RAW_RECEIPT }, {});
+    const scrubbed = scrubErrorEvent({ extra: { date, ordinary: new Date(0) }, message: RAW_RECEIPT });
     expectNoRawCredentials(scrubbed);
     expect(scrubbed.message).toBe(REDACTED);
     expect(scrubbed.extra.date.receipt).toBe(REDACTED);
@@ -254,7 +239,7 @@ describe("Sentry credential boundary", () => {
   it("does not invoke custom date accessors and suppresses their payload", () => {
     const getTime = vi.fn(() => { throw new Error(RAW_TOKEN); });
     const date = Object.defineProperty(new Date(0), "getTime", { enumerable: true, get: getTime });
-    expect(sentryOptions.beforeSend({ extra: { date }, message: RAW_TOKEN }, {})).toBeNull();
+    expect(scrubErrorEvent({ extra: { date }, message: RAW_TOKEN })).toBeNull();
     expect(getTime).not.toHaveBeenCalled();
   });
 
@@ -264,7 +249,7 @@ describe("Sentry credential boundary", () => {
     const extra = Object.defineProperty({ first: shared, second: shared }, "__proto__", {
       enumerable: true, value: { purchaseToken: RAW_TOKEN }, writable: false,
     });
-    const scrubbed = sentryOptions.beforeSend({ extra, message: RAW_RECEIPT }, {});
+    const scrubbed = scrubErrorEvent({ extra, message: RAW_RECEIPT });
     expect(scrubbed.extra.first).toBe(scrubbed.extra.second);
     expect(scrubbed.extra.first.self).toBe(scrubbed.extra.first);
     expect(scrubbed.extra.first.receipt).toBe(REDACTED);
@@ -280,14 +265,14 @@ describe("Sentry credential boundary", () => {
       receipt: { enumerable: true, value: RAW_RECEIPT, writable: false },
       bad: { enumerable: true, get: getter },
     });
-    const scrubbed = sentryOptions.beforeSend({ extra, message: RAW_RECEIPT }, {});
+    const scrubbed = scrubErrorEvent({ extra, message: RAW_RECEIPT });
     expectNoRawCredentials(scrubbed);
     expect(scrubbed).toBeNull();
     expect(getter).not.toHaveBeenCalled();
   });
 
-  it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
-    "%s fails closed for an unreadable credential copied into free text", (hook) => {
+  it.each(HOOKS)(
+    "%s fails closed for an unreadable credential copied into free text", (name) => {
       const secret = "unformatted-accessor-only-sentinel";
       const getter = vi.fn(() => secret);
       const setter = vi.fn();
@@ -295,12 +280,9 @@ describe("Sentry credential boundary", () => {
       const payload = { extra, message: `provider failed ${secret}`,
         exception: { values: [{ value: `opaque failure ${secret}` }] },
         description: `request failed ${secret}`, data: { copied: secret }, safe: "diagnostic text" };
-      const scrubbed = sentryOptions[hook](payload, {});
+      const scrubbed = hook(name, payload);
       expect(JSON.stringify(scrubbed)).not.toContain(secret);
-      if (hook === "beforeSendSpan") {
-        expect(scrubbed.description).toBe(REDACTED);
-        expect(scrubbed.data).toEqual({ "sentry.redaction_reason": "unreadable-payload" });
-      } else expect(scrubbed).toBeNull();
+      expect(scrubbed).toBeNull();
       expect(getter).not.toHaveBeenCalled();
       expect(setter).not.toHaveBeenCalled();
       expect(payload.message).toBe(`provider failed ${secret}`);
@@ -317,81 +299,44 @@ describe("Sentry credential boundary", () => {
       const extra = kind === "unreadable-object"
         ? new Proxy({}, { ownKeys: () => { throw new Error(secret); } })
         : Object.defineProperty({}, "container", { enumerable: true, get: getter });
-      const scrubbed = sentryOptions.beforeSend({ extra, message: `failure ${secret}` }, {});
+      const scrubbed = scrubErrorEvent({ extra, message: `failure ${secret}` });
       expect(JSON.stringify(scrubbed)).not.toContain(secret);
       expect(getter).not.toHaveBeenCalled();
     },
   );
 
-  it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
-    "%s exposes no original fields or secret-shaped keys for an unreadable root", (hook) => {
+  it.each(HOOKS)(
+    "%s exposes no original fields or secret-shaped keys for an unreadable root", (name) => {
       const secret = "secret-shaped-key-sentinel";
       const target = Object.defineProperty({ [secret]: secret }, "receipt", {
         enumerable: true, get: () => { throw new Error(secret); },
       });
       const { proxy, revoke } = Proxy.revocable(target, {});
       revoke();
-      const result = sentryOptions[hook](proxy, {});
+      const result = hook(name, proxy);
       expect(JSON.stringify(result)).not.toContain(secret);
-      if (hook === "beforeSendSpan") expect(result).toEqual({
-        span_id: "0000000000000001", trace_id: "00000000000000000000000000000001",
-        start_timestamp: 0, timestamp: 0, description: REDACTED,
-        data: { "sentry.redaction_reason": "unreadable-payload" },
-      });
-      else expect(result).toBeNull();
+      expect(result).toBeNull();
     },
   );
 
   it("provides a payload-free suppression counter", async () => {
     const { getSentryRedactionStats } = await import("../sentry");
     const before = getSentryRedactionStats().unreadablePayloadCount;
-    sentryOptions.beforeSend(Object.defineProperty({}, "receipt", {
+    scrubErrorEvent(Object.defineProperty({}, "receipt", {
       enumerable: true, get: () => RAW_RECEIPT,
-    }), {});
+    }));
     expect(getSentryRedactionStats()).toEqual({ unreadablePayloadCount: before + 1 });
   });
 
-  it("KOD-07: never sends the text of a plan or spec, in a trace or beside an error", () => {
-    const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
-    expect(sentryOptions.tracesSampler({ name: "POST /api/v1/artifact-review/v1/publish", inheritOrSampleWith })).toBe(0);
-    expect(sentryOptions.tracesSampler({ name: "POST", normalizedRequest: { url: "https://api.example.test/api/v1/artifact-review/v1/publish" },
-      inheritOrSampleWith })).toBe(0);
+  it("KOD-07: never sends the text of a plan or spec beside an error", () => {
     const event = { message: "x", request: { url: "https://api.example.test/api/v1/artifact-review/v1/publish", data: "{\"draft\":\"my plan\"}" } };
-    expect(JSON.stringify(sentryOptions.beforeSend(event, {}))).not.toContain("my plan");
-    expect(JSON.stringify(sentryOptions.beforeSend({ ...event, request: { ...event.request, url: "https://api.example.test/api/v1/notes" } }, {}))).toContain("my plan");
+    expect(JSON.stringify(scrubErrorEvent(event))).not.toContain("my plan");
+    expect(JSON.stringify(scrubErrorEvent({ ...event, request: { ...event.request, url: "https://api.example.test/api/v1/notes" } }))).toContain("my plan");
   });
 
   it.each(["executor/v1/assignments/0b7c/seen", "approval-frames/v1/deposit"])("BIL-02: never sends the picture of a window: %s", path => {
     const url = `https://api.example.test/api/v1/${path}`;
-    expect(sentryOptions.tracesSampler({ name: "POST", normalizedRequest: { url }, inheritOrSampleWith: (n: number) => n })).toBe(0);
-    expect(JSON.stringify(sentryOptions.beforeSend({ message: "x", request: { url, data: "{\"pngBase64\":\"made-up\"}" } }, {}))).not.toContain("made-up");
-  });
-
-  it("drops credential-bearing IAP request transactions while preserving normal trace sampling", () => {
-    const inheritOrSampleWith = vi.fn((fallback: number) => fallback);
-
-    expect(sentryOptions.tracesSampler({
-      name: "POST /api/v1/billing/iap/restore-owned",
-      inheritOrSampleWith,
-    })).toBe(0);
-    expect(sentryOptions.tracesSampler({
-      name: "POST /api/v1/billing/iap/verify",
-      attributes: { "http.route": "/api/v1/billing/iap/verify" },
-      inheritOrSampleWith,
-    })).toBe(0);
-    expect(sentryOptions.tracesSampler({
-      name: "POST /api/v1/billing/iap/manual-reviews/case-123/decide",
-      normalizedRequest: {
-        url: "https://api.example.test/api/v1/billing/iap/manual-reviews/case-123/decide",
-      },
-      inheritOrSampleWith,
-    })).toBe(0);
-    expect(sentryOptions.tracesSampler({
-      name: "GET /api/v1/health",
-      attributes: { "http.route": "/api/v1/health" },
-      inheritOrSampleWith,
-    })).toBe(0.25);
-    expect(inheritOrSampleWith).toHaveBeenCalledWith(0.25);
+    expect(JSON.stringify(scrubErrorEvent({ message: "x", request: { url, data: "{\"pngBase64\":\"made-up\"}" } }))).not.toContain("made-up");
   });
 });
 
@@ -447,19 +392,14 @@ describe("installed SDK composed Sentry boundary", () => {
     expect(result).toBeNull();
   });
 
-  it("preserves readable transaction metadata and normal credential redaction", () => {
-    const result = runInstalledSdkBeforeSend({
+  it("sends no readable transaction either", () => {
+    expect(runInstalledSdkBeforeSend({
       type: "transaction", transaction: "safe transaction", start_timestamp: 1, timestamp: 2,
       contexts: { trace: { span_id: "abcdef1234567890", trace_id: "1234567890abcdef1234567890abcdef", data: { safe: "root metadata" } } },
       spans: [{ span_id: "1234567890abcdef", trace_id: "1234567890abcdef1234567890abcdef", start_timestamp: 1, timestamp: 2,
         description: "safe span", data: { purchaseToken: RAW_TOKEN, safe: "child metadata" } }],
       extra: { safe: "event metadata" },
-    });
-    expectNoRawCredentials(result);
-    expect(result.extra.safe).toBe("event metadata");
-    expect(result.contexts.trace.data.safe).toBe("root metadata");
-    expect(result.spans[0].data.safe).toBe("child metadata");
-    expect(result.spans[0].data.purchaseToken).toBe(REDACTED);
+    })).toBeNull();
   });
 });
 
@@ -479,7 +419,7 @@ describe("Sentry exception values: validation and database errors (BRA-205)", ()
         ],
       },
     };
-    const out = sentryOptions.beforeSend(event, {});
+    const out = scrubErrorEvent(event);
     const text = JSON.stringify(out);
     expect(text).not.toContain(NEEDLE);
     expect(out.exception.values[0].value).toBe("Validation failed");
@@ -488,7 +428,7 @@ describe("Sentry exception values: validation and database errors (BRA-205)", ()
   });
 
   it("leaves events without exceptions alone", () => {
-    const out = sentryOptions.beforeSend({ message: "plain message", extra: { a: 1 } }, {});
+    const out = scrubErrorEvent({ message: "plain message", extra: { a: 1 } });
     expect(out.message).toBe("plain message");
   });
 });
@@ -498,13 +438,13 @@ it("masks every webhook signature header before error reporting", () => {
     "x-webhook-signature", "stripe-signature", "x-bench-worker-token"]
     .filter((name) => name.toLowerCase() !== "x-slack-signature"); // an event with Slack's header is dropped whole, see below
   // A value each: one masked value is masked wherever it appears.
-  const { request } = sentryOptions.beforeSend({ request: { headers: Object.fromEntries(names.map((name) => [name, "made-up-" + name])) } });
+  const { request } = scrubErrorEvent({ request: { headers: Object.fromEntries(names.map((name) => [name, "made-up-" + name])) } });
   expect(names.filter((name) => request.headers[name] !== REDACTED)).toEqual([]);
 });
 
 it("removes pairing handles and QR text before error reporting", () => {
   const secret = "pairing-sensitive-sentinel";
-  const event = sentryOptions.beforeSend({
+  const event = scrubErrorEvent({
     request: { headers: { "X-Braavo-Pairing-Handle": secret }, data: { qrText: secret } },
     message: "X-Braavo-Pairing-Handle: " + secret + " qrText=" + secret,
   });
@@ -512,14 +452,14 @@ it("removes pairing handles and QR text before error reporting", () => {
 });
 
 describe("Slack telemetry exclusion", () => {
-  it.each(["beforeSend", "beforeBreadcrumb", "beforeSendTransaction", "beforeSendSpan"])(
+  it.each(HOOKS)(
     "%s excludes the entire payload even when private text is copied into unrelated fields",
-    (hook) => {
+    (name) => {
       const copies = {
         message: "fake-private message",
         extra: { "fake-private": "fake-query" },
       };
-      expect(sentryOptions[hook](copies)).toEqual(copies);
+      if (name === "beforeSend") expect(hook(name, copies)).toEqual(copies);
       for (const signal of [
         { request: { url: "https://example.invalid/api/v1/slack/callback?code=fake-code&state=fake-state" } },
         { data: { "http.target": "/SLACK/start?ticket=fake-ticket&other=fake-query" } },
@@ -535,13 +475,7 @@ describe("Slack telemetry exclusion", () => {
         { request: { query: { ticket: "fake-ticket" } } },
         { request: { data: { type: "event_callback", event: { text: "fake-private" } } } },
       ]) {
-        const result = sentryOptions[hook]({ ...signal, ...copies });
-        if (hook === "beforeSendSpan") {
-          expect(result.data).toEqual({ "sentry.redaction_reason": "slack" });
-          expect(JSON.stringify(result)).not.toContain("fake-");
-        } else {
-          expect(result).toBeNull();
-        }
+        expect(hook(name, { ...signal, ...copies })).toBeNull();
       }
     },
   );
@@ -561,19 +495,6 @@ describe("Slack telemetry exclusion", () => {
     })).toBeNull();
   });
 
-  it("refuses inherited sampling before Slack spans start", () => {
-    const inheritOrSampleWith = vi.fn(() => 1);
-    for (const context of [
-      { normalizedRequest: { url: "https://example.invalid/api/v1/slack/start?ticket=fake" } },
-      { attributes: { "url.path": "/api/v1/Slack/events" } },
-      { name: "GET /slack/callback" },
-      { attributes: { "http.target": "/api/v1/telegram/v1/webhook" } },
-    ]) {
-      expect(sentryOptions.tracesSampler({ ...context, inheritOrSampleWith })).toBe(0);
-    }
-    expect(inheritOrSampleWith).not.toHaveBeenCalled();
-  });
-
   it("keeps ordinary diagnostics, including error codes and state", () => {
     const event = {
       request: { url: "/api/v1/slack-stats?state=pending", query: { state: "pending" } },
@@ -581,6 +502,6 @@ describe("Slack telemetry exclusion", () => {
       extra: { code: "ETIMEDOUT", state: "pending", status: 503, frame: "/app/dist/modules/telegram/router.js" },
       message: "retry scheduled",
     };
-    expect(sentryOptions.beforeSend(event)).toEqual(event);
+    expect(scrubErrorEvent(event)).toEqual(event);
   });
 });

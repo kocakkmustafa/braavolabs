@@ -2194,6 +2194,12 @@
       "cancel": "Vazgeç",
       "busy": "Oturumlar kapatılıyor…",
       "failed": "Sunucu bunu onaylamadı. Lütfen yeniden dene."
+    },
+    "crashReports": {
+      "title": "Çökme raporu gönder",
+      "note": "Sen açana kadar kapalıdır. Braavolabs'ı kullanırken bir şey bozulursa hatanın türü, kodumuzdaki yeri, sürüm ve isteğin numarası Sentry hizmeti üzerinden bize ulaşır. Raporda mesajların, dosyaların, adın veya e-posta adresin hiçbir zaman bulunmaz. İstediğin an kapatabilirsin.",
+      "unread": "Ayar okunamadı. Lütfen sayfayı yenile.",
+      "failed": "Sunucu bunu onaylamadı. Lütfen yeniden dene."
     }
   },
   "static": {

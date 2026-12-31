@@ -17,6 +17,7 @@ function client(data: any) {
       return values[0] === "agent-a" && values[1] === "tenant-a" ? [{ id: "agent-a" }] : [];
     },
     agent: {
+      findFirst: async ({ where }: any) => where.id === "agent-a" && where.company.tenantId === "tenant-a" ? structuredClone(data.agent) : null,
       findUnique: async () => ({ ...data.agent, company: { tenantId: "tenant-a" } }),
       update: async ({ data: changes }: any) => {
         if (fault === "update") throw new Error("injected update failure");

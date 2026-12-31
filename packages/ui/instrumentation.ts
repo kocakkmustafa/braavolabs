@@ -1,17 +1,10 @@
+import type { Instrumentation } from "next";
+
 /**
- * Next.js 15 instrumentation hook — boots the Sentry SDK on the server
- * and edge runtimes before the first request is handled.
+ * Next.js 15 instrumentation hook: starts the crash reports of the Node and the edge runtime before the first request.
  *
- * The browser SDK lives in `sentry.client.config.ts` (loaded by
- * withSentryConfig automatically). This file only covers Node + edge
- * because Next.js 15 dropped the standalone `sentry.server.config.ts`
- * convention in favour of the instrumentation hook.
- *
- * Sentry DSN is read from NEXT_PUBLIC_SENTRY_DSN so the same value
- * compiles into the client bundle and runs on the server — keeping a
- * single source of truth and matching the prod env layout. When the
- * value is empty (dev, self-hosted operator who hasn't opted in) the
- * SDK no-ops and never makes a network call.
+ * The browser starts its own only after the account said yes (lib/crash-reports.ts). Without a DSN (dev, a self-hosted
+ * operator who did not set one) nothing is started and nothing is sent.
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
@@ -23,7 +16,8 @@ export async function register() {
   }
 }
 
-// Re-export onRequestError so server-component / route-handler errors
-// flow into Sentry with the request context attached. Without this
-// hook, RSC errors only land in the standard console output.
-export { captureRequestError as onRequestError } from "@sentry/nextjs";
+/** A fault while a page or a route is answered. Of the request only what decides whether it may be reported is read. */
+export const onRequestError: Instrumentation.onRequestError = async (error, request, context) => {
+  const { reportRequestFault } = await import("./lib/crash-reports-server");
+  await reportRequestFault(error, request.headers, context.routePath);
+};

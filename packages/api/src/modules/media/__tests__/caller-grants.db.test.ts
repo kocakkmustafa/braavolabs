@@ -13,7 +13,7 @@ vi.mock("../../../middleware/rateLimit", async (original) => ({
   rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
-describe.skipIf(!hasTestDb)("EK1-06 grants per installation (Postgres)", () => {
+describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("EK1-06 grants per installation (Postgres, Redis)", () => {
   let db: PrismaClient;
   let server: Server;
   let base = "";
@@ -25,15 +25,31 @@ describe.skipIf(!hasTestDb)("EK1-06 grants per installation (Postgres)", () => {
     await db.user.create({ data: { id, tenantId, role, email: id + "@example.invalid", emailVerifiedAt: new Date() } });
     return { id, tenantId, bearer: jwt.sign({ userId: id, tenantId, role }, process.env.JWT_SECRET!, { expiresIn: "10m" }) };
   }
-  async function computer(p: Person) {
-    const computerId = randomUUID();
-    const hex = (randomUUID() + randomUUID()).replace(/-/g, "");
-    await db.executorCredential.create({ data: { computerId, tenantId: p.tenantId, userId: p.id, keyId: randomUUID(), publicKey: "04" + hex + hex } });
-    return "executor:" + computerId;
+  type App = { computerId: string; keyId: string; key: CryptoKey };
+  async function connect(p: Person): Promise<App> {
+    const [computerId, keyId] = [randomUUID(), randomUUID()];
+    const k = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
+    const publicKey = Buffer.from(await crypto.subtle.exportKey("raw", k.publicKey)).toString("hex");
+    await db.executorCredential.create({ data: { computerId, tenantId: p.tenantId, userId: p.id, keyId, publicKey } });
+    return { computerId, keyId, key: k.privateKey };
   }
-  async function call(p: Person, method: string, path = "", body?: object) {
-    const res = await fetch(`${base}/media/caller-grants${path}`, { method,
-      headers: { authorization: `Bearer ${p.bearer}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const computer = async (p: Person) => "executor:" + (await connect(p)).computerId;
+  /** What one of the person's apps sends beside a request. */
+  async function proof(p: Person, by: App, operation: string, body: unknown = null) {
+    const { callerStatement, sha256 } = await import("../caller-identity");
+    const { canonical } = await import("../../run/executor-contract");
+    const claim = { kind: "executor" as const, credentialId: by.computerId, keyId: by.keyId, requestId: randomUUID(), issuedAtMs: Date.now() };
+    const text = callerStatement({ tenantId: p.tenantId, userId: p.id }, operation, claim, sha256(canonical(body)));
+    const signature = Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, by.key, new TextEncoder().encode(text))).toString("base64url");
+    return { "x-braavo-caller": ["1", claim.kind, claim.credentialId, claim.keyId, claim.requestId, claim.issuedAtMs, signature].join(".") };
+  }
+  // The app a person makes changes with, connected at the first change.
+  const apps = new Map<string, Promise<App>>();
+  const appOf = (p: Person) => apps.get(p.id) ?? apps.set(p.id, connect(p)).get(p.id)!;
+  async function call(p: Person, method: string, path = "", body?: object, headers?: Record<string, string>) {
+    const signed = headers ?? (method === "GET" ? {} : await proof(p, await appOf(p), `${method} /media/caller-grants${path}`, body));
+    const res = await fetch(`${base}/api/v1/media/caller-grants${path}`, { method,
+      headers: { authorization: `Bearer ${p.bearer}`, "content-type": "application/json", ...signed }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) as Record<string, any> : {} };
   }
@@ -41,12 +57,14 @@ describe.skipIf(!hasTestDb)("EK1-06 grants per installation (Postgres)", () => {
 
   beforeAll(async () => {
     db = makeClient();
+    vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     vi.stubEnv("JWT_SECRET", randomUUID() + randomUUID());
+    for (const on of ["RUN_EXECUTION_HOST", "COMPUTER_ASSIGNMENTS", "EXECUTOR_CONTRACT"]) vi.stubEnv(on, "true");
     const { mediaRouter } = await import("../media.router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
     app.use(express.json());
-    app.use("/media", mediaRouter);
+    app.use("/api/v1/media", mediaRouter);
     app.use(errorHandler);
     await new Promise<void>(done => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -57,6 +75,81 @@ describe.skipIf(!hasTestDb)("EK1-06 grants per installation (Postgres)", () => {
     if (server) await new Promise<void>(done => server.close(() => done()));
     await dropTenants(db, tenants);
     await db.$disconnect();
+    (await import("../../../lib/redis")).redis.disconnect();
+  });
+
+  it("changes a grant only with the proof of one of the person's own apps, for exactly that request", async () => {
+    const { tenantId } = await seedTenant(db, "ek106-grants-proof");
+    tenants.push(tenantId);
+    const [me, peer, member] = [await person(tenantId, "OWNER"), await person(tenantId, "ADMIN"), await person(tenantId, "MEMBER")];
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "true");
+    const [app, theirs, target] = [await connect(me), await connect(peer), image(await computer(me))];
+    const add = "POST /media/caller-grants";
+    const live = () => db.callerModelGrant.count({ where: { tenantId, revokedAt: null } });
+    const needed = { status: 403, body: { error: "Caller identity required", code: "CALLER_IDENTITY_REQUIRED" } };
+    const { env } = await import("../../../config/env");
+    const { webOrigins } = await import("../../../lib/cors");
+    const [origin] = webOrigins(env.NODE_ENV, env.APP_URL, process.env.ALLOWED_ORIGINS);
+    expect(origin).toBeTruthy();
+    const other = { ...target, model: "fal-ai/flux/dev" };
+    for (const headers of [{}, { origin }, { "x-braavo-caller": "1.executor" }, await proof(me, app, add, other), await proof(me, app, "POST /media/caller-grants/", target),
+      await proof(me, app, "media.generate", target), await proof(me, theirs, add, target), await proof(peer, theirs, add, target)]) {
+      expect(await call(me, "POST", "", target, headers)).toMatchObject(needed);
+    }
+    expect(await live()).toBe(0);
+    // Somebody who may change none hears that, with a proof or without.
+    for (const headers of [{}, undefined]) {
+      const refused = await call(member, "POST", "", target, headers);
+      expect([refused.status, refused.body.error, refused.body.code]).toEqual([403, "Not allowed", undefined]);
+    }
+
+    const once = await proof(me, app, add, target);
+    const made = await call(me, "POST", "", target, once);
+    expect(made.status).toBe(201);
+    expect(await call(me, "POST", "", target, once)).toMatchObject(needed);
+    const path = "/" + made.body.id as string;
+    for (const headers of [{}, { origin }, await proof(me, app, "DELETE /media/caller-grants/" + randomUUID())]) {
+      expect(await call(me, "DELETE", path, undefined, headers)).toMatchObject(needed);
+    }
+    expect(await live()).toBe(1);
+    // Reading asks for none.
+    expect((await call(me, "GET")).body.grants).toHaveLength(1);
+    expect((await call(me, "DELETE", path, undefined, await proof(me, app, "DELETE /media/caller-grants" + path))).status).toBe(204);
+    expect(await live()).toBe(0);
+    // A removed app proves nothing any more.
+    await db.executorCredential.updateMany({ where: { tenantId, computerId: app.computerId }, data: { revokedAt: new Date() } });
+    expect(await call(me, "POST", "", target, await proof(me, app, add, target))).toMatchObject(needed);
+
+    const log = await db.activityLog.findMany({ where: { tenantId, action: "caller.verified" }, orderBy: { createdAt: "asc" } });
+    expect(log.map(r => [r.actor, r.resourceId, (r.details as { operation: string }).operation])).toEqual([
+      [me.id, "executor:" + app.computerId, add], [me.id, "executor:" + app.computerId, "DELETE /media/caller-grants/:id"]]);
+  });
+
+  it("answers both lists and takes a grant back, but gives none, with only the proof on the other routes", async () => {
+    const { tenantId } = await seedTenant(db, "ek106-grants-lists");
+    tenants.push(tenantId);
+    const [me, member] = [await person(tenantId, "OWNER"), await person(tenantId, "MEMBER")];
+    const mine = await computer(me);
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "true");
+    const { id } = (await call(me, "POST", "", image(mine))).body;
+    vi.stubEnv("MEDIA_CALLER_IDENTITY", "");
+    for (const path of ["", "/installations"]) expect((await call(me, "GET", path)).status).toBe(404);
+    vi.stubEnv("GENERATION_CALLER_IDENTITY", "true");
+    try {
+      const { status, body } = await call(me, "GET", "/installations");
+      expect([status, body.installations.map((i: { applicationId: string }) => i.applicationId)]).toEqual([200, expect.arrayContaining([mine])]);
+      expect((await call(me, "GET")).body.grants.map((g: { id: string }) => g.id)).toEqual([id]);
+      for (const path of ["", "/installations"]) expect((await call(member, "GET", path)).status).toBe(403);
+      // No 404 to a change while the grant is still in the list: the apps read that as "gone".
+      const given = await call(me, "POST", "", { ...image(mine), model: "fal-ai/flux/dev" });
+      expect([given.status, given.body.code]).toEqual([409, "CALLER_GRANTS_OFF"]);
+      const unproven = await call(me, "DELETE", "/" + id, undefined, {});
+      expect([unproven.status, unproven.body.code]).toEqual([403, "CALLER_IDENTITY_REQUIRED"]);
+      expect((await call(me, "GET")).body.grants).toHaveLength(1);
+      expect((await call(me, "DELETE", "/" + id)).status).toBe(204);
+      expect((await call(me, "GET")).body.grants).toEqual([]);
+      expect(await db.callerModelGrant.count({ where: { tenantId, revokedAt: null } })).toBe(0);
+    } finally { vi.stubEnv("GENERATION_CALLER_IDENTITY", ""); }
   });
 
   it("grants one exact target to one's own live installation, once, and takes it back for good", async () => {

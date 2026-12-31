@@ -52,7 +52,7 @@ needed, and tracks the budget per calendar month.
 | Readiness `GET /ready` (and `/api/v1/ready`) | Yes. Same checks, plus 503 while the process shuts down. | `packages/api/src/lib/health.ts`, `packages/api/src/index.ts` | Shows draining or dependency loss. |
 | Container health checks | Yes. The api container probes `/health` on loopback every 10 s; the ui container probes its front page. | `ENV/compose.prod.yaml` | Tells the host a container is unhealthy; keeps no history. |
 | Post-deploy probe | Yes. The deploy script waits up to 90 s for api/ui healthy, the backup container running and three HTTPS 200 probes. | `scripts/deploy-platform.sh`, `deploy-rollback.md` section 1 | One-shot check per release, not continuous. |
-| Sentry error events | Yes when `SENTRY_DSN` is set; the SDK is a no-op otherwise. Errors are sampled at 100 %, traces at `SENTRY_TRACES_SAMPLE_RATE` (default 0.05). | `packages/api/src/lib/sentry.ts`, `ENV/compose.prod.yaml` | Counts server errors; does not count requests that never reached the app. |
+| Sentry error events | Yes when `SENTRY_DSN` is set; nothing is started otherwise. A fault that belongs to a person is reported only with the yes stored for their account; there are no traces. | `packages/api/src/lib/sentry.ts`, `ENV/compose.prod.yaml` | Counts server errors; does not count requests that never reached the app. |
 | OpenTelemetry metrics | Optional. API and worker require both explicit operator consent (`TELEMETRY_OPT_IN=true`) and `OTEL_EXPORTER_OTLP_ENDPOINT` at startup. To withdraw, unset the flag and recreate both processes. The collector service uses the optional `observability` profile. | `packages/api/src/lib/telemetry.ts`, `ENV/compose.prod.yaml` | Only fixed service names, numeric measurements, bounded status and Apple labels, and generic operation spans are exported. No route, run or step labels. Live delivery is unverified. |
 | Backup alarms | Yes, for the off-site copy: a failed upload logs an error and sends a Sentry event when `SENTRY_DSN` is set. The copier's container health check turns `unhealthy` only when no dump is newer than 26 h or no clean upload cycle finished for 26 h, so a single failed upload does not flip it at once. The Sentry path is not verified end to end. | `docs/runbooks/backup-restore.md` section 6, `ENV/compose.prod.yaml` | Data-protection signal, not an API SLI. |
 | Manual read-only host probe | Yes. A manually dispatched workflow reads host state (memory, backup health, and others). | `.github/workflows/ops-readonly-probe.yml` | Spot check during an incident (only with approval). |
@@ -82,7 +82,7 @@ Consequences, stated plainly:
    the buckets through 500 ms. For cumulative-by-boundary data use the 500 ms
    bucket directly. A share of at least 95% meets the target. Report missing
    data or zero observations as unknown. There is no dashboard or alert rule
-   here, and sampled Sentry traces provide only a rough cross-check.
+   here, and Sentry holds no traces to compare with.
 
 ## 2. Error budget policy
 

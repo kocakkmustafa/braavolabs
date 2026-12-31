@@ -39,7 +39,7 @@ import { askedAgainMark, closeFallen } from "../approval/decider-right";
 import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { approvalsWait } from "../approval/wait-switch";
 import { readApprovalPauseMarker, readCheckpointMessages } from "./approval-resume";
-import type { ReviewedAgent, Signed } from "./ordered-review";
+import { agentDigest, type ReviewedAgent, type Signed } from "./ordered-review";
 import type { Received } from "./ordered-review-content";
 import { isOrderedReviewGateEnabled, passOrderedReview, reviewedPlanUnchanged } from "./ordered-review-gate";
 
@@ -84,8 +84,8 @@ export interface StepGateInput {
   stepName: string;
   agentRole: string;
   config?: Record<string, unknown> | null;
-  /** EKP-08 d: the agent row the executor will run the step with. Ordered signatures cover its definition. */
-  agent?: ReviewedAgent;
+  /** The agent row the step runs with. Ordered signatures cover its definition (EKP-08 d), and so does the yes to a card that waits (APPROVALS_WAIT). */
+  agent?: ReviewedAgent | null;
   /** EKP-08 w: what the executor will build the prompt from, and the company settings it holds. The signatures cover both. */
   received?: Received;
   companyConfig?: unknown;
@@ -131,6 +131,8 @@ export function buildStepAction(i: StepGateInput): ExactAction {
       tool: typeof c.tool === "string" ? c.tool : null,
       risk: typeof c.risk === "string" ? c.risk : null,
       configDigest: configDigest(i.config ?? null),
+      // APPROVALS_WAIT: a yes may be given and used much later, so it is for the agent as it was then: its text, tools and model too.
+      ...(approvalsWait() ? { agent: agentDigest(i.agent) } : {}),
     },
     amountUsd: null,
   };
@@ -258,6 +260,7 @@ export async function requireStepApproval(input: StepGateInput): Promise<StepGat
 /**
  * OTO-02: the step had its yes, began, and was parked by a question of its own. It goes on from there with the same yes: asked again
  * for the step, a person who is slow would be asked in turns without end (the answer inside is over before the step is approved).
+ * The yes is found by what it was given for: when the step or its agent was changed since, the person is asked about it as it is now.
  * A new try of the run is not that: it asks again, as for a stage.
  */
 async function parkedAfterYes({ tenantId, runId, stepIndex }: StepGateInput, actionHash: string): Promise<boolean> {

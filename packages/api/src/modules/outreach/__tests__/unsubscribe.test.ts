@@ -4,12 +4,15 @@ import type { Router } from "express";
 const upsert = vi.hoisted(() => vi.fn());
 const updateMany = vi.hoisted(() => vi.fn());
 const activityCreate = vi.hoisted(() => vi.fn());
+const activityFindMany = vi.hoisted(() => vi.fn());
+const contactFindMany = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
   prisma: {
     emailSuppression: { upsert: (...a: unknown[]) => upsert(...a) },
     outreachEnrollment: { updateMany: (...a: unknown[]) => updateMany(...a) },
-    activityLog: { create: (...a: unknown[]) => activityCreate(...a) },
+    contact: { findMany: (...a: unknown[]) => contactFindMany(...a) },
+    activityLog: { create: (...a: unknown[]) => activityCreate(...a), findMany: (...a: unknown[]) => activityFindMany(...a) },
   },
 }));
 vi.mock("../../../lib/logger", () => ({ logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() } }));
@@ -42,6 +45,8 @@ beforeEach(() => {
   upsert.mockResolvedValue({});
   updateMany.mockResolvedValue({ count: 2 });
   activityCreate.mockResolvedValue({});
+  activityFindMany.mockResolvedValue([{ resourceId: "enr-before" }]);
+  contactFindMany.mockResolvedValue([]);
 });
 
 describe("public unsubscribe", () => {
@@ -58,7 +63,8 @@ describe("public unsubscribe", () => {
     expect(updateMany).toHaveBeenCalledWith({
       where: {
         status: { in: ["ACTIVE", "PAUSED"] },
-        contact: { email: { equals: "lead@example.test", mode: "insensitive" }, company: { tenantId: "tenant-1" } },
+        contact: { company: { tenantId: "tenant-1" } },
+        OR: [{ contact: { email: { equals: "lead@example.test", mode: "insensitive" } } }, { id: { in: ["enr-before"] } }],
       },
       data: { status: "UNSUBSCRIBED", unsubscribedAt: expect.any(Date) },
     });

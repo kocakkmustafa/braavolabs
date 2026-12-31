@@ -204,6 +204,14 @@ export async function verifyCaller(req: Request, operation: string, now = Date.n
   return { ...actor, applicationId: claim.kind + ":" + claim.credentialId, operation, claim };
 }
 
+/** Rule 9: which installation was let through, and for what. Ids only, never the input, the header or the signature. */
+export const recordCaller = (caller: VerifiedCaller, operation: string) =>
+  prisma.activityLog.create({ select: { id: true }, data: {
+    tenantId: caller.tenantId, actor: caller.userId, action: "caller.verified",
+    resource: "caller", resourceId: caller.applicationId,
+    details: { operation, requestId: caller.claim.requestId },
+  } });
+
 // Server model policy for a verified installation: exactly this target must be
 // granted to it (caller-grants.ts), and the installation is checked again at use
 // time, so a revocation of either between authentication and dispatch refuses.
