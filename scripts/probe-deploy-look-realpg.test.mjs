@@ -284,6 +284,9 @@ const NOT_A_SWITCH = {
   RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
   OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
   BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
+  ERASURE_LEDGER_PATH: "the path of a file; empty keeps the deletions in the database only, as today",
+  APPLE_SIWA_TEAM_ID: "a public id, used only when an account is deleted", APPLE_SIWA_KEY_ID: "the name of the key below",
+  APPLE_SIWA_PRIVATE_KEY: "a key, used only to end Sign in with Apple of a deleted account",
   SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */

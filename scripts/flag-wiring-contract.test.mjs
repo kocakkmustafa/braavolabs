@@ -405,6 +405,29 @@ test("the stage evidence directory is mounted read-only where steps run (api and
   assert.ok(read("packages/api/src/modules/pipeline/milestone-evidence.ts").includes('MILESTONE_DIR = "/run/braavolabs/milestone-verification"'));
 });
 
+// Account deletion: what the api needs to note an erasure outside the database and to revoke Sign in with Apple.
+// Settings, not flags: passed through empty, so an unset host .env changes nothing.
+const ACCOUNT_DELETION = ["ERASURE_LEDGER_PATH", "APPLE_SIWA_TEAM_ID", "APPLE_SIWA_KEY_ID", "APPLE_SIWA_PRIVATE_KEY"];
+for (const name of ACCOUNT_DELETION) {
+  test(`${name}: passed to the api alone, empty by default, and read by its configuration`, () => {
+    assert.equal(apiEnv.get(name), `\${${name}:-}`);
+    assert.ok(!workerEnv.has(name) && !uiEnv.has(name), `${name} is only read where an account is deleted, in the api`);
+    assert.match(read("packages/api/src/config/env.ts"), new RegExp(`^  ${name}: z\\.string\\(\\)\\.optional\\(\\)`, "m"), `${name} must stay optional`);
+  });
+}
+
+test("the erasure ledger has a volume of its own, writable by the api's user and mounted nowhere else", () => {
+  const dir = "/var/lib/braavolabs/erasure-ledger";
+  const mount = `      - erasure_ledger:${dir}`;
+  assert.deepEqual(compose.split("\n").filter((l) => /^\s+- erasure_ledger\b/.test(l)), [mount], "only the api mounts it, not the database or its backup");
+  assert.ok(compose.split("\n  api:\n")[1].split("\n  ui:\n")[0].split("\n").includes(mount));
+  assert.match(compose.split("\nvolumes:\n").at(-1), /^  erasure_ledger:$/m, "a named volume outlives the container");
+  // An empty named volume takes owner and mode of the folder in the image; without it the folder would belong to root.
+  const runner = read("ENV/Dockerfile.api").split(/^FROM base AS runner$/m)[1].split(/^USER aicos$/m);
+  assert.equal(runner.length, 2, "the api runs as aicos");
+  assert.ok(runner[0].includes(`install -d -o aicos -m 0700 ${dir}\n`), "the image makes the folder for that user before it drops root");
+});
+
 test("names that must not reach the containers through compose stay out", () => {
   for (const name of NOT_PASSED) {
     assert.ok(!apiEnv.has(name) && !workerEnv.has(name), `${name} is passed by compose.prod.yaml`);
