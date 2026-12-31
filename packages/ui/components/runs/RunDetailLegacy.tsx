@@ -31,6 +31,7 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
+import RunMemoryAsk from "../memory/RunMemoryAsk";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
@@ -257,6 +258,8 @@ export default function RunDetailPage() {
                 )}
               </div>
             </div>
+
+            <RunMemoryAsk run={run} className="mb-5" />
 
             {/* ── Error banner ── */}
             {run.error && (

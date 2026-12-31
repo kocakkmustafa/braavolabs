@@ -27,6 +27,7 @@ import { useCostConsent } from "../../../components/cost/useCostConsent";
 import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
+import AgentMemory from "../../../components/memory/AgentMemory";
 import DraftPreview from "../../../components/agents/DraftPreview";
 import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
@@ -803,7 +804,7 @@ export default function CompanyDetailPage() {
 
       {/* ── Memory tab ── */}
       {tab === "memory" && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
+        <AgentMemory companyId={company.id}><div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
           {/* Candidate */}
           <div className="bv-glass bv-panel" style={{ borderRadius: 16 }}>
             <div className="bv-panel-head">
@@ -828,7 +829,7 @@ export default function CompanyDetailPage() {
             </div>
             <div className="bv-caption" style={{ textAlign: "center", padding: "24px 0", color: "var(--color-outline)" }}>{uiText("m307ccca51ae0")}</div>
           </div>
-        </div>
+        </div></AgentMemory>
       )}
 
       {/* ── Export tab (reusing "overview" key for the 6th tab slot) ── */}
