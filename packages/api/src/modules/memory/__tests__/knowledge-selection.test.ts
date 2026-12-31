@@ -268,4 +268,71 @@ describe("knowledge selection bridge", () => {
     vi.stubEnv("KNOWLEDGE_SELECTION", "true");
     expect(await run(() => selection.answer(own, { companyId: "co-A", documentId: randomUUID(), query: "fact" }))).toBeNull();
   });
+
+  describe("finds the line a question asks about", () => {
+    const text = [
+      "Project Aurora notes",
+      "The launch budget is 4200 credits.",
+      "Delivery date: 14 March.",
+      "Toplantı salonu ikinci kattadır.",
+      "IŞIKLAR saat 18:00'de kapanır.",
+      "Bütçe tutarı 900 birimdir.",
+      "Die Straße ist am Montag gesperrt.",
+      "El presupuesto anual es de 300.",
+      "La réunion commence à midi.",
+      "الميزانية السنوية 500",
+      "Бюджет проекта равен 700.",
+      "项目预算为八百。",
+      "会議室は三階にあります。",
+      "예산은 600 입니다.",
+    ].join("\n");
+    const ask = async (query: string, content = text) => {
+      const run = <T>(fn: () => Promise<T>) => runWithTenant(own.tenantId, fn);
+      const g = (await grant(actor, source(content)))!;
+      const { documentId } = (await run(() => selection.select(own, { companyId: "co-A", grant: g })))!;
+      return run(() => selection.answer(own, { companyId: "co-A", documentId, query }));
+    };
+
+    it.each([
+      ["launch budget", 2],
+      ["LAUNCH BUDGET", 2],
+      ["What is the launch budget?", 2],
+      ["Could you tell me the budget for the launch, please?", 2],
+      ["when is the delivery date", 3],
+      ["Toplantı salonu nerede?", 4],
+      ["toplantının salonu hangi katta", 4],
+      ["ışıklar ne zaman kapanıyor?", 5],
+      ["Bütçe ne kadar?", 6],
+      ["Ist die STRASSE gesperrt?", 7],
+      ["¿Cuál es el presupuesto anual?", 8],
+      ["À quelle heure commence la reunion ?", 9],
+      ["ما هي الميزانية السنوية؟", 10],
+      ["Какой бюджет у проекта?", 11],
+      ["项目的预算是多少？", 12],
+      ["会議室はどこですか？", 13],
+      ["예산이 얼마인가요?", 14],
+    ])("%s", async (query, line) => {
+      expect((await ask(query))?.citation.line).toBe(line);
+    });
+
+    it.each([
+      "What is the weather today?",
+      "Who is the director of the company?",
+      "What is it?",
+      "Is the warehouse budget approved by finance?",
+      "Hava bugün nasıl?",
+      "¿Quién es el director?",
+      "今天天气怎么样？",
+      "?!",
+      "4201",
+    ])("finds nothing for: %s", async query => {
+      expect(await ask(query)).toBeNull();
+    });
+
+    it("prefers the typed words as written, then the line that shares most words", async () => {
+      const content = "budget draft\nTravel budget\nTravel budget approval date";
+      expect((await ask("Travel budget", content))?.citation.line).toBe(2);
+      expect((await ask("approval date of the travel budget", content))?.citation.line).toBe(3);
+    });
+  });
 });
