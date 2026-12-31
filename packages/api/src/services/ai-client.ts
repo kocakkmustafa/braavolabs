@@ -269,8 +269,7 @@ export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   GROQ:       "openai/gpt-oss-120b",
   OPENROUTER: "openai/gpt-6-sol",
   DEEPSEEK:   "deepseek-flash",
-  // No current Kimi model costs about as much as this one, so none is chosen for the person (lib/retired-models.ts).
-  KIMI:       "moonshot-v1-128k",
+  KIMI:       "kimi-k3.1-pro",
   QWEN:       "qwen4-max",
   CEREBRAS:   "gpt-oss-120b",
   ZHIPU:      "glm-4.7-flash",
@@ -278,7 +277,8 @@ export const PROVIDER_DEFAULT_MODELS: Record<AIProviderType, string> = {
   // (runs at ~30 tok/s, ~3GB RAM footprint, beats Llama 3.2 3B on agents).
   OLLAMA:     "gemma3:4b",
   LMSTUDIO:   "google/gemma-3-4b-it",
-  CUSTOM:     "gpt-4o",
+  // A name for an endpoint whose owner named none; most of them stand in for this provider.
+  CUSTOM:     "gpt-6-sol",
 };
 
 // The offered models, from each provider's own model pages (read 2026-12-25). A name that leaves this list goes to
@@ -600,11 +600,13 @@ function openAIText(content: unknown): string {
  */
 function modelFields({ provider, model }: AIClientConfig, maxTokens: number): Record<string, unknown> {
   const m = model.trim().toLowerCase();
+  // An own endpoint that is asked for one of OpenAI's models gets the form that model needs: OpenAI may stand behind it.
+  const openai = provider === "OPENAI" || provider === "CUSTOM";
   // `max_tokens` is refused by the o-series and by later OpenAI models; Kimi K3 names only the new field.
-  const limit = (provider === "OPENAI" && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
+  const limit = (openai && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
     ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
   // From GPT-5.4 on Chat Completions takes tools only with "none".
-  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
+  if (openai && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
   if (provider === "DEEPSEEK" && /^deepseek-(flash|v4)/.test(m)) return { ...limit, thinking: { type: "disabled" } };
   if (provider === "QWEN" && /^qwen(3\.[5-9]|4)-/.test(m)) return { ...limit, enable_thinking: false };
   // Always reasons, and at "high" when nothing is said.
@@ -978,6 +980,9 @@ async function callOpenAICompatible(
   // honoring Retry-After when the provider sends one. Local providers
   // don't rate-limit; they keep the single-shot path.
   const maxAttempts = LOCAL_PROVIDERS.has(config.provider) || single ? 1 : 3;
+  // Another server that takes the name of an OpenAI model may know only the older form and refuse the newer fields. It is
+  // then asked once more in that form, before anything was answered. Not on a governed send: that is one request.
+  let olderForm = config.provider === "CUSTOM" && !single && "max_completion_tokens" in requestBody;
   let response!: Response;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1017,6 +1022,20 @@ async function callOpenAICompatible(
       throw err;
     }
     clearTimeout(timer);
+
+    if (olderForm && (response.status === 400 || response.status === 422)) {
+      const refusal = await response.clone().text().catch(() => "");
+      // About tools it is the model that refuses; that is read below.
+      if (/max_completion_tokens|reasoning_effort/.test(refusal) && !/tool|function/i.test(refusal)) {
+        olderForm = false;
+        delete requestBody.max_completion_tokens;
+        if (reasoningEffort === undefined) delete requestBody.reasoning_effort;
+        requestBody.max_tokens = maxTokens;
+        await assertResumeClaim?.();
+        attempt--;
+        continue;
+      }
+    }
 
     const retryable =
       response.status === 429 ||

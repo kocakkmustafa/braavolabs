@@ -48,9 +48,9 @@ describe("Provider catalog consistency", () => {
     }
   });
 
-  it("default model is in the provider's model list (except the open-ended CUSTOM and KIMI)", () => {
+  it("default model is in the provider's model list (except the open-ended CUSTOM)", () => {
     for (const p of ALL_PROVIDERS) {
-      if (p === "CUSTOM" || p === "KIMI") continue; // KIMI: no offered model chosen yet, see PROVIDER_DEFAULT_MODELS
+      if (p === "CUSTOM") continue;
       const def = PROVIDER_DEFAULT_MODELS[p];
       expect(
         PROVIDER_MODELS[p].includes(def),

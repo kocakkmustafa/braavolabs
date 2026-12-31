@@ -427,6 +427,14 @@ flag are in the signed review. The picture goes over `agent/approval-frame.md`: 
 click step, which that same computer must claim and which has its own
 execution grant. Both answers must come within the 60 seconds of the one preview.
 
+**Done and only sent.** The signed settlement says `succeeded` when the computer carried the effect out. That
+proves the input, not what the app made of it: only a click, a scroll and keys in the background are settled so
+after the app showed the change (`reads_back` in the desktop). A text, and everything in front, is settled when it was
+sent. The contract has no third outcome; the server tells the two apart itself (`onlySent`, `execution-gate.ts`)
+from the action of its step and the `background` the phone signed. The agent hears `done` for the first and `sent` for
+the second, the step and the audit say the same, and what cannot be read counts as `sent`. A remote command reports
+its own result and is not concerned.
+
 ## The agent's own look (`COMPUTER_LOOK`)
 
 Default off; needs `COMPUTER_ACTIONS` and the owner's tick `look` on the step's scope. The reasons are in
@@ -458,7 +466,8 @@ usual, then `runStepOnComputer` (`executor-worker.ts`):
    settlement, polling every `EXECUTOR_POLL_MS` (default 1 s);
 3. `succeeded`: the step is COMPLETED with output
    `{executor:{effectId, effectHash, resultHash, computer}}` (the last 12
-   characters of the computer id), no model cost; `failed`, `unclaimed`,
+   characters of the computer id), no model cost, and with `reaction: "not-checked"` when it was only
+   sent (below); `failed`, `unclaimed`,
    `blocked`, `not_running`, `unknown`, `invalid` (old supervised input) or contract off: the step is FAILED with a plain
    reason; run paused or cancelled while waiting: the step goes back to
    PENDING (INTERRUPTED, audit `executor.step_interrupted`); attempt replaced:

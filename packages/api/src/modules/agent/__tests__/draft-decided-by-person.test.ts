@@ -24,7 +24,7 @@ describe("schedule_content", () => {
   it("writes only the time, only on a waiting draft of the acting company", async () => {
     expect(getToolMeta("schedule_content")).toMatchObject({ injectTenantId: true });
     const answer = await call("schedule_content", { draftId: "d-1", publishAt: "2027-01-05T09:00:00+03:00", companyId: "co-9", tenantId: "t-9" });
-    expect(answer).toMatchObject({ draftId: "d-1", status: "PENDING", note: expect.stringContaining("person") });
+    expect(answer).toMatchObject({ draftId: "d-1", status: "PENDING", note: expect.stringMatching(/person.*nothing publishes it/) });
     expect(updateMany.mock.calls).toEqual([[{
       where: { id: "d-1", companyId: "co-1", company: { tenantId: "t-1" }, status: "PENDING" },
       data: { scheduledAt: new Date("2027-01-05T06:00:00Z") },
@@ -44,6 +44,13 @@ it("social_create_post makes a waiting draft and refuses a time that is none", a
   expect(create).not.toHaveBeenCalled();
   await call("social_create_post", { ...post, scheduledAt: "2027-01-05T09:00:00Z" });
   expect(create.mock.calls[0]![0].data).toMatchObject({ status: "PENDING", scheduledAt: new Date("2027-01-05T09:00:00Z") });
+});
+
+it("no tool that writes a draft tells the model that something is scheduled or published by itself", () => {
+  for (const name of ["schedule_content", "social_create_post"]) {
+    expect(getTool(name)!.description).toMatch(/nothing publishes it/i);
+    expect(getTool(name)!.description).not.toMatch(/\bschedule/i);
+  }
 });
 
 it("email_send makes a waiting draft in every mode", async () => {

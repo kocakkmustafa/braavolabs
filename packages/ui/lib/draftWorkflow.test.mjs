@@ -49,15 +49,19 @@ test("malformed content has no JSON fallback or private-field leak", () => {
   }
 });
 
-test("the time of a draft is called a wish until a person approved it, in every language", () => {
-  for (const status of ["APPROVED", "PUBLISHED"]) assert.equal(draftTimeLabel(status), "app.drafts.scheduledLabel");
+test("the time of a draft is called a wish, after the approval too, in every language", () => {
+  assert.equal(draftTimeLabel("APPROVED"), "app.drafts.approvedTimeLabel");
+  assert.equal(draftTimeLabel("PUBLISHED"), "app.drafts.timeLabel");
   for (const status of ["PENDING", "REJECTED", "ARCHIVED", undefined]) assert.equal(draftTimeLabel(status), "app.drafts.wishedLabel");
   const dir = new URL("../messages/", import.meta.url);
   const files = readdirSync(dir).filter((name) => name.endsWith(".json"));
   assert.equal(files.length, 15);
   for (const file of files) {
-    const { wishedLabel, scheduledLabel } = JSON.parse(readFileSync(new URL(file, dir), "utf8")).app.drafts;
-    assert.ok(wishedLabel && wishedLabel !== scheduledLabel, file);
+    const { wishedLabel, approvedTimeLabel, timeLabel, scheduledLabel } = JSON.parse(readFileSync(new URL(file, dir), "utf8")).app.drafts;
+    assert.ok(wishedLabel && approvedTimeLabel && timeLabel, file);
+    assert.equal(new Set([wishedLabel, approvedTimeLabel, timeLabel]).size, 3, file);
+    // Nothing publishes a draft at its time, so no text calls it scheduled.
+    assert.equal(scheduledLabel, undefined, file);
   }
   assert.match(readFileSync(new URL("../app/drafts/page.tsx", import.meta.url), "utf8"), /t\(draftTimeLabel\(activeDraft\.status\)\)/);
 });
