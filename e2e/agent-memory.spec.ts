@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
-import { UI } from "./ports";
+import { UI, UI_LAB } from "./ports";
 
 /** SOH-06, SOH-07: the memory of a workspace on its page, and the question a run asks before it keeps something. The API is answered in the browser. */
 const isApi = (url: URL) => url.pathname.startsWith("/api/v1/") && (url.hostname === "api.operator.example" || url.host === "localhost:8080");
@@ -71,7 +71,7 @@ function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
   return { answer, writes, rows, consents, state };
 }
 
-async function open(page: Page, server: ReturnType<typeof memoryServer>, path: string, runDetail?: () => unknown) {
+async function open(page: Page, server: ReturnType<typeof memoryServer>, path: string, runDetail?: () => unknown, site = UI) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript(() => {
     localStorage.setItem("cookie_consent", "essential-only");
@@ -88,7 +88,7 @@ async function open(page: Page, server: ReturnType<typeof memoryServer>, path: s
     if (to.startsWith("/memory")) return json(...server.answer(to, url.searchParams, req.method() === "POST" ? req.postDataJSON() as Record<string, unknown> : null));
     return json(200, req.method() === "GET" ? [] : {});
   });
-  await page.goto(`${UI}${path}`);
+  await page.goto(`${site}${path}`);
 }
 async function openMemory(page: Page, server: ReturnType<typeof memoryServer>) {
   await open(page, server, "/companies/c1");
@@ -226,12 +226,14 @@ test("a lost answer is told as not certain and is not sent again", async ({ page
 const run = (toolCalls: unknown[] = []) => ({ id: "r1", companyId: "c1", status: "RUNNING", costUsd: 0, error: null, createdAt: at, startedAt: at, completedAt: null, approvals: [],
   pipeline: { id: "p1", name: "Synthetic flow", company: { id: "c1", name: "Synthetic" } }, steps: [{ id: "s1", name: "Write", status: "RUNNING", stepIndex: 0, costUsd: 0, reasoning: "", input: {}, output: null, toolCalls }] });
 
-for (const path of ["/runs/r1", "/runs/r1?view=classic", "/companies/c1/runs/r1"]) {
-  test(`a run asks before it keeps something, and the yes can be taken back (${path})`, async ({ page }) => {
+// The page of a run, the one a workspace links to, and the new one of UI_LAB.
+for (const [name, site, path] of [["run", UI, "/runs/r1"], ["workspace", UI, "/companies/c1/runs/r1"], ["job", UI_LAB, "/runs/r1"]] as const) {
+  test(`a run asks before it keeps something, and the yes can be taken back (${name} page)`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 780 });
     const server = memoryServer({ capture: true });
     server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }, { origin: "generate_icp", type: "SEMANTIC" }];
-    await open(page, server, path, () => run([{ id: "t1", toolName: "store_memory", status: "FAILED", error: "Memory capture requires current consent" }]));
+    await open(page, server, path, () => run([{ id: "t1", toolName: "store_memory", status: "FAILED", error: "Memory capture requires current consent" }]), site);
+    if (name === "job") await expect(page.getByTestId("job-workspace")).toBeVisible();
     const ask = page.getByTestId("run-memory-ask");
     await expect(ask.getByTestId("memory-refused")).toBeVisible();
     const button = ask.getByRole("button", { name: "Allow once A fact" });
