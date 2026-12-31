@@ -62,6 +62,23 @@ function bindsSystemScope(): boolean {
   return env.RLS_BIND_SYSTEM_SCOPE === true && currentTenantContext()?.kind === "system";
 }
 
+/**
+ * The same connection URL with PostgreSQL's JIT off. As a restricted role, whose queries carry the row-security policies, the
+ * server spends longer compiling some reads (the activity list) than running them. Set on the connection, so that it
+ * holds for every role and survives a restore. Only `options` changes, as text: what it already carries stays (a row-security
+ * setting, for example), and so does every other character. Do not rebuild the URL with URLSearchParams: it writes a space as `+`.
+ */
+export function withoutJit(url: string): string {
+  const off = "-c%20jit%3Doff";
+  const start = url.indexOf("?");
+  if (start === -1) return `${url}?options=${off}`;
+  const query = url.slice(start + 1);
+  const withOff = /(^|&)options=/.test(query)
+    ? query.replace(/(^|&)(options=[^&]*)/g, `$1$2%20${off}`)
+    : `${query}${query ? "&" : ""}options=${off}`;
+  return `${url.slice(0, start)}?${withOff}`;
+}
+
 const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
 
 /**
@@ -73,6 +90,8 @@ const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
 const base =
   globalForPrisma.basePrisma ??
   new PrismaClient({
+    // Many unit tests mock `env` without a URL; then Prisma reads DATABASE_URL itself, as before.
+    datasourceUrl: env.DATABASE_URL ? withoutJit(env.DATABASE_URL) : undefined,
     log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
   });
 
