@@ -70,8 +70,18 @@ describe("how sure the line for a question is", () => {
     ["Who sits in a?", "Anna sits in b."],
     ["5'lik paket ne kadar?", "5'li paket 30."],
     ["what is the it budget", "Travel budget 10, it is final."],
+    ["When does a's class start?", "B's class: start at 9."],
     ["What does plan I cost?", "Plan B costs 10, I think."],
     ["C'deki asansör nerede?", "D'deki asansör bozuk."],
+    ["Dell'inki kaç lira?", "Acer'inki 500 lira."],
+    ["C'inci kat nerede?", "D'inci kat solda."],
+    ["Wo ist die D'Angelo Straße?", "Die M'Angelo Straße ist hier."],
+    ["D'Angelo paie quand le loyer ?", "M'Angelo paie le loyer le 5."],
+    ["Où est la porte d ?", "La porte d'entrée est à gauche."],
+    ["L'accueil ouvre à midi ?", "Accueil : ouvre à midi."],
+    ["Quand c'otto è, treno Roma ?", "Quand m'otto è, treno Roma."],
+    ["O'Lara's phone number?", "O'Neill's phone number: 12"],
+    ["Quando parte il treno dall'aeroporto?", "Il treno all'aeroporto parte alle 9."],
     ["C'un kapısı nerede ve nasıl?", "D'un kapısı solda."],
     ["7'deki oda nerede?", "8'deki oda solda, 7 numara sağda."],
     ["Quel est le prix de l'A ?", "Le prix de l'E est 3."],
@@ -102,6 +112,10 @@ describe("how sure the line for a question is", () => {
     ["Que paga la casa?", "La casa paga 10."],
     ["¿Quién abre en la visita?", "Ana abre, visita libre."],
     ["¿Quién está a la puerta?", "Ana está, puerta libre."],
+    ["TV'NİN GARANTİSİ NE KADAR?", "TV garantisi 2 yıl."],
+    ["L'eau, qui la paie ?", "Le locataire paie l'eau."],
+    ["What's the rent?", "Rent: 900."],
+    ["Where Is The Office?", "Office: room 3."],
     ["When I'm late?", "Late: 5."],
     ["Su faturası ne kadar?", "Bu ay su faturası 120 TL."],
     ["How much is plan A?", "Plan A is 5 a month."],
@@ -197,7 +211,7 @@ describe("every small word of every language", () => {
   ];
   const ENDINGS: Record<number, string[]> = {
     0: ["_'s"],
-    1: "nin nın ın un ün de da deki daki teki dekiler ninki li lı lik siz ye ya e a yi i ı le la yle dır si ler lerin ydi ce ken".split(" ").map(end => `_'${end}`),
+    1: "nin nın ın un ün de da deki daki teki dekiler ninki li lı lik siz ye ya e a yi i ı le la yle dır si ler lerin ydi ce ken inki ınki unki ünkü inci ıncı uncu üncü imiz iniz im ım indeki inden ine iyle idi ise imiş".split(" ").map(end => `_'${end}`),
     2: ["_'s"], 3: ["l'_"], 4: ["l'_", "d'_", "qu'_", "c'_"], 5: ["d'_"], 6: ["l'_", "d'_", "dell'_", "quest'_", "un'_"],
   };
   // "When does a class start?" and "does I" say no name.
@@ -214,6 +228,25 @@ describe("every small word of every language", () => {
         return findLine([`${said(other)} zz ${elsewhere} zz`], said(name))?.sure;
       })
       .map(other => `${frame.replace("_", () => form.replace("_", () => name))} / ${other}`))));
+    expect(unmarked).toEqual([]);
+  });
+
+  // Names that are, begin or end like an article or an ending, with every article in front and every ending behind.
+  it.each(LETTER_FRAMES.map((frames, i) => [i, frames] as const))("so does a name that looks like an article or an ending: %i", (i, frames) => {
+    const names = `Dell Acer Panel Del Isı Una Un Qu All Coll Dall Nell Sull Quest Questa Lara Leri Nina Ninova Dali Tan Dan Sia Indesit Inci Ali Ece
+      Ell L'Una O'Lara O'Neill D'Angelo M'Angelo TV HP`.split(/\s+/);
+    const forms = [...new Set(["_", ...Object.values(ENDINGS).flat(), "all'_", "dall'_", "nell'_", "sull'_", "coll'_", "O'_"])];
+    const dotted = (text: string) => plain(text).replace(/ı/g, "i");
+    // A small word of the question's own language stays one ("del" in Spanish).
+    const own = (name: string) => LANGUAGES[i]!.dropped.has(plain(name));
+    const unmarked = frames.flatMap(frame => forms.flatMap(form => names.filter(name => !own(name)).flatMap(name => ["Qzx", "Dell", "M'Angelo"]
+      .filter(other => other !== name)
+      .map(other => [other, frame.replace("_", () => form.replace("_", () => other))] as const)
+      // Not where the other name or the ending is the name by the stem rule ("Quest" and "Questa", "O'Lara", "Inci'nci").
+      .filter(([, said]) => !dotted(said).split(/[^\p{L}]+/u).some(word => word === dotted(name) ||
+        (word.length > 3 && name.length > 3 && (word.startsWith(dotted(name)) || dotted(name).startsWith(word)))))
+      .filter(([, said]) => findLine([said], frame.replace("_", () => form.replace("_", () => name)))?.sure)
+      .map(([other]) => `${frame.replace("_", () => form.replace("_", () => name))} / ${other}`))));
     expect(unmarked).toEqual([]);
   });
 
