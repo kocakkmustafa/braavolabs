@@ -21,7 +21,7 @@ vi.mock("../../media/media-assets", () => ({ MEDIA_MAX_BYTES: 10 * 1024 * 1024, 
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { PROVIDER_INFO } from "../../integration/checker";
 import { isDeniedBeforeSend } from "../../../lib/egress-rules";
-import { callProvider, readProviderBytes } from "../paid-tools";
+import { callProvider, readProviderBytes, speechForm } from "../paid-tools";
 import { getTool } from "../registry";
 
 const PICTURE = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64");
@@ -161,6 +161,24 @@ describe("text_to_speech", () => {
     await run("text_to_speech", speech());
     expect(sent[1].url).toBe("https://api.elevenlabs.io/v1/text-to-speech/OZ0L6eISlOejga3XjDFt?output_format=mp3_44100_64");
   });
+  it("a text that is read out for long is asked for at half the size and gets twice the time; the price stays", async () => {
+    const limit = vi.spyOn(AbortSignal, "timeout");
+    for (const [text, format, ms] of [["7".repeat(5000), "mp3_22050_32", 240_000], ["a".repeat(5000), "mp3_44100_64", 120_000]] as const) {
+      sent = [];
+      await run("text_to_speech", speech({ text }));
+      expect(sent).toEqual([{ url: `https://api.elevenlabs.io/v1/text-to-speech/OZ0L6eISlOejga3XjDFt?output_format=${format}`, body: { text, model_id: "eleven_multilingual_v2" } }]);
+      expect(limit).toHaveBeenLastCalledWith(ms);
+      expect(est("text_to_speech", speech({ text }))).toBeCloseTo(1.5, 9);
+    }
+    limit.mockRestore();
+  });
+  it("prose of 5,000 characters keeps the usual form in every alphabet; numbers, signs, capitals and syllable signs take the smaller one", () => {
+    const form = (text: string) => speechForm(text.repeat(5000).slice(0, 5000), 10 * 1024 * 1024).format;
+    for (const prose of ["The invoice of 12 March (No. 4711) came to 1,250.00 USD, and it was paid on time by the office in Berlin. ",
+      "Bugün hava çok güzel; saat 14.30'da parka gidip biraz yürüyelim, sonra eve döneriz. ", "Сегодня хорошая погода, пойдём гулять в парк. ",
+      "الطقس جميل اليوم، فلنذهب إلى الحديقة. ", "आज मौसम बहुत अच्छा है, चलो पार्क चलते हैं। "]) expect(form(prose), prose).toBe("mp3_44100_64");
+    for (const long of ["1", "123456789, ", "12 ", "50% ", "€", "KVKK ", "今天天气很好", "きょうは", "오늘은"]) expect(form(long), long).toBe("mp3_22050_32");
+  });
   it("the estimate is 0.30 USD per 1,000 characters of the text that is sent", () => {
     expect(est("text_to_speech", speech({ text: "a".repeat(1000) }))).toBeCloseTo(0.3, 9);
     expect(est("text_to_speech", speech({ text: "ğ".repeat(5000) }))).toBeCloseTo(1.5, 9);
@@ -177,22 +195,25 @@ describe("text_to_speech", () => {
     keepSound.mockRejectedValueOnce(new Error("store-secret-7"));
     expect(await run("text_to_speech", speech())).toEqual(lost);
   });
-  it("an answer that breaks off or never ends is unknown too, and is not read past 10 MB", async () => {
-    const stream = (pull: (c: ReadableStreamDefaultController<Uint8Array>) => void, cancel?: () => void) => () => new Response(new ReadableStream({ pull, cancel }));
-    answer = stream((c) => c.error(new Error("socket-secret-7")));
+  it("an answer that breaks off is unknown too", async () => {
+    answer = () => new Response(new ReadableStream({ pull: (c) => c.error(new Error("socket-secret-7")) }));
     expect(await run("text_to_speech", speech())).toEqual({ status: "UNKNOWN", error: "the provider's answer could not be read" });
+    expect(keepSound).not.toHaveBeenCalled();
+  });
+  it("of a sound larger than 10 MB the first 10 MB are kept, the agent hears that it is cut, and the rest is not read", async () => {
     let read = 0;
     const cancelled = vi.fn();
-    answer = stream((c) => { read += 1; if (read > 40) c.close(); else c.enqueue(new Uint8Array(1024 * 1024)); }, cancelled);
-    expect(await run("text_to_speech", speech())).toEqual({ status: "UNKNOWN", error: "the provider's answer is larger than can be kept" });
+    answer = () => new Response(new ReadableStream({ pull(c) { read += 1; if (read > 40) c.close(); else c.enqueue(new Uint8Array(1024 * 1024 - 1).fill(read)); }, cancel: cancelled }));
+    expect(await run("text_to_speech", speech())).toMatchObject({ status: "COMPLETED", mediaId: "s1", cut: true, note: expect.stringMatching(/only its beginning is kept/i) });
+    const kept = keepSound.mock.calls[0][1] as Buffer;
+    expect([kept.length, kept[0], kept[kept.length - 1]]).toEqual([10 * 1024 * 1024, 1, 11]);
     expect(read).toBeLessThan(14);
     expect(cancelled).toHaveBeenCalledOnce();
-    expect(keepSound).not.toHaveBeenCalled();
   });
   it("an answer of exactly 10 MB in pieces is read whole", async () => {
     let read = 0;
     answer = () => new Response(new ReadableStream({ pull(c) { read += 1; if (read > 10) c.close(); else c.enqueue(new Uint8Array(1024 * 1024).fill(read)); } }));
-    expect((await run("text_to_speech", speech())).status).toBe("COMPLETED");
+    expect(await run("text_to_speech", speech())).toEqual({ status: "COMPLETED", mediaId: "s1", mime: "audio/mpeg", sizeBytes: 19, expiresAt: "2027-01-30T00:00:00.000Z" });
     const kept = keepSound.mock.calls[0][1] as Buffer;
     expect([kept.length, kept[0], kept[kept.length - 1]]).toEqual([10 * 1024 * 1024, 1, 10]);
   });

@@ -10,9 +10,9 @@ import { withMemoryTool } from "../memory/access";
 import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
-  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_FORMAT, SPEECH_MODEL, SPEECH_TIMEOUT_MS, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
+  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_MODEL, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
   callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
-  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderBytes, readProviderJson,
+  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderBytes, readProviderJson, speechForm,
 } from "./paid-tools";
 
 export interface ToolMeta {
@@ -1326,14 +1326,15 @@ registerTool({
         draft: { text: n.text, voiceId: n.voiceId, note: "Audio will be generated once ElevenLabs is connected" },
       };
     }
-    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}?output_format=${SPEECH_FORMAT}`, {
+    const { MEDIA_MAX_BYTES, keepSound } = await import("../media/media-assets");
+    const { format, timeoutMs } = speechForm(n.text, MEDIA_MAX_BYTES);
+    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}?output_format=${format}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "xi-api-key": creds.apiKey },
       body: JSON.stringify({ text: n.text, model_id: SPEECH_MODEL }),
-    }, SPEECH_TIMEOUT_MS);
+    }, timeoutMs);
     if (!call.ok) return call.failure;
     // The answer is the sound itself. It is paid from here on: without it the outcome is unknown, never "completed".
-    const { MEDIA_MAX_BYTES, keepSound } = await import("../media/media-assets");
     const sound = await readProviderBytes(call.response, MEDIA_MAX_BYTES);
     if (!sound.ok) return sound.failure;
     const kept = await keepSound({ tenantId, companyId }, sound.bytes).catch((err: unknown) => {
@@ -1341,7 +1342,10 @@ registerTool({
       return null;
     });
     if (!kept) return { status: "UNKNOWN", error: "the provider answered, but no sound could be kept" };
-    return { status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString() };
+    return {
+      status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString(),
+      ...(sound.cut ? { cut: true, note: "The sound was longer than can be kept. Only its beginning is kept; say so where you use it, and send the rest of the text on its own if it is needed." } : {}),
+    };
   },
 });
 
