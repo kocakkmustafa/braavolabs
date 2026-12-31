@@ -48,11 +48,6 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
 
-- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
-  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
-  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
-  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
-
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
   1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
   are filled by a consolidation. A new agent or provider setting that names no model gets
@@ -74,6 +69,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
+
+- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
+  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
+  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
+  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
 
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
