@@ -2180,6 +2180,7 @@
       "limitReached": "Questa esecuzione si è fermata perché è stato raggiunto un limite di spesa.",
       "stepLimitReached": "È stato raggiunto un limite di spesa.",
       "loopLimitReached": "È stato raggiunto il limite di ciò che gli agenti possono fare in una singola esecuzione. Il lavoro già svolto potrebbe essere costato denaro. Controllalo prima di avviare il lavoro come nuova esecuzione.",
+      "loopLimitsChanged": "I limiti di turni dell’IA e di messaggi sono stati modificati dopo l’avvio di questa esecuzione, che quindi non può continuare. Il lavoro già svolto potrebbe essere costato denaro. Controllalo prima di avviare il lavoro come nuova esecuzione.",
       "expired": "Questa offerta è scaduta e non è stato avviato nulla. Chiudi questa finestra e avvia di nuovo per riceverne un’altra.",
       "noticeTitle": "Problema nell’avvio dell’esecuzione",
       "malformed": "Non è stato possibile leggere il limite di costo di questa esecuzione. Non è stato avviato nulla. Ricarica la pagina e riprova.",

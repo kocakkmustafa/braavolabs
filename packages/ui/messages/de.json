@@ -2180,6 +2180,7 @@
       "limitReached": "Dieser Lauf wurde gestoppt, weil ein Ausgabenlimit erreicht wurde.",
       "stepLimitReached": "Ein Ausgabenlimit wurde erreicht.",
       "loopLimitReached": "Das Limit dafür, wie viel die Agenten in einem Lauf tun dürfen, wurde erreicht. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie die Aufgabe als neuen Lauf starten.",
+      "loopLimitsChanged": "Die Limits für KI-Runden und Nachrichten wurden nach dem Start dieses Laufs geändert, deshalb kann er nicht weitermachen. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie die Aufgabe als neuen Lauf starten.",
       "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
       "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",

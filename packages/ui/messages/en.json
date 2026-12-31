@@ -2180,6 +2180,7 @@
       "limitReached": "This run stopped because a spending limit was reached.",
       "stepLimitReached": "A spending limit was reached.",
       "loopLimitReached": "The limit on how much the agents may do in one run was reached. Work that already ran may have cost money. Look at it before you start the job as a new run.",
+      "loopLimitsChanged": "The limits on AI turns and messages were changed after this run had started, so it cannot go on. Work that already ran may have cost money. Look at it before you start the job as a new run.",
       "expired": "This offer has expired and nothing was started. Close this window and start again to get a new one.",
       "noticeTitle": "Problem starting the run",
       "malformed": "The cost limit for this run could not be read. Nothing was started. Reload the page and try again.",
