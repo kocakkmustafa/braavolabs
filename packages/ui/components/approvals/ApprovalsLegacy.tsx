@@ -52,7 +52,12 @@ export default function ApprovalsLegacy() {
   const heading = useRef<HTMLHeadingElement>(null);
   const answered = useRef(false);
   // The button of an answer goes off, then its card goes: the keyboard stays on the page.
-  useEffect(() => { if (answered.current && typeof document !== "undefined") focusIfLost(heading.current); }, [loading, approvals.length]);
+  useEffect(() => {
+    const title = heading.current;
+    if (!answered.current || !title || typeof document === "undefined") return;
+    title.tabIndex = -1; // only once it takes the focus: the page reads as it did
+    focusIfLost(title);
+  }, [loading, approvals.length]);
 
   const loadApprovals = useCallback(() => {
     if (!hydrated || !token) return;
@@ -122,7 +127,7 @@ export default function ApprovalsLegacy() {
       <div className="bv-page-head mb-8">
         <div>
           <p className="bv-micro mb-1" style={{ color: "var(--bv-status-running)" }}>{uiText("mb2df3906a88c")}</p>
-          <h1 ref={heading} tabIndex={-1} className="bv-headline text-on-surface">
+          <h1 ref={heading} className="bv-headline text-on-surface">
             {t("app.approvals.title")}
           </h1>
           <p className="bv-caption mt-1">{t("app.approvals.subtitle")}</p>

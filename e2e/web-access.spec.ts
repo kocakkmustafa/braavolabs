@@ -30,6 +30,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
     "/dashboard/runs": { runs: [run("run-aaaaaaaaaaaa1", "COMPLETED"), run("run-aaaaaaaaaaaa2", "RUNNING")], total: 2 },
     "/approvals": waiting.items,
     "/dashboard/risk-events": [],
+    "/billing/forecast": { periodStart: "2026-01-01T00:00:00Z", periodEnd: "2026-02-01T00:00:00Z", currentSpendUsd: 1, dailyAverageUsd: 0.1, projectedMonthEndUsd: 3, daysElapsed: 10, daysRemaining: 21, budgetUsd: 10, status: "under_budget", sparkline: [{ date: "2026-01-01", costUsd: 1 }], topToolsByCost: [] },
     "/dashboard/health": { status: "ok", checks: {} },
     "/dashboard/usage": { totalRuns: 2, totalCostUsd: 0.24, totalTokens: 10, byDay: [] },
     "/dashboard/finance": { totalSpendUsd: 0.24, budgetUsd: 10, byCompany: [] },
@@ -212,6 +213,8 @@ for (const theme of ["dark", "light"] as const) {
       test(path, async ({ page }) => {
         await open(page, path, theme);
         await page.waitForLoadState("networkidle");
+        // the panel itself, not its error screen
+        if (path === "/dashboard" || path === "/runs") await expect(page.locator(".bv-runs-link")).toHaveCount(2);
         expect(await scan(page)).toEqual([]);
       });
     }

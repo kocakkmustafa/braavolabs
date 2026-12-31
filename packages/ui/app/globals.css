@@ -1542,3 +1542,6 @@ body { padding-bottom: var(--cookie-banner-h, 0px); }
 
 /* A permalink is hidden until the pointer is on its heading: with the keyboard on it, it shows. */
 h2 a[href^="#"]:focus-visible { opacity: 1 !important; }
+
+/* A logo mark is a picture: drawn from an attribute, it is no part of the words of its link. */
+.bv-mark::before { content: attr(data-mark); }
