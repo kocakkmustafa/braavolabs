@@ -178,7 +178,7 @@ describe("questions to documents", () => {
     expect(results.filter(c => c.right.includes(c.before) && !c.right.includes(c.now)).map(c => c.id)).toEqual([]);
   });
 
-  it.each([["ab", 121, 6], ["cd", 46, 7], ["r", 7, 0]])("set %s: lines that do not answer are marked (%i in all, unmarked at most %i)", (set, before, now) => {
+  it.each([["ab", 121, 5], ["cd", 46, 6], ["r", 7, 0]])("set %s: lines that do not answer are marked (%i in all, unmarked at most %i)", (set, before, now) => {
     const own = results.filter(c => set.includes(c.id[0]!));
     expect(own.filter(c => c.before > 0 && !c.right.includes(c.before))).toHaveLength(before);
     expect(own.filter(c => c.sure && !c.right.includes(c.now)).length).toBeLessThanOrEqual(now);
