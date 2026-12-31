@@ -515,7 +515,7 @@ export default function RunDetailPage() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap mb-1">
                             <span
-                              className="font-mono text-xs tracking-widest"
+                              className="bv-name font-mono text-xs tracking-widest"
                               style={{ color: "var(--bv-cobalt-glow)", letterSpacing: "0.06em" }}
                             >
                               {step.name}
@@ -737,7 +737,7 @@ export default function RunDetailPage() {
               >
                 <span style={{ color: "var(--color-on-surface-variant)" }}>{k}</span>
                 <span
-                  className="bv-mono"
+                  className="bv-mono bv-name"
                   style={{ color: "var(--color-on-surface)", fontSize: 12.5 }}
                 >
                   {v}

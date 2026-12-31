@@ -203,7 +203,7 @@ export default function DraftsPage() {
               value={selectedCompany}
               onChange={(e) => { sounds.click(); setSelectedCompany(e.target.value); }}
               className="bv-btn bv-btn-ghost bv-btn-sm"
-              style={{ cursor: "pointer", paddingInlineStart: 10, paddingInlineEnd: 10, maxWidth: "100%" }}
+              style={{ cursor: "pointer", paddingInlineStart: 10, paddingInlineEnd: 10, maxWidth: "min(60vw, 320px)" }}
             >
               {companies.length === 0 && (
                 <option value="" disabled style={{ background: "var(--color-background)" }}>{t("app.drafts.noCompanies")}</option>

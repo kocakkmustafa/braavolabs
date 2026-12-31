@@ -392,7 +392,7 @@ function ForecastContent() {
                 color: "var(--color-on-surface-variant)",
               }}
             >
-              <span>{row.toolName}</span>
+              <span className="bv-name">{row.toolName}</span>
               <span style={{ color: "var(--color-on-surface)" }}>
                 {fmtUsd(row.costUsd, locale)} · {formatNumber(row.callCount, locale)}
               </span>

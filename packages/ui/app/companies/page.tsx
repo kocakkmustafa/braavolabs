@@ -406,7 +406,7 @@ export default function CompaniesPage() {
                     {c.primitives.map((p: string) => (
                       <span
                         key={p}
-                        className={`bv-pill ${PRIMITIVE_PILL[p] ?? "bv-pill-muted"}`}
+                        className={`bv-pill bv-name ${PRIMITIVE_PILL[p] ?? "bv-pill-muted"}`}
                       >
                         {p}
                       </span>
