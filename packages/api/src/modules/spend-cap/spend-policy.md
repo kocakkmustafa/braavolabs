@@ -155,10 +155,13 @@ chain that runs on their own machine.
 - **Shown.** `run.provider_failover` with `cause: "spend_limit"` is written before the local model is asked; if it cannot be
   written, the switch does not happen. Then the run event `PROVIDER_FAILOVER` with the same cause, a sentence in the note of the
   step, and a line in the activity of the run. A failed local model leaves `run.local_fallback_failed` and is named in that note:
-  each sentence stands there once, the one that was true last at the end.
+  each sentence stands there once, the one that was true last at the end. A delegation keeps these sentences when it is paused and
+  when it goes on, also under a higher limit. One that nobody takes up again says only that; the activity of the run has the rest.
 - **Taken up again.** A step that waited starts with the first link again, so a raised limit brings the paid model back. A turn the
-  local model answered has no settled hold; it counts as a turn without the cap. When an earlier hold for that turn was given back,
-  the record of the switch at that turn (`turn`, counted from the start of the step) is what lets the step go on.
+  local model answered has no settled hold; it counts as a turn without the cap. When an earlier hold for that turn was given back
+  (a pause right before the send), `model.turn.local` with that turn, counted from the start of the step, is written before the
+  local model is asked, and it is what lets the step go on. This holds for every local turn under `PROVIDER_SPEND_CAP`, also
+  without this switch: the paid provider was passed over for its failures, or the customer put the local model first.
 - **Never the other way.** A local default has no cloud link in its chain (SEC-BRA-04); nothing here changes that.
 - **Not covered.** Runs on a member's own key (one link, no chain), a handoff to a named provider, and research, compare and chat,
   which have no step that could show the switch: they are refused as before. A run whose own budget is used up before a step

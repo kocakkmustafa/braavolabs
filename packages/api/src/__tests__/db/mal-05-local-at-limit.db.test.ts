@@ -28,7 +28,7 @@ vi.mock("../../lib/ssrf", async original => ({
     const host = new URL(url).hostname;
     const body = JSON.parse(String(init?.body)) as Body;
     wire.asked.push({ host, body });
-    const { message = { content: `done by ${host}` }, status = 200 } = (wire.answer?.(host, body as never) ?? {}) as Reply;
+    const { message = { content: `done by ${host}` }, status = 200 } = (await wire.answer?.(host, body as never) ?? {}) as Reply;
     if (status !== 200) return new Response("synthetic refusal", { status });
     return new Response(JSON.stringify({ model: body.model, usage: { prompt_tokens: 3000, completion_tokens: 1000 },
       choices: [{ message, finish_reason: "tool_calls" in message ? "tool_calls" : "stop" }] }),
@@ -263,6 +263,52 @@ describe.skipIf(!hasTestDb)("MAL-05 the agent loop at a spend limit", () => {
       expect(hosts()).toHaveLength(3);
     }), LONG);
 
+  it.each([
+    ["its paid provider is passed over for its failures", false],
+    ["the local model was made the first one", false],
+    ["its paid provider is passed over for its failures", true],
+  ] as const)("takes a step up again that was paused right before a send and then went on with a local model because %s (loop budget %s)", (why, loopBudget) =>
+    using(setup([PAID, LOCAL], null), async f => {
+      const { recordProviderFailure, resetProviderCircuits } = await import("../../services/provider-chain");
+      const { tenantId } = f.seed;
+      // No spend limit is reached here, so the switch of MAL-05 has no part in it.
+      vi.stubEnv("SPEND_CAP_LOCAL_FALLBACK", "false");
+      if (loopBudget) for (const [name, value] of [["RUN_LOOP_BUDGET", "true"], ["RUN_MAX_TURNS", "9"], ["RUN_MAX_AGENT_MESSAGES", "9"]]) vi.stubEnv(name, value);
+      wire.answer = () => call("probe", {});
+      // The pause lands between the reservation and the send of turn 1.
+      const pause = async () => {
+        if (await f.db.spendHold.count({ where: { tenantId, state: "open" } }) && wire.asked.length === 1) await f.db.run.update({ where: { id: f.runId }, data: { status: "PAUSED" } });
+      };
+      await expect(f.step({ govContext: { assertResumeClaim: pause } as never })).rejects.toMatchObject({ name: "HandoffInterrupt", runStatus: "PAUSED" });
+      const [{ id: stepId }] = await f.steps();
+      const again = async () => {
+        const { messages } = (await f.steps())[0].transcript as { messages: never[] };
+        return f.step({ stepId, resumeMessages: messages, maxTurns: 1 });
+      };
+      const saved = async () => ((await f.steps())[0].transcript as { turn: number }).turn;
+      const states = async () => (await f.holds()).map(h => h.state);
+      expect([hosts(), await saved(), await states()]).toEqual([[CLOUD], 1, ["settled", "cancelled"]]);
+
+      await f.db.run.update({ where: { id: f.runId }, data: { status: "RUNNING" } });
+      if (why.startsWith("its paid")) for (let i = 0; i < 3; i++) recordProviderFailure(tenantId, "CEREBRAS");
+      else await setChain(f.db, tenantId, [LOCAL]);
+      expect((await again()).provider).toBe("OLLAMA");
+      expect((await again()).provider).toBe("OLLAMA");
+      expect([hosts(), await saved(), await states()]).toEqual([[CLOUD, HOME, HOME], 3, ["settled", "cancelled"]]);
+      const noted = await f.db.activityLog.findMany({ where: { tenantId, action: "model.turn.local" } });
+      expect(noted.map(n => [n.resourceId, n.details])).toEqual([[f.runId, { runStepId: stepId, turn: 1 }]]);
+
+      resetProviderCircuits();
+      await setChain(f.db, tenantId, [PAID, LOCAL]);
+      expect((await again()).provider).toBe("CEREBRAS");
+      expect([hosts(), await saved(), await states()]).toEqual([[CLOUD, HOME, HOME, CLOUD], 4, ["settled", "cancelled", "settled"]]);
+      expect(await f.log()).toHaveLength(why.startsWith("its paid") ? 2 : 0);
+      // Never a turn a second time: the checkpoint stands before a turn that is paid.
+      await f.db.runStep.update({ where: { id: stepId }, data: { transcript: { ...(await f.steps())[0].transcript as object, turn: 3 } } });
+      await expect(again()).rejects.toThrow(/unverified checkpoint/);
+      expect(hosts()).toHaveLength(4);
+    }), LONG);
+
   it("says each sentence once on a delegated step, also when the step is taken up again", () => using(setup([PAID, LOCAL, SECOND]), async f => {
     wire.answer = () => ({ status: 404 });
     const govContext = { hierarchical: true } as never;
@@ -359,17 +405,19 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
     expect(answer.status).toBe(200);
     return await answer.json() as Record<string, never>;
   };
-  const run = async (manager = false) => {
+  const begin = async (manager = false) => {
     await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [{ name: "one", agentRole: "worker", order: 0 }] as never,
       managerAgentId: manager ? managerId : null, pipelineType: manager ? "HIERARCHICAL" : "SEQUENTIAL" } });
     const answer = await http(`${base}/pipelines/${seed.pipelineId}/run`, { method: "POST", body: "{}", headers: headers() });
     const body = await answer.json() as { id: string };
     expect(answer.status, JSON.stringify(body)).toBeLessThan(300);
-    return waitFor(async () => {
-      const r = await db.run.findUniqueOrThrow({ where: { id: body.id }, include: { steps: { orderBy: { stepIndex: "asc" } } } });
-      return ["FAILED", "COMPLETED", "CANCELLED"].includes(r.status) && r;
-    }, "the end of the run");
+    return body.id;
   };
+  const ended = (id: string) => waitFor(async () => {
+    const r = await db.run.findUniqueOrThrow({ where: { id }, include: { steps: { orderBy: { stepIndex: "asc" } } } });
+    return ["FAILED", "COMPLETED", "CANCELLED"].includes(r.status) && r;
+  }, "the end of the run", 30_000);
+  const run = async (manager = false) => ended(await begin(manager));
   const SAID = wentOn(LOCAL);
 
   it("finishes the run on the local model, and the run shows the switch", async () => {
@@ -412,6 +460,66 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("MAL-05 the whole path at a full 
     expect(done.steps).toHaveLength(2);
     for (const step of done.steps) expect(step.reasoning).toContain(SAID);
     expect(done.steps[1].reasoning).toMatch(/^Manager delegated task: research The company/);
+  }, LONG);
+
+  it("keeps the switch on a delegation that is paused and goes on under a higher limit", async () => {
+    await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
+    const lead = (body: Body) => body.messages[0].content.includes("TEAM CONTEXT");
+    const delegate = (body: Body) => body.messages.some(m => m.role === "tool" && String(m.content).includes("done by")) ? undefined : call("delegate", { agentId, task: "research" });
+    const where = { pipelineId: seed.pipelineId, status: "RUNNING" as const };
+    let runId = "";
+    // The pause lands while the first local model of the delegation fails, so the second one is not asked any more.
+    wire.answer = async (host: string, body: Body) => {
+      if (lead(body)) return delegate(body);
+      if (host === CLOUD) return undefined;
+      runId = (await db.run.findFirstOrThrow({ where })).id;
+      await db.run.updateMany({ where, data: { status: "PAUSED" } });
+      return { status: 404 };
+    };
+    await begin(true);
+    const said = [wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND)].join(" ");
+    const waiting = await waitFor(async () => {
+      const steps = await db.runStep.findMany({ where: { runId }, orderBy: { stepIndex: "asc" } });
+      return steps.length === 2 && steps.every(s => s.status === "PENDING") && steps;
+    }, "the pause of the delegation");
+    expect(waiting[1].reasoning).toBe(`Interrupted at a turn boundary (pause/handoff) — delegation not completed. ${said}`);
+    expect(hosts()).toEqual([HOME, HOME]);
+
+    await setLimit(db, seed, 100);
+    await waitFor(async () => (await http(`${base}/runs/${runId}/resume`, { method: "POST", body: "{}", headers: headers() })).status === 200, "the resume");
+    const done = await ended(runId);
+    expect(done.status, JSON.stringify(done.error)).toBe("COMPLETED");
+    expect(new Set(hosts().slice(2))).toEqual(new Set([CLOUD]));
+    expect(done.steps).toHaveLength(2);
+    expect(done.steps[1]).toMatchObject({ status: "COMPLETED", output: { provider: "CEREBRAS" },
+      reasoning: `Resumed from its checkpoint after an interruption (no tool that already ran is repeated). ${said}` });
+  }, LONG);
+
+  it.each(["a stop of all work", "an approval"] as const)("keeps the switch on a delegation that %s holds", async what => {
+    await setChain(db, seed.tenantId, [PAID, LOCAL, SECOND]);
+    const { registerTool } = await import("../../modules/agent/registry");
+    registerTool({ name: "mal05_send", description: "Send (test)", inputSchema: { type: "object", properties: {} }, handler: async () => ({ ok: true }), meta: { requiresApproval: true } });
+    await db.agent.update({ where: { id: agentId }, data: { tools: ["mal05_send"], autonomy: "SUPERVISED" } });
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    // The stop stays on record, so only its own case may see it.
+    vi.stubEnv("GOVERNANCE_SCOPE_STOP", what === "an approval" ? "false" : "true");
+    try {
+      wire.answer = async (_host: string, body: Body) => {
+        if (body.messages[0].content.includes("TEAM CONTEXT")) return call("delegate", { agentId, task: "research" });
+        if (what === "an approval") return call("mal05_send", {});
+        await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: userId, action: "governance.global_stop", resource: "company", resourceId: seed.companyId, details: {} } });
+        return { status: 404 };
+      };
+      const runId = await begin(true);
+      const { reasoning } = await waitFor(() => db.runStep.findFirst({ where: { runId, stepIndex: { gt: 0 }, status: "PENDING" } }), "the held delegation", 20_000);
+      expect(reasoning).toBe(what === "an approval" ? `Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint. ${wentOn(LOCAL)}`
+        : `Stopped before its next call: Global stop is engaged (company) ${[wentOn(LOCAL), gaveUp(LOCAL), wentOn(SECOND)].join(" ")}`);
+      await waitFor(async () => ["WAITING_APPROVAL", "FAILED", "CANCELLED"].includes((await db.run.findUniqueOrThrow({ where: { id: runId } })).status), "the end of the leg");
+    } finally {
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "false");
+      vi.stubEnv("GOVERNANCE_SCOPE_STOP", "false");
+      await db.agent.update({ where: { id: agentId }, data: { tools: [] } });
+    }
   }, LONG);
 
   it("names the local model that failed and the one that went on, once each, on every kind of step", async () => {

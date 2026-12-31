@@ -58,6 +58,7 @@ import { APPROVAL_PAUSE_ERROR } from "../agent/approval-pause";
 import { CLOSED_RIGHT_LOST } from "../approval/decider-right";
 import { afterWork, refusalReason, type RefusalReason } from "../spend-cap/refusal-reason";
 import { markThrown } from "../spend-cap/refusal-mark";
+import { withLocalFallbackNote } from "../spend-cap/local-fallback";
 
 interface DelegationContext {
   runId: string;
@@ -343,12 +344,14 @@ function ensureDelegateToolRegistered(): void {
       const resumedRow = takeInterrupted(ctx.resume, worker.id, args.task);
       const stepIndex = resumedRow ? resumedRow.stepIndex : ++ctx.stepCounter.value;
       const startedAt = new Date();
+      const noteOf = (runStepId: string, note: string) => withLocalFallbackNote({ tenantId: ctx.tenantId, runId: ctx.runId, runStepId }, note);
+      const resumedNote = resumedRow ? await noteOf(resumedRow.id, "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).") : undefined;
       const created = resumedRow
         ? await ownedWrite(ctx.runId, (db) => db.runStep.update({
             where: { id: resumedRow.id, status: "PENDING", ...owned },
             data: {
               status: "RUNNING",
-              reasoning: "Resumed from its checkpoint after an interruption (no tool that already ran is repeated).",
+              reasoning: resumedNote,
               error: null,
               startedAt,
               completedAt: null,
@@ -455,7 +458,7 @@ function ensureDelegateToolRegistered(): void {
               where: workerKey,
               data: {
                 ...(err instanceof ScopeStopError
-                  ? { status: "PENDING" as const, reasoning: `Stopped before its next call: ${message}`, error: null, startedAt: null, completedAt: null }
+                  ? { status: "PENDING" as const, reasoning: await noteOf(stepRowId, `Stopped before its next call: ${message}`), error: null, startedAt: null, completedAt: null }
                   : { status: "FAILED" as const, error: message, completedAt: new Date() }),
                 costUsd: priorRowCostUsd + paidUsd,
                 ...workerSpend.tokens(),
@@ -485,10 +488,9 @@ function ensureDelegateToolRegistered(): void {
           where: workerKey,
           data: {
             status: "PENDING",
-            reasoning:
-              ctx.runStop.status === "WAITING_APPROVAL"
-                ? "Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint."
-                : "Interrupted at a turn boundary (pause/handoff) — delegation not completed.",
+            reasoning: await noteOf(stepRowId, ctx.runStop.status === "WAITING_APPROVAL"
+              ? "Paused: a tool call is waiting for approval — delegation not completed; it resumes from its checkpoint."
+              : "Interrupted at a turn boundary (pause/handoff) — delegation not completed."),
             error: null,
             costUsd: priorRowCostUsd + paidUsd,
             ...workerSpend.tokens(),
@@ -516,7 +518,7 @@ function ensureDelegateToolRegistered(): void {
           where: workerKey,
           data: {
             status: "PENDING",
-            reasoning: "Paused: a tool call is waiting for approval — delegation not completed.",
+            reasoning: await noteOf(stepRowId, "Paused: a tool call is waiting for approval — delegation not completed."),
             error: null,
             costUsd: priorRowCostUsd + (workerResult.totalCostUsd ?? 0),
             ...workerSpend.tokens(),
