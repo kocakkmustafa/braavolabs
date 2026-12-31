@@ -329,6 +329,16 @@ describe("knowledge selection bridge", () => {
       expect(await ask(query)).toBeNull();
     });
 
+    it("says when the line may not be the answer", async () => {
+      const content = "First payment: 5 March\nLast payment: 9 March";
+      expect(await ask("When is the second payment?", content)).toEqual({
+        text: "First payment: 5 March", citation: { documentId: expect.any(String), line: 1 }, uncertain: true,
+      });
+      expect(await ask("When is the last payment?", content)).toEqual({
+        text: "Last payment: 9 March", citation: { documentId: expect.any(String), line: 2 },
+      });
+    });
+
     it("prefers the typed words as written, then the line that shares most words", async () => {
       const content = "budget draft\nTravel budget\nTravel budget approval date";
       expect((await ask("Travel budget", content))?.citation.line).toBe(2);
