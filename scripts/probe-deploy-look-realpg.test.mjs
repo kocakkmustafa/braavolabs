@@ -77,9 +77,9 @@ function healthy() {
   rmSync(fx, { recursive: true, force: true });
   mkdirSync(join(fx, "backups"), { recursive: true });
   writeFileSync(join(fx, "names"), NAMES);
-  writeFileSync(join(fx, "env"), "# RUN_TOOL_LOOP=true is only a comment\nDATABASE_URL=postgres://u:p@h/db\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\nexport NEXT_PUBLIC_UX_JOBS=0\nSLACK_CUSTOMER_OAUTH=\"false\"\r\n");
-  writeFileSync(join(fx, "aicos-api"), box("AUTH_COOKIE_MODE=false", "SECRET=true"));
-  writeFileSync(join(fx, "aicos-ui"), box("NEXT_PUBLIC_UX_INTENT=0", "NEXT_PUBLIC_UX_CODE="));
+  writeFileSync(join(fx, "env"), "# MODEL_TEXT_MASKING=true is only a comment\nDATABASE_URL=postgres://u:p@h/db\nMODEL_TEXT_MASKING=false\nWATCH_REPLY=\nexport SKILL_STORE=0\nSIGNED_BUNDLES=\"false\"\r\n");
+  writeFileSync(join(fx, "aicos-api"), box("EMAIL_TRIGGER=false", "SECRET=true"));
+  writeFileSync(join(fx, "aicos-ui"), box("WATCH_REPLY=0", "ARTIFACT_REVIEW="));
   writeFileSync(join(fx, "df-root"), String(50 * GIB_K));
   writeFileSync(join(fx, "df-app"), String(50 * GIB_K));
   dump();
@@ -251,46 +251,60 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
 
 // ---- the switch list against compose, the deploy script and the last live release ----
 /** The last live release. When a newer one is live: put its commit here and the names its compose file passes into LIVE_NAMES; its
- *  own switches then leave scripts/deploy-look/switches.txt (one that was turned on there on purpose would otherwise be stop for ever). */
-const LIVE = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
+ *  own switches then leave scripts/deploy-look/switches.txt (one that was turned on there on purpose would otherwise be stop for ever).
+ *  A test below turns red when the deploy script already names a later release as the one it follows. */
+const LIVE = "ad1952cbcf43c782402ed5fa9409a2fb3406cf8f"; // v0.2.13
 const LIVE_NAMES = `
-ALLOWED_ORIGINS ANTHROPIC_API_KEY API_PORT APP_URL APPLE_ASN_ACCEPTED_ENVIRONMENTS APPLE_BUNDLE_ID APPLE_ISSUER_ID APPLE_KEY_ID APPLE_PRIVATE_KEY APPLE_SHARED_SECRET APPLE_SIWA_BUNDLE_ID
-APPLE_WEB_REDIRECT_URI APPLE_WEB_SERVICE_ID AWS_ACCESS_KEY_ID AWS_DEFAULT_REGION AWS_SECRET_ACCESS_KEY BACKUP_KEEP_MIN BACKUP_RETENTION_DAYS BACKUP_S3_BUCKET BACKUP_S3_PREFIX BACKUP_S3_REGION
-BING_SITE_VERIFICATION BYPASS_BILLING CLAUDE_MODEL ENCRYPTION_KEY GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_MOBILE_CLIENT_ID GITHUB_MOBILE_CLIENT_SECRET GITHUB_REDIRECT_URI
-GOOGLE_ANDROID_CLIENT_ID GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_IOS_CLIENT_ID GOOGLE_PLAY_PACKAGE_NAME GOOGLE_PLAY_SERVICE_ACCOUNT_JSON GOOGLE_PUBSUB_AUDIENCE GOOGLE_PUBSUB_SA_EMAIL
-GOOGLE_PURCHASE_LINEAGE_ENABLED GOOGLE_REDIRECT_URI GOOGLE_SITE_VERIFICATION GROQ_API_KEY GROQ_TRIAL_MODEL IAP_DELIVERY_MAX_ATTEMPTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_BATCH
-IAP_REVERIFY_DRY_RUN IAP_REVERIFY_ENABLED IAP_REVERIFY_INTERVAL_MIN IAP_REVERIFY_SHADOW IMAGE_TAG JWT_EXPIRES_IN JWT_REFRESH_EXPIRES_IN JWT_SECRET LICENSE_JWT_SECRET
-LICENSE_MACHINE_CHANGES_PER_MONTH LICENSE_TTL_DAYS LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET LLM_PROVIDER LOG_LEVEL NEXT_PUBLIC_SENTRY_DSN OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME
-POSTGRES_PASSWORD REDIS_PASSWORD REVENUECAT_WEBHOOK_SECRET RUNTIME_DATABASE_URL SENDGRID_API_KEY SENDGRID_FROM_EMAIL SENTRY_DSN SENTRY_RELEASE SENTRY_TRACES_SAMPLE_RATE STRIPE_BUSINESS_PRICE_ID
+ACCOUNT_CLOSURE AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED ALLOWED_ORIGINS ANTHROPIC_API_KEY API_PORT APPLE_ASN_ACCEPTED_ENVIRONMENTS APPLE_BUNDLE_ID APPLE_ISSUER_ID APPLE_KEY_ID
+APPLE_PRIVATE_KEY APPLE_SHARED_SECRET APPLE_SIWA_BUNDLE_ID APPLE_WEB_REDIRECT_URI APPLE_WEB_SERVICE_ID APPROVAL_EXPIRY_NOTIFICATIONS APPROVAL_FRAMES APP_URL AUTH_COOKIE_MODE
+AWS_ACCESS_KEY_ID AWS_DEFAULT_REGION AWS_SECRET_ACCESS_KEY BACKUP_KEEP_MIN BACKUP_OFFSITE_INTERVAL BACKUP_OFFSITE_TEST_ALARM BACKUP_RETENTION_DAYS BACKUP_S3_BUCKET BACKUP_S3_PREFIX
+BACKUP_S3_REGION BING_SITE_VERIFICATION BUDGET_ALERT_DELIVERY BYPASS_BILLING CLAUDE_MODEL CODING_COMPLETION_RECEIPTS COMPUTER_ACTIONS COMPUTER_ASSIGNMENTS COMPUTER_STALL_EVENTS
+CONNECTOR_SPEND_TABLE CSP_NONCE_MODE DEPLOY_HEALTH_CORRELATION DESKTOP_NOTIFICATION_ACTIVITY EGRESS_RULES_ENFORCE ENCRYPTION_KEY EXACT_ACTION_APPROVAL EXECUTION_GRANTS EXECUTOR_CONTRACT
+EXECUTOR_DISPATCH_KEY EXECUTOR_DISPATCH_KID EXTERNAL_AUTOMATION_HEALTH EXTERNAL_RETRY_STOP GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET GITHUB_MOBILE_CLIENT_ID GITHUB_MOBILE_CLIENT_SECRET
+GITHUB_REDIRECT_URI GOAL_REVIEW_DIR GOOGLE_ANDROID_CLIENT_ID GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET GOOGLE_IOS_CLIENT_ID GOOGLE_PLAY_PACKAGE_NAME GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
+GOOGLE_PUBSUB_AUDIENCE GOOGLE_PUBSUB_SA_EMAIL GOOGLE_PURCHASE_LINEAGE_ENABLED GOOGLE_REDIRECT_URI GOOGLE_SITE_VERIFICATION GOVERNANCE_SCOPE_STOP GROQ_API_KEY GROQ_TRIAL_MODEL
+HEALTH_PROBE_KEY IAP_DELIVERY_MAX_ATTEMPTS IAP_DELIVERY_RELIABILITY_ENABLED IAP_REVERIFY_BATCH IAP_REVERIFY_DRY_RUN IAP_REVERIFY_ENABLED IAP_REVERIFY_INTERVAL_MIN IAP_REVERIFY_SHADOW
+IAP_SILENT_RESTORE_ENABLED IMAGE_TAG JOB_ALERTS_ENABLED JOB_STATE_DUAL_WRITE JWT_EXPIRES_IN JWT_REFRESH_EXPIRES_IN JWT_SECRET KNOWLEDGE_SELECTION LICENSE_JWT_SECRET
+LICENSE_MACHINE_CHANGES_PER_MONTH LICENSE_TTL_DAYS LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET LLM_PROVIDER LOG_LEVEL MARKETPLACE_ADMIN_EMAILS MCP_AUTHORITY_READ MCP_RUN_AUTHORITY
+MCP_SPEND_PARITY MCP_TOOL_PREFERENCES MEDIA_CALLER_IDENTITY MEMBER_PROVIDER_KEYS MEMORY_CONSENT MEMORY_EDIT_RECOVERY MEMORY_SAVED_EDIT MEMORY_SAVED_READ MILESTONE_EVIDENCE_GATE
+N8N_RUN_AUTHORITY NEXT_PUBLIC_SENTRY_DSN NEXT_PUBLIC_UX_AGENTS NEXT_PUBLIC_UX_APPROVALS NEXT_PUBLIC_UX_CODE NEXT_PUBLIC_UX_COMPANY NEXT_PUBLIC_UX_INBOX NEXT_PUBLIC_UX_INTENT
+NEXT_PUBLIC_UX_JOBS NEXT_PUBLIC_UX_MODELS NEXT_PUBLIC_UX_WORKSPACE NOTIFICATION_TEST_SEND ORDERED_REVIEW_GATE ORDERED_RULES_READ OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME
+OTEL_WORKER_SERVICE_NAME PAIRED_APPROVAL_OUTBOX PAIRED_PHONE_DECISIONS PAIRED_PHONE_STOP PAIRED_PIPELINE_TASKS PAIRED_PRIVATE_PUSH PAIRING_DATABASE_URL PAIRING_PASSWORD_SESSIONS
+PENDING_ADVISORY_READ PLAYBOOK_CAPTURE POSTGRES_PASSWORD PROVIDER_SPEND_CAP REDIS_PASSWORD RELAY_SEALED_ENVELOPE REVENUECAT_WEBHOOK_SECRET RLS_BIND_SYSTEM_SCOPE RUNTIME_DATABASE_URL
+RUN_BUDGET_SOURCE RUN_COST_ATTRIBUTION RUN_COST_CONSENT RUN_EXECUTION_HOST RUN_LOOP_BUDGET RUN_MAX_AGENT_MESSAGES RUN_MAX_TURNS RUN_RECEIPT_USAGE RUN_TASK_EFFECTS RUN_TOOL_LOOP
+RUN_WORKER_CONCURRENCY RUN_WORKER_DRAIN_TIMEOUT_MS SCHEDULE_FAILURE_POLICY SENDGRID_API_KEY SENDGRID_FROM_EMAIL SENTRY_DSN SENTRY_RELEASE SENTRY_TRACES_SAMPLE_RATE SKILL_INSTALL_AUTHORITY
+SLACK_APP_ID SLACK_CLIENT_ID SLACK_CLIENT_SECRET SLACK_CUSTOMER_OAUTH SLACK_INSTALL_KEY SLACK_SIGNING_SECRET SOURCE_INTAKE_AUTH STEP_APPROVAL_GATE STRIPE_BUSINESS_PRICE_ID
 STRIPE_BUSINESS_YEARLY_PRICE_ID STRIPE_CREATOR_PRICE_ID STRIPE_CREATOR_YEARLY_PRICE_ID STRIPE_ENTERPRISE_PRICE_ID STRIPE_PRO_PRICE_ID STRIPE_PRO_YEARLY_PRICE_ID STRIPE_SECRET_KEY
-STRIPE_WEBHOOK_SECRET TENANT_CONTEXT_FAIL_CLOSED TIKTOK_CLIENT_KEY TIKTOK_CLIENT_SECRET TRUST_PROXY_HOPS UI_PORT UI_SENTRY_DSN YANDEX_VERIFICATION`.trim().split(/\s+/);
+STRIPE_WEBHOOK_SECRET TEAM_APPROVAL_DEFAULTS TELEGRAM_BOT_ID TELEGRAM_CHANNEL TELEGRAM_WEBHOOK_SECRET TELEMETRY_OPT_IN TENANT_CONTEXT_FAIL_CLOSED TENANT_REPOS_ENABLED TIKTOK_CLIENT_KEY
+TIKTOK_CLIENT_SECRET TRIGGER_ORIGIN_GATE TRUST_PROXY_HOPS UI_PORT UI_SENTRY_DSN WATCH_DECISIONS WORK_SESSIONS YANDEX_VERIFICATION`.trim().split(/\s+/);
 /** Every other newly passed name, whatever its default is. Each needs a reason why it is no switch. */
 const NOT_A_SWITCH = {
-  PAIRING_DATABASE_URL: "an address; the row pairing_role looks at it",
   OWNER_DATABASE_URL: "the address of the owner of the schema, not an on/off switch; empty keeps the address of today",
-  RUN_MAX_TURNS: "a number", RUN_MAX_AGENT_MESSAGES: "a number", RUN_WORKER_CONCURRENCY: "a number, only read by the separate worker",
-  EXECUTOR_DISPATCH_KEY: "a key, used only with EXECUTOR_CONTRACT", EXECUTOR_DISPATCH_KID: "the name of that key",
-  TELEGRAM_BOT_ID: "used only with TELEGRAM_CHANNEL", TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL", TELEGRAM_WEBHOOK_SECRET: "used only with TELEGRAM_CHANNEL",
-  SLACK_CLIENT_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_CLIENT_SECRET: "used only with SLACK_CUSTOMER_OAUTH", SLACK_SIGNING_SECRET: "used only with SLACK_CUSTOMER_OAUTH",
-  SLACK_APP_ID: "used only with SLACK_CUSTOMER_OAUTH", SLACK_INSTALL_KEY: "used only with SLACK_CUSTOMER_OAUTH",
-  TEAM_SEAT_MONTHLY_USD: "a price that is only shown, used only with TEAM_SEATS", TEAM_SINGLE_SEAT_SINCE: "a date, used only with TEAM_SEATS",
+  TELEGRAM_BOT_USERNAME: "the public name of the bot, used only with TELEGRAM_CHANNEL",
+  TEAM_SEAT_MONTHLY_USD: "a price that is only shown, used only with TEAM_SEATS",
+  TEAM_SINGLE_SEAT_SINCE: "a date, used only with TEAM_SEATS",
   TEAM_SEATS_REVIEW_TENANTS: "workspace ids, used only with TEAM_SEATS",
-  HEALTH_PROBE_KEY: "a key of a read-only health answer",
-  EMAIL_PROVIDER: "a name; empty keeps the mail service of today", EMAIL_API_KEY: "a key, used only with another EMAIL_PROVIDER",
-  ACCOUNT_MAIL_PROVIDER: "a name; empty keeps the mail service of today", ACCOUNT_MAIL_GOOGLE_KEY: "a key, used only with ACCOUNT_MAIL_PROVIDER",
-  ACCOUNT_MAIL_GOOGLE_USER: "an address, used only with ACCOUNT_MAIL_PROVIDER", ACCOUNT_MAIL_GOOGLE_FROM: "an address, used only with ACCOUNT_MAIL_PROVIDER",
+  EMAIL_PROVIDER: "a name; empty keeps the mail service of today",
+  EMAIL_API_KEY: "a key, used only with another EMAIL_PROVIDER",
+  ACCOUNT_MAIL_PROVIDER: "a name; empty keeps the mail service of today",
+  ACCOUNT_MAIL_GOOGLE_KEY: "a key, used only with ACCOUNT_MAIL_PROVIDER",
+  ACCOUNT_MAIL_GOOGLE_USER: "an address, used only with ACCOUNT_MAIL_PROVIDER",
+  ACCOUNT_MAIL_GOOGLE_FROM: "an address, used only with ACCOUNT_MAIL_PROVIDER",
   ACCOUNT_MAIL_DAILY_CAP: "a number, used only with ACCOUNT_MAIL_PROVIDER",
-  BACKUP_OFFSITE_TEST_ALARM: "sends one test alarm of the off-site copier; changes nothing in the product",
-  RUN_WORKER_DRAIN_TIMEOUT_MS: "a number, only read by the separate worker",
-  OTEL_WORKER_SERVICE_NAME: "a name in the traces, only read by the separate worker",
-  BACKUP_OFFSITE_INTERVAL: "the seconds between two rounds of the off-site copier",
   ERASURE_LEDGER_PATH: "the path of a file; empty keeps the deletions in the database only, as today",
-  APPLE_SIWA_TEAM_ID: "a public id, used only when an account is deleted", APPLE_SIWA_KEY_ID: "the name of the key below",
+  APPLE_SIWA_TEAM_ID: "a public id, used only when an account is deleted",
+  APPLE_SIWA_KEY_ID: "the name of the key below",
   APPLE_SIWA_PRIVATE_KEY: "a key, used only to end Sign in with Apple of a deleted account",
   SKILL_REGISTRY_ROTATION: "a public, signed statement; empty until the registry key is changed",
+  APPLE_NOTIFY_MAX_AGE_HOURS: "a number; 168 is what the API takes without it",
+  APPLE_APP_APPLE_ID: "a public id; empty checks nothing, as today",
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
-const EMPTY_ONLY = { MARKETPLACE_ADMIN_EMAILS: "", GOAL_REVIEW_DIR: "/dev/null", MILESTONE_EVIDENCE_DIR: "/dev/null" };
+const EMPTY_ONLY = { MILESTONE_EVIDENCE_DIR: "/dev/null" };
+/** The same, off by a word of its own. The look knows only empty, false and 0, so the word itself is stop too: such a name is left
+ *  out of the .env file until the update is through. */
+const OFF_BY_A_WORD = { APPLE_NOTIFY_SOURCE_IP_MODE: "off" };
+const OTHER_DEFAULT = { ...EMPTY_ONLY, ...OFF_BY_A_WORD };
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
 const passed = (compose) => [...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$(?:\{([A-Z0-9_]+)(?::?-([^{}$]*)|:?\?)?|([A-Z][A-Z0-9_]*))/g)].map((m) => ({ name: m[1] ?? m[3], off: m[2] }));
 /** What is wrong with the list: new switches it misses, and names in it that are no new switch. */
@@ -300,14 +314,14 @@ function listFaults(list, compose, deploy) {
   const fresh = [...now.map((p) => p.name), ...read].filter((n) => !LIVE_NAMES.includes(n));
   return {
     missing: [...new Set(fresh)].filter((n) => !list.includes(n) && !Object.hasOwn(NOT_A_SWITCH, n)),
-    extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => Object.hasOwn(EMPTY_ONLY, n) ? p.off === EMPTY_ONLY[n] : p.off === "false" || p.off === "0")))),
+    extra: list.filter((n) => LIVE_NAMES.includes(n) || Object.hasOwn(NOT_A_SWITCH, n) || !(read.includes(n) || (now.some((p) => p.name === n) && now.filter((p) => p.name === n).every((p) => Object.hasOwn(OTHER_DEFAULT, n) ? p.off === OTHER_DEFAULT[n] : p.off === "false" || p.off === "0")))),
     stale: Object.keys(NOT_A_SWITCH).filter((n) => !fresh.includes(n)),
   };
 }
 
 test("text: every on/off switch that compose or the deploy script reads now and the last live release did not is in the list, and nothing else", () => {
   const compose = file("ENV/compose.prod.yaml"), deploy = file("scripts/deploy-platform.sh");
-  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into scripts/deploy-look/switches.txt, any other new name into NOT_A_SWITCH with a reason. extra: a name in that file must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see EMPTY_ONLY)");
+  assert.deepEqual(listFaults(NAMES_LIST, compose, deploy), { missing: [], extra: [], stale: [] }, "missing: a new switch goes into scripts/deploy-look/switches.txt, any other new name into NOT_A_SWITCH with a reason. extra: a name in that file must be new and have the default false or 0; a switch that is off by another word needs its own rule in the look first (see OTHER_DEFAULT)");
   assert.equal(new Set(NAMES_LIST).size, NAMES_LIST.length);
   // The count is taken from the list itself, right before the call: two branches that each add a switch merge without a wrong number.
   assert.ok(REMOTE.includes('\nset -- $names\nlook_env "$#" "$names" api ui && switches=go-on\n'), "the workflow counts its own list");
@@ -315,7 +329,7 @@ test("text: every on/off switch that compose or the deploy script reads now and 
   assert.equal(counted.stdout, String(NAMES_LIST.length), "the shell counts every name of the list");
   assert.doesNotMatch(REMOTE, /\b(names|no_zero)=/, "the only lists are the files");
   // The check itself: it sees a forgotten switch in every form, and a name that is no longer passed.
-  for (const n of ["CONNECTOR_SPEND_TABLE", "SEPARATE_WORKER", "NEXT_PUBLIC_UX_INBOX"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
+  for (const n of ["TEAM_SEATS", "SEPARATE_WORKER", "WATCH_APPROVALS"]) assert.deepEqual(listFaults(NAMES_LIST.filter((x) => x !== n), compose, deploy).missing, [n]);
   for (const form of ["${BRAND_NEW:-false}", "${BRAND_NEW:-true}", "${BRAND_NEW-0}", "${BRAND_NEW:-}", "${BRAND_NEW}", "$BRAND_NEW", "${BRAND_NEW:-shadow}", '"${BRAND_NEW:-1}"',
     "${BRAND_NEW:-observe}", "${BRAND_NEW:-legacy}", "${BRAND_NEW:-audit}", "${BRAND_NEW-none}", "${BRAND_NEW:-any other word}", "${BRAND_NEW:-60}", "${BRAND_NEW:-${API_PORT:-observe}}", "${BRAND_NEW:?needed}"]) {
     assert.deepEqual(listFaults(NAMES_LIST, `${compose}\n      OTHER_NAME: ${form}\n`, deploy).missing, ["BRAND_NEW"], form);
@@ -372,6 +386,15 @@ test("text: LIVE_NAMES is what the compose file of the last live release passes"
   assert.deepEqual([...LIVE_NAMES].sort(), [...new Set(passed(r.stdout).map((p) => p.name))].sort());
 });
 
+test("text: the look compares with no release older than the one the deploy script follows", () => {
+  const followed = [...file("scripts/deploy-platform.sh").matchAll(/^readonly REVIEWED_\w*PREVIOUS_RELEASE='([0-9a-f]{40})'$/gm)].map((m) => m[1]);
+  assert.ok(followed.length >= 6, "the releases the deploy script follows were not found");
+  for (const commit of followed) {
+    const r = spawnSync("git", ["merge-base", "--is-ancestor", commit, LIVE], { cwd: ROOT, encoding: "utf8" });
+    assert.equal(r.status, 0, `the deploy script follows ${commit}, which is later than LIVE: move LIVE, LIVE_NAMES and scripts/deploy-look/ ${r.stderr}`);
+  }
+});
+
 test("text: 0 counts as off only where the API and the deploy script accept it", () => {
   const refused = [...file("packages/api/src/config/env.ts").matchAll(/^\s+([A-Z0-9_]+): z\.enum\(\[([^\]]*)\]\)/gm)].filter((m) => !m[2].includes('"0"')).map((m) => m[1]);
   assert.deepEqual([...NO_ZERO].sort(), [...NAMES_LIST.filter((n) => refused.includes(n)), "SEPARATE_WORKER"].sort());
@@ -382,9 +405,9 @@ test("text: the .env filter answers the same in every awk of this machine (awk, 
   const filter = `names='${NAMES_LIST.join(" ")}'\nno_zero='${NO_ZERO.join(" ")}'\n` + REMOTE.slice(REMOTE.indexOf("all_off() {"), REMOTE.indexOf("# look_env COUNT")) + `\nall_off "$1" ${NAMES_LIST.length} "$names"\n`;
   const long = `JSON='{"key": "${"abc\\n".repeat(2000)}"}'`;
   const cases = [
-    ["file", "A=1\nRUN_TOOL_LOOP=false\nWATCH_DECISIONS=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "\ufeffRUN_TOOL_LOOP=false\n", 0], ["file", "", 1],
-    ["file", "\ufeffRUN_TOOL_LOOP=true\n", 1], ["file", "RUN_BUDGET_SOURCE=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_DECISIONS=true\n', 1], ["file", "A=\u00a0\"x\ny\"\n", 1],
-    ["box", '"RUN_TOOL_LOOP=0"\n"WATCH_DECISIONS="\n"PATH=/bin"\n', 0], ["box", '"RUN_TOOL_LOOP=true"\n', 1], ["box", '"SEPARATE_WORKER=0"\n', 1],
+    ["file", "A=1\nMODEL_TEXT_MASKING=false\nWATCH_REPLY=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "\ufeffMODEL_TEXT_MASKING=false\n", 0], ["file", "", 1],
+    ["file", "\ufeffMODEL_TEXT_MASKING=true\n", 1], ["file", "RUN_SINGLE_OWNER=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_REPLY=true\n', 1], ["file", "A=\u00a0\"x\ny\"\n", 1],
+    ["box", '"MODEL_TEXT_MASKING=0"\n"WATCH_REPLY="\n"PATH=/bin"\n', 0], ["box", '"MODEL_TEXT_MASKING=true"\n', 1], ["box", '"SEPARATE_WORKER=0"\n', 1],
   ];
   const awks = ["awk", "mawk", "gawk"].filter((a) => which(a));
   t.diagnostic("checked with: " + awks.join(", "));
@@ -549,17 +572,20 @@ test("disk_and_dump: age, size and free disk at their edges; a missing dump, con
 test("switches: on, or anything but a plain off, in the .env file or in a container is stop", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
-  for (const line of ["RUN_TOOL_LOOP=true", "CSP_NONCE_MODE=true", "SEPARATE_WORKER=true","NEXT_PUBLIC_UX_INBOX=1", "WATCH_DECISIONS=\"true\"", "export  WATCH_DECISIONS = true", "WATCH_DECISIONS: true", "\u00a0WATCH_DECISIONS=true",
-    "WATCH_DECISIONS=${OTHER}", "WATCH_DECISIONS=TRUE", "WATCH_DECISIONS=falsetrue", "WATCH_DECISIONS", "A=1; WATCH_DECISIONS=true", "WATCH_DECISIONS=false\nWATCH_DECISIONS=true",
-    "CONNECTOR_SPEND_TABLE=true", "WATCH_DECISIONS=false 0"]) {
+  for (const line of ["MODEL_TEXT_MASKING=true", "TEAM_SEATS=true", "SEPARATE_WORKER=true","HOSTED_USAGE_METER=1", "WATCH_REPLY=\"true\"", "export  WATCH_REPLY = true", "WATCH_REPLY: true", "\u00a0WATCH_REPLY=true",
+    "WATCH_REPLY=${OTHER}", "WATCH_REPLY=TRUE", "WATCH_REPLY=falsetrue", "WATCH_REPLY", "A=1; WATCH_REPLY=true", "WATCH_REPLY=false\nWATCH_REPLY=true",
+    "SIGN_OUT_EVERYWHERE=true", "WATCH_REPLY=false 0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  for (const line of ["XWATCH_DECISIONS=true", "WATCH_DECISIONS_X=true", "  # WATCH_DECISIONS=true", "WATCH_DECISIONS='false'", "WATCH_DECISIONS = 0"]) {
+  for (const line of ["XWATCH_REPLY=true", "WATCH_REPLY_X=true", "  # WATCH_REPLY=true", "WATCH_REPLY='false'", "WATCH_REPLY = 0"]) {
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log(), { step }, line);
   }
-  writeFileSync(join(fx, "env"), `\ufeffWATCH_DECISIONS=true\n${env}`);
+  // What the last live release passed already is no news: such a switch may have been turned on there on purpose.
+  writeFileSync(join(fx, "env"), `${env}WATCH_DECISIONS=true\nEXACT_ACTION_APPROVAL=true\nMARKETPLACE_ADMIN_EMAILS=a@example.test\n`);
+  expectLook(log(), { step }, "a switch of the last live release");
+  writeFileSync(join(fx, "env"), `\ufeffWATCH_REPLY=true\n${env}`);
   expectLook(log("switches"), { step }, "behind a byte order mark");
   // Without a readable .env file or without exactly one api container the pairing address is not known either.
   for (const [note, change] of Object.entries({
@@ -571,11 +597,11 @@ test("switches: on, or anything but a plain off, in the .env file or in a contai
     expectLook(log("pairing_role", "switches"), { step }, note);
   }
   for (const [note, change] of Object.entries({
-    "on in the api container": () => writeFileSync(join(fx, "aicos-api"), box("AUTH_COOKIE_MODE=true")),
-    "on in the ui container": () => writeFileSync(join(fx, "aicos-ui"), box("NEXT_PUBLIC_UX_INTENT=1")),
-    "a value with a line break": () => writeFileSync(join(fx, "aicos-api"), box("AUTH_COOKIE_MODE=false\n")),
+    "on in the api container": () => writeFileSync(join(fx, "aicos-api"), box("EMAIL_TRIGGER=true")),
+    "on in the ui container": () => writeFileSync(join(fx, "aicos-ui"), box("WATCH_REPLY=1")),
+    "a value with a line break": () => writeFileSync(join(fx, "aicos-api"), box("EMAIL_TRIGGER=false\n")),
     "no answer about the ui container": () => rmSync(join(fx, "aicos-ui")),
-    "0 in the api container for a switch that does not know 0": () => writeFileSync(join(fx, "aicos-api"), box("RUN_BUDGET_SOURCE=0")),
+    "0 in the api container for a switch that does not know 0": () => writeFileSync(join(fx, "aicos-api"), box("RUN_SINGLE_OWNER=0")),
   })) {
     healthy(); change();
     expectLook(log("switches"), { step }, note);
@@ -599,9 +625,9 @@ test("switches: a name file that is missing or not in order is stop, and nothing
   }
   // The names really come from the file: a switch that is on is seen exactly while its name stands there.
   healthy();
-  writeFileSync(join(fx, "aicos-api"), box("WATCH_DECISIONS=true"));
+  writeFileSync(join(fx, "aicos-api"), box("WATCH_REPLY=true"));
   expectLook(log("switches"), { step }, "in the list");
-  writeFileSync(join(fx, "checkout", LISTS[0]), lines(...NAMES_LIST.filter((n) => n !== "WATCH_DECISIONS")));
+  writeFileSync(join(fx, "checkout", LISTS[0]), lines(...NAMES_LIST.filter((n) => n !== "WATCH_REPLY")));
   expectLook(log(), { step }, "not in the list");
 });
 
@@ -620,6 +646,9 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
 
 test("switches: a filled list of administrators or a set folder of goal reviews or stage evidence is stop, empty is go-on", T, () => {
   const step = okVersion();
+  // The rule of the look for names where only empty is off. Two of the three were passed by the last live release already and are no
+  // longer in the shipped list; the rule still knows them.
+  writeFileSync(join(fx, "checkout", LISTS[0]), lines(...[...NAMES_LIST, "GOAL_REVIEW_DIR", "MARKETPLACE_ADMIN_EMAILS"].sort()));
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const line of ["MARKETPLACE_ADMIN_EMAILS=leak@example.test", 'MARKETPLACE_ADMIN_EMAILS="a@example.test, b@example.test"', "MARKETPLACE_ADMIN_EMAILS=false", "MARKETPLACE_ADMIN_EMAILS=0",
     "GOAL_REVIEW_DIR=/srv/reviews", "GOAL_REVIEW_DIR=false", "MILESTONE_EVIDENCE_DIR=/srv/stages", "MILESTONE_EVIDENCE_DIR=0"]) {
@@ -633,11 +662,24 @@ test("switches: a filled list of administrators or a set folder of goal reviews 
   expectLook(log("switches"), { step }, "in the api container");
 });
 
+test("switches: a switch that is off by a word of its own is go-on only when it is left out", T, () => {
+  const step = okVersion();
+  const env = readFileSync(join(fx, "env"), "utf8");
+  for (const n of Object.keys(OFF_BY_A_WORD)) {
+    for (const value of [OFF_BY_A_WORD[n], "log", "enforce", "0", "true"]) {
+      writeFileSync(join(fx, "env"), `${env}${n}=${value}\n`);
+      expectLook(log("switches"), { step }, `${n}=${value}`);
+    }
+    writeFileSync(join(fx, "env"), `${env}${n}=\n`);
+    expectLook(log(), { step }, `${n} empty`);
+  }
+});
+
 test("switches: a quoted .env value that does not end on its own line is stop, whatever its name; one-line values are not", T, () => {
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   // What the rule is for: here line three looks like a comment and ends the value of A, then the switch is on.
-  for (const text of ['WATCH_DECISIONS="false', "WATCH_DECISIONS=\"false'", 'A="x\n# " WATCH_DECISIONS=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x\\\\"\n# " WATCH_DECISIONS=true', 'A="x" B="y\nz"', 'A="', 'A=\u00a0"x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
+  for (const text of ['WATCH_REPLY="false', "WATCH_REPLY=\"false'", 'A="x\n# " WATCH_REPLY=true', "A='x\ny'", 'export A = "x\ny"', 'A: "x\ny"', 'A="x\\"\ny"', 'A="x\\\\"\n# " WATCH_REPLY=true', 'A="x" B="y\nz"', 'A="', 'A=\u00a0"x\ny"', 'A=\f"x\ny"', '#c\n A="x']) {
     writeFileSync(join(fx, "env"), `${env}${text}\n`);
     expectLook(log("pairing_role", "switches"), { step }, JSON.stringify(text));
   }

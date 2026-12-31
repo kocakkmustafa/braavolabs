@@ -39,6 +39,7 @@ Caddy fetches certs on first request to each hostname; no extra setup.
 | Edge rate limit (5 r/s burst 50) | ✓ | not configured (Express handles) |
 | `/api/v1/runs/*` SSE streaming | proxy_buffering off, 1h read | flush_interval -1 |
 | `/hooks/stripe` raw body pass-through | proxy_request_buffering off | request_buffers 0 |
+| Logs without the query of an address (sign-in codes, link tokens) | ✓ own format, error log from `crit` | ✓ no access log, filtered error log |
 | `/health` rate-limit bypass | ✓ | ✓ (log_skip) |
 | `/_next/static/*` 1-year cache | ✓ | ✓ |
 | Real client IP forwarded | X-Real-IP + X-Forwarded-For | header_up by default |

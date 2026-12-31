@@ -190,11 +190,13 @@ ANTHROPIC_API_KEY=
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 
-# HubSpot (optional — for CRM sync)
-HUBSPOT_ACCESS_TOKEN=
-
-# SendGrid (optional — for email)
+# Email (optional). EMAIL_PROVIDER: empty or sendgrid (uses SENDGRID_API_KEY),
+# resend or postmark (both use EMAIL_API_KEY). SENDGRID_FROM_EMAIL is the sender
+# for all of them: an address your mail service accepts from you.
+EMAIL_PROVIDER=
+EMAIL_API_KEY=
 SENDGRID_API_KEY=
+SENDGRID_FROM_EMAIL=
 
 # OpenTelemetry (optional — for observability)
 OTEL_EXPORTER_OTLP_ENDPOINT=
@@ -240,9 +242,13 @@ for i in {1..30}; do
     echo "╠═══════════════════════════════════════════════╣"
     echo "║  Next steps:                                  ║"
     echo "║  1. Add ANTHROPIC_API_KEY to .env             ║"
-    echo "║  2. Run: docker compose restart api           ║"
+    echo "║  2. Run the command below (a restart is not   ║"
+    echo "║     enough: it keeps the old settings)        ║"
     echo "║  3. Open http://localhost:3000                ║"
     echo "╚═══════════════════════════════════════════════╝"
+    echo ""
+    echo "After every change of .env:"
+    echo "  cd $INSTALL_DIR && $COMPOSE_CMD -f compose.yaml -f compose.prod.yaml up -d"
     exit 0
   fi
   sleep 2
