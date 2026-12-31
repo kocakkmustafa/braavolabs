@@ -244,6 +244,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("memory by agent role
       expect(await look(saved.id)).toMatchObject({ roles: ["writer"] });
     });
 
+    it("waits for an approval that is under way, and neither blocks it nor writes into what is over", async () => {
+      const saved = await item("first");
+      const { candidateId } = await correct(saved, "note second");
+      let change!: Promise<unknown>;
+      // The order of consent.ts: the correction first, its entry at the end.
+      await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM memory_items WHERE id = ${candidateId} FOR UPDATE`;
+        change = set(saved.id, null, ["writer"]).then(() => "changed", error => error);
+        await vi.waitFor(async () => {
+          const [{ waiting }] = await db.$queryRaw<[{ waiting: bigint }]>`SELECT count(*) AS waiting FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory_items%'`;
+          if (!waiting) throw new Error("not there yet");
+        }, { timeout: 5_000 });
+        await tx.memoryItem.update({ where: { id: saved.id }, data: { status: "DEPRECATED" } });
+        await tx.memoryItem.update({ where: { id: candidateId }, data: { status: "APPROVED" } });
+      });
+      expect(await change).toMatchObject({ statusCode: 404 });
+      for (const id of [saved.id, candidateId]) expect(await read(id)).toMatchObject({ roleLimited: false });
+    });
+
     it("leaves no correction behind that is written at the same moment", async () => {
       for (let turn = 0; turn < 8; turn++) {
         const saved = await item(`first${turn}`);
