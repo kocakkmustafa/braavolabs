@@ -16,6 +16,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "next/navigation";
+import Dialog from "../../../components/Dialog";
 import Link from "next/link";
 import { api, apiFetch, SessionChangedError } from "../../../lib/api";
 import { useAuthGuard } from "../../../lib/useAuthGuard";
@@ -542,8 +543,14 @@ export default function CompanyDetailPage() {
                   }}
                 >
                   {/* Card top */}
-                  <div style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 10 }}>
-                    <div
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={(e) => { e?.stopPropagation(); setExpandedAgent(isExpanded ? null : a.id); }}
+                    style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 10, width: "100%", padding: 0, background: "none", border: 0, textAlign: "start", color: "inherit", font: "inherit", cursor: "pointer" }}
+                  >
+                    <span
+                      aria-hidden="true"
                       style={{
                         width: 34, height: 34, borderRadius: 9,
                         background: "var(--bv-gradient-brand)",
@@ -555,13 +562,14 @@ export default function CompanyDetailPage() {
                       }}
                     >
                       {a.name?.charAt(0)?.toUpperCase()}
-                    </div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div className="bv-mono" style={{ color: "var(--color-on-surface)", fontWeight: 500, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{uiText("mf40b55b5a17f")}{a.name?.toLowerCase()}
-                      </div>
-                      <div className="bv-micro" style={{ marginTop: 2, textTransform: "none", letterSpacing: 0 }}>{a.role}</div>
-                    </div>
+                    </span>
+                    <span style={{ display: "block", flex: 1, minWidth: 0 }}>
+                      <span className="bv-mono" style={{ display: "block", color: "var(--color-on-surface)", fontWeight: 500, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{uiText("mf40b55b5a17f")}{a.name?.toLowerCase()}
+                      </span>
+                      <span className="bv-micro" style={{ display: "block", marginTop: 2, textTransform: "none", letterSpacing: 0 }}>{a.role}</span>
+                    </span>
                     <span
+                      aria-hidden="true"
                       className="material-symbols-outlined"
                       style={{
                         fontSize: 16, color: "var(--color-outline)",
@@ -572,7 +580,7 @@ export default function CompanyDetailPage() {
                     >
                       expand_more
                     </span>
-                  </div>
+                  </button>
 
                   {/* Tool chips */}
                   {a.tools?.length > 0 && (
@@ -852,7 +860,9 @@ export default function CompanyDetailPage() {
             zIndex: 110, padding: 24, // over the page and the bell, under the command palette (200) and toasts (300)
           }}
         >
-          <div
+          <Dialog
+            titleId="composer-title"
+            onClose={() => { if (!composerLoading) setComposerOpen(false); }}
             className="bv-glass bv-rise"
             style={{
               maxWidth: 600, width: "100%", maxHeight: "min(90vh, 100%)", overflow: "auto",
@@ -862,8 +872,8 @@ export default function CompanyDetailPage() {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-              <h2 className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <span className="material-symbols-outlined" style={{ color: "#3B82F6", fontSize: 20 }}>auto_awesome</span>
+              <h2 id="composer-title" className="bv-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span aria-hidden="true" className="material-symbols-outlined" style={{ color: "#3B82F6", fontSize: 20 }}>auto_awesome</span>
                 {t("app.companyDetail.composerTitle")}
               </h2>
               <button
@@ -881,6 +891,7 @@ export default function CompanyDetailPage() {
             </p>
 
             <textarea
+              aria-labelledby="composer-title"
               value={composerInput}
               onChange={(e) => { setComposerInput(e.target.value); if (composerDraft) setComposerDraft(null); }}
               placeholder={t("app.companyDetail.composerPlaceholder")}
@@ -961,7 +972,7 @@ export default function CompanyDetailPage() {
                 </button>
               )}
             </div>
-          </div>
+          </Dialog>
         </div>
       )}
     </div>
