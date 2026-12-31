@@ -50,6 +50,13 @@ export function reviewedAgent(agent: ReviewedAgent): ReviewedAgent {
   return Object.fromEntries(Object.keys(agentFields).filter(k => k !== "reasoningEffort" || agent.reasoningEffort != null).map(k => [k, agent[k as keyof ReviewedAgent] ?? null])) as ReviewedAgent;
 }
 
+/** The same definition as one value, for an approval that waits (step-approval.ts, approval/step-card.ts). null: no agent does the step. */
+export function agentDigest(agent: ReviewedAgent | null | undefined): string {
+  // Through JSON once: a key without a value is no key.
+  const value: unknown = JSON.parse(JSON.stringify(agent ? reviewedAgent(agent) : null));
+  return createHash("sha256").update("approval-agent.v1\n").update(canonicalize(value)).digest("hex");
+}
+
 /** The plan alone: what stays frozen once a run holds a review. */
 export function planHash(plan: unknown) {
   return createHash("sha256").update("ordered-review.plan.v1\n").update(canonicalize(plan)).digest("hex");

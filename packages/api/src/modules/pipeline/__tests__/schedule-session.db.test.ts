@@ -91,6 +91,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     app.use("/pipelines", pipelineRouter);
     app.use("/runs", runRouter);
     app.use("/approvals", approvalRouter);
+    app.use("/agents", (await import("../../agent/version-router")).agentVersionRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -235,6 +236,85 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a schedule on a pers
     await db.companyMember.deleteMany({ where: { tenantId: seed.tenantId, userId: cy.userId } });
     expect((await tick(left))!.ownerUserId).toBeNull();
     expect(await why(two.id)).toMatchObject({ reason: "owner_unavailable" });
+  });
+
+  describe("the agents of a schedule", () => {
+    const agentId = async () => (await db.agent.findFirstOrThrow({ where: { companyId: seed.companyId, role: "worker" } })).id;
+    /** Over the shared writer of every edit, as this person. */
+    const edit = async (who: Person, data: object) => {
+      const { updateAgentWithHistory } = await import("../../company/agent-update");
+      const { runWithTenant } = await import("../../../lib/tenant-context");
+      return runWithTenant(seed.tenantId, async () => updateAgentWithHistory({ tenantId: seed.tenantId, companyId: seed.companyId, agentId: await agentId(),
+        actor: who.userId, data, kind: "update", toolActor: { role: "ADMIN" } }));
+    };
+    const owner = async (pipelineId: string) => {
+      const run = (await tick(pipelineId))!;
+      await over(run.id);
+      return run.ownerUserId;
+    };
+
+    it.each([["instructions", { systemPrompt: "do something else" }], ["model", { model: "claude-haiku-5-5" }], ["settings", { maxTokens: 77 }]])(
+      "other %s by a colleague end the session at the next run, until the owner saves again", async (_what, data) => {
+        const pipelineId = await schedule(ada);
+        const [session] = await live(pipelineId);
+        expect(await owner(pipelineId)).toBe(ada.userId);
+        await edit(bo, data);
+        expect(await owner(pipelineId)).toBeNull();
+        expect(await live(pipelineId)).toEqual([]);
+        expect(await why(session.id)).toMatchObject({ reason: "agent_changed" });
+        expect((await http(ada, "PATCH", "/pipelines/" + pipelineId, { steps: [onComputer] })).status).toBe(200);
+        expect(await owner(pipelineId)).toBe(ada.userId);
+      });
+
+    it("the owner's own edit and rollback keep the session, but take over nothing a colleague changed before", async () => {
+      const pipelineId = await schedule(ada);
+      const [session] = await live(pipelineId);
+      const { version } = await edit(ada, { systemPrompt: "her own words" });
+      expect(await owner(pipelineId)).toBe(ada.userId);
+      expect((await http(ada, "POST", `/agents/${await agentId()}/rollback`, { targetVersion: version })).status).toBe(200);
+      expect(await owner(pipelineId)).toBe(ada.userId);
+      expect((await live(pipelineId)).map(s => s.id)).toEqual([session.id]);
+      await edit(bo, { systemPrompt: "his words" });
+      await edit(ada, { maxTokens: 78 });
+      expect(await owner(pipelineId)).toBeNull();
+      expect(await why(session.id)).toMatchObject({ reason: "agent_changed" });
+    });
+
+    it("a step that may only ask: allowing it again agrees to the agents as they are now, taking a permission back does not", async () => {
+      const { bindSchedule } = await import("../schedule-session");
+      const { scopesKey } = await import("../public-pipeline");
+      const pipelineId = await schedule(ada, [onServer]);
+      const saved = await db.pipeline.update({ where: { id: pipelineId }, data: { config: { [scopesKey]: { [ada.userId]: { write: { apps: ["com.example.notes"] } } } } } });
+      const bind = (act: "allow" | "withdraw") => bindSchedule({ tenantId: seed.tenantId, userId: ada.userId }, saved, act);
+      await bind("allow");
+      const [session] = await live(pipelineId);
+      await edit(bo, { maxTokens: 79 });
+      await bind("allow");
+      expect(await owner(pipelineId)).toBe(ada.userId);
+      expect((await live(pipelineId)).map(s => s.id)).toEqual([session.id]);
+      await edit(bo, { maxTokens: 80 });
+      await bind("withdraw");
+      expect(await owner(pipelineId)).toBeNull();
+    });
+
+    it("another agent that takes the step, or another name of the company, ends it; an agent no step names does not", async () => {
+      const one = await schedule(ada);
+      const spare = await db.agent.create({ data: { companyId: seed.companyId, name: "Spare", role: "spare", systemPrompt: "s", tools: [] } });
+      expect(await owner(one)).toBe(ada.userId);
+      await db.agent.update({ where: { id: spare.id }, data: { systemPrompt: "t" } });
+      expect(await owner(one)).toBe(ada.userId);
+      const { name } = await db.company.findUniqueOrThrow({ where: { id: seed.companyId } });
+      await db.company.update({ where: { id: seed.companyId }, data: { name: "Another name" } });
+      expect(await owner(one)).toBeNull();
+      await db.company.update({ where: { id: seed.companyId }, data: { name } });
+      const two = await schedule(ada);
+      const id = await agentId();
+      await db.agent.update({ where: { id }, data: { role: "former" } });
+      await db.agent.update({ where: { id: spare.id }, data: { role: "worker" } });
+      expect(await owner(two)).toBeNull();
+      await db.agent.delete({ where: { id: spare.id } });
+      await db.agent.update({ where: { id }, data: { role: "worker" } });
+    });
   });
 
   it("a long session, or one with a run given to somebody else, is replaced and the schedule keeps its owner", async () => {

@@ -191,6 +191,111 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(sendEmail).toHaveBeenCalledOnce();
   }, 60_000);
 
+  /** An enrollment as an agent leaves it; `agentId` undefined: the record does not name the agent. */
+  async function byAgent(t: Awaited<ReturnType<typeof setup>>, agentId?: string) {
+    const row = await db.outreachEnrollment.create({ data: { sequenceId: (await t.newSequence()).id, contactId: t.contact.id } });
+    enrollments.push(row.id);
+    await db.activityLog.create({ data: { tenantId: t.tenantId, actor: "agent", action: runner.ENROLL_ACTION, resource: "outreach_enrollment", resourceId: row.id,
+      details: { consentBasis: "asked", contactId: t.contact.id, contactEmail: t.contact.email!.toLowerCase(), contactName: "Lead", ...(agentId ? { agentId } : {}) } } });
+    return row.id;
+  }
+  const stepOf = (t: Awaited<ReturnType<typeof setup>>, enrollmentId: string, step = 0) => runWithTenant(t.tenantId, () =>
+    runner.processSequenceStep({ data: { tenantId: t.tenantId, enrollmentId, step } } as never));
+
+  it("the lock of an agent holds what that agent enrolled, and nothing else; after the release it goes out", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const agent = (name: string) => db.agent.create({ data: { companyId: t.companyId, name, role: name, systemPrompt: "t", tools: [] } });
+    const [one, two] = [await agent("one"), await agent("two")];
+    const { engageScopeStop, releaseScopeStop } = await import("../../modules/governance/scope-stop");
+    const actor = { tenantId: t.tenantId, userId: t.userId };
+    const lock = { kind: "agent", agentId: one.id } as const;
+    const person = (await t.enroll()).answer.id;
+    const [its, unnamed, others] = [await byAgent(t, one.id), await byAgent(t), await byAgent(t, two.id)];
+    await runWithTenant(t.tenantId, () => engageScopeStop(actor as never, lock, t.companyId, "test"));
+    for (const id of [its, unnamed]) {
+      await stepOf(t, id);
+      expect(await t.row(id)).toMatchObject({ status: "ACTIVE", currentStep: 0 });
+      expect(await waiting(id)).toHaveLength(1); // asked again later
+    }
+    expect(sendEmail).not.toHaveBeenCalled();
+    for (const id of [person, others]) await stepOf(t, id);
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+    await runWithTenant(t.tenantId, () => releaseScopeStop(actor as never, lock));
+    await stepOf(t, its);
+    expect(sendEmail).toHaveBeenCalledTimes(3);
+  }, 60_000);
+
+  it("an opt-out covers every address the contact was enrolled with", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const other = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const first = t.contact.email!;
+    const [now, third] = [`now-${t.userId}@example.invalid`, `third-${t.userId}@example.invalid`];
+    const move = (email: string) => db.contact.update({ where: { id: t.contact.id }, data: { email } });
+    const contactWith = (companyId: string, email: string) => db.contact.create({ data: { companyId, name: "Again", email } });
+    expect((await t.enroll()).error).toBeUndefined();
+    await move(now);
+    const { answer } = await t.enroll((await t.newSequence()).id);
+    await move(third);
+    expect((await t.post("/enrollments/:id/unsubscribe", answer.id)).error).toBeUndefined();
+    const listed = async () => (await db.emailSuppression.findMany({ where: { tenantId: t.tenantId } })).map((r) => r.email).sort();
+    expect(await listed()).toEqual([first.toLowerCase(), now, third].sort());
+    expect(await db.outreachEnrollment.count({ where: { contactId: t.contact.id, status: "UNSUBSCRIBED" } })).toBe(2);
+    // Another row of the company with the first address; also without the list, as an opt-out from before it.
+    const again = await contactWith(t.companyId, first);
+    for (const list of [true, false]) {
+      if (!list) await db.emailSuppression.deleteMany({ where: { tenantId: t.tenantId } });
+      expect((await t.enroll(t.sequence.id, again.id)).error, `list: ${list}`).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
+    }
+    // Another customer's list is their own.
+    expect((await other.enroll(other.sequence.id, (await contactWith(other.companyId, first)).id)).error).toBeUndefined();
+  }, 60_000);
+
+  it("the link in a mail: what was enrolled for that address ends, also when the contact has another one by now", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const first = t.contact.email!;
+    const { answer } = await t.enroll();
+    await db.contact.update({ where: { id: t.contact.id }, data: { email: `now-${t.userId}@example.invalid` } });
+    const { stopEnrollments, suppressEmail } = await import("../../lib/email-suppression");
+    const ended = await runWithTenant(t.tenantId, async () => {
+      await suppressEmail(t.tenantId, first, "UNSUBSCRIBE");
+      return stopEnrollments(t.tenantId, first);
+    });
+    expect(ended).toBe(1);
+    expect((await t.row(answer.id)).status).toBe("UNSUBSCRIBED");
+    expect((await t.enroll((await t.newSequence()).id)).error).toMatchObject({ statusCode: 409, code: "RECIPIENT_SUPPRESSED" });
+    expect(sendEmail).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it("a mail that may have gone out counts toward the three unanswered ones, once, and a reply takes one off", async () => {
+    const t = await setup([{ ...mail(0, "Later"), delayHours: 1 }]);
+    const ids: string[] = [];
+    for (let n = 0; n < 5; n++) ids.push(await byAgent(t));
+    const unanswered = async () => {
+      const { countUnansweredSends } = await import("../../lib/spam-guard");
+      return runWithTenant(t.tenantId, () => countUnansweredSends(t.tenantId, t.contact.email!));
+    };
+    sendEmail.mockRejectedValueOnce(new Error("no answer")).mockResolvedValueOnce({}).mockResolvedValue({ messageId: "synthetic-1" });
+    await stepOf(t, ids[0]!);
+    await stepOf(t, ids[1]!);
+    expect(await Promise.all(ids.slice(0, 2).map(async (id) => (await t.row(id)).status))).toEqual(["PAUSED", "PAUSED"]);
+    expect(await unanswered()).toBe(2);
+    // The same pause written by a second job, and a pause for another reason, are no further mail.
+    const [pause] = await t.logs("outreach.paused");
+    const { tenantId, actor, action, resource, resourceId, details } = pause!;
+    await db.activityLog.create({ data: { tenantId, actor, action, resource, resourceId, details: details as never } });
+    await db.activityLog.create({ data: { tenantId, actor, action, resource, resourceId: ids[4]!, details: { step: 0, reason: "job_lost" } } });
+    expect(await unanswered()).toBe(2);
+    await stepOf(t, ids[2]!);
+    expect(await unanswered()).toBe(3);
+    await stepOf(t, ids[3]!);
+    expect(sendEmail).toHaveBeenCalledTimes(3);
+    expect((await t.row(ids[3]!)).status).toBe("COMPLETED");
+    expect(await t.logs("outreach.spam_stop")).toMatchObject([{ resourceId: ids[3] }]);
+    expect((await t.post("/enrollments/:id/reply", ids[0]!)).error).toBeUndefined();
+    await stepOf(t, ids[4]!);
+    expect(sendEmail).toHaveBeenCalledTimes(4);
+  }, 60_000);
+
   /** An enrollment of `ageMs` ago whose job is gone. */
   async function lost(t: Awaited<ReturnType<typeof setup>>, ageMs: number, over: object = {}) {
     const then = new Date(Date.now() - ageMs);
@@ -403,7 +508,7 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     enrollments.push(id);
     await ends(t, id, "COMPLETED");
     expect(sendEmail).toHaveBeenCalledOnce();
-    expect(await t.logs("outreach.enroll")).toMatchObject([{ actor: "agent", details: { runId, consentBasis: "asked for news" } }]);
+    expect(await t.logs("outreach.enroll")).toMatchObject([{ actor: "agent", details: { runId, agentId: agent.id, consentBasis: "asked for news" } }]);
     // the approval is spent
     expect((await call({ replayApproved: true, replayApprovalId: approval.id })).status).toBe("FAILED");
   }, 60_000);
