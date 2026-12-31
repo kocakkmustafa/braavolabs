@@ -1265,6 +1265,16 @@ html.light .bv-metric-delta.neutral { background: rgba(15,23,42,0.04); }
 }
 .bv-twocol-main, .bv-twocol-side { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .bv-fpills { display: flex; gap: 6px; flex-wrap: wrap; }
+/* A phone has room for one column, also on a page that is not a `bv-dash` container. */
+@media (max-width: 700px) {
+  .bv-twocol { grid-template-columns: minmax(0, 1fr); }
+  /* A row of a list: the words take a line, their buttons the next one. */
+  .bv-twocol-main .interactive-row { flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+  .bv-twocol-main .interactive-row > :first-child { flex: 1 1 100%; }
+  .bv-twocol-main .interactive-row .truncate { white-space: normal; }
+  /* Under each other nothing is pushed down to stay in view: it would cover the foot of the page. */
+  .bv-twocol-side > .bv-glass { top: 0; }
+}
 
 /* ───── Runs table ───── */
 .bv-runs-table { display: flex; flex-direction: column; gap: 2px; }
