@@ -14,11 +14,13 @@ export function modelFields(
   maxTokens: number,
 ): Record<string, unknown> {
   const m = model.trim().toLowerCase();
+  // An own endpoint that is asked for one of OpenAI's models gets the form that model needs: OpenAI may stand behind it.
+  const openai = provider === "OPENAI" || provider === "CUSTOM";
   // `max_tokens` is refused by the o-series and by later OpenAI models; Kimi K3 names only the new field.
-  const limit = (provider === "OPENAI" && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
+  const limit = (openai && /^(o\d|gpt-([5-9]|\d\d))/.test(m)) || (provider === "KIMI" && m.startsWith("kimi-k3"))
     ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens };
   // From GPT-5.4 on Chat Completions takes tools only with "none".
-  if (provider === "OPENAI" && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
+  if (openai && /^gpt-(5\.[456]|6)(-(sol|luna|terra|mini|nano))?(-\d{4}-\d{2}-\d{2})?$/.test(m)) return { ...limit, reasoning_effort: "none" };
   if (provider === "DEEPSEEK" && /^deepseek-(flash|v4)/.test(m)) return { ...limit, thinking: { type: "disabled" } };
   if (provider === "QWEN" && /^qwen(3\.[5-9]|4)-/.test(m)) return { ...limit, enable_thinking: false };
   // Always reasons, and at "high" when nothing is said.

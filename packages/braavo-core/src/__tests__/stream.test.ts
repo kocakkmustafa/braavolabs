@@ -92,7 +92,7 @@ describe("rules by model", () => {
   const TOOL = [{ name: "t", description: "d", inputSchema: { type: "object" } }];
   const sent = async (provider: any, model: string, messages: any[] = [{ role: "user", content: "q" }]) => {
     const fetchImpl = fakeFetch(sse("[DONE]"));
-    await collectStream(streamOpenAICompatible({ provider, model }, { messages, maxTokens: 10, tools: TOOL }, { fetchImpl }));
+    await collectStream(streamOpenAICompatible({ provider, model, ...(provider === "CUSTOM" ? { baseUrl: "https://own.example/v1" } : {}) }, { messages, maxTokens: 10, tools: TOOL }, { fetchImpl }));
     return JSON.parse((fetchImpl.mock.calls[0] as any)[1].body);
   };
 
@@ -100,6 +100,9 @@ describe("rules by model", () => {
     const gpt = await sent("OPENAI", "gpt-6-sol");
     expect(gpt).toMatchObject({ max_completion_tokens: 10, reasoning_effort: "none" });
     expect(gpt).not.toHaveProperty("max_tokens");
+    const { max_completion_tokens, reasoning_effort, max_tokens } = await sent("CUSTOM", "gpt-6-sol");
+    expect({ max_completion_tokens, reasoning_effort, max_tokens }, "an own endpoint asked for the same model").toEqual({ max_completion_tokens: 10, reasoning_effort: "none", max_tokens: undefined });
+    expect(await sent("CUSTOM", "gpt-oss-120b")).toMatchObject({ max_tokens: 10 });
     expect(await sent("DEEPSEEK", "deepseek-flash")).toMatchObject({ max_tokens: 10, thinking: { type: "disabled" } });
     expect(await sent("QWEN", "qwen4-max")).toMatchObject({ max_tokens: 10, enable_thinking: false });
     expect(await sent("GROQ", "openai/gpt-oss-120b")).not.toHaveProperty("reasoning_effort");

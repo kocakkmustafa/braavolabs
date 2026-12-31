@@ -858,8 +858,11 @@ export async function executeStep(
       }
       if (outcome.status !== "succeeded") throw new Error(computerFailure(outcome));
       const executed = { effectId: outcome.effectId, effectHash: outcome.effectHash, resultHash: outcome.resultHash,
-        computer: outcome.computerId.slice(-12) };
-      const reasoning = outcome.adopted
+        computer: outcome.computerId.slice(-12), ...(outcome.onlySent ? (await import("../run/executor-contract")).notChecked : {}) };
+      const reasoning = outcome.onlySent
+        ? `Sent once by enrolled computer ${executed.computer}; whether the app did anything with it was not checked.${
+          outcome.adopted ? " An earlier attempt sent it; not run again." : ""}`
+        : outcome.adopted
         ? `An earlier attempt already ran on enrolled computer ${executed.computer} and its signed settlement reports success; not run again.`
         : `Ran on enrolled computer ${executed.computer}; its signed settlement reports success.`;
       if (!await finishOwned({
