@@ -21,14 +21,16 @@ export const withFaultSource = <T>(source: FaultSource, fn: () => T): T => worki
 
 export const currentFaultSource = (): FaultSource | undefined => working.getStore();
 
-/** Header, query and body fields that name a person who is signed in some other way than through `req.auth`. */
-const CREDENTIAL = /token|ticket|api-?key|handle|caller|credential|secret|^(?:proxy-)?authorization$/i;
+/** Header, query and body fields that name a person, who is signed in some other way than through `req.auth` or not yet. */
+const CREDENTIAL = /e-?mail|token|ticket|api-?key|handle|caller|credential|secret|^(?:proxy-)?authorization$/i;
+/** Signing in and signing up: there is a person, and no account yet that could be asked. */
+const SIGN_IN = /^\/api\/v1\/(?:auth|sso)(?:[/?]|$)/i;
 const SESSION_COOKIE = /(?:^|;\s*)bv_(?:access|refresh)_token=/;
 
-function carriesCredential(req: Request): boolean {
+function hasPerson(req: Request): boolean {
   const names = [req.headers, req.query, req.body].flatMap((part: unknown) =>
     part && typeof part === "object" && !Buffer.isBuffer(part) ? Object.keys(part) : []);
-  return names.some((name) => CREDENTIAL.test(name)) || SESSION_COOKIE.test(req.headers.cookie ?? "");
+  return SIGN_IN.test(req.originalUrl) || names.some((name) => CREDENTIAL.test(name)) || SESSION_COOKIE.test(req.headers.cookie ?? "");
 }
 
 /** Work bound to a workspace, and every job of a queue, belongs to somebody. */
@@ -65,7 +67,7 @@ export function mayReport(source: FaultSource | undefined): boolean | Promise<bo
   if (source && "req" in source) {
     const { auth } = source.req;
     if (auth) return saidYes(auth.tenantId, async () => auth.userId);
-    return !carriesCredential(source.req) && !belongsToSomebody();
+    return !hasPerson(source.req) && !belongsToSomebody();
   }
   if (source) {
     // A run belongs to the person who started it. Any other job is a job for a workspace, with no person to ask.

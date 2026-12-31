@@ -80,6 +80,7 @@ api.post("/forget", (_req, res) => { forget(); res.sendStatus(204); });
 api.get("/refused", (_req, _res, next) => next(new AppError(409, "taken")));
 api.get("/fine", (_req, res) => { res.sendStatus(204); });
 app.use("/api/v1/stuff", api);
+app.get(["/api/v1/auth/*", "/api/v1/sso/*"], (_req, _res, next) => next(new Error("sign-in failed")));
 app.use(sentryErrorHandler);
 app.use(((_err, _req, res, _next) => { res.sendStatus(500); }) as express.ErrorRequestHandler);
 
@@ -90,7 +91,7 @@ const fail = async (headers: Record<string, string> = {}, extra: { query?: strin
   const answer = await fetch(`${base}/api/v1/stuff/things/acme-corp/fail?name=Ada%20Example${extra.query ?? ""}`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-forwarded-for": PRIVATE[3], "user-agent": "Ada Example Browser", cookie: "NEXT_LOCALE=tr", ...headers },
-    body: JSON.stringify({ email: PRIVATE[0], text: PRIVATE[2], ...extra.body }),
+    body: JSON.stringify({ note: PRIVATE[0], text: PRIVATE[2], ...extra.body }),
   });
   expect(answer.status).toBe(500);
 };
@@ -190,6 +191,18 @@ it("a fault in front of the request handler is asked about too", async () => {
   expect(await sent()).toEqual([]);
   await fetch(`${base}/early`);
   expect(await sent()).toHaveLength(1);
+});
+
+describe("a fault while somebody signs in or signs up", () => {
+  it.each(["/api/v1/auth/google/callback?code=1&state=2", "/api/v1/auth/login", "/api/v1/sso/start"])("is not sent: %s", async (path) => {
+    expect((await fetch(`${base}${path}`)).status).toBe(500);
+    expect(await sent()).toEqual([]);
+  });
+
+  it("is not sent from any other request that names an address", async () => {
+    await fail({}, { body: { email: PRIVATE[0] } });
+    expect(await sent()).toEqual([]);
+  });
 });
 
 describe("a fault of the server itself", () => {
