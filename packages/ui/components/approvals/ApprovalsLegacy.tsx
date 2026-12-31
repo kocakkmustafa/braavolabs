@@ -24,6 +24,7 @@ import { approvalMotion } from "../../lib/brandMotion";
 import { decideCard, oneTap, waitingLines } from "../../lib/approvalOpen";
 import { approvalTitle, contentCut, ownContent } from "../../lib/approvalReading";
 import ApprovalReading from "./ApprovalReading";
+import { focusIfLost } from "../../lib/focusLost";
 
 export default function ApprovalsLegacy() {
   const describeFailure = useLocalizedFailure();
@@ -47,6 +48,16 @@ export default function ApprovalsLegacy() {
   const noteRef = useRef<string | undefined>(undefined);
   // Karara bağlanmış kimlikler: tazeleme yanıtı onları listeye geri getirmesin (ApprovalCenter ile aynı kural).
   const committed = useRef<Set<string>>(new Set());
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const answered = useRef(false);
+  // The button of an answer goes off, then its card goes: the keyboard stays on the page.
+  useEffect(() => {
+    const title = heading.current;
+    if (!answered.current || !title || typeof document === "undefined") return;
+    title.tabIndex = -1; // only once it takes the focus: the page reads as it did
+    focusIfLost(title);
+  }, [loading, approvals.length]);
 
   const loadApprovals = useCallback(() => {
     if (!hydrated || !token) return;
@@ -81,7 +92,7 @@ export default function ApprovalsLegacy() {
       else if (!answer.card.onlyNo) setLook({ id, text: t(answer.say) });
       return { ran: false };
     },
-    onBusy: (_id, busy) => { setLoading(busy); if (busy) { setError(null); setLook(null); } },
+    onBusy: (_id, busy) => { setLoading(busy); if (busy) { answered.current = true; setError(null); setLook(null); } },
     onCommit: (id) => { committed.current.add(id); setLoad((prev) => approvalsRemove(prev, id)); },
     onSuccess: (decision) => decision === "APPROVED" ? sounds.success() : sounds.click(),
     onBlocked: (reason) => {
@@ -116,7 +127,7 @@ export default function ApprovalsLegacy() {
       <div className="bv-page-head mb-8">
         <div>
           <p className="bv-micro mb-1" style={{ color: "var(--bv-status-running)" }}>{uiText("mb2df3906a88c")}</p>
-          <h1 className="bv-headline text-on-surface">
+          <h1 ref={heading} className="bv-headline text-on-surface">
             {t("app.approvals.title")}
           </h1>
           <p className="bv-caption mt-1">{t("app.approvals.subtitle")}</p>

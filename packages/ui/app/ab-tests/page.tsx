@@ -11,6 +11,8 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 
 
 import { useEffect, useState } from "react";
+import Dialog from "../../components/Dialog";
+import Field from "../../components/Field";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { api } from "../../lib/api";
@@ -512,7 +514,9 @@ export default function AbTestsPage() {
           className="fixed inset-0 z-50 flex items-center justify-center p-4"
           style={{ background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)" }}
         >
-          <div
+          <Dialog
+            titleId="ab-new-title"
+            onClose={() => { setShowCreate(false); setCreateError(null); }}
             className="bv-glass bv-rise w-full max-w-[560px] p-6 max-h-[85vh] overflow-y-auto"
             style={{ borderRadius: 20, background: "var(--color-surface-container-low)" }}
           >
@@ -520,7 +524,7 @@ export default function AbTestsPage() {
             <div className="flex items-center justify-between mb-5">
               <div>
                 <p className="bv-micro mb-0.5" style={{ color: "var(--color-outline)" }}>{uiText("m6e8b2ac90efc")}</p>
-                <h3 className="bv-title" style={{ fontSize: 16 }}>{t("app.abTests.modalTitle")}</h3>
+                <h3 id="ab-new-title" className="bv-title" style={{ fontSize: 16 }}>{t("app.abTests.modalTitle")}</h3>
               </div>
               <button
                 onClick={() => setShowCreate(false)}
@@ -533,9 +537,10 @@ export default function AbTestsPage() {
 
             <div className="flex flex-col gap-4">
               {/* Name */}
-              <div>
-                <label className="bv-micro block mb-1.5">{t("app.abTests.fieldName")}</label>
+              <Field label={t("app.abTests.fieldName")}>
+                {(id) => (
                 <input
+                                  id={id}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder={t("app.abTests.fieldNamePlaceholder")}
@@ -547,12 +552,14 @@ export default function AbTestsPage() {
                     fontFamily: "inherit",
                   }}
                 />
-              </div>
+                )}
+              </Field>
 
               {/* Description */}
-              <div>
-                <label className="bv-micro block mb-1.5">{t("app.abTests.fieldDescription")}</label>
+              <Field label={t("app.abTests.fieldDescription")}>
+                {(id) => (
                 <input
+                                  id={id}
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
                   placeholder={t("app.abTests.fieldDescriptionPlaceholder")}
@@ -564,13 +571,15 @@ export default function AbTestsPage() {
                     fontFamily: "inherit",
                   }}
                 />
-              </div>
+                )}
+              </Field>
 
               {/* Company + Agent */}
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="bv-micro block mb-1.5">{t("app.abTests.fieldCompany")}</label>
+                <Field label={t("app.abTests.fieldCompany")}>
+                  {(id) => (
                   <select
+                                    id={id}
                     value={newCompanyId}
                     onChange={(e) => setNewCompanyId(e.target.value)}
                     className="w-full px-4 py-2.5 rounded-xl text-sm outline-none"
@@ -584,10 +593,12 @@ export default function AbTestsPage() {
                     <option value="">{t("app.abTests.selectCompany")}</option>
                     {companies.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
-                </div>
-                <div>
-                  <label className="bv-micro block mb-1.5">{t("app.abTests.fieldAgent")}</label>
+                  )}
+                </Field>
+                <Field label={t("app.abTests.fieldAgent")}>
+                  {(id) => (
                   <select
+                                    id={id}
                     value={newAgentId}
                     onChange={(e) => setNewAgentId(e.target.value)}
                     disabled={!newCompanyId}
@@ -603,13 +614,14 @@ export default function AbTestsPage() {
                     <option value="">{t("app.abTests.selectAgent")}</option>
                     {agents.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </select>
-                </div>
+                  )}
+                </Field>
               </div>
 
               {/* Variants */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="bv-micro">{t("app.abTests.variants")}</label>
+                  <span className="bv-micro">{t("app.abTests.variants")}</span>
                   <button
                     onClick={() => setVariants([...variants, {
                       name: `Variant ${String.fromCharCode(65 + variants.length)}`,
@@ -628,6 +640,8 @@ export default function AbTestsPage() {
                   {variants.map((v, i) => (
                     <div
                       key={i}
+                      role="group"
+                      aria-label={t("app.abTests.variantGroup", { n: i + 1 })}
                       className="rounded-xl p-3"
                       style={{
                         background: "rgba(255,255,255,0.02)",
@@ -636,6 +650,7 @@ export default function AbTestsPage() {
                     >
                       <div className="flex items-center gap-2 mb-2">
                         <input
+                          aria-label={t("app.abTests.fieldName")}
                           value={v.name}
                           onChange={(e) => { const nv = [...variants]; nv[i].name = e.target.value; setVariants(nv); }}
                           className="flex-1 px-3 py-1.5 rounded-lg text-xs outline-none"
@@ -648,6 +663,7 @@ export default function AbTestsPage() {
                         />
                         <div className="flex items-center gap-1">
                           <input
+                            aria-label={t("app.abTests.variantShare")}
                             type="number"
                             value={v.weight}
                             onChange={(e) => { const nv = [...variants]; nv[i].weight = parseInt(e.target.value) || 0; setVariants(nv); }}
@@ -672,6 +688,7 @@ export default function AbTestsPage() {
                         )}
                       </div>
                       <textarea
+                        aria-label={t("app.abTests.systemPromptPlaceholder")}
                         value={v.config.systemPrompt}
                         onChange={(e) => { const nv = [...variants]; nv[i].config.systemPrompt = e.target.value; setVariants(nv); }}
                         placeholder={t("app.abTests.systemPromptPlaceholder")}
@@ -688,6 +705,7 @@ export default function AbTestsPage() {
                       <div className="flex items-center gap-2 mt-2">
                         <span className="bv-micro">{t("app.abTests.temperature")}</span>
                         <input
+                          aria-label={t("app.abTests.temperature")}
                           type="range"
                           min="0"
                           max="2"
@@ -739,7 +757,7 @@ export default function AbTestsPage() {
                   : t("app.abTests.createTest")}
               </button>
             </div>
-          </div>
+          </Dialog>
         </div>
       )}
     </div>

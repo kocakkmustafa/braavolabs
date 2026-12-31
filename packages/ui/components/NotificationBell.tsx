@@ -138,7 +138,7 @@ function LegacyNotificationBell() {
   return (
     <div style={{ position: "fixed", top: 16, insetInlineEnd: "var(--bv-bell-inset)", zIndex: 100 }} onKeyDown={event => { if (event.key === "Escape" && open) { event.stopPropagation(); dismiss(); } }}>
       <button ref={button} type="button" onClick={() => setOpen(value => !value)}
-        aria-label={t("title")} aria-expanded={open} aria-controls={open ? panelId : undefined}
+        aria-label={count !== null && count > 0 ? `${t("title")}, ${t("pending", { count })}` : t("title")} aria-expanded={open} aria-controls={open ? panelId : undefined}
         style={{ width: 44, height: 44, borderRadius: 10, background: "var(--color-surface)", border: "1px solid var(--color-outline)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-on-surface)", position: "relative" }}>
         <span aria-hidden="true" className="material-symbols-outlined" style={{ fontSize: 18 }}>notifications</span>
         {count !== null && count > 0 && <span aria-hidden="true" className="bv-pill bv-pill-red" style={{ position: "absolute", top: -5, insetInlineEnd: -5, fontSize: 10 }}>{count > 9 ? `${formatNumber(9, locale)}+` : formatNumber(count, locale)}</span>}
