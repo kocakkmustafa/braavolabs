@@ -169,6 +169,18 @@ it("lets a person write as long as they like, but not leave the last question op
   expect(h.view()).toMatchObject({ state: "list", outcome: { failure: "changed" } });
 });
 
+it("counts the time also when the timer of a sleeping page has not run", async () => {
+  const h = await setup();
+  (await h.review()).choose("APPROVE");
+  const late = performance.now() + 1000;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(late);
+  h.stage("confirm").confirm();
+  clock.mockRestore();
+  await tick();
+  expect(h.decide).not.toHaveBeenCalled();
+  expect(h.view()).toMatchObject({ state: "list", outcome: { failure: "changed" } });
+});
+
 it("ignores the answer to a correction once the person has left", async () => {
   const h = await setup();
   h.propose();

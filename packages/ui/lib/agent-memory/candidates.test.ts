@@ -38,6 +38,7 @@ it("shows the text, asks twice, sends one decision and goes on to the next entry
   confirm.confirm();
   confirm.confirm();
   shown.choose("REJECT");
+  expect(h.view()).toEqual({ state: "loading" });
   await tick();
   expect(h.decide).toHaveBeenCalledOnce();
   expect(h.decide.mock.calls[0]!.slice(0, 3)).toEqual(["a", { version: "memory-consent.v1", review: proof.review, expiresAtMs: serverNowMs + 300_000 }, "APPROVE"]);
@@ -110,6 +111,18 @@ it("decides nothing after cancel, another sign-in or leaving", async () => {
     await tick();
     expect(h.decide).not.toHaveBeenCalled();
   }
+});
+
+it.each(["sign-in", "leave"])("shows nothing that arrives after %s", async cause => {
+  const h = await setup();
+  let finish!: (value: unknown) => void;
+  h.preview.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  h.at("review").skip();
+  await tick();
+  if (cause === "leave") h.waiting.dispose(); else h.here.now = false;
+  finish(review("b"));
+  await tick();
+  expect(h.view()).toEqual({ state: "loading" });
 });
 
 it("refuses a page that is no page", () => {
