@@ -188,6 +188,9 @@ const envShape = z.object({
   // GOZ-10: a customer's own evaluations (/bench/evaluations) on their own key.
   // Active only together with PROVIDER_SPEND_CAP; read from process.env per request.
   BENCH_TENANT_EVAL: z.string().optional(),
+  // MAL-05: at a spend limit of the customer a step goes on with a model on their own machine, if their chain has one.
+  // Active only together with PROVIDER_SPEND_CAP; read from process.env per call.
+  SPEND_CAP_LOCAL_FALLBACK: z.string().optional(),
   // EK4-06: measures CPU, stored media and notifications per tenant and day, and opens GET /quotas. Limits nothing.
   HOSTED_USAGE_METER: z.string().optional(),
   ENCRYPTION_KEY: z.string().min(32),

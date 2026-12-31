@@ -149,6 +149,16 @@ describe.skipIf(!hasTestDb)("EKP-03 c: dispatch on the run owner's own key", () 
     } finally { await f.dispose(); }
   }, 300_000);
 
+  it("stays refused at the budget although the company has a local model (MAL-05)", async () => {
+    const f = await setup({ companyBudgetUsd: 0 });
+    vi.stubEnv("SPEND_CAP_LOCAL_FALLBACK", "true");
+    try {
+      await f.db.userAIConfig.create({ data: { tenantId: f.tenantId, provider: "OLLAMA", model: "qwen3:8b", fallbackOrder: 1 } });
+      await refused(f.step(), /Provider spend blocked: company/);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally { await f.dispose(); }
+  }, 300_000);
+
   it("counts settled member spend of an earlier step in all six budget scopes", async () => {
     const f = await setup();
     try {
