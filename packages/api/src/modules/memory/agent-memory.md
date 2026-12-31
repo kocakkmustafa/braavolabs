@@ -20,3 +20,9 @@ A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `AP
 With `MEMORY_IN_PROMPT` a step that starts gets up to ten approved items, 6,000 characters at most, behind the fence for foreign data. The rights are those of the agent's own `recall_memory` call: the run was started by a member who is still in the company, and the agent lists the tool. So scheduled and webhook runs get nothing, and neither does a step with named reviewers, who did not read it. The run's activity names the items by id, never by text.
 
 A use (here and in `recall_memory`) counts `useCount` and `lastUsedAt` and leaves `updatedAt` alone, because an open correction is bound to the version it was written for.
+
+## The screens of the web
+
+`packages/ui/lib/agent-memory` holds the steps without a screen, `packages/ui/components/memory` draws them. A company page shows only what `GET /memory/options` opens; while nothing is open it is the page it was before. Every change needs a second press on a screen with the exact text. A button of an earlier state and an answer that comes after the person has left do nothing, and no decision is sent a second time by itself. The steps of a correction are the ones of the phone (its `lib/memoryEdit.ts`), so both change together.
+
+Refusals with a code the screens have a sentence for: `MEMORY_USE_REQUIRED` (no finished runs of two companies have used the item yet) and `MEMORY_EDIT_PENDING`.

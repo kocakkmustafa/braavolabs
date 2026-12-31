@@ -184,6 +184,81 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
     expect((await read(proposal.candidateId)).status).toBe("APPROVED");
   });
 
+  it("answers as the screens of the web expect: a yes, a new entry, a correction, its withdrawal and the way back", async () => {
+    const ui = "../../../../ui/lib/agent-memory";
+    const [reading, waiting, asking, open, capture] = await Promise.all([import(`${ui}/reader`), import(`${ui}/candidates`), import(`${ui}/capture`), import(`${ui}/options`), import("../../modules/memory/capture")]);
+    const actor = { tenantId: own.tenantId, userId }, { companyId } = own;
+    // What goes over the line, and nothing else.
+    const as = async (work: () => Promise<unknown>) => JSON.parse(JSON.stringify(await runWithTenant(own.tenantId, work)));
+    const page = (cursor: string | null) => ({ companyId, ...(cursor && { cursor }) });
+    const show = { select: { id: true, type: true, content: true, updatedAt: true } } as const;
+    const settled = <T extends { state: string }>(view: () => T) => vi.waitFor(() => { if (view().state === "loading" || (view() as any).editor?.stage === "busy") throw new Error("busy"); return view() as any; });
+    const preview = (id: string) => as(() => consents.memoryConsent(actor, id, { companyId, action: "PREVIEW" }));
+    const decide = (id: string, proof: object, action: string) => as(() => consents.memoryConsent(actor, id, { ...proof, companyId, action, confirmed: true }));
+
+    expect(open.parseOptions(await as(() => options.memoryOptions(actor, { companyId, runId: scope.runId })), companyId)).toMatchObject({ edit: true, recovery: true, asks: [{}, {}, {}] });
+
+    const port = { consent: (body: unknown) => as(() => capture.decideCapture(actor, body)), store: vi.fn((body: unknown) => as(() => capture.manualCapture(actor, body))) };
+    const { signal } = new AbortController();
+    const text = { companyId, type: "PROCEDURAL", content: " Answer\n  within a day. " };
+    await expect(asking.writeMemory(port, text, false, signal)).rejects.toThrow();
+    await expect(port.store({ ...text, captureRevision: randomUUID() })).rejects.toMatchObject({ statusCode: 403 });
+    expect(await db.memoryItem.count({ where: { companyId } })).toBe(0);
+    await asking.writeMemory(port, text, true, signal);
+    const written = await db.memoryItem.findFirstOrThrow({ where: { companyId } });
+    expect(written).toMatchObject({ content: text.content, type: "PROCEDURAL", status: "CANDIDATE" });
+    const ask = { companyId, runId: scope.runId, ask: { origin: "store_memory", type: "SEMANTIC" } };
+    const yes = await asking.answerConsent(port, ask, await asking.readConsent(port, ask, signal), true, signal);
+    expect((await asking.answerConsent(port, ask, yes, false, signal)).state).toBe("REVOKE");
+
+    let candidate: any = { state: "loading" };
+    const review = waiting.candidateReview({ companyId, valid: () => true, publish: (next: unknown) => { candidate = next; },
+      port: { page: (cursor: string | null) => as(() => consents.pendingCandidates(actor, page(cursor))), preview, decide } });
+    await review.load();
+    expect(candidate).toMatchObject({ state: "review", item: { id: written.id, content: text.content } });
+    candidate.choose("APPROVE");
+    candidate.confirm();
+    expect(await settled(() => candidate)).toMatchObject({ state: "review", outcome: { failure: "useRequired" } });
+    candidate.choose("REJECT");
+    candidate.confirm();
+    expect(await settled(() => candidate)).toEqual({ state: "empty", outcome: { done: "REJECT" } });
+
+    const old = await item("Our colour is red.", { status: "DEPRECATED" });
+    const saved = await item("Our colour is blue.");
+    await db.memoryItem.update({ where: { id: saved.id }, data: { editParentId: old.id, editParentAt: old.updatedAt, editProposerId: userId, promotedAt: new Date(), updatedAt: saved.updatedAt } });
+    let view: any = { state: "loading" };
+    const reader = reading.savedReader(companyId, {
+      list: () => as(() => db.memoryItem.findMany({ where: { companyId, status: "APPROVED" }, ...show })),
+      detail: (id: string) => as(() => db.memoryItem.findFirst({ where: { companyId, id }, ...show })),
+      edits: { preview, decide, edit: (id: string, body: unknown) => as(() => edits.editMemory(actor, id, body)),
+        recovery: { pending: (cursor: string | null) => as(() => edits.pendingEdits(actor, page(cursor))), previous: (id: string) => as(() => edits.previousEdit(actor, id, { companyId })) } },
+    }, () => true, (next: unknown) => { view = next; });
+    const start = async () => { if (view.state !== "list") await reader.list(); await reader.open(view, saved.id); };
+    const end = async (...presses: ((editor: any) => void)[]) => { for (const press of presses) { press(view.editor); await settled(() => view); } };
+    const confirm = (editor: any) => editor.confirm();
+    await start();
+    await end(editor => editor.propose("Our colour is green."), confirm, editor => editor.withdraw(), confirm);
+    expect(view).toMatchObject({ state: "list", rows: [{ id: saved.id }], outcome: { done: "UNDO" } });
+    await start();
+    await end(editor => editor.propose("Our colour is grey."), confirm);
+    // A second one is refused with its reason; the first is found again and turned down.
+    await reader.list();
+    await start();
+    await end(editor => editor.propose("Our colour is white."), confirm);
+    expect(view.outcome).toEqual({ failure: "editPending" });
+    await reader.pending(view);
+    await reader.open(view, saved.id);
+    expect(view.editor).toMatchObject({ stage: "review", content: "Our colour is grey." });
+    await end(editor => editor.choose("REJECT"), confirm);
+    expect(view.outcome).toEqual({ done: "REJECT" });
+    await start();
+    await end(editor => editor.previous());
+    expect(view.editor).toMatchObject({ stage: "confirm", action: "RESTORE", content: "Our colour is red." });
+    await end(confirm);
+    expect(view.editor).toMatchObject({ stage: "pending", content: "Our colour is red." });
+    expect(await read(saved.id)).toMatchObject({ status: "APPROVED", content: "Our colour is blue." });
+  });
+
   describe("what a client may show", () => {
     const ask = (query: object = {}, actor = { tenantId: own.tenantId, userId }) =>
       runWithTenant(own.tenantId, () => options.memoryOptions(actor, { companyId: own.companyId, ...query }));

@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
+  owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
+  reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
+  whether its agents may keep something: one entry, five minutes, can be taken back. A step that starts
+  can get up to ten approved entries of its own workspace. `GET /memory/options` says which parts are
+  open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
+  there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
 - **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
   yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner

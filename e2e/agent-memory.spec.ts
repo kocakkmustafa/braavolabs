@@ -1,0 +1,261 @@
+import { test, expect, type Page, type Route } from "@playwright/test";
+import { UI } from "./ports";
+
+/** SOH-06, SOH-07: the memory of a workspace on its page, and the question a run asks before it keeps something. The API is answered in the browser. */
+const isApi = (url: URL) => url.pathname.startsWith("/api/v1/") && (url.hostname === "api.operator.example" || url.host === "localhost:8080");
+const at = "2026-01-02T03:04:05.000Z";
+type Entry = { id: string; type: string; content: string; updatedAt: string; status: string; parentId?: string };
+const entry = (id: string, content: string, more: Partial<Entry> = {}): Entry => ({ id, type: "SEMANTIC", content, updatedAt: at, status: "APPROVED", ...more });
+const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const ALL = { read: true, review: true, edit: true, capture: true, recovery: true };
+
+/** A small stand-in for modules/memory: it keeps the rows, checks what the real one checks about the person's yes, and writes down every change. */
+function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
+  const writes: Record<string, unknown>[] = [];
+  const consents = new Map<string, { state: string; revision: string | null; expiresAtMs: number; candidate?: string }>();
+  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined };
+  let count = 0;
+  function answer(path: string, query: URLSearchParams, body: Record<string, any> | null): [number, unknown] {
+    const missing: [number, unknown] = [404, { error: "x" }];
+    if (!options) return missing;
+    const show = ({ id, type, content, updatedAt }: Entry) => ({ id, type, content, updatedAt });
+    if (path === "/memory/options") return [200, { version: "memory-options.v1", companyId: "c1", read: false, review: false, edit: false, capture: false, recovery: false, ...options, asks: query.get("runId") ? state.asks : [] }];
+    if (body) writes.push({ path, ...body });
+    if (body && state.refuse && body.action !== "PREVIEW" && body.action !== "STATUS") { const { status, code } = state.refuse; state.refuse = undefined; return [status, { error: "x", code }]; }
+    if (path === "/memory/capture-consent") {
+      const key = [body!.origin, body!.type, body!.runId].join();
+      const before = consents.get(key) ?? { state: "NONE", revision: null, expiresAtMs: 0 };
+      if (body!.action !== "STATUS") {
+        if (body!.confirmed !== true || body!.revision !== before.revision) return [409, { error: "x" }];
+        consents.set(key, { state: body!.action, revision: uuid(++count), expiresAtMs: body!.action === "ACCEPT" ? Date.now() + 300_000 : 0, candidate: body!.candidate?.content });
+      }
+      const { candidate: _hidden, ...now } = consents.get(key) ?? before;
+      return [200, { version: "memory-capture.v1", ...now }];
+    }
+    if (path === "/memory" && body) {
+      const yes = consents.get(["manual", body.type, undefined].join());
+      if (yes?.state !== "ACCEPT" || yes.revision !== body.captureRevision || yes.candidate !== body.content) return [403, { error: "x" }];
+      yes.state = "USED";
+      rows.push(entry(`new${++count}`, body.content, { type: body.type, status: "CANDIDATE" }));
+      return [201, { memoryId: `new${count}`, type: body.type, status: "CANDIDATE" }];
+    }
+    if (path === "/memory") return [200, rows.filter(row => row.status === "APPROVED").map(show)];
+    if (path === "/memory/candidates/pending") return [200, { version: "memory-candidates.v1", items: rows.filter(row => row.status === "CANDIDATE" && !row.parentId).map(({ id }) => ({ id })).sort((a, b) => a.id < b.id ? -1 : 1), nextCursor: null }];
+    if (path === "/memory/edits/pending") return [200, { version: "memory-edit.v1", items: rows.filter(row => row.status === "CANDIDATE" && row.parentId).map(row => ({ id: row.parentId, candidateId: row.id, status: "CANDIDATE" })), nextCursor: null }];
+    const [, , id, part] = path.split("/");
+    const row = rows.find(one => one.id === id);
+    if (!row) return missing;
+    if (part === "edit" && !body) {
+      const old = rows.find(one => one.status === "DEPRECATED" && one.id === "old");
+      return old ? [200, { version: "memory-edit.v1", id, updatedAt: row.updatedAt, previous: { id: old.id, updatedAt: old.updatedAt, content: old.content } }] : missing;
+    }
+    if (part === "edit") {
+      const change = (candidate: Entry) => ({ version: "memory-edit.v1", id, candidateId: candidate.id, status: candidate.status });
+      if (body!.action === "UNDO") { const open = rows.find(one => one.id === body!.candidateId)!; open.status = "DEPRECATED"; return [200, change(open)]; }
+      const content = body!.action === "RESTORE" ? rows.find(one => one.id === body!.previousId)!.content : body!.content;
+      rows.push(entry(`edit${++count}`, content, { type: row.type, status: "CANDIDATE", parentId: id }));
+      return [200, change(rows.at(-1)!)];
+    }
+    if (part === "consent") {
+      const version = row.parentId ? "memory-replacement.v1" : "memory-consent.v1";
+      if (body!.action === "PREVIEW") {
+        const now = Date.now(), parent = rows.find(one => one.id === row.parentId);
+        return [200, { version, serverNowMs: now, expiresAtMs: now + 300_000, review: "a".repeat(64), item: { ...show(row), companyId: "c1", confidence: 0.5 }, ...(parent ? { replaces: { id: parent.id, updatedAt: parent.updatedAt } } : {}) }];
+      }
+      row.status = body!.action === "APPROVE" ? "APPROVED" : "DEPRECATED";
+      if (row.parentId && row.status === "APPROVED") rows.find(one => one.id === row.parentId)!.status = "DEPRECATED";
+      return [200, { version, id, status: row.status }];
+    }
+    return row.status === "APPROVED" ? [200, show(row)] : missing;
+  }
+  return { answer, writes, rows, consents, state };
+}
+
+async function open(page: Page, server: ReturnType<typeof memoryServer>, path: string, runDetail?: () => unknown) {
+  await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+  await page.addInitScript(() => {
+    localStorage.setItem("cookie_consent", "essential-only");
+    localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme: "light" }, version: 0 }));
+  });
+  await page.route(isApi, async (route: Route) => {
+    const req = route.request(), url = new URL(req.url());
+    const cors = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "authorization,content-type,x-requested-with,x-client-locale,accept-language", "access-control-allow-methods": "GET,POST" };
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const json = (status: number, data: unknown) => route.fulfill({ status, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(data) });
+    const to = url.pathname.replace(/^\/api\/v1/, "");
+    if (to === "/companies/c1") return json(200, { id: "c1", name: "Synthetic", status: "ACTIVE", agents: [], pipelines: [] });
+    if (to === "/runs/r1" && runDetail) return json(200, runDetail());
+    if (to.startsWith("/memory")) return json(...server.answer(to, url.searchParams, req.method() === "POST" ? req.postDataJSON() as Record<string, unknown> : null));
+    return json(200, req.method() === "GET" ? [] : {});
+  });
+  await page.goto(`${UI}${path}`);
+}
+async function openMemory(page: Page, server: ReturnType<typeof memoryServer>) {
+  await open(page, server, "/companies/c1");
+  await page.getByRole("button", { name: "Memory", exact: true }).or(page.getByRole("tab", { name: "Memory", exact: true })).click();
+}
+const press = (page: Page, part: string, name: string | RegExp) => page.getByTestId(part).getByRole("button", { name, exact: true }).click();
+const noSideways = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+test("the page is as it was while the server offers nothing", async ({ page }) => {
+  for (const options of [null, {}]) {
+    const server = memoryServer(options);
+    await openMemory(page, server);
+    await expect(page.getByText("Workspace Memory")).toBeVisible();
+    await expect(page.getByTestId("saved-memory")).toHaveCount(0);
+    await expect(page.getByTestId("write-memory")).toHaveCount(0);
+    expect(server.writes).toEqual([]);
+    await page.unrouteAll();
+  }
+});
+
+test("a correction is proposed, withdrawn, proposed again and takes the place of the entry, on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer(ALL, [entry("m1", `Old text ${"x".repeat(200)}`)]);
+  await openMemory(page, server);
+  const saved = page.getByTestId("saved-memory");
+  await saved.getByRole("button", { name: /Old text/ }).click();
+  const field = saved.getByRole("textbox", { name: "New text" });
+  await expect(saved.getByRole("button", { name: "Propose edit" })).toBeDisabled();
+  await field.fill("New text");
+  await noSideways(page);
+  await press(page, "saved-memory", "Propose edit");
+  expect(server.writes).toEqual([]);
+  // The pressed button is gone; the keyboard is still in this part of the page.
+  await expect(saved).toBeFocused();
+  await press(page, "saved-memory", "Propose edit");
+  await press(page, "saved-memory", "Withdraw pending proposal");
+  await press(page, "saved-memory", "Withdraw pending proposal");
+  await expect(saved.getByRole("status")).toHaveText("The proposal was withdrawn.");
+  await expect(saved.getByRole("button", { name: /Old text/ })).toBeVisible();
+
+  await saved.getByRole("button", { name: /Old text/ }).click();
+  // What was written is still there.
+  await expect(field).toHaveValue("New text");
+  await press(page, "saved-memory", "Propose edit");
+  await press(page, "saved-memory", "Propose edit");
+  await press(page, "saved-memory", "Review replacement");
+  await press(page, "saved-memory", "Replace saved version");
+  expect(server.writes.filter(write => write.action === "APPROVE")).toEqual([]);
+  await press(page, "saved-memory", "Replace saved version");
+  await expect(saved.getByRole("status")).toHaveText("The saved version was replaced.");
+  await expect(saved.getByRole("button", { name: /New text/ })).toBeVisible();
+  await expect(saved.getByRole("button", { name: /Old text/ })).toHaveCount(0);
+  expect(server.writes.map(write => write.action)).toEqual(["PROPOSE", "UNDO", "PROPOSE", "PREVIEW", "APPROVE"]);
+});
+
+test("the earlier version comes back by a proposal, and an open one is found again", async ({ page }) => {
+  const server = memoryServer(ALL, [entry("m1", "Now"), entry("old", "Before", { status: "DEPRECATED" })]);
+  await openMemory(page, server);
+  const saved = page.getByTestId("saved-memory");
+  await saved.getByRole("button", { name: /Now/ }).click();
+  await press(page, "saved-memory", "Previous saved version");
+  await expect(saved.getByTestId("memory-text").last()).toHaveText("Before");
+  await press(page, "saved-memory", "Propose restoring this version");
+  await expect(saved.getByRole("button", { name: "Review replacement" })).toBeVisible();
+  expect(server.writes.at(-1)).toMatchObject({ action: "RESTORE", previousId: "old", previousUpdatedAt: at });
+  expect(server.writes.at(-1)).not.toHaveProperty("content");
+  await press(page, "saved-memory", "Back to the list");
+  await press(page, "saved-memory", "My pending proposals");
+  await press(page, "saved-memory", "Proposal 1");
+  await press(page, "saved-memory", "Reject proposal");
+  await press(page, "saved-memory", "Reject proposal");
+  await expect(saved.getByRole("status")).toHaveText("The proposal was rejected.");
+  await expect(saved.getByRole("button", { name: /Now/ })).toBeVisible();
+});
+
+test("a refusal says why and changes nothing", async ({ page }) => {
+  const server = memoryServer({ ...ALL, capture: false }, [entry("m1", "Saved"), entry("w1", "Waiting", { status: "CANDIDATE" })]);
+  await openMemory(page, server);
+  const saved = page.getByTestId("saved-memory"), waiting = page.getByTestId("memory-candidates");
+  await saved.getByRole("button", { name: /Saved/ }).click();
+  await saved.getByRole("textbox").fill("Changed");
+  await press(page, "saved-memory", "Propose edit");
+  server.state.refuse = { status: 409, code: "MEMORY_EDIT_PENDING" };
+  await press(page, "saved-memory", "Propose edit");
+  await expect(saved.getByRole("alert")).toContainText("already has an open proposal");
+  await expect(waiting.getByTestId("memory-text")).toHaveText("Waiting");
+  await press(page, "memory-candidates", "Allow use in replies");
+  server.state.refuse = { status: 409, code: "MEMORY_USE_REQUIRED" };
+  await press(page, "memory-candidates", "Allow use in replies");
+  await expect(waiting.getByRole("alert")).toContainText("only after finished runs");
+  await expect(waiting.getByTestId("memory-text")).toHaveText("Waiting");
+  expect(server.rows.map(row => row.status)).toEqual(["APPROVED", "CANDIDATE"]);
+});
+
+test("a text is kept only after a yes to it, then waits, and is allowed or not", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer(ALL);
+  await openMemory(page, server);
+  const write = page.getByTestId("write-memory"), waiting = page.getByTestId("memory-candidates");
+  await expect(waiting).toContainText("Nothing is waiting.");
+  await write.getByLabel("Kind").selectOption("PROCEDURAL");
+  await write.getByLabel("Text", { exact: true }).fill("First line\n  second line");
+  await press(page, "write-memory", "Check the text");
+  await expect(write).toContainText("Kind: Way of working");
+  await noSideways(page);
+  expect(server.writes).toEqual([]);
+  await press(page, "write-memory", "Cancel");
+  await expect(write.getByLabel("Text", { exact: true })).toHaveValue("First line\n  second line");
+  expect(server.writes).toEqual([]);
+  await press(page, "write-memory", "Check the text");
+  await press(page, "write-memory", "Keep this text");
+  await expect(write.getByRole("status")).toContainText("waiting for a review");
+  expect(server.writes.slice(0, 3)).toMatchObject([{ action: "STATUS" }, { action: "ACCEPT", confirmed: true, candidate: { content: "First line\n  second line" } }, { path: "/memory", content: "First line\n  second line" }]);
+  await expect(waiting.getByTestId("memory-text")).toHaveText("First line\n  second line");
+  await press(page, "memory-candidates", "Allow use in replies");
+  await press(page, "memory-candidates", "Allow use in replies");
+  await expect(waiting.getByRole("status")).toContainText("Allowed.");
+  await expect(page.getByTestId("saved-memory").getByRole("button", { name: /First line/ })).toBeVisible();
+});
+
+test("a lost answer is told as not certain and is not sent again", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  await openMemory(page, server);
+  const write = page.getByTestId("write-memory");
+  await expect(page.getByTestId("saved-memory")).toHaveCount(0);
+  await write.getByLabel("Text", { exact: true }).fill("Note");
+  await press(page, "write-memory", "Check the text");
+  server.state.refuse = { status: 500 };
+  await press(page, "write-memory", "Keep this text");
+  await expect(write.getByRole("alert")).toContainText("not certain");
+  await expect(write.getByLabel("Text", { exact: true })).toHaveValue("Note");
+  expect(server.writes).toHaveLength(2);
+});
+
+const run = (toolCalls: unknown[] = []) => ({ id: "r1", companyId: "c1", status: "RUNNING", costUsd: 0, error: null, createdAt: at, startedAt: at, completedAt: null, approvals: [],
+  pipeline: { id: "p1", name: "Synthetic flow", company: { id: "c1", name: "Synthetic" } }, steps: [{ id: "s1", name: "Write", status: "RUNNING", stepIndex: 0, costUsd: 0, reasoning: "", input: {}, output: null, toolCalls }] });
+
+for (const path of ["/runs/r1", "/runs/r1?view=classic", "/companies/c1/runs/r1"]) {
+  test(`a run asks before it keeps something, and the yes can be taken back (${path})`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const server = memoryServer({ capture: true });
+    server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }, { origin: "generate_icp", type: "SEMANTIC" }];
+    await open(page, server, path, () => run([{ id: "t1", toolName: "store_memory", status: "FAILED", error: "Memory capture requires current consent" }]));
+    const ask = page.getByTestId("run-memory-ask");
+    await expect(ask.getByTestId("memory-refused")).toBeVisible();
+    const button = ask.getByRole("button", { name: "Allow once A fact" });
+    await expect(button).toBeVisible();
+    await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+    await noSideways(page);
+    expect(server.writes.every(write => write.action === "STATUS")).toBe(true);
+    await button.focus();
+    await page.keyboard.press("Enter");
+    const back = ask.getByRole("button", { name: "Take back A fact" });
+    await expect(back).toBeFocused();
+    await expect(ask.getByRole("status").first()).toContainText("Allowed until");
+    expect(server.writes.filter(write => write.action !== "STATUS")).toMatchObject([{ action: "ACCEPT", confirmed: true, origin: "store_memory", type: "SEMANTIC", runId: "r1", revision: null }]);
+    await back.click();
+    await expect(button).toBeVisible();
+    expect(server.consents.get("store_memory,SEMANTIC,r1")?.state).toBe("REVOKE");
+    expect(server.consents.has("generate_icp,SEMANTIC,r1")).toBe(false);
+  });
+}
+
+test("a run has no question when the server names none", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await page.waitForLoadState("networkidle").catch(() => undefined);
+  await expect(page.getByTestId("run-memory-ask")).toHaveCount(0);
+});
