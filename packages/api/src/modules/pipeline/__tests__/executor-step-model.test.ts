@@ -44,11 +44,13 @@ vi.mock("../../../services/takeover-config", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/takeover-config")>();
   return { ...actual, resolveTakeoverConfig: async () => ({ provider: "OLLAMA", model: "gemma3:4b", apiKey: "", baseUrl: "http://gpu:11434/v1" }) };
 });
-const gatePassed = vi.hoisted(() => ({ value: false }));
+const gatePassed = vi.hoisted(() => ({ value: false as boolean | "signed" }));
+const savedNote = vi.hoisted(() => vi.fn(async (_step: unknown) => ""));
+vi.mock("../../memory/prompt-memory", () => ({ savedMemoryNote: savedNote }));
 vi.mock("../step-approval", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../step-approval")>();
   return { ...actual, requireStepApproval: async (i: Parameters<typeof actual.requireStepApproval>[0]) =>
-    gatePassed.value ? { proceed: true, gated: true } : actual.requireStepApproval(i) };
+    gatePassed.value ? { proceed: true, gated: true, ...(gatePassed.value === "signed" ? { signed: { models: [], connectors: [] } as never } : {}) } : actual.requireStepApproval(i) };
 });
 vi.mock("../../run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 
@@ -168,6 +170,32 @@ describe("executor → Step configuration in the prompt (EKP-08 c)", () => {
       stepId: "", status: "FAILED", reasoning: "Ordered review cannot authorize execution" });
     expect(runAgentLoopMock).not.toHaveBeenCalled();
     expect(runStepCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("executor → saved memory in the prompt (SOH-06)", () => {
+  const sent = () => runAgentLoopMock.mock.calls[0][0].userMessage as string;
+  beforeEach(() => {
+    savedNote.mockResolvedValueOnce("SAVED NOTE");
+    runAgentLoopMock.mockResolvedValue(loopResult({}));
+  });
+  afterEach(() => { savedNote.mockReset().mockResolvedValue(""); });
+  it("asks for the step's own company, run and row, and puts the note last", async () => {
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(savedNote.mock.calls).toEqual([[{ tenantId: "tenant-1", companyId: "co-1", runId: "run-1", runStepId: "rs-1" }]]);
+    expect(sent()).toMatch(/\n\nSAVED NOTE$/);
+  });
+  it("never in a step with named reviewers, who did not read it", async () => {
+    gatePassed.value = "signed";
+    await executeStep("run-1", { ...STEP_DEF, config: { orderedApprovers: ["reviewer-1"] } } as any, 0, {});
+    expect(runAgentLoopMock).toHaveBeenCalledTimes(1);
+    expect(savedNote).not.toHaveBeenCalled();
+  });
+  it.each([[[{ role: "user", content: "p" }], 0], [[], 1]])("after a handoff only when there is nothing to go on with (%j)", async (messages, asked) => {
+    handoffFindFirst.mockImplementation(async (q: any) => q?.where?.status === "CLAIMED"
+      ? { id: "hl-1", stepIndex: 0, status: "CLAIMED", fromProvider: "ANTHROPIC", contextSummary: "x", checkpoint: { messages, turn: 0 } } : null);
+    await executeStep("run-1", STEP_DEF, 0, {});
+    expect(savedNote).toHaveBeenCalledTimes(asked);
   });
 });
 

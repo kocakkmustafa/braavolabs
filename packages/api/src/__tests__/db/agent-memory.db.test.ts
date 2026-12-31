@@ -5,6 +5,9 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from 
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 
 bindEnvToTestDb();
+const loop = vi.hoisted(() => vi.fn());
+vi.mock("../../modules/agent/claude", async importOriginal => ({
+  ...await importOriginal<typeof import("../../modules/agent/claude")>(), runAgentLoop: (...a: unknown[]) => loop(...a) }));
 const SWITCHES = ["MEMORY_IN_PROMPT", "MEMORY_CAPTURE_ASK", "MEMORY_CONSENT", "MEMORY_SAVED_READ", "MEMORY_SAVED_EDIT", "MEMORY_EDIT_RECOVERY"];
 
 describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () => {
@@ -127,6 +130,30 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
       expect(await note()).not.toContain("LLL");
       expect((await read(long.id)).useCount).toBe(0);
     });
+  });
+
+  it("reaches the model when a step starts, and is not said again when the step goes on", async () => {
+    await item("We write short sentences.");
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    const { executeStep } = await import("../../modules/pipeline/executor");
+    const { ApprovalPauseInterrupt } = await import("../../modules/agent/claude");
+    const runId = await manualRun();
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    const step = () => worker(() => executeStep(runId, { name: "write", agentRole: "writer", order: 0 }, 0, {}));
+    const approval = await db.approval.create({ data: { runId, type: "SPEND", status: "APPROVED", description: "gate", tenantId: own.tenantId, metadata: { toolName: "paid_x", input: {} } } });
+    type Params = { userMessage: string; resumeMessages?: { content?: string }[]; govContext: { runStepId: string } };
+    loop.mockReset().mockImplementationOnce(async (p: Params) => {
+      await db.runStep.update({ where: { id: p.govContext.runStepId }, data: { transcript: {
+        messages: [{ role: "user", content: p.userMessage }, { role: "assistant", content: "waiting" }], turn: 1, toolUseMode: "native", costSoFarUsd: 0, systemPromptHash: "h", truncated: false } } });
+      throw new ApprovalPauseInterrupt(runId, [approval.id], 0);
+    }).mockResolvedValueOnce({ finalContent: "ok", turns: [], totalInputTokens: 1, totalOutputTokens: 1, totalCostUsd: 0, totalToolCalls: 0 });
+    expect((await step()).status).toBe("INTERRUPTED");
+    expect((await step()).status).toBe("COMPLETED");
+    const [first, second] = loop.mock.calls.map(call => call[0] as Params);
+    expect(first!.userMessage).toMatch(/Provide your final output[\s\S]*\n\nSaved memory of this company[\s\S]*We write short sentences\./);
+    expect(second!.resumeMessages![0]!.content).toBe(first!.userMessage);
+    expect(second!.userMessage).not.toContain("Saved memory");
+    expect(await db.activityLog.count({ where: { tenantId: own.tenantId, action: "memory.used" } })).toBe(1);
   });
 
   it("a use leaves an open correction open: it can still be approved", async () => {
