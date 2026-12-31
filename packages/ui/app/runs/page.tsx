@@ -216,20 +216,20 @@ export default function RunsPage() {
         {/* ── Runs table card ── */}
         <section className="bv-glass bv-panel" style={{ padding: 0, overflow: "hidden" }}>
           {/* Table */}
-          <div className="bv-runs-table" role="table">
+          <div className="bv-runs-table" role={loaded && !loadFailed && filtered.length > 0 ? "table" : undefined} aria-label={loaded && !loadFailed && filtered.length > 0 ? t("app.runsList.colPipeline") : undefined}>
             {/* Header */}
             <div className="bv-runs-row bv-runs-head" role="row" style={{ padding: "12px 20px" }}>
-              <span>
+              <span role="columnheader">
                 <span className="material-symbols-outlined" aria-hidden style={{ fontSize: 12, marginInlineEnd: 6 }}>
                   play_circle
                 </span>
                 {t("app.runsList.colPipeline")}
               </span>
-              <span>{t("app.runsList.colCompany")}</span>
-              <span>{t("app.runsList.colStatus")}</span>
-              <span>{t("app.runsList.colStarted")}</span>
-              <span>{t("app.runsList.colSteps")}</span>
-              <span style={{ textAlign: "end" }}>{t("app.runsList.colSpend")}</span>
+              <span role="columnheader">{t("app.runsList.colCompany")}</span>
+              <span role="columnheader">{t("app.runsList.colStatus")}</span>
+              <span role="columnheader">{t("app.runsList.colStarted")}</span>
+              <span role="columnheader">{t("app.runsList.colSteps")}</span>
+              <span role="columnheader" style={{ textAlign: "end" }}>{t("app.runsList.colSpend")}</span>
             </div>
 
             {/* Body */}
@@ -270,15 +270,10 @@ export default function RunsPage() {
             ) : (
               <div className="bv-stagger" style={{ padding: "0 8px 8px" }}>
                 {filtered.map((r) => (
-                  <Link
-                    key={r.id}
-                    href={`/runs/${r.id}`}
-                    role="row"
-                    className="bv-runs-row"
-                    style={{ textDecoration: "none", padding: "13px 12px", borderRadius: 10 }}
-                  >
+                  <div key={r.id} role="row" className="bv-runs-row" style={{ textDecoration: "none", padding: "13px 12px", borderRadius: 10 }}>
                     {/* Pipeline name + id */}
-                    <span className="bv-runs-pipeline">
+                    <span role="cell">
+                    <Link href={`/runs/${r.id}`} className="bv-runs-pipeline bv-runs-link">
                       <span
                         className="material-symbols-outlined"
                         aria-hidden
@@ -311,21 +306,22 @@ export default function RunsPage() {
                           {r.id.slice(0, 12)}
                         </span>
                       </span>
+                    </Link>
                     </span>
 
                     {/* Company */}
-                    <span className="bv-runs-company">
+                    <span role="cell" className="bv-runs-company">
                       {r.companyName ?? r.pipeline?.companyName ?? "—"}
                     </span>
 
                     {/* Status */}
-                    <span>
+                    <span role="cell">
                       <StatusLabel status={(r.status ?? "running").toLowerCase()} />
                       <RunPlace run={r} />
                     </span>
 
                     {/* Started */}
-                    <span className="bv-runs-started">
+                    <span role="cell" className="bv-runs-started">
                       {r.startedAt ?? r.createdAt
                         ? timeAgo(r.startedAt ?? r.createdAt!, relativeLocale)
                         : t("app.runsList.queued")}
@@ -354,7 +350,7 @@ export default function RunsPage() {
                     >
                       {displayFormat.usd(r.costUsd)}
                     </span>
-                  </Link>
+                  </div>
                 ))}
               </div>
             )}

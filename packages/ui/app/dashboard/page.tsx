@@ -461,15 +461,15 @@ function RecentRunsPanel(props: {
         ))}
       </div>
 
-      <div className="bv-runs-table" role="table" aria-label={uiText("mef4047de09c7")}>
+      <div className="bv-runs-table" role={loaded && runs.length > 0 ? "table" : undefined} aria-label={loaded && runs.length > 0 ? uiText("mef4047de09c7") : undefined}>
         {/* header row */}
         <div className="bv-runs-row bv-runs-head" role="row">
-          <span>{uiText("m9332d1be8fe2")}</span>
-          <span>{uiText("m098593629f8e")}</span>
-          <span>{uiText("m286c98c9029c")}</span>
-          <span>{uiText("m207013f4c387")}</span>
-          <span>{uiText("md1d31b068fc2")}</span>
-          <span style={{ textAlign: "end" }}>{uiText("m701b95d1d46a")}</span>
+          <span role="columnheader">{uiText("m9332d1be8fe2")}</span>
+          <span role="columnheader">{uiText("m098593629f8e")}</span>
+          <span role="columnheader">{uiText("m286c98c9029c")}</span>
+          <span role="columnheader">{uiText("m207013f4c387")}</span>
+          <span role="columnheader">{uiText("md1d31b068fc2")}</span>
+          <span role="columnheader" style={{ textAlign: "end" }}>{uiText("m701b95d1d46a")}</span>
         </div>
 
         {!loaded ? (
@@ -485,15 +485,10 @@ function RecentRunsPanel(props: {
             {runs.slice(0, 8).map((r) => {
               const st = (r.status ?? "").toLowerCase();
               return (
-                <Link
-                  key={r.id}
-                  href={`/runs/${r.id}`}
-                  role="row"
-                  className="bv-runs-row"
-                  style={{ textDecoration: "none" }}
-                >
+                <div key={r.id} role="row" className="bv-runs-row" style={{ textDecoration: "none" }}>
                   {/* pipeline */}
-                  <span className="bv-runs-pipeline">
+                  <span role="cell">
+                  <Link href={`/runs/${r.id}`} className="bv-runs-pipeline bv-runs-link">
                     <span className="material-symbols-outlined" aria-hidden>account_tree</span>
                     <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                       <span
@@ -511,25 +506,26 @@ function RecentRunsPanel(props: {
                         {r.id.slice(0, 12)}
                       </span>
                     </span>
+                  </Link>
                   </span>
                   {/* company */}
-                  <span className="bv-runs-company">{companyNameOf(r)}</span>
+                  <span role="cell" className="bv-runs-company">{companyNameOf(r)}</span>
                   {/* status */}
-                  <span>
+                  <span role="cell">
                     <StatusLabel status={st as Lowercase<RunStatus>} />
                     <RunPlace run={r} />
                   </span>
                   {/* started */}
-                  <span className="bv-runs-started">{runStartedRel(r, relativeLocale)}</span>
+                  <span role="cell" className="bv-runs-started">{runStartedRel(r, relativeLocale)}</span>
                   {/* steps with dot-track */}
-                  <span>
+                  <span role="cell">
                     <RunProgress completed={r.stepsCompleted} total={r.stepsTotal} />
                   </span>
                   {/* spend */}
-                  <span style={{ textAlign: "end" }} className="bv-mono">
+                  <span role="cell" style={{ textAlign: "end" }} className="bv-mono">
                     {displayFormat.usd(r.costUsd)}
                   </span>
-                </Link>
+                </div>
               );
             })}
           </div>

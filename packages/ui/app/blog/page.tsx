@@ -120,7 +120,6 @@ export default function BlogPage() {
           href={`/blog/${FEATURED.slug}`}
           className="bv-glass grid rounded-2xl overflow-hidden mb-12 cursor-pointer"
           style={{ gridTemplateColumns: "1.2fr 1fr", textDecoration: "none" }}
-          aria-label={runtimeCopy("m9b917859a22b", { value0: FEATURED.title })}
         >
           {/* cover */}
           <div
@@ -252,7 +251,6 @@ export default function BlogPage() {
               href={`/blog/${post.slug}`}
               className="bv-glass flex flex-col overflow-hidden cursor-pointer group"
               style={{ textDecoration: "none" }}
-              aria-label={runtimeCopy("m5452b7363001", { value0: post.title })}
             >
               {/* cover thumbnail */}
               <div
