@@ -145,6 +145,39 @@ userRouter.post("/me/ai-consent", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// The account's choice to send crash reports; no until they say yes, and a yes can be taken back at any time. The web app
+// and the phone app read it before a report leaves the device, the server reads it before one of its own (lib/crash-consent.ts).
+//   GET  /api/v1/users/me/crash-reports                      -> { granted }
+//   POST /api/v1/users/me/crash-reports { granted: boolean } -> { granted }
+const crashReportsSchema = z.object({ granted: z.boolean() });
+
+userRouter.get("/me/crash-reports", async (req, res, next) => {
+  try {
+    const { userId, tenantId } = req.auth!;
+    const consent = await prisma.crashReportConsent.findFirst({ where: { userId, tenantId }, select: { userId: true } });
+    res.set("Cache-Control", "no-store").json({ granted: consent !== null });
+  } catch (err) { next(err); }
+});
+
+userRouter.post("/me/crash-reports", async (req, res, next) => {
+  try {
+    const { granted } = crashReportsSchema.parse(req.body);
+    const { userId, tenantId } = req.auth!;
+    await tenantTx(async (tx) => {
+      const { count } = granted
+        ? await tx.crashReportConsent.createMany({ data: { userId, tenantId }, skipDuplicates: true })
+        : await tx.crashReportConsent.deleteMany({ where: { userId, tenantId } });
+      // The same answer once more is no new decision.
+      if (count === 0) return;
+      await tx.activityLog.create({
+        data: { tenantId, actor: userId, resource: "user", resourceId: userId,
+          action: granted ? "user.crash_reports_granted" : "user.crash_reports_revoked" },
+      });
+    });
+    res.json({ granted });
+  } catch (err) { next(err); }
+});
+
 // GET /api/v1/users/me/export — the caller's own personal data as a JSON download
 // (GDPR Art. 15/20, KVKK Art. 11). Tight per-user hourly cap; see personal-export.ts
 // for what is and is never included.
