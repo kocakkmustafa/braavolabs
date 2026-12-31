@@ -956,6 +956,25 @@
       "changed": "Kaydedilmedi. Bilgisayarlarınız ya da adımlar değişti. Sayfayı yenileyip tekrar deneyin.",
       "failed": "Kaydedilmedi. Buna yalnızca e-postası doğrulanmış bir sahip ya da yönetici izin verebilir."
     },
+    "keptMedia": {
+      "title": "Görseller, sesler ve videolar",
+      "note": "Bu çalıştırmadaki ajanların ürettikleri. Her dosya burada 30 gün saklanır.",
+      "picture": "Görsel",
+      "sound": "Ses",
+      "video": "Video",
+      "attached": "Bununla birlikte gidecek görsel ya da video",
+      "until": "{date} tarihine kadar saklanır",
+      "listen": "Dinle",
+      "watch": "İzle",
+      "look": "Yeniden bak",
+      "again": "Yeniden dene",
+      "loading": "Yükleniyor…",
+      "making": "Video hâlâ hazırlanıyor.",
+      "failed": "Bu video hazırlanamadı ya da alınamadı.",
+      "gone": "Bu dosya artık burada saklanmıyor.",
+      "error": "Dosya yüklenemedi.",
+      "save": "Kaydet"
+    },
     "computerSteps": {
       "title": "Bilgisayarda yapılanlar",
       "note": "Bu çalıştırmanın adımlarının, onu başlatan kişinin bilgisayarında istedikleri ve nasıl bittikleri. Yazılan metin burada hiç gösterilmez, yalnızca uzunluğu gösterilir.",

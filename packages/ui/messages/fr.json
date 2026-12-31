@@ -956,6 +956,25 @@
       "changed": "Non enregistré. Vos ordinateurs ou les étapes ont changé. Rechargez la page et réessayez.",
       "failed": "Non enregistré. Seul un propriétaire ou un administrateur dont l’e-mail est confirmé peut l’autoriser."
     },
+    "keptMedia": {
+      "title": "Images, sons et vidéos",
+      "note": "Ce que les agents de cette exécution ont créé. Chaque fichier est conservé ici pendant 30 jours.",
+      "picture": "Image",
+      "sound": "Son",
+      "video": "Vidéo",
+      "attached": "Image ou vidéo qui l’accompagne",
+      "until": "Conservé jusqu’au {date}",
+      "listen": "Écouter",
+      "watch": "Regarder",
+      "look": "Vérifier à nouveau",
+      "again": "Réessayer",
+      "loading": "Chargement…",
+      "making": "La vidéo est encore en cours de création.",
+      "failed": "Cette vidéo n’a pas pu être créée ou récupérée.",
+      "gone": "Ce fichier n’est plus conservé ici.",
+      "error": "Le fichier n’a pas pu être chargé.",
+      "save": "Enregistrer"
+    },
     "computerSteps": {
       "title": "Sur l’ordinateur",
       "note": "Ce que les étapes de cette exécution ont demandé sur l’ordinateur de son propriétaire, et comment cela s’est terminé. Un texte saisi n’est jamais affiché ici, seulement sa longueur.",

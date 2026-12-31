@@ -956,6 +956,25 @@
       "changed": "No se guardó. Tus computadoras o los pasos cambiaron. Recarga la página e inténtalo de nuevo.",
       "failed": "No se guardó. Solo puede permitirlo un propietario o administrador con el correo confirmado."
     },
+    "keptMedia": {
+      "title": "Imágenes, sonidos y videos",
+      "note": "Lo que crearon los agentes de esta ejecución. Cada archivo se guarda aquí durante 30 días.",
+      "picture": "Imagen",
+      "sound": "Sonido",
+      "video": "Video",
+      "attached": "Imagen o video que acompaña a esto",
+      "until": "Guardado hasta el {date}",
+      "listen": "Escuchar",
+      "watch": "Ver",
+      "look": "Volver a mirar",
+      "again": "Reintentar",
+      "loading": "Cargando…",
+      "making": "El video todavía se está creando.",
+      "failed": "No se pudo crear u obtener este video.",
+      "gone": "Este archivo ya no se guarda aquí.",
+      "error": "No se pudo cargar el archivo.",
+      "save": "Guardar"
+    },
     "computerSteps": {
       "title": "En la computadora",
       "note": "Lo que los pasos de esta ejecución pidieron en la computadora de su propietario y cómo terminó. El texto escrito nunca se muestra aquí, solo su longitud.",

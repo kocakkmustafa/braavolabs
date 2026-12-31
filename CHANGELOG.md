@@ -122,6 +122,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
   as off. The tool stays closed for every plan. No migration.
 
+- **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
+  and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
+  with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
+  exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  `blob:` for pictures and media. The tools stay closed for every plan. No migration.
+
 ## 2026-07-18
 
 ### Fixed

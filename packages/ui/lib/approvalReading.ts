@@ -1,4 +1,5 @@
 import { onlyNoOf } from "./approvalOpen";
+import { mediaIdOf } from "./kept-media";
 /**
  * KOD-02: what a person can read of a waiting approval. One rule for every web approval, the same as on the phone
  * (mobile `lib/inboxModel.ts`): nobody approves content of which only the beginning is here, and an input value that the
@@ -7,7 +8,7 @@ import { onlyNoOf } from "./approvalOpen";
 export interface ReadableApproval {
   type?: string | null;
   details?: unknown;
-  artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; changed?: boolean; shows?: string[] } | null;
+  artifact?: { title?: string; body: string; source?: string; guessed?: boolean; cut?: boolean; changed?: boolean; shows?: string[]; mediaId?: string } | null;
   /** The agent's own words of a sandbox escape. */
   additionalText?: unknown;
   /** The question itself is longer than what the server sends. */
@@ -41,8 +42,10 @@ export function hiddenFields(a: ReadableApproval): { names: string[]; more: numb
   const own = ownContent(a.artifact);
   // An older server does not say which fields it took. With two of a kind it can be either: then neither counts as shown.
   const first = (fields: string[]) => { const found = fields.filter((field) => named.includes(field)); return found.length === 1 ? found[0]! : ""; };
-  const shown = !own ? [] : Array.isArray(own.shows) ? own.shows
+  const shown = !own ? [] : Array.isArray(own.shows) ? [...own.shows]
     : [own.title ? first(["subject", "title"]) : "", first(["body", "content", "message", "post", "text", "prompt", "draftBody"])];
+  // The kept picture or video is drawn on the card (KeptMedia.tsx).
+  if (mediaIdOf(own)) shown.push("mediaId");
   const names = named.filter((field) => !shown.includes(field));
   // A field that is shown but not named was counted with the unnamed ones.
   const more = typeof a.details.unlistedFields === "number" ? a.details.unlistedFields - shown.filter((field) => field && !named.includes(field)).length : 0;

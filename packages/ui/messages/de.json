@@ -956,6 +956,25 @@
       "changed": "Nicht gespeichert. Ihre Computer oder die Schritte haben sich geändert. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
       "failed": "Nicht gespeichert. Das kann nur ein Inhaber oder Admin mit bestätigter E-Mail-Adresse erlauben."
     },
+    "keptMedia": {
+      "title": "Bilder, Töne und Videos",
+      "note": "Was die Agenten dieses Laufs erstellt haben. Eine Datei bleibt hier 30 Tage gespeichert.",
+      "picture": "Bild",
+      "sound": "Ton",
+      "video": "Video",
+      "attached": "Bild oder Video, das dazugehört",
+      "until": "Gespeichert bis {date}",
+      "listen": "Anhören",
+      "watch": "Ansehen",
+      "look": "Noch einmal nachsehen",
+      "again": "Erneut versuchen",
+      "loading": "Wird geladen…",
+      "making": "Das Video wird noch erstellt.",
+      "failed": "Dieses Video konnte nicht erstellt oder abgeholt werden.",
+      "gone": "Diese Datei ist hier nicht mehr gespeichert.",
+      "error": "Die Datei konnte nicht geladen werden.",
+      "save": "Speichern"
+    },
     "computerSteps": {
       "title": "Auf dem Computer",
       "note": "Was die Schritte dieses Laufs auf dem Computer der Person angefragt haben, der er gehört, und wie es endete. Ein eingegebener Text wird hier nie gezeigt, nur seine Länge.",
