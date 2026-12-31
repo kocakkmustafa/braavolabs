@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
+  yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
+  model the card asks again. A schedule that works on a member's computer keeps the agents its owner
+  agreed to; a change by somebody else ends that session. The lock of an agent holds the sequences it
+  enrolled, an opt-out covers every address an enrollment was made for, and a mail whose delivery is
+  uncertain counts as unanswered. All of it behind switches that are OFF. No migration.
+
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The
   deletion does not wait for a provider that is away: the order is stored with it and tried again until
