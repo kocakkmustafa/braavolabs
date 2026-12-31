@@ -200,6 +200,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
       expect(await deliver(notice(s.id, "REFUND", s.past))).toMatchObject(refused);
       // The notice says so, the history does not (any more).
       expect(await deliver(notice(s.id, "REFUND", { ...s.own, refunded: true }))).toMatchObject(refused);
+      expect(histories()).toHaveLength(2);
+      // What the other purchase does while it runs needs no history.
+      expect(await deliver(notice(s.id, "DID_RENEW", s.other))).toMatchObject(refused);
+      expect(histories()).toHaveLength(2);
       expect(await has(s.anna)).toEqual(s.before);
     });
 
@@ -230,12 +234,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
       const sent = refund(s);
       const newer = (n: number) => Array.from({ length: n }, (_, i) => ({ productId: SMALL, ends: Date.now() + (40 + i) * DAY, token: "somebody" }));
       pageSize = 1;
-      s.chain.payments.splice(2, 0, ...newer(5));
+      // The refunded payment is on the last page that is read, a seat of the same time that still pays behind it.
+      s.chain.payments = [{ ...s.own, refunded: false }, s.own, ...newer(4), s.other];
       expect(await deliver(sent)).toMatchObject(refused);
       expect(histories().map(u => u.searchParams.get("revision"))).toEqual([null, "1", "2", "3", "4"]);
       expect(await has(s.anna)).toEqual(s.before);
-      s.chain.payments.splice(2, 3);
-      s.chain.payments.splice(0, 1);
+      s.chain.payments.shift();
       expect(await deliver(notice(s.id, "REFUND", s.own))).toMatchObject(taken);
       expect(await has(s.anna)).toMatchObject({ rows: over(s) });
     });
@@ -335,6 +339,17 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
     });
   });
 
+  it("one notice can first end the paid time and give it back when it comes again", async () => {
+    const s = await goesOn();
+    s.own.refunded = true; // the history is behind the notice
+    const reversed = notice(s.id, "REFUND_REVERSED", { ...s.own, refunded: false });
+    expect(await deliver(reversed)).toMatchObject({ body: { ok: true } });
+    expect(await has(s.anna)).toMatchObject({ rows: over(s), plan: "MANUAL_REVIEW" });
+    s.own.refunded = false;
+    expect(await deliver(reversed)).toMatchObject({ body: { ok: true } });
+    expect(await has(s.anna)).toMatchObject({ rows: [{ status: "active" }], events: ["purchase", "revoke", "renewal"], plan: "INDIVIDUAL" });
+  });
+
   it("the seats of the other purchase are not counted here", async () => {
     vi.stubEnv("TEAM_SEATS", "true");
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", new Date(Date.now() - 365 * DAY).toISOString());
@@ -375,6 +390,14 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("the first buyer's pa
       s.own.refunded = true;
       expect(await sweep(s.anna.tenantId)).toMatchObject({ closed: 1 });
       expect(await has(s.anna)).toMatchObject({ rows: over(s), plan: "MANUAL_REVIEW" });
+    });
+
+    it("changes nothing while the store knows no history", async () => {
+      const s = await goesOn({ next: SMALL });
+      await due(s);
+      s.chain.history = 404;
+      expect(await sweep(s.anna.tenantId)).toMatchObject({ held: 1, closed: 0, updated: 0 });
+      expect(await has(s.anna)).toEqual(s.before);
     });
 
     it("closes the own time that is over, also when another product runs or has ended", async () => {
