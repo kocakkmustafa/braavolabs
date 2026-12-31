@@ -263,6 +263,8 @@ export default function PipelinesPage() {
           onChange={(e) => setFilterCompany(e.target.value)}
           className="px-4 py-2.5 rounded-xl text-sm outline-none"
           style={{
+            maxWidth: "100%",
+            minWidth: 0,
             background: "rgba(255,255,255,0.04)",
             border: "1px solid var(--bv-glass-border)",
             color: "var(--color-on-surface)",

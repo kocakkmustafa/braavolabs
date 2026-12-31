@@ -114,7 +114,7 @@ export default function CompanyStatus() {
             ) : (
               <ul data-testid="company-agents" style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 8 }}>
                 {load.agents.map((a) => (
-                  <li key={a.id} data-testid={`company-agent-${a.id}`} style={card}>
+                  <li key={a.id} data-testid={`company-agent-${a.id}`} className="bv-name" style={card}>
                     <span style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{a.name}</span>
                     <span style={muted}>{ct("role")}: {a.role ?? unknown}</span>
                   </li>
