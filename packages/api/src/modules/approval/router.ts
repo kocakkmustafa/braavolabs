@@ -4,6 +4,7 @@ import { recordRunConsent } from "../../services/run-consent";
 import { memberCompany } from "../../lib/company-scope";
 import { assertCostLimitEnforced } from "../spend-cap/run-cost-consent";
 import { auditHandler } from "./audit-export";
+import { sessionStamp } from "./decision-session";
 import { capturePairingHandle } from "../device-pairing/handle";
 import { pairedApproval, pairedAudit, phoneDecision } from "./paired-approval";
 import { controlRefused, isActiveRun, queueApprovedRun, requirePinned, sendApprovedControl } from "./control-dispatch";
@@ -465,6 +466,9 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
       // is decided: the card stays open for somebody with a seat. A no, and every other card, needs none.
       if (approval.type === "HANDOFF" && decision === "APPROVED") await assertSeat(actor.tenantId, actor.userId, tx);
 
+      // ONY-13: without a proof, what the server knows of the session. Shown as not signed, never a reason to allow anything.
+      const seen = stamp ? {} : await sessionStamp(tx, req);
+
       // Atomic state transition — only the row that's still PENDING wins.
       const claim = await tx.approval.updateMany({
         where: { id: approval.id, status: "PENDING",
@@ -489,7 +493,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
           decidedBy: req.auth!.userId,
           decidedAt,
           ...(waits && decision === "APPROVED" ? useUntil(approval, decidedAt) : {}),
-          ...(stamp ? { decidedChannel: stamp.channel, decidedClientId: stamp.clientId } : {}),
+          ...(stamp ? { decidedChannel: stamp.channel, decidedClientId: stamp.clientId } : seen),
         },
       });
 

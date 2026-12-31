@@ -1280,7 +1280,14 @@
       "hooksLabel": "Hooks",
       "formatLabel": "Dateiformat",
       "loadFailed": "Der Export konnte nicht geladen werden. Versuche es erneut im Workspace.",
-      "copyFailed": "Kopieren fehlgeschlagen. Prüfe die Zwischenablageberechtigung oder lade die Datei herunter."
+      "copyFailed": "Kopieren fehlgeschlagen. Prüfe die Zwischenablageberechtigung oder lade die Datei herunter.",
+      "dataTitle": "Daten dieses Arbeitsbereichs",
+      "dataHelp": "Lade die Ergebnisse der Läufe, das Gedächtnis und die Kontakte als eine oder mehrere JSON-Dateien herunter, dazu das Team als importierbare Datei. Chats sind nicht enthalten. Alles, was wie ein Passwort oder ein Schlüssel aussieht, wird entfernt. Die Dateien sind nicht verschlüsselt, bewahre sie sicher auf.",
+      "dataButton": "Daten des Arbeitsbereichs herunterladen",
+      "dataBusy": "Seite {page} wird geladen…",
+      "dataDone": "Dateien angefordert. Prüfe die Downloads in deinem Browser.",
+      "dataNoTeam": "Dateien angefordert. Prüfe die Downloads in deinem Browser. Das Team fehlt: Es lässt sich nicht als importierbare Datei schreiben.",
+      "dataFailed": "Der Download wurde vor dem Ende abgebrochen. Versuche es später erneut."
     },
     "cmdk": {
       "searchPlaceholder": "Seiten und Aktionen suchen...",

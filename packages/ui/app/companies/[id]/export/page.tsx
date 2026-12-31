@@ -7,6 +7,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import { useAuthGuard } from "@/lib/useAuthGuard";
+import CompanyDataExport from "@/components/companies/CompanyDataExport";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "@/lib/store";
 
 function ExportPageContent() {
@@ -86,6 +87,8 @@ function ExportPageContent() {
             </p>
           </div>
         </div>
+
+        <CompanyDataExport companyId={id} />
 
         {/* Format selector */}
         <div className="flex gap-2 mb-6 bv-segmented w-fit">
