@@ -31,7 +31,6 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
-import ComputerSteps from "./ComputerSteps";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
@@ -40,6 +39,7 @@ import RunPlace from "../RunPlace";
 import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
 import { RefusalText } from "../RefusalText";
+import ComputerSteps from "./ComputerSteps";
 
 interface RunDetail {
   id: string;
