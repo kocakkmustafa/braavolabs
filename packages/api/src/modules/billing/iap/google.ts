@@ -28,6 +28,7 @@ import { bindGoogleAuthClient } from "../../../lib/egress-guard";
 import type { VerifiedReceipt } from "./apple";
 import crypto from "node:crypto";
 import { getIapProduct } from "./catalog";
+import { carriedToken } from "./purchase-account";
 import type { GoogleLineageObservation } from "./google-lineage";
 import { googleStoreEnvironment, type StoreEnvironment } from "../store-environment";
 
@@ -238,6 +239,7 @@ export async function verifyGoogleReceipt(
     autoRenew: boolean;
     acknowledgementPending: boolean;
     storeEnvironment: StoreEnvironment;
+    account: { accountToken?: string };
   } | null = null;
 
   for (let depth = 0; depth < MAX_GOOGLE_REPLACEMENT_HOPS; depth += 1) {
@@ -317,6 +319,8 @@ export async function verifyGoogleReceipt(
           sub.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING",
         // only the CURRENT receipt (depth 0) decides the environment, not an older token of the chain
         storeEnvironment: googleStoreEnvironment(sub),
+        // likewise whose it is: an older purchase of the chain may be somebody else's
+        account: carriedToken(sub.externalAccountIdentifiers?.obfuscatedExternalAccountId),
       };
     } else if (!getIapProduct(item.productId)) {
       throw new AppError(400, "Google purchase replacement chain contains an unknown product");
@@ -356,6 +360,7 @@ export async function verifyGoogleReceipt(
     googleCanonicalRootIdentity: canonicalRootIdentity,
     googleAcknowledgementPending: currentAuthority.acknowledgementPending,
     storeEnvironment: currentAuthority.storeEnvironment,
+    ...currentAuthority.account,
   };
 }
 
