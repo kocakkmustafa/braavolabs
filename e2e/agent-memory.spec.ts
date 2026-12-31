@@ -334,10 +334,15 @@ for (const theme of ["dark", "light"]) {
   test(`names, contrast and order hold, ${theme}`, async ({ page }) => {
     // Only the parts of this file: the pages around them have their own scan (web-access.spec.ts).
     const scan = async (...parts: string[]) => {
-      await page.addStyleTag({ content: "*, *::before, *::after { animation: none !important; transition: none !important; }" });
+      await page.addStyleTag({ content: "*, *::before, *::after { animation: none !important; transition: none !important; }"
+        // The glass of a panel lies over its text, and under a cover no contrast is measured.
+        + ".bv-glass::before, .bv-glass::after { display: none !important; }" });
       const all = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]);
       for (const part of parts) all.include(`[data-testid="${part}"]`);
-      return (await all.analyze()).violations.flatMap(one => one.nodes.map(node => `${one.id}: ${node.target.join(" ")}`));
+      const { violations, passes } = await all.analyze();
+      // It was measured: a scan that skips every text would find nothing either.
+      expect(violations.concat(passes).some(({ id }) => id === "color-contrast")).toBe(true);
+      return violations.flatMap(one => one.nodes.map(node => `${one.id}: ${node.target.join(" ")}`));
     };
     const server = memoryServer(ALL, [entry("m1", "Saved"), entry("m2", "z".repeat(10_001)), entry("w1", "Waiting", { status: "CANDIDATE" })]);
     server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
