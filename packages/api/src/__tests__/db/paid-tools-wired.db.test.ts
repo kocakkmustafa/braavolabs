@@ -70,7 +70,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
   let fetchMode: { kind: "ok" } | { kind: "http"; code: number } | { kind: "timeout" } | { kind: "network" } | { kind: "denied" };
   const inputOf = (n: Name): Record<string, unknown> => ({
     generate_image: { companyId: "", prompt: "a cat", size: "1024x1024" },
-    generate_video: { companyId: "", prompt: "a cat", duration: 6 },
+    generate_video: { companyId: "", prompt: "a cat", duration: 6, imageUrl: "https://img.example.invalid/first.png" },
     text_to_speech: { companyId: "", text: "hello there" },
     web_research_deep: { companyId: "", query: "what is new in the market", maxCostUsd: 2 },
   })[n]!;
@@ -111,7 +111,7 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       if (fetchMode.kind === "timeout") throw new DOMException(`The operation timed out ${MARK}`, "TimeoutError");
       if (fetchMode.kind === "network") throw Object.assign(new TypeError(`fetch failed ${MARK}`), { cause: new Error(MARK) });
       if (fetchMode.kind === "http") return new Response(JSON.stringify({ error: { message: MARK } }), { status: fetchMode.code });
-      return new Response(JSON.stringify({ id: "task-1", data: [{ url: "https://img.example.invalid/x.png" }] }), { status: 200, headers: { "content-type": "audio/mpeg" } });
+      return new Response(JSON.stringify({ id: "task-1", data: [{ b64_json: "/9j/4AAQ" }] }), { status: 200, headers: { "content-type": "audio/mpeg" } });
     }));
   });
   afterEach(async () => {
@@ -232,13 +232,26 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     });
   }
 
+  it("E2E image: the card asks for 0.06, the picture is kept for the company of the run, and the record holds its id, not its bytes", async () => {
+    const r = await newRun();
+    const approvalId = await cardAndApprove("generate_image", r);
+    expect(Number((await db.approval.findUniqueOrThrow({ where: { id: approvalId, tenantId: seed.tenantId } })).amountUsd)).toBe(0.06);
+    await replay(r, approvalId, "generate_image");
+    const [kept, ...more] = await db.mediaAsset.findMany({ where: { tenantId: seed.tenantId } });
+    expect(more).toEqual([]);
+    expect(kept).toMatchObject({ companyId: seed.companyId, mime: "image/jpeg", sizeBytes: 6 });
+    const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "generate_image", status: "COMPLETED" } });
+    expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept.id });
+    expect(JSON.stringify(call.output)).not.toContain("/9j/");
+  });
+
   it("E2E video: the provider body carries the clamped duration (the replayed call sends what was priced)", async () => {
     const r = await newRun();
     const first = await executeTool("generate_video", { ...withCompany("generate_video"), duration: 1000 }, ctxOf(r));
     expect(first.status).toBe("PENDING_APPROVAL");
     await approve(first.approvalId!, r.runId);
     await replay(r, first.approvalId!, "generate_video");
-    expect((fetchCalls[0].body as { duration: number }).duration).toBe(16);
+    expect((fetchCalls[0].body as { duration: number }).duration).toBe(10);
   });
 
   describe("B2 outcome classes", () => {
@@ -340,12 +353,12 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     }
     it("a timeout/failure leaves the estimate in the run's recorded spend: the next paid call sees less budget", async () => {
       const { r } = await run3({ kind: "timeout" })();
-      const second = await executeTool("generate_image", withCompany("generate_image"), ctxOf(r, { spend: spendOf(0.1) })); // 0.12 estimate > 0.10 limit anyway
+      const second = await executeTool("generate_image", withCompany("generate_image"), ctxOf(r, { spend: spendOf(0.1) })); // recorded 0.06 + 0.06 > 0.10
       expect(second.status).toBe("FAILED");
       expect(second.paidRefused).toBe(true);
-      const third = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "other" }, ctxOf(r, { spend: spendOf(0.19) })); // 0.08 estimate; recorded 0.08 + 0.08 > 0.19? 0.16 <= 0.19 passes
+      const third = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "other" }, ctxOf(r, { spend: spendOf(0.19) })); // 0.12 <= 0.19 passes
       expect(third.status).toBe("PENDING_APPROVAL");
-      const fourth = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "third" }, ctxOf(r, { spend: spendOf(0.15) })); // 0.08 recorded + 0.08 > 0.15
+      const fourth = await executeTool("generate_image", { ...withCompany("generate_image"), prompt: "third" }, ctxOf(r, { spend: spendOf(0.11) })); // 0.12 > 0.11
       expect(fourth.paidRefused).toBe(true);
     });
   });
@@ -482,10 +495,10 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       const r = await newRun();
       const [before] = await single.$queryRaw<Array<{ lock_timeout: string }>>`SHOW lock_timeout`;
       const input = withCompany("generate_image");
-      const actionHash = computeActionHash({ tenantId: seed.tenantId, runId: r.runId, type: "SPEND", toolName: "generate_image", input, amountUsd: 0.08 });
+      const actionHash = computeActionHash({ tenantId: seed.tenantId, runId: r.runId, type: "SPEND", toolName: "generate_image", input, amountUsd: 0.06 });
       const res = await reserveAndConsume(
         { db: single as never, tx: (fn: (tx: never) => Promise<unknown>) => single.$transaction((tx) => fn(tx as never), { isolationLevel: "ReadCommitted" }) as never },
-        { tenantId: seed.tenantId, runId: r.runId, toolName: "generate_image", estimateMicros: 80_000, spend: spendOf(), expected: { tenantId: seed.tenantId, runId: r.runId, actionHash }, minuteLimit: 5, paidBy: "tenant" } as never,
+        { tenantId: seed.tenantId, runId: r.runId, toolName: "generate_image", estimateMicros: 60_000, spend: spendOf(), expected: { tenantId: seed.tenantId, runId: r.runId, actionHash }, minuteLimit: 5, paidBy: "tenant" } as never,
       );
       expect(JSON.stringify(res)).toBeTruthy();
       expect(res).toMatchObject({ ok: false, kind: "grant" }); // no grant exists: a "grant" refusal, but the transaction DID run (and set the limit)

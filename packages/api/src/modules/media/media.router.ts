@@ -11,6 +11,7 @@
  *   POST   /generate            maliyet-ack zorunlu üretim
  *   GET    /generations         tenant geçmişi
  *   GET    /generations/:id     tek kayıt (cross-tenant 404)
+ *   GET    /assets/:id          a picture an agent made (media-assets.ts)
  *   /caller-grants              EK1-06: models an installation may use (caller-grants.ts)
  *   /phone-installations        EK1-06: the lasting key of a phone (phone-installations.ts)
  */
@@ -20,6 +21,7 @@ import { requireMediaAccess } from "./media-access";
 import { mediaGenerateOperation, requireVerifiedCaller } from "./caller-identity";
 import { callerGrantsRouter } from "./caller-grants";
 import { phoneInstallationsRouter } from "./phone-installations";
+import { openMediaAsset } from "./media-assets";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -38,6 +40,7 @@ export const mediaRouter = Router();
 mediaRouter.use(authMiddleware);
 mediaRouter.use("/caller-grants", callerGrantsRouter);
 mediaRouter.use("/phone-installations", phoneInstallationsRouter);
+mediaRouter.get("/assets/:id", openMediaAsset);
 
 const MEDIA_PROVIDERS = ["FAL", "ELEVENLABS", "GOOGLE_TTS"] as const;
 const IMAGE_MODEL_KEYS = Object.keys(IMAGE_PRICES) as [string, ...string[]];

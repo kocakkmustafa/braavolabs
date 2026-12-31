@@ -83,6 +83,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
 
+- **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
+  `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the
+  picture itself, so the server keeps it for 30 days and the members of its company open it at
+  `GET /api/v1/media/assets/:id`; the agent gets its id. `generate_video` asks Runway for `gen4_turbo`, 2 to 10 seconds, and needs
+  the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
+  its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
+
 ## 2026-07-18
 
 ### Fixed
