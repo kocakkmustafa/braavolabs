@@ -216,6 +216,8 @@ const COMPANIONS = {
 // the others need their own decision before they may reach production.
 const NOT_PASSED = [
   "TEAM_MODEL_POLICIES",
+  "APPROVAL_SESSION_STAMP",
+  "FULL_DATA_EXPORT",
   "OUTBOUND_EMAIL_ENABLED",
   "OUTREACH_SEQUENCES_ENABLED",
   "VOICE_AGENT_ENABLED",

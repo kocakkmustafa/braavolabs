@@ -68,3 +68,25 @@ braavo_v2,2,21002,1,ms_1814572800000,ref_4059e2d623691dfd0471a1e28b7d742f,ref_1b
 ```
 
 File SHA-256 b461d8de21fc7096043540802acb2adf8c1513edc882651ce47e4a99297c2d7d
+
+## Decisions of a session CSV v1 · ONY-13
+
+For a decision without a receipt: an approvalId that does not start with p16_.
+Needs APPROVAL_SESSION_STAMP, which is OFF by default. While it is off the
+answer stays 404. Same two POSTs, same challenge and verification rules, one
+decision per file, only for the person who made it and only while that person
+belongs to the company.
+
+- channel: phone, web or unknown for a decision without a proof. desktop, cli,
+  phone or watch for one that carried a proof.
+- signed: not_signed or signed. not_signed means that the server read the
+  channel from the session. It proves no device, and no permission rests on it.
+- device: a reference for a signed decision, otherwise none.
+- session: a reference for a decision that is not signed, otherwise none. The
+  same sign-in gives the same reference. A person and a workspace never share one.
+- unknown and none: made before the switch, or on a phone that has no
+  notifications and no key of its own, or on a desktop or command line without
+  a proof. The file does not guess.
+
+The seed domain is braavo.audit.session.csv.v1. The columns are
+format,selection,tenant,actor,channel,signed,device,session,run,approval,time_ms,decision,previous,chain
