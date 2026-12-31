@@ -162,6 +162,9 @@ function ExportPageContent() {
                     </div>
                   </div>
                   <pre
+                    tabIndex={0}
+                    role="region"
+                    aria-label="CLAUDE.md"
                     className="bv-mono text-on-surface-variant p-4 m-0 max-h-72 overflow-auto"
                     style={{ whiteSpace: "pre-wrap", fontSize: 12, lineHeight: 1.6 }}
                   >

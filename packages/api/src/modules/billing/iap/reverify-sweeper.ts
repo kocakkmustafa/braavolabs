@@ -71,6 +71,7 @@ import { mapAppleReverify, type EntitlementEventInput } from "../entitlement-map
 import { observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
 import { teamSeatsEnabled } from "../../team-seats/settings";
 import { getIapProduct, type IapSaleClass } from "./catalog";
+import { ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
 import { verifyAppleReceipt, type VerifiedReceipt, type VerifyAppleReceiptOptions } from "./apple";
 
 export const REVERIFY_LEAD_MS = 2 * 3_600_000;
@@ -420,6 +421,9 @@ async function reverifyOne(
     });
   } catch (err) {
     return { providerError: classifyProviderError(err) }; // uncertain → nothing written
+  }
+  if (await runWithTenant(row.tenantId, () => runsForAnotherWorkspace(prisma, { tenantId: row.tenantId, subscriptionId: row.id }, verified))) {
+    verified = ownPeriodOnly(verified, row);
   }
   const product = getIapProduct(row.productId);
   const decision = decideReverify({

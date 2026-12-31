@@ -212,11 +212,11 @@ export default function Sidebar({ drawer = false, unifiedInbox = false }: { draw
               style={{
                 display: "flex", alignItems: "center", justifyContent: expanded ? "flex-start" : "center",
                 gap: 8, padding: "8px 10px", borderRadius: 10,
-                color: "rgba(230,227,251,0.3)", textDecoration: "none", fontSize: 12,
+                color: "var(--color-on-surface-variant)", textDecoration: "none", fontSize: 12,
                 whiteSpace: "nowrap", transition: "color 0.2s",
               }}
-              onMouseEnter={(e) => e.currentTarget.style.color = "rgba(230,227,251,0.6)"}
-              onMouseLeave={(e) => e.currentTarget.style.color = "rgba(230,227,251,0.3)"}
+              onMouseEnter={(e) => e.currentTarget.style.color = "var(--color-on-surface)"}
+              onMouseLeave={(e) => e.currentTarget.style.color = "var(--color-on-surface-variant)"}
             >
               <span className="material-symbols-outlined" style={{ fontSize: 16, flexShrink: 0 }}>rocket_launch</span>
               {expanded && t("nav.quickStart")}

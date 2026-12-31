@@ -44,7 +44,7 @@ vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s
 const ON = ["PENDING_ADVISORY_READ", "EXACT_ACTION_APPROVAL", "RUN_BUDGET_SOURCE"];
 const OFF = ["PROVIDER_SPEND_CAP", "WORK_SESSIONS", "STEP_APPROVAL_GATE", "RUN_COST_CONSENT", "RUN_TASK_EFFECTS"];
 const TOOL = "generate_image";
-const PRICE = 80_000;
+const PRICE = 60_000;
 const LIMITS = { alpha: 10, beta: 5 } as const;
 type Role = keyof typeof LIMITS;
 const LONG = 180_000;
@@ -81,7 +81,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-07 the whole path of the app
     vi.stubEnv("JWT_SECRET", signing);
     vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
       provider(url, JSON.parse(init.body));
-      return new Response(JSON.stringify({ data: [{ url: "https://img.example.invalid/x.png" }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ b64_json: "/9j/4AAQ" }] }), { status: 200 });
     });
     db = makeClient();
     const { pipelineRouter } = await import("../../modules/pipeline/router");

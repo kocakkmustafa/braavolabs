@@ -426,30 +426,33 @@ export default function WebhooksPage() {
               }
             >
               {/* Collapsed row */}
-              <div
-                className="p-4 cursor-pointer flex items-center gap-4"
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                className="p-4 cursor-pointer flex items-center gap-4 w-full text-start bg-transparent border-0"
                 onClick={() => setExpandedId(isExpanded ? null : template.id)}
               >
-                <span className="text-xl flex-shrink-0">{template.icon}</span>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <p
-                      className="text-sm font-semibold truncate"
+                <span aria-hidden="true" className="text-xl flex-shrink-0">{template.icon}</span>
+                <span className="block flex-1 min-w-0">
+                  <span className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className="block text-sm font-semibold truncate"
                       style={{ color: "var(--color-on-surface)" }}
                     >
                       {template.name}
-                    </p>
+                    </span>
                     <span className="bv-pill bv-pill-muted">{template.eventType}</span>
-                  </div>
-                  <p
-                    className="text-xs truncate mt-0.5"
+                  </span>
+                  <span
+                    className="block text-xs truncate mt-0.5"
                     style={{ color: "var(--color-on-surface-variant)" }}
                   >
                     {template.description}
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 flex-shrink-0">
+                  </span>
+                </span>
+                <span className="flex items-center gap-3 flex-shrink-0">
                   <span
+                    aria-hidden="true"
                     className="material-symbols-outlined"
                     style={{
                       color: "var(--color-outline)",
@@ -460,8 +463,8 @@ export default function WebhooksPage() {
                   >
                     expand_more
                   </span>
-                </div>
-              </div>
+                </span>
+              </button>
 
               {/* Expanded panel */}
               {isExpanded && (

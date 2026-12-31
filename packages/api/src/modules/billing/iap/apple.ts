@@ -26,6 +26,7 @@ import { logger } from "../../../lib/logger";
 import { verifyAppleJws, JwsVerificationError, JwsCertificateValidityError, type VerifyJwsOptions } from "./jws";
 import { teamSeatsEnabled } from "../../team-seats/settings";
 import { appleStoreEnvironment, type StoreEnvironment } from "../store-environment";
+import { carriedToken } from "./purchase-account";
 import { assertAppleNotificationFresh, assertAppleNotificationScope, parseAcceptedEnvironments } from "./apple-scope";
 
 export interface VerifiedReceipt {
@@ -48,6 +49,8 @@ export interface VerifiedReceipt {
    * (`verifyAppleReceipt(..., { verifySignature: true })`); every other caller gets exactly the object it always got.
    */
   bundleId?: string;
+  /** The account token the purchase carries, as the store gives it back (purchase-account.ts). Absent = it carries none. */
+  accountToken?: string;
   /**
    * EK4-04: present only for a purchase that carries several seats, or that was given to this customer by such a
    * purchase ("ASSIGNED"). Who may invite is Apple's `invitationManagement`; the seat number itself comes from the
@@ -165,6 +168,7 @@ interface AppleTransactionPayload {
   type?: string;
   /** Apple documents Production | Sandbox | Xcode | LocalTesting; read as an open string and classified. */
   environment?: string;
+  appAccountToken?: string;
   inAppOwnershipType?: string;
   multiSeatInfo?: { invitationManagement?: string } | null;
 }
@@ -249,6 +253,7 @@ export async function verifyOwnedAppleSubscription(
     originalTransactionId, status: "active", storeEnvironment: "production", bundleId: env.APPLE_BUNDLE_ID,
     startedAt: new Date(tx.originalPurchaseDate), expiresAt: new Date(tx.expiresDate),
     autoRenew: renewal.autoRenewStatus === 1,
+    ...carriedToken(tx.appAccountToken),
   };
 }
 
@@ -332,6 +337,7 @@ export async function verifyAppleReceipt(
       autoRenew: renewal.autoRenewStatus === 1,
       // the signed transaction's own environment wins; else the base that answered
       storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),
+      ...carriedToken(tx.appAccountToken),
       ...(options.verifySignature && typeof tx.bundleId === "string" ? { bundleId: tx.bundleId } : {}),
     };
   }

@@ -783,6 +783,8 @@ function SettingsContent() {
                           border: `1px solid ${notifs[item.key] ? "rgba(59,130,246,0.5)" : "var(--color-outline-variant)"}`,
                           boxShadow: notifs[item.key] ? "0 0 10px rgba(59,130,246,0.25)" : "none",
                         }}
+                        type="button"
+                        aria-label={item.label}
                         aria-pressed={notifs[item.key]}
                       >
                         <div
@@ -880,8 +882,9 @@ function SettingsContent() {
             {active === "integrations" && (
               <ForgeSection title={t("app.settings.integrationsTitle")} subtitle={t("app.settings.integrationsSubtitle")} icon="hub">
                 <div className="mb-5">
-                  <label className="bv-micro text-outline mb-2 block">{uiText("mca4ac26863e8")}</label>
+                  <label htmlFor="integrations-company" className="bv-micro text-outline mb-2 block">{uiText("mca4ac26863e8")}</label>
                   <select
+                    id="integrations-company"
                     value={selectedCompanyId}
                     onChange={(e) => {
                       integrationRequest.current++;

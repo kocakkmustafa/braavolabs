@@ -5,6 +5,7 @@ import { iapLedgerStreamId, mapAppleReverify } from "../entitlement-mapping";
 import { PLAN_RANK } from "../entitlement-reducer";
 import { verifyOwnedAppleSubscription } from "./apple";
 import { getIapProduct } from "./catalog";
+import { runsForAnotherWorkspace } from "./purchase-account";
 
 /**
  * A session can refresh a previously linked Apple chain. Never create or
@@ -39,6 +40,7 @@ export async function restoreOwnedApple(
   const answer = await verifyOwnedAppleSubscription(originalTransactionId, productId);
   if (!answer || answer.originalTransactionId !== originalTransactionId || answer.storeEnvironment !== "production" ||
       answer.status !== "active" || answer.expiresAt < row.expiresAt) return false;
+  if (await runsForAnotherWorkspace(prisma, { tenantId, subscriptionId: row.id }, answer)) return false;
 
   return tenantTx(async tx => {
     await lockTenantRow(tx, tenantId);

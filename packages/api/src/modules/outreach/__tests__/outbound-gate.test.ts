@@ -49,7 +49,7 @@ vi.mock("../../../lib/db", () => ({
     },
     emailSuppression: {
       findFirst: (...a: unknown[]) => suppressionFindFirst(...a),
-      upsert: vi.fn(),
+      createMany: vi.fn(),
     },
     activityLog: {
       create: (...a: unknown[]) => activityLogCreate(...a),
