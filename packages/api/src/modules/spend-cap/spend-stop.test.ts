@@ -32,6 +32,7 @@ describe("MAL-04 p spend stop", () => {
   it("a used-up ceiling of the run is said in words and is no spend stop: raising a money limit would not help", () => {
     expect(loopRefusal("turns")).toBe("the run's limit of AI turns is reached. Start the job as a new run to go on.");
     expect(loopRefusal("agentMessages")).toBe("the run's limit of messages between agents is reached. Start the job as a new run to go on.");
+    expect(loopRefusal("limitsChanged")).toBe("the limits of AI turns and messages were changed after this run had begun. Start the job as a new run to go on.");
     expect(loopRefusal("unknown")).toBe("loop unknown");
     expect(spendStopScopeOfStepError(new SpendBlocked(loopRefusal("turns")).message)).toBeNull();
   });

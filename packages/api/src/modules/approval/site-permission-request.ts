@@ -170,6 +170,7 @@ export async function askSitePermission(req: Request, actor: Actor, input: z.inf
   if (!asked) return null;
   const { row, authority, choice, stamp, shown, waits, pipelineId, replaced } = asked;
   await endQuestions(tenantId, replaced);
+  if (waits) sawAsker(row.id);
   const out: AskedPermission = { decisionId: row.id, actionHash: stamp.actionHash, expiresAt: stamp.expiresAt.getTime(),
     ...(waits ? { waits: true, shown } : {}) };
   if (!phone || !anchor) return out;
@@ -260,6 +261,34 @@ async function heardAsker(decisionId: string) {
   await redis.set(heardKey(decisionId), "1", "EX", HEARD_S).catch(() => undefined);
 }
 
+/**
+ * APPROVALS_WAIT: when the computer that asked was last there. A run can live for months, so its end alone does not take away the
+ * question of a computer that never comes back. Kept in Redis only, longer than the time that counts.
+ */
+const askerKey = (decisionId: string) => "site-question:asker:" + decisionId;
+export const ASKER_AWAY_MS = 7 * 24 * 60 * 60_000;
+const ASKER_KEPT_S = 30 * 24 * 60 * 60;
+const ANSWER_MS = 2_000;
+/** Never waits and never throws: a Redis that is away holds up neither the question nor its answer. */
+export function sawAsker(decisionId: string): void {
+  void import("../../lib/redis").then(({ redis }) => redis.set(askerKey(decisionId), String(Date.now()), "EX", ASKER_KEPT_S)).catch(() => undefined);
+}
+/** Not heard for the whole time. A mark that is missing (an older question, a Redis that was emptied) starts the time now; unreadable: no. */
+export async function askerLeft(decisionId: string): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ANSWER_MS); });
+  const read = (async () => {
+    const { redis } = await import("../../lib/redis");
+    const seen = await redis.get(askerKey(decisionId));
+    if (seen === null) await redis.set(askerKey(decisionId), String(Date.now()), "EX", ASKER_KEPT_S, "NX");
+    return seen;
+  })().catch(() => undefined);
+  try {
+    const seen = await Promise.race([read, late]);
+    return typeof seen === "string" && Date.now() - Number(seen) >= ASKER_AWAY_MS;
+  } finally { clearTimeout(timer); }
+}
+
 async function closeAnchor(actor: Actor, runId: string) {
   const { closeGrantAnchor } = await import("../run/execution-grant-request");
   await closeGrantAnchor(actor, runId);
@@ -314,6 +343,7 @@ export async function claimSitePermission(actor: Actor, decisionId: string): Pro
   let latest = asked;
   if (first.row.status === "PENDING") {
     const { authority, choice } = asked;
+    if (first.row.openEnded) sawAsker(decisionId);
     if (first.row.openEnded && choice.surface === "phone") await heardAsker(decisionId);
     if (phoneApprovalId) await copyPhoneVerdict(actor, phoneApprovalId, { op: "allow-site", approvalId: decisionId, authority, choice });
   }

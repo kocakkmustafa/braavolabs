@@ -126,6 +126,7 @@
         "outsideBill": "Ini dikerjakan oleh layanan luar yang menagih biayanya sendiri. Layanan itu dapat menagih lebih dari jumlah yang Anda setujui di sini, sehingga batas pengeluaran Anda juga bisa terlampaui.",
         "makeReplay": "Make mengulang ini dengan data lama pada versi skenario saat ini.",
         "target": "Target lengkap",
+        "siteTitle": "Izin untuk sebuah situs web",
         "agentText": "Teks dari agen",
         "valuesHidden": "Nilai bidang berikut tidak ditampilkan di sini:",
         "valuesUnnamed": "Nilai input lain yang tidak ditampilkan di sini: {n}",

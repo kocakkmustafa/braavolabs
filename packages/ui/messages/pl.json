@@ -126,6 +126,7 @@
         "outsideBill": "Zajmuje się tym zewnętrzna usługa, która sama nalicza opłaty. Może pobrać więcej niż kwota, którą tu zatwierdzasz, a wtedy Twój limit wydatków także może zostać przekroczony.",
         "makeReplay": "Make powtarza to ze starymi danymi na obecnej wersji scenariusza.",
         "target": "Pełny cel",
+        "siteTitle": "Zgoda dla strony internetowej",
         "agentText": "Tekst od agenta",
         "valuesHidden": "Wartości tych pól nie są tu pokazane:",
         "valuesUnnamed": "Inne wartości wejściowe, których tu nie pokazano: {n}",

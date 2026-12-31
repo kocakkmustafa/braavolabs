@@ -126,6 +126,7 @@
         "outsideBill": "Bu işi dış bir hizmet yapıyor ve ücretini kendisi alıyor. Burada onayladığından daha fazla ücret alabilir; o zaman harcama sınırın da aşılabilir.",
         "makeReplay": "Make bunu eski verilerle, senaryonun bugünkü sürümünde tekrarlar.",
         "target": "Hedefin tamamı",
+        "siteTitle": "Bir web sitesi için izin",
         "agentText": "Ajanın yazdığı metin",
         "valuesHidden": "Şu alanların değerleri burada gösterilmiyor:",
         "valuesUnnamed": "Burada gösterilmeyen diğer girdi değerleri: {n}",

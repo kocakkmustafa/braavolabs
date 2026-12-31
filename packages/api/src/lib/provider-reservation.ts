@@ -9,10 +9,11 @@ import { spendStore, type Admission } from "./spend-store";
 import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 import { loopRefusal, spendStopScope } from "../modules/spend-cap/spend-stop";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
-import { LIMIT_CAUSE, PROVIDER_CHANGED } from "../modules/spend-cap/local-fallback";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
 export const HOLD_IDENTITY_MISMATCH = "model.hold.identity-mismatch";
+/** Activity marker: a turn whose reservation was given back went on with a model that needs none (the tenant's own endpoint). */
+export const TURN_WITHOUT_HOLD = "model.turn.local";
 
 /** A limit the customer set: one of the ledger's, or `step`, the allowance the caller gave this one loop. */
 export type SpendLimit = Scope | "step";
@@ -148,9 +149,9 @@ async function settledPrefix(
   const byId = new Map(rows.map(r => [r.callId, r]));
   // One settled call for each turn, and before it only what earlier claims gave back. The turn that comes next has nothing else.
   // A turn without any row was not governed: a governed send reserves first and rows are never deleted. That is how a step looks
-  // that waited while the cap was switched on (or off and on), and one a local model went on with at a spend limit (MAL-05). It is
-  // passed over only when the saved checkpoint is beyond it; its cost is in the run and step cost, and it is not sent again.
-  // A turn that has nothing but what was given back is one of these only when the switch to the local model is on record for it.
+  // that waited while the cap was switched on (or off and on), and one a local model answered. It is passed over only when the
+  // saved checkpoint is beyond it; its cost is in the run and step cost, and it is not sent again.
+  // A turn that has nothing but what was given back is one of these only when a local model is on record for it (noteLocalTurn).
   let known = 0;
   let ungoverned = -1;
   const returned: number[] = [];
@@ -171,7 +172,9 @@ async function settledPrefix(
     // A call of unknown price has no row either, and what it cost is on no other record.
     if (typeof saved !== "number" || ungoverned >= saved || await unpricedEnded(tx, tenantId, runId, stepId)) return false;
     if (returned.length) {
-      const wentLocal = await localTurns(tx, tenantId, runId, stepId);
+      const wentLocal = new Set((await tx.activityLog.findMany({ where: { tenantId, resource: "run", resourceId: runId, action: TURN_WITHOUT_HOLD,
+        details: { path: ["runStepId"], equals: stepId } }, select: { details: true } }))
+        .map(({ details }) => (details as { turn?: unknown } | null)?.turn));
       if (!returned.every(turn => wentLocal.has(turn))) return false;
     }
   }
@@ -183,11 +186,19 @@ async function settledPrefix(
   return true;
 }
 
-/** The turns of the step at which a spend limit moved it to a local model (local-fallback.ts). */
-async function localTurns(tx: Prisma.TransactionClient, tenantId: string, runId: string, stepId: string): Promise<Set<unknown>> {
-  const rows = await tx.activityLog.findMany({ where: { tenantId, resource: "run", resourceId: runId, action: PROVIDER_CHANGED,
-    AND: [{ details: { path: ["runStepId"], equals: stepId } }, { details: { path: ["cause"], equals: LIMIT_CAUSE } }] }, select: { details: true } });
-  return new Set(rows.map(({ details }) => (details as { turn?: unknown } | null)?.turn));
+/**
+ * Called before a local model is asked for a turn of a governed step. A turn that an earlier claim reserved and gave back unsent (a
+ * pause in that moment) gets no hold this time, whatever brought the local model: a spend limit, a provider passed over for its
+ * failures, another order of the customer's providers. The record is what lets the step be taken up again after it.
+ */
+export async function noteLocalTurn(claim: Claim, turn: number): Promise<void> {
+  const { tenantId, runId, runStepId: stepId, claimStartedAt } = claim;
+  if (!claimStartedAt) return;
+  await runWithTenant(tenantId, () => tenantTx(async tx => {
+    if (await sendsAgain(tx, { tenantId, runId, stepId, claim: claimStartedAt }, turn) === 0) return;
+    await tx.activityLog.create({ data: { tenantId, actor: "system", resource: "run", resourceId: runId, action: TURN_WITHOUT_HOLD,
+      details: { runStepId: stepId, turn } } });
+  }));
 }
 
 /**

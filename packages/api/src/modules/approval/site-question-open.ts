@@ -4,7 +4,8 @@
  * The choice, the hash and the number are made when the question is OPENED, on the computer that asked (openSiteQuestion) or on the
  * phone (askPhoneSite), from the authority of that moment. A signature is over exactly that hash, so a yes never counts for an
  * earlier or a later opening; its minutes are those of the signature, and an opening that ran out is opened again. "once" ends with
- * its opening; "task" and "always" count from it. The question ends with its run, or when the computer takes it back.
+ * its opening; "task" and "always" count from it. The question ends with its run, when the computer takes it back, or when that
+ * computer was away for a week (askerLeft): a yes would reach nobody.
  */
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -24,8 +25,8 @@ import { endQuestions, PERMISSION_QUESTION } from "./open-gate";
 import { liveHost } from "./phone-control";
 import { phonePermissionEnabled, requestPhonePermission } from "./phone-permission";
 import {
-  askerListens, authorityNow, closeQuestion, openingOf, permissionQuestion, PHONE_QUESTION_TTL_MS, questionOver, QUESTION_TTL_MS,
-  siteAnchorKey, type PermissionQuestion,
+  askerLeft, askerListens, authorityNow, closeQuestion, openingOf, permissionQuestion, PHONE_QUESTION_TTL_MS, questionOver, QUESTION_TTL_MS,
+  sawAsker, siteAnchorKey, type PermissionQuestion,
 } from "./site-permission-request";
 import { approvalsWait } from "./wait-switch";
 
@@ -64,6 +65,7 @@ export async function openSiteQuestion(actor: Actor, decisionId: string): Promis
     await lockApproval(tx, decisionId, actor.tenantId);
     const found = await mine(tx, actor, decisionId);
     if (!found || found.asked.choice.surface === "phone") return null;
+    sawAsker(decisionId);
     const { asked } = found;
     const next = await renew(tx, actor, decisionId, asked, QUESTION_TTL_MS);
     if (next) {
@@ -96,14 +98,19 @@ export async function withdrawSiteQuestion(actor: Actor, decisionId: string): Pr
   return !!closed;
 }
 
+/** The hourly look at a question of a run that still lives: closed once the computer that asked was away for a week. */
+export async function closeLeftQuestion(tenantId: string, decisionId: string): Promise<boolean> {
+  return await closeGoneQuestion(tenantId, decisionId) || (await askerLeft(decisionId) && await closeGoneQuestion(tenantId, decisionId, "asker_gone"));
+}
+
 /** The hourly look (gone-sweep.ts): a question whose run is over and whose computer went away before it could be told. */
-export async function closeGoneQuestion(tenantId: string, decisionId: string): Promise<boolean> {
+export async function closeGoneQuestion(tenantId: string, decisionId: string, left?: "asker_gone"): Promise<boolean> {
   const closed = await tenantTx(async tx => {
     await lockApproval(tx, decisionId, tenantId);
     const row = await tx.approval.findFirst({ where: { id: decisionId, tenantId, status: "PENDING" }, select: { runId: true, type: true, metadata: true } });
     const asked = row && permissionQuestion(row);
     if (!row || !asked || asked === "invalid") return null;
-    const gone = await questionOver(tx, asked);
+    const gone = await questionOver(tx, asked) ?? left;
     return gone && await closeQuestion(tx, { tenantId, userId: asked.authority.userId }, decisionId, row.runId, "system", "system:gone", gone) ? row : null;
   });
   if (closed) await endQuestions(tenantId, [closed]);

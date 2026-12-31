@@ -11,7 +11,7 @@
 // Some texts are used for two reasons and stay as they are: what tells them apart is on the error (`thrownReason`) or in a record
 // beside the text (refusal-mark.ts).
 // A new refusal text needs a line here; refusal-reason.test.ts reads the sources and is red without it.
-import { loopRefusal, SPEND_BLOCKED_PREFIX, SPEND_STOPPED, spendStopScope } from "./spend-stop";
+import { LOOP_LIMITS_CHANGED, loopRefusal, SPEND_BLOCKED_PREFIX, SPEND_STOPPED, spendStopScope } from "./spend-stop";
 
 export type RefusalParams = Readonly<Record<string, string | number>>;
 export type RefusalReason = Readonly<{ code: string; params: RefusalParams }>;
@@ -43,6 +43,7 @@ const SPEND: Readonly<Record<string, string>> = {
   "loop requires spend authority": "CALL_NOT_SENT",
   "loop forbidden": "CALL_NOT_SENT",
   "loop unknown": "CALL_NOT_SENT",
+  [LOOP_LIMITS_CHANGED]: "CALL_NOT_SENT",
   "invalid resume": "CALL_NOT_SENT",
   "invalid turn": "CALL_NOT_SENT",
   "invalid bound": "CALL_NOT_SENT",
