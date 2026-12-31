@@ -1,6 +1,7 @@
 import { Queue, Worker, type Job, type WorkerOptions } from "bullmq";
 import { redis } from "./redis";
 import { logger } from "./logger";
+import { withFaultSource } from "./crash-consent";
 import { captureException } from "./sentry";
 import { runWithoutTenant } from "./tenant-context";
 import { resolveWorkerDrainTimeoutMs } from "./worker-config";
@@ -111,9 +112,9 @@ export function createWorker<T>(
   // disable Worker.RateLimitError, `job.moveToDelayed(ts, token)` and
   // abort-on-lock-loss for anything created through this factory.
   const scopedProcessor = (job: Job<T>, ...rest: unknown[]) =>
-    runWithoutTenant(`worker:${queueName}`, () =>
+    withFaultSource({ job }, () => runWithoutTenant(`worker:${queueName}`, () =>
       (processor as (...a: unknown[]) => Promise<void>)(job, ...rest),
-    );
+    ));
 
   const worker = new Worker<T>(queueName, scopedProcessor, {
     ...DEFAULT_WORKER_OPTS,
@@ -142,7 +143,7 @@ export function createWorker<T>(
       jobName: job?.name,
       attemptsMade: job?.attemptsMade,
       source: "bullmq-failed",
-    });
+    }, { job: job ?? null });
   });
 
   registerWorker(worker);

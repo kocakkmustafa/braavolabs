@@ -1,24 +1,29 @@
 /**
  * Sentry error reporting (OPS-NEW-003 launch blocker).
  *
- * Wires @sentry/node so any uncaught exception, unhandled promise rejection,
- * and explicit `captureException()` call lands in the Sentry project pointed
- * to by `SENTRY_DSN`. When the env var is not set we no-op — local dev and
- * the test runner don't need the SDK active.
+ * One way out: `captureException()`. A fault that belongs to a person is reported
+ * only with the yes stored for their account (lib/crash-consent.ts), and a report
+ * holds the kind of the error and the place in our code, nothing about a person
+ * (`faultOnly` in @ai-company-os/core). No traces, no sessions, no statistics.
+ * Without `SENTRY_DSN` nothing is started: local dev and tests need no SDK.
  *
- * Initialization MUST happen before the rest of the app loads so the
- * Sentry instrumentation can patch the http/express modules. See index.ts.
+ * Initialized before the rest of the app loads, so that faults of the start are
+ * reported too. See index.ts.
  */
 
 import * as Sentry from "@sentry/node";
+import { clearToSend, faultOnly, REPORTS_ONLY, sendOnlyCleared } from "@ai-company-os/core";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 import { AppError } from "../middleware/error";
 import { isRequestId } from "../middleware/requestId";
+import { currentFaultSource, mayReport, withFaultSource, type FaultSource } from "./crash-consent";
 import { safeExceptionValue } from "./error-log";
 import { resolveSentryRelease } from "./release-info";
 
 let initialized = false;
+/** Set on a report by `captureException` below, after it asked whether the report may leave. */
+const DECIDED = Symbol("decided");
 let unreadablePayloadCount = 0;
 
 /** Payload-free readback for telemetry suppressed at the credential boundary. */
@@ -27,8 +32,6 @@ export function getSentryRedactionStats(): { unreadablePayloadCount: number } {
 }
 
 const SENTRY_REDACTED = "[REDACTED]";
-const SENTRY_REDACTION_REASON_KEY = "sentry.redaction_reason";
-const SENTRY_UNREADABLE_REASON = "unreadable-payload";
 const MIN_PROPAGATED_SECRET_LENGTH = 8;
 
 /**
@@ -280,11 +283,6 @@ function snapshotSentryValue(
     seen.set(value, snapshot);
     for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
       if (!descriptor.enumerable) continue;
-      // The SDK runs span hooks before the transaction hook. Preserve the
-      // placeholder's taint through its child/root span conversion, since a
-      // credential from the original accessor may also appear in outer text.
-      if (key === SENTRY_REDACTION_REASON_KEY && "value" in descriptor &&
-          descriptor.value === SENTRY_UNREADABLE_REASON) state.unreadable = true;
       // Accessors may throw, change between reads, or expose untrusted values.
       // Retain the key, but emit neither the accessor nor its exception.
       if (!("value" in descriptor)) state.unreadable = true;
@@ -339,8 +337,6 @@ function containsSlackData(value: unknown, seen = new WeakSet<object>()): boolea
   if (!value || typeof value !== "object" || seen.has(value)) return false;
   seen.add(value);
   for (const [key, nested] of Object.entries(value)) {
-    // The SDK replaces child and root spans before processing the transaction.
-    if (key === SENTRY_REDACTION_REASON_KEY && nested === "slack") return true;
     const field = normalizedCredentialKey(key);
     if (field.endsWith("xslacksignature") || hasChannelRoute(key)) return true;
     if (field === "event" && nested && typeof nested === "object" && Object.hasOwn(nested, "text")) return true;
@@ -350,7 +346,7 @@ function containsSlackData(value: unknown, seen = new WeakSet<object>()): boolea
   return false;
 }
 
-function scrubSentryPayload<T>(payload: T, onSlack?: () => void): T | null {
+function scrubSentryPayload<T>(payload: T): T | null {
   const state = { unreadable: false };
   const snapshot = snapshotSentryValue(payload, new WeakMap(), state);
   // A skipped accessor may be the only source of a credential also copied
@@ -360,10 +356,7 @@ function scrubSentryPayload<T>(payload: T, onSlack?: () => void): T | null {
     unreadablePayloadCount += 1;
     return null;
   }
-  if (containsSlackData(snapshot)) {
-    onSlack?.();
-    return null;
-  }
+  if (containsSlackData(snapshot)) return null;
   const secrets = new Set<string>();
   collectSentryCredentials(snapshot, secrets, new WeakSet());
   return scrubSentryValue(snapshot, secrets, new WeakSet()) as T;
@@ -385,31 +378,15 @@ function redactExceptionValues<T>(event: T | null): T | null {
   return event;
 }
 
-const CREDENTIAL_BEARING_IAP_ROUTE =
-  /\/(?:api\/v1\/)?billing\/iap\/(?:restore-owned|verify|manual-reviews\/[^/?#\s]+\/decide)(?:[/?#\s]|$)/i;
-
 // KOD-07: the body is a person's plan or spec, stored for minutes only. It never leaves with a trace or an error.
 // BIL-02: neither does a picture of a person's window (`/seen`, and the one for the phone).
 const PRIVATE_BODY_ROUTE = /\/artifact-review\/|\/approval-frames\/|\/assignments\/[^/?#\s]+\/seen(?:[/?#\s]|$)/i;
 
-function isSensitiveTrace(samplingContext: {
-  name?: unknown;
-  normalizedRequest?: { url?: unknown };
-  attributes?: Record<string, unknown>;
-}): boolean {
-  const attributes = samplingContext.attributes;
-  const candidates = [
-    samplingContext.name,
-    samplingContext.normalizedRequest?.url,
-    attributes?.["http.route"],
-    attributes?.["http.target"],
-    attributes?.["http.url"],
-    attributes?.["url.path"],
-    attributes?.["url.full"],
-  ];
-  return candidates.some(
-    (candidate) => typeof candidate === "string" && (CREDENTIAL_BEARING_IAP_ROUTE.test(candidate) || PRIVATE_BODY_ROUTE.test(candidate) || hasChannelRoute(candidate)),
-  );
+/** Takes credentials and private texts out of an event, on a detached copy. */
+export function scrubErrorEvent<T extends { request?: { url?: string; data?: unknown } }>(event: T): T | null {
+  const safe = redactExceptionValues(scrubSentryPayload(event));
+  if (safe?.request && PRIVATE_BODY_ROUTE.test(String(safe.request.url))) delete safe.request.data;
+  return safe;
 }
 
 /**
@@ -445,45 +422,26 @@ export function initSentry(): void {
   }
   if (initialized) return;
 
-  const traceSampleRate = Number(process.env.SENTRY_TRACES_SAMPLE_RATE ?? "0.05");
-
-  Sentry.init({
+  const client = Sentry.init({
+    ...REPORTS_ONLY,
     dsn,
     environment: process.env.NODE_ENV ?? "development",
     release: resolveSentryRelease(),
-    // Sample 100% of errors. Sample traces sparingly (5%) — they're cheap
-    // per event but add up under load. Slack, Telegram and credential-bearing IAP routes are
-    // never traced because sampling happens before the final scrub hooks.
-    tracesSampler(samplingContext) {
-      if (isSensitiveTrace(samplingContext)) return 0;
-      return samplingContext.inheritOrSampleWith(traceSampleRate);
-    },
-    sendDefaultPii: false,
-    beforeSend(event) {
-      const safe = redactExceptionValues(scrubSentryPayload(event)); // a detached copy
-      if (safe?.request && PRIVATE_BODY_ROUTE.test(String(safe.request.url))) delete safe.request.data;
-      return safe;
-    },
-    beforeBreadcrumb(breadcrumb) {
-      return scrubSentryPayload(breadcrumb);
-    },
-    beforeSendTransaction(event) {
-      return scrubSentryPayload(event);
-    },
-    beforeSendSpan(span) {
-      // Unlike the other hooks, this SDK hook cannot return null. Emit a
-      // schema-valid zero-duration placeholder containing no original data.
-      let reason = SENTRY_UNREADABLE_REASON;
-      return scrubSentryPayload(span, () => { reason = "slack"; }) ?? {
-        span_id: "0000000000000001",
-        trace_id: "00000000000000000000000000000001",
-        start_timestamp: 0,
-        timestamp: 0,
-        description: SENTRY_REDACTED,
-        data: { [SENTRY_REDACTION_REASON_KEY]: reason },
-      };
+    // Nothing that captures by itself or follows requests: a report is made by `captureException` below and nowhere else.
+    integrations: (defaults) => defaults.filter(({ name }) => name === "LinkedErrors"),
+    beforeBreadcrumb: () => null,
+    beforeSendTransaction: () => null,
+    beforeSend(event, hint) {
+      try {
+        if ((hint?.data as { [DECIDED]?: boolean } | undefined)?.[DECIDED] !== true) return null;
+        const fault = faultOnly(event);
+        return clearToSend(fault && scrubErrorEvent(fault));
+      } catch {
+        return null; // the SDK would report a fault of this hook past the hook
+      }
     },
   });
+  sendOnlyCleared(client);
   initialized = true;
 }
 
@@ -492,37 +450,39 @@ export function isSentryEnabled(): boolean {
 }
 
 /**
- * Express middleware that captures errors thrown by downstream handlers.
- * Mount BEFORE the application's error handler so Sentry sees the error
- * before the handler responds and resets the request context.
+ * Mounted early: a fault below it can be traced to its request, and the report carries the request id, under which the
+ * whole error stands in our own log.
  */
 export const sentryRequestHandler: RequestHandler = (req, _res, next) => {
   if (!initialized) return next();
   Sentry.withScope((scope) => {
     scope.setTag("requestId", isRequestId(req.id) ? req.id : "unknown");
-    scope.setTag("path", req.path);
-    next();
+    withFaultSource({ req }, next);
   });
 };
 
-export const sentryErrorHandler: ErrorRequestHandler = (err, _req, _res, next) => {
-  if (initialized && !isClientError(err)) {
-    Sentry.captureException(err);
-  }
+/** Mount BEFORE the application's error handler, which answers the request. */
+export const sentryErrorHandler: ErrorRequestHandler = (err, req, _res, next) => {
+  if (!isClientError(err)) captureException(err, {}, { req });
   next(err);
 };
 
-/** Re-export captureException so callers don't need to import @sentry/node directly. */
-export const captureException = (err: unknown, context?: Record<string, unknown>): void => {
+/** "/api/v1/runs/:id": the pattern the request matched, without what stood in its place. */
+function routePattern(source: FaultSource | undefined): string | undefined {
+  if (!source || !("req" in source) || typeof source.req.route?.path !== "string") return undefined;
+  const mount = /^\/api\/v1\/[a-z-]+|^\/[a-z-]+/.exec(source.req.originalUrl)?.[0] ?? "";
+  return mount + source.req.route.path;
+}
+
+/**
+ * Reports a fault, if it may be reported (lib/crash-consent.ts). `source` is the request or the job it came from; without
+ * it, the one this code is running for. Of `context` only the tags named in `faultOnly` leave.
+ */
+export function captureException(err: unknown, context: Record<string, unknown> = {}, source: FaultSource | undefined = currentFaultSource()): void {
   if (!initialized) return;
-  if (context) {
-    Sentry.withScope((scope) => {
-      for (const [key, value] of Object.entries(context)) {
-        scope.setExtra(key, value as never);
-      }
-      Sentry.captureException(err);
-    });
-  } else {
-    Sentry.captureException(err);
-  }
-};
+  const tags = { ...context, code: (err as { code?: unknown } | null | undefined)?.code, route: routePattern(source) } as Record<string, string>;
+  const send = () => { Sentry.captureException(err, { data: { [DECIDED]: true }, captureContext: { tags } }); };
+  const may = mayReport(source);
+  if (may === true) send();
+  else if (may) void may.then((yes) => { if (yes) send(); });
+}
