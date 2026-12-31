@@ -141,5 +141,6 @@ The agent hears the size in points, which is what a click counts in, and the siz
   text: its length), `at`, `endedAt` and `result`. Never the text, the keys, the point, the window, the computer or a picture.
 - `result`: `waiting`, `done`, `sent`, `failed`, `declined`, `expired`, `not_started`, `stopped` (over before anything was done), `unknown`, and for a look or an opening also `looked`,
   `opened`, `not_shown`, `no_picture`. It is what the step was told at its end (`answers`, `run/proposal-end.ts`). A settlement that the computer sent later
-  replaces `stopped` and `unknown`; a step without an end whose time is over is `unknown`.
+  replaces `stopped`, `not_started`, `expired` and `unknown`. A step without an end whose time is over is `unknown` once its action came as far as an input
+  (text, keys, scroll, an approved click); a look, an opening and a click that was not approved yet are `stopped`.
 - Everybody who may read the run reads the lines. The newest 200 are sent, the oldest first; `cut: true` says that there are more.
