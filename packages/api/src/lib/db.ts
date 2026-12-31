@@ -62,7 +62,29 @@ function bindsSystemScope(): boolean {
   return env.RLS_BIND_SYSTEM_SCOPE === true && currentTenantContext()?.kind === "system";
 }
 
-const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
+/**
+ * The same connection URL with PostgreSQL's JIT off. As a restricted role, whose queries carry the row-security policies, the
+ * server spends longer compiling some reads (the activity list) than running them. Set on the connection, so that it
+ * holds for every role and survives a restore. Only `options` changes, as text: what it already carries stays (a row-security
+ * setting, for example), and so does every other character. Do not rebuild the URL with URLSearchParams: it writes a space as `+`.
+ */
+export function withoutJit(url: string): string {
+  const off = "-c%20jit%3Doff";
+  const start = url.indexOf("?");
+  if (start === -1) return `${url}?options=${off}`;
+  const query = url.slice(start + 1);
+  const withOff = /(^|&)options=/.test(query)
+    ? query.replace(/(^|&)(options=[^&]*)/g, `$1$2%20${off}`)
+    : `${query}${query ? "&" : ""}options=${off}`;
+  return `${url.slice(0, start)}?${withOff}`;
+}
+
+// Many unit tests mock `env` without a URL; then Prisma reads DATABASE_URL itself.
+const datasourceUrl = env.DATABASE_URL ? withoutJit(env.DATABASE_URL) : undefined;
+
+// The URL belongs to the client it was made with: when a reload brings another one, the kept client is not used again.
+// A client that somebody else put there (a test) has no URL noted and is taken as it is.
+const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient; basePrismaUrl?: string };
 
 /**
  * The raw, un-extended client. Used INTERNALLY for the transaction wrapping
@@ -71,13 +93,16 @@ const globalForPrisma = globalThis as unknown as { basePrisma?: PrismaClient };
  * feature code — always use `prisma` (auto-RLS) or `tenantTx` (multi-statement).
  */
 const base =
-  globalForPrisma.basePrisma ??
-  new PrismaClient({
-    log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
-  });
+  globalForPrisma.basePrisma && (globalForPrisma.basePrismaUrl ?? datasourceUrl) === datasourceUrl
+    ? globalForPrisma.basePrisma
+    : new PrismaClient({
+        datasourceUrl,
+        log: process.env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
+      });
 
 if (process.env.NODE_ENV !== "production") {
   globalForPrisma.basePrisma = base;
+  globalForPrisma.basePrismaUrl = datasourceUrl;
 }
 
 /**
