@@ -7,6 +7,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
+  App Store or Google Play returns with a purchase is compared with the workspace and the person: another
+  account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic
+  check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. Ends and
+  refunds are always applied, and a purchase without a token is handled as before. OFF by default; the phone app
+  sends the token behind its own switch. A chain that another workspace holds answers that same 409 under the
+  restricted database role too. No migration.
+
 - **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
   yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner

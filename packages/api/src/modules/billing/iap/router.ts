@@ -93,6 +93,7 @@ import {
   validateManualReviewReason,
   type ManualReviewStore,
 } from "./manual-review.service";
+import { isOthersPurchase, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
 import { idDigest } from "../log-digest";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
@@ -199,7 +200,9 @@ function isOriginalTransactionIdUniqueConflict(error: unknown): boolean {
     return false;
   }
 
-  const target = (error as { meta?: { target?: unknown } }).meta?.target;
+  const { target, modelName } = (error as { meta?: { target?: unknown; modelName?: unknown } }).meta ?? {};
+  // PostgreSQL names no key to a role that may not see the row in the way. This id is the only one here that a store hands out.
+  if (target == null) return modelName === "MobileSubscription";
   const targets = Array.isArray(target) ? target : [target];
   return targets.some(
     (candidate) =>
@@ -494,6 +497,9 @@ async function updateGoogleOwnedSubscription(
       FOR UPDATE
     `;
     if (lockedOwner.length !== 1) throw googleOwnershipConflict();
+    if (await runsForAnotherWorkspace(tx, { tenantId: rootOwner.tenantId, subscriptionId: rootOwner.mobileSubscriptionId }, verified)) {
+      throw googleOwnershipConflict();
+    }
     // Immutable evidence is also an effect. UNKNOWN/stale early returns must
     // not persist a read that overlapped a newer committed observation.
     if (env.GOOGLE_PURCHASE_LINEAGE_ENABLED
@@ -714,6 +720,8 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       );
       throw new AppError(409, "This subscription is already linked to a different account.", undefined, "IAP_OTHER_ACCOUNT");
     };
+    // Before anything is claimed or acknowledged: the account it was bought for can still hand it in.
+    if (isOthersPurchase(verified, tenantId, req.auth!.userId)) rejectDifferentOwner();
 
     const createData = {
         tenantId,
@@ -1085,6 +1093,7 @@ iapRouter.post(
           throw new AppError(409, "Replaced Google purchase is no longer current");
         }
       } else {
+        if (await runsForAnotherWorkspace(prisma, { tenantId, subscriptionId: current.subscriptionId }, verified)) throw googleOwnershipConflict();
         const updated = await prisma.mobileSubscription.updateMany({
           where: {
             id: current.subscriptionId,
@@ -1296,6 +1305,29 @@ async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> 
   }
 }
 
+/**
+ * What runs in this chain now was bought for another workspace. Null: it was not, or nobody has the chain here. The
+ * workspace that has the row keeps its own paid time and gets nothing of the new purchase: refused while that time runs or
+ * when it is closed already, otherwise the end of that time is what there is to record.
+ */
+async function ownPeriodOfApple(verified: VerifiedReceipt) {
+  let row;
+  try {
+    row = verified.accountToken === undefined || !env.IAP_ACCOUNT_TOKEN_CHECK ? null : await prisma.mobileSubscription.findUnique({
+      where: { originalTransactionId: verified.originalTransactionId },
+      select: { id: true, tenantId: true, productId: true, status: true, expiresAt: true },
+    });
+    if (!row) return null;
+    const owner = { tenantId: row.tenantId, subscriptionId: row.id };
+    if (!await runWithTenant(owner.tenantId, () => runsForAnotherWorkspace(prisma, owner, verified))) return null;
+  } catch {
+    throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
+  }
+  const open = row.status === "active" || row.status === "in_grace_period";
+  if (!open || row.expiresAt.getTime() > Date.now()) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
+  return { row, verified: ownPeriodOnly(verified, row) };
+}
+
 async function applyAppleReliable(note: AppleNotification): Promise<void> {
   if (note.notificationType === "UNCLAIM_SEATS") return applyAppleSeatsUnclaimed(note);
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
@@ -1303,6 +1335,12 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
     verified = await verifyAppleReceipt(note.originalTransactionId, note.productId);
   } catch (error) {
     providerFailure(error, "APPLE");
+  }
+
+  const own = await ownPeriodOfApple(verified);
+  if (own) {
+    verified = own.verified;
+    note = { ...note, productId: own.row.productId };
   }
 
   const catalogProduct = getIapProduct(note.productId);
@@ -1314,7 +1352,11 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
   let updated;
   try {
     updated = await prisma.mobileSubscription.update({
-      where: { originalTransactionId: verified.originalTransactionId },
+      where: {
+        originalTransactionId: verified.originalTransactionId,
+        // The end of its own paid time is written on the row it was read from, never over a purchase handed in meanwhile.
+        ...(own ? { tenantId: own.row.tenantId, status: own.row.status, expiresAt: own.row.expiresAt } : {}),
+      },
       data: {
         latestReceipt: null,
         status: verified.status,
@@ -1331,7 +1373,7 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
     // delivery ledger; any other database failure stays a plain transient error.
     // Only when "no visible row" really means "no row": that holds only while the system scope is bound
     // (RLS_BIND_SYSTEM_SCOPE); with the flag off a missing row stays a 503 (BRA-302 r4).
-    if ((error as { code?: string } | null)?.code === "P2025" && rowVisibilityIsTrustworthy()) {
+    if ((error as { code?: string } | null)?.code === "P2025" && !own && rowVisibilityIsTrustworthy()) {
       throw new IapOrphanDeliveryError();
     }
     throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");

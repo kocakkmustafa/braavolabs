@@ -365,6 +365,8 @@ const envShape = z.object({
   // create an infinite store-redelivery loop. The final validated attempt is
   // durably poisoned with a bounded code and terminally acknowledged.
   IAP_DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  // A store purchase is compared with the account whose token it carries (modules/billing/iap/purchase-account.ts). Default OFF.
+  IAP_ACCOUNT_TOKEN_CHECK: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
   // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
   // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,
