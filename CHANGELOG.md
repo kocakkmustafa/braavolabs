@@ -62,6 +62,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
+  `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
+  share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
+  answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
+  Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now

@@ -1095,6 +1095,10 @@ model MemoryItem {
   useCount    Int          @default(0) @map("use_count")
   lastUsedAt  DateTime?    @map("last_used_at")
   promotedAt  DateTime?    @map("promoted_at")
+  // SOH-08: false = every agent role of the company reads it; true = only the roles in agentRoles, none named = no agent.
+  // CHECK in migration 20261231220000_memory_agent_roles: no list without the limit.
+  roleLimited Boolean      @default(false) @map("role_limited")
+  agentRoles  String[]     @default([]) @map("agent_roles")
   createdAt   DateTime     @default(now()) @map("created_at")
   updatedAt   DateTime     @updatedAt @map("updated_at")
 

@@ -2,16 +2,16 @@ import { test, expect, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { UI, UI_LAB } from "./ports";
 
-/** SOH-06, SOH-07: the memory of a workspace on its page, and the question a run asks before it keeps something. The API is answered in the browser. */
+/** SOH-06, SOH-07, SOH-08: the memory of a workspace on its page, and the question a run asks before it keeps something. The API is answered in the browser. */
 const isApi = (url: URL) => url.pathname.startsWith("/api/v1/") && (url.hostname === "api.operator.example" || url.host === "localhost:8080");
 const at = "2026-01-02T03:04:05.000Z";
-type Entry = { id: string; type: string; content: string; updatedAt: string; status: string; parentId?: string };
+type Entry = { id: string; type: string; content: string; updatedAt: string; status: string; parentId?: string; /** null: every agent role. */ roles?: string[] | null };
 const entry = (id: string, content: string, more: Partial<Entry> = {}): Entry => ({ id, type: "SEMANTIC", content, updatedAt: at, status: "APPROVED", ...more });
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const ALL = { read: true, review: true, edit: true, capture: true, recovery: true };
 
 /** A small stand-in for modules/memory: it keeps the rows, checks what the real one checks about the person's yes, and writes down every change. */
-function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
+function memoryServer(options: Partial<typeof ALL & { roles: boolean }> | null, rows: Entry[] = []) {
   const writes: Record<string, unknown>[] = [];
   const consents = new Map<string, { state: string; revision: string | null; expiresAtMs: number; candidate?: string }>();
   const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0 };
@@ -20,7 +20,7 @@ function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
     const missing: [number, unknown] = [404, { error: "x" }];
     if (!options) return missing;
     const show = ({ id, type, content, updatedAt }: Entry) => ({ id, type, content, updatedAt });
-    if (path === "/memory/options") return [200, { version: "memory-options.v1", companyId: "c1", read: false, review: false, edit: false, capture: false, recovery: false, ...options, asks: query.get("runId") ? state.asks : [] }];
+    if (path === "/memory/options") return [200, { version: "memory-options.v1", companyId: "c1", read: false, review: false, edit: false, capture: false, recovery: false, roles: false, ...options, asks: query.get("runId") ? state.asks : [] }];
     if (body) writes.push({ path, ...body });
     if (body && state.refuse && body.action !== "PREVIEW" && body.action !== "STATUS") { const { status, code } = state.refuse; state.refuse = undefined; return [status, { error: "x", code }]; }
     if (body?.action === "STATUS" && state.unseen > 0) { state.unseen--; return [500, { error: "x" }]; }
@@ -47,6 +47,13 @@ function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
     const [, , id, part] = path.split("/");
     const row = rows.find(one => one.id === id);
     if (!row) return missing;
+    if (part === "roles") {
+      const now = row.roles ?? null, version = "memory-roles.v1";
+      if (!body) return [200, { version, id, roles: now, companyRoles: ["analyst", "writer"] }];
+      if (body.confirmed !== true || JSON.stringify(body.from) !== JSON.stringify(now)) return [409, { error: "x" }];
+      row.roles = body.to;
+      return [200, { version, id, roles: body.to }];
+    }
     if (part === "edit" && !body) {
       const old = rows.find(one => one.status === "DEPRECATED" && one.id === "old");
       return old ? [200, { version: "memory-edit.v1", id, updatedAt: row.updatedAt, previous: { id: old.id, updatedAt: old.updatedAt, content: old.content } }] : missing;
@@ -330,6 +337,61 @@ test("an entry that is too long to come to an agent by itself says so, in the li
   await expect(note).toHaveCount(1);
 });
 
+test("an owner chooses which agent roles get an entry, saved or still waiting, on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer({ read: true, review: true, roles: true }, [entry("m1", "Saved", { roles: ["gone", "writer"] }), entry("w1", "Waiting", { status: "CANDIDATE" })]);
+  await openMemory(page, server);
+  await page.getByTestId("saved-memory").getByRole("button", { name: /Saved/ }).click();
+  const saved = page.getByTestId("saved-memory").getByTestId("entry-roles"), now = saved.getByTestId("entry-roles-now");
+  await expect(now).toHaveText("Only: gone and writer");
+  await saved.getByRole("button", { name: "Change", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  // The pressed button is gone; the keyboard is still at this entry.
+  await expect(saved).toBeFocused();
+  const save = saved.getByRole("button", { name: "Save this choice" });
+  await expect(save).toBeDisabled();
+  await expect(saved.getByRole("checkbox", { name: "gone (no agent has this role now)" })).toBeChecked();
+  await saved.getByRole("checkbox", { name: /gone/ }).uncheck();
+  await saved.getByRole("checkbox", { name: "analyst" }).check();
+  await noSideways(page);
+  expect(server.writes).toEqual([{ path: "/memory/w1/consent", companyId: "c1", action: "PREVIEW" }]);
+  await save.click();
+  await expect(now).toHaveText("Only: analyst and writer");
+  await expect(saved.getByRole("status")).toContainText("Saved.");
+  expect(server.writes.at(-1)).toEqual({ path: "/memory/m1/roles", version: "memory-roles.v1", companyId: "c1", confirmed: true, from: ["gone", "writer"], to: ["analyst", "writer"] });
+
+  // Somebody else was faster: nothing is written over, and their choice is shown.
+  await saved.getByRole("button", { name: "Change", exact: true }).click();
+  server.rows[0]!.roles = [];
+  await saved.getByRole("radio", { name: "Every agent role" }).check();
+  await save.click();
+  await expect(saved.getByRole("alert")).toContainText("The entry has changed");
+  await expect(now).toHaveText("No agent gets this entry.");
+
+  const waiting = page.getByTestId("memory-candidates").getByTestId("entry-roles");
+  await expect(waiting.getByTestId("entry-roles-now")).toHaveText("Every agent role");
+  await waiting.getByRole("button", { name: "Change", exact: true }).click();
+  await waiting.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await expect(waiting).toContainText("No agent gets this entry.");
+  await waiting.getByRole("checkbox", { name: "writer" }).check();
+  await waiting.getByRole("button", { name: "Save this choice" }).click();
+  await expect(waiting.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+  // The review goes on where it was.
+  await press(page, "memory-candidates", "Allow use in replies");
+  await press(page, "memory-candidates", "Allow use in replies");
+  await expect(page.getByTestId("memory-candidates")).toContainText("Allowed.");
+  expect(server.rows[1]).toMatchObject({ status: "APPROVED", roles: ["writer"] });
+});
+
+test("the roles are not there while the server does not offer them", async ({ page }) => {
+  const server = memoryServer(ALL, [entry("m1", "Saved"), entry("w1", "Waiting", { status: "CANDIDATE" })]);
+  await openMemory(page, server);
+  await page.getByTestId("saved-memory").getByRole("button", { name: /Saved/ }).click();
+  await expect(page.getByTestId("saved-memory").getByRole("button", { name: "Back to the list" })).toBeVisible();
+  await expect(page.getByTestId("memory-candidates").getByTestId("memory-text")).toBeVisible();
+  await expect(page.getByTestId("entry-roles")).toHaveCount(0);
+});
+
 for (const theme of ["dark", "light"]) {
   test(`names, contrast and order hold, ${theme}`, async ({ page }) => {
     // Only the parts of this file: the pages around them have their own scan (web-access.spec.ts).
@@ -344,7 +406,7 @@ for (const theme of ["dark", "light"]) {
       expect(violations.concat(passes).some(({ id }) => id === "color-contrast")).toBe(true);
       return violations.flatMap(one => one.nodes.map(node => `${one.id}: ${node.target.join(" ")}`));
     };
-    const server = memoryServer(ALL, [entry("m1", "Saved"), entry("m2", "z".repeat(10_001)), entry("w1", "Waiting", { status: "CANDIDATE" })]);
+    const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved", { roles: ["gone", "writer"] }), entry("m2", "z".repeat(10_001)), entry("w1", "Waiting", { status: "CANDIDATE" })]);
     server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
     await open(page, server, "/companies/c1", undefined, UI, theme);
     await page.getByRole("button", { name: "Memory", exact: true }).or(page.getByRole("tab", { name: "Memory", exact: true })).click();
@@ -353,6 +415,8 @@ for (const theme of ["dark", "light"]) {
     expect(await scan("saved-memory", "memory-candidates", "write-memory")).toEqual([]);
     await page.getByTestId("saved-memory").getByRole("button", { name: /Saved/ }).click();
     await page.getByTestId("saved-memory").getByRole("textbox").fill("Changed");
+    await page.getByTestId("saved-memory").getByRole("button", { name: "Change", exact: true }).click();
+    await expect(page.getByRole("checkbox", { name: "analyst" })).toBeVisible();
     await press(page, "write-memory", "Check the text");
     await press(page, "memory-candidates", "Allow use in replies");
     expect(await scan("saved-memory", "memory-candidates", "write-memory")).toEqual([]);

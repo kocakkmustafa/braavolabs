@@ -162,7 +162,8 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-10 the wider data export", () => {
     await db.runStep.createMany({ data: Array.from({ length: 101 }, (_, i) => ({ id: `${run.id}-s${String(i).padStart(3, "0")}`, runId: run.id, stepIndex: i, name: `Step ${i}`,
       status: "COMPLETED" as const, reasoning: "WHY", input: { given: "INPUT" }, output: { text: `STEP ${i}` }, createdAt: day(1) })) });
     await db.memoryItem.createMany({ data: [
-      { companyId, type: "SEMANTIC", content: `REMEMBER ${key}`, metadata: { internal: true } },
+      { companyId, type: "SEMANTIC", content: `REMEMBER ${key}`, metadata: { internal: true }, createdAt: day(1) },
+      { companyId, type: "SEMANTIC", content: "LIMITED", roleLimited: true, agentRoles: ["writer"], createdAt: day(2) },
       { companyId: second.id, type: "SEMANTIC", content: "OTHER company" }, { companyId: foreign.companyId, type: "SEMANTIC", content: "OTHER workspace" },
     ] });
     await db.contact.createMany({ data: [
@@ -186,12 +187,12 @@ describe.skipIf(!hasTestDb || !redisUrl)("EKP-10 the wider data export", () => {
       pages.push(page = await response.json());
     }
     expect(pages.map(p => p.page)).toEqual(pages.map((_, i) => i + 1));
-    expect(pages.map(p => [p.list, p.items.length])).toEqual([["runs", expect.any(Number)], ["runSteps", 50], ["runSteps", 50], ["runSteps", 1], ["memory", 1], ["contacts", 1]]);
+    expect(pages.map(p => [p.list, p.items.length])).toEqual([["runs", expect.any(Number)], ["runSteps", 50], ["runSteps", 50], ["runSteps", 1], ["memory", 2], ["contacts", 1]]);
     const items = (list: string) => pages.filter(p => p.list === list).flatMap(p => p.items);
     expect(items("runs").find(r => r.id === run.id)).toMatchObject({ workflow: "Weekly report", status: "COMPLETED",
       output: { report: "RESULT", apiKey: "***REDACTED***", note: "see ***REDACTED***" }, error: "failed with ***REDACTED***" });
     expect(new Set(items("runSteps").map(s => s.output.text)).size).toBe(101);
-    expect(items("memory")[0].content).toBe("REMEMBER ***REDACTED***");
+    expect(items("memory")).toMatchObject([{ content: "REMEMBER ***REDACTED***", agentRoles: null }, { content: "LIMITED", agentRoles: ["writer"] }]);
     expect(items("contacts")[0]).toMatchObject({ email: "person@example.invalid", name: "PERSON", phone: "+90 555 000 00 00", tags: ["vip"], properties: { city: "Izmir", access_token: "***REDACTED***" } });
     expect(JSON.parse(pages[0].workflows.teamFile)).toMatchObject({ format: "braavo.team.v1", snapshot: { pipelines: [{ trigger: "MANUAL" }] } });
     expect(pages.slice(1).every(p => !("workflows" in p))).toBe(true);

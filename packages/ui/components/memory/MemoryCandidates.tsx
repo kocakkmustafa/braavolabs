@@ -3,10 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { candidateReview, type CandidateView } from "../../lib/agent-memory/candidates";
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
+import { EntryRoles } from "./EntryRoles";
 import { About, Action, Exact, Row, Said, Section, useMemoryText } from "./parts";
 
-export function MemoryCandidates({ connection, companyId, stamp, onAllowed }: {
-  connection: MemoryConnection; companyId: string; /** Changes when a new entry was written. */ stamp: number; onAllowed: () => void;
+export function MemoryCandidates({ connection, companyId, roles, stamp, onAllowed }: {
+  connection: MemoryConnection; companyId: string; roles: boolean; /** Changes when a new entry was written. */ stamp: number; onAllowed: () => void;
 }) {
   const t = useMemoryText();
   const [view, setView] = useState<CandidateView>({ state: "loading" });
@@ -37,6 +38,8 @@ export function MemoryCandidates({ connection, companyId, stamp, onAllowed }: {
       {(view.state === "review" || view.state === "confirm") && <>
         <About entry={view.item} />
         <Exact text={view.item.content} />
+        {/* Before the yes, so that an entry never goes to a role it is not meant for. */}
+        {roles && <EntryRoles key={view.item.id} connection={connection} companyId={companyId} id={view.item.id} />}
       </>}
       {view.state === "review" && <Row>
         <Action primary onClick={() => view.choose("APPROVE")}>{t("allow")}</Action>

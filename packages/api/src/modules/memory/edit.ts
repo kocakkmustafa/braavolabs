@@ -26,7 +26,7 @@ const input = z.discriminatedUnion("action", [
 type Actor = { tenantId: string; userId: string };
 type Tx = Prisma.TransactionClient;
 
-async function requireEditor(tx: Tx, actor: Actor, companyId: string) {
+export async function requireEditor(tx: Tx, actor: Actor, companyId: string) {
   const { userId, tenantId } = actor;
   const role = await lockMember(tx, actor, companyId);
   if (role !== "OWNER" || !await tx.user.findFirst({
@@ -109,7 +109,7 @@ export async function editMemory(actor: Actor, id: string, body: unknown) {
       if (!parent) throw new AppError(404, "Edit unavailable");
       const original = await tx.memoryItem.findFirstOrThrow({
         where: { id, companyId, status: "APPROVED" },
-        select: { content: true, type: true, updatedAt: true },
+        select: { content: true, type: true, updatedAt: true, roleLimited: true, agentRoles: true },
       });
       let content: string;
       if (request.action === "RESTORE") {
@@ -152,6 +152,8 @@ export async function editMemory(actor: Actor, id: string, body: unknown) {
       const proposal = await tx.memoryItem.create({
         data: {
           companyId, type: original.type, content,
+          // A correction is read by the roles that read the entry; memory/role-limit.ts keeps the two alike while it waits.
+          roleLimited: original.roleLimited, agentRoles: original.agentRoles,
           editParentId: id, editParentAt: original.updatedAt, editProposerId: userId,
         },
         select: { id: true },

@@ -300,6 +300,12 @@
     "reason": "Lock current company membership against removal inside tenantTx. Manual tenant consolidation requires every company owner grant. Actor and company identifiers are bound."
   },
   {
+    "file": "packages/api/src/modules/memory/role-limit.ts",
+    "kind": "queryRaw",
+    "count": 2,
+    "reason": "Row locks (FOR UPDATE) the model API cannot express, inside tenantTx after locking live company ownership: a waiting correction, then its entry, in the order of an approval. Bound company and item ids; every read and write after them names the tenant."
+  },
+  {
     "file": "packages/api/src/modules/memory/consent.ts",
     "kind": "queryRaw",
     "count": 3,
