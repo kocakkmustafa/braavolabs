@@ -252,7 +252,8 @@ test("text: the runner prints one file of fixed words, closes stderr, ends befor
 // ---- the switch list against compose, the deploy script and the last live release ----
 /** The last live release. When a newer one is live: put its commit here and the names its compose file passes into LIVE_NAMES; its
  *  own switches then leave scripts/deploy-look/switches.txt (one that was turned on there on purpose would otherwise be stop for ever).
- *  A test below turns red when the deploy script already names a later release as the one it follows. */
+ *  By hand, after EVERY live update: no test knows what is live. One below turns red only when the deploy script names a later release
+ *  as the one it follows, and that script may itself be behind. */
 const LIVE = "ad1952cbcf43c782402ed5fa9409a2fb3406cf8f"; // v0.2.13
 const LIVE_NAMES = `
 ACCOUNT_CLOSURE AGENT_QUESTION_LIMIT AGENT_QUOTA_ENABLED ALLOWED_ORIGINS ANTHROPIC_API_KEY API_PORT APPLE_ASN_ACCEPTED_ENVIRONMENTS APPLE_BUNDLE_ID APPLE_ISSUER_ID APPLE_KEY_ID

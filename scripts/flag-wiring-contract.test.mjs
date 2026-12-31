@@ -469,7 +469,8 @@ for (const [name, value] of Object.entries(APPLE_NOTIFY)) {
     assert.ok(!workerEnv.has(name) && !uiEnv.has(name), `${name} is only read where Apple calls, in the api`);
     const read = env.match(new RegExp(`^  ${name}: ([^\\n]*(?:\\n    [^\\n]*)*)`, "m"))?.[1] ?? "";
     assert.match(read, value === "" ? /^z\n    \.string\(\)\n    \.optional\(\)/ : new RegExp(`\\.default\\("?${value}"?\\),`), `${name}: another default in config/env.ts`);
-    assert.match(example, new RegExp(`^${name}=${value}$`, "m"), `${name}: another default in .env.example`);
+    // The mode stands there as a comment: `off` in the host file stops the look before a deploy (test below).
+    assert.match(example, new RegExp(name === "APPLE_NOTIFY_SOURCE_IP_MODE" ? `^# ${name}=$` : `^${name}=${value}$`, "m"), `${name}: another default in .env.example`);
   });
 }
 
@@ -485,6 +486,14 @@ test(".env.example names everything the compose file takes, and every switch in 
   assert.deepEqual(wrong, [], "a switch stands there once, as NAME=false (the web switches: 0)");
   const lines = [...example.matchAll(/^([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]);
   assert.deepEqual(lines.filter((n, i) => lines.indexOf(n) !== i), [], "no name twice: the last line would win");
+});
+
+test("a host file copied from .env.example does not stop the look before a deploy", () => {
+  const list = (name) => read(`scripts/deploy-look/${name}.txt`).split("\n").filter((l) => /^[A-Z]/.test(l));
+  const [names, noZero] = [list("switches"), list("no-zero")];
+  assert.ok(names.length > 0 && noZero.length > 0, "the lists of the look were not read");
+  const stops = names.filter((n) => [...example.matchAll(new RegExp(`^${n}=(.*)$`, "gm"))].some(([, v]) => !(v === "" || v === "false" || (v === "0" && !noZero.includes(n)))));
+  assert.deepEqual(stops, [], "the look knows only empty, false and 0 as off");
 });
 
 test("a name of .env.example reaches a container, or it is said why not", () => {
