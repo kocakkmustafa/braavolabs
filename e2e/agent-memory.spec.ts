@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
 import { UI, UI_LAB } from "./ports";
 
 /** SOH-06, SOH-07: the memory of a workspace on its page, and the question a run asks before it keeps something. The API is answered in the browser. */
@@ -72,12 +73,12 @@ function memoryServer(options: Partial<typeof ALL> | null, rows: Entry[] = []) {
   return { answer, writes, rows, consents, state };
 }
 
-async function open(page: Page, server: ReturnType<typeof memoryServer>, path: string, runDetail?: () => unknown, site = UI) {
+async function open(page: Page, server: ReturnType<typeof memoryServer>, path: string, runDetail?: () => unknown, site = UI, theme = "light") {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
-  await page.addInitScript(() => {
+  await page.addInitScript(theme => {
     localStorage.setItem("cookie_consent", "essential-only");
-    localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme: "light" }, version: 0 }));
-  });
+    localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme }, version: 0 }));
+  }, theme);
   await page.route(isApi, async (route: Route) => {
     const req = route.request(), url = new URL(req.url());
     const cors = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "authorization,content-type,x-requested-with,x-client-locale,accept-language", "access-control-allow-methods": "GET,POST" };
@@ -328,6 +329,35 @@ test("an entry that is too long to come to an agent by itself says so, in the li
   await expect(saved.getByTestId("memory-text")).toBeVisible();
   await expect(note).toHaveCount(1);
 });
+
+for (const theme of ["dark", "light"]) {
+  test(`names, contrast and order hold, ${theme}`, async ({ page }) => {
+    // Only the parts of this file: the pages around them have their own scan (web-access.spec.ts).
+    const scan = async (...parts: string[]) => {
+      await page.addStyleTag({ content: "*, *::before, *::after { animation: none !important; transition: none !important; }" });
+      const all = new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]);
+      for (const part of parts) all.include(`[data-testid="${part}"]`);
+      return (await all.analyze()).violations.flatMap(one => one.nodes.map(node => `${one.id}: ${node.target.join(" ")}`));
+    };
+    const server = memoryServer(ALL, [entry("m1", "Saved"), entry("m2", "z".repeat(10_001)), entry("w1", "Waiting", { status: "CANDIDATE" })]);
+    server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+    await open(page, server, "/companies/c1", undefined, UI, theme);
+    await page.getByRole("button", { name: "Memory", exact: true }).or(page.getByRole("tab", { name: "Memory", exact: true })).click();
+    await expect(page.getByTestId("memory-candidates").getByTestId("memory-text")).toBeVisible();
+    await page.getByTestId("write-memory").getByRole("textbox").fill("A text");
+    expect(await scan("saved-memory", "memory-candidates", "write-memory")).toEqual([]);
+    await page.getByTestId("saved-memory").getByRole("button", { name: /Saved/ }).click();
+    await page.getByTestId("saved-memory").getByRole("textbox").fill("Changed");
+    await press(page, "write-memory", "Check the text");
+    await press(page, "memory-candidates", "Allow use in replies");
+    expect(await scan("saved-memory", "memory-candidates", "write-memory")).toEqual([]);
+    await page.unrouteAll();
+    await open(page, server, "/companies/c1/runs/r1", () => run(), UI, theme);
+    await page.getByRole("button", { name: "Allow once A fact" }).click();
+    await expect(page.getByTestId("memory-ask")).toContainText("Allowed until");
+    expect(await scan("run-memory-ask")).toEqual([]);
+  });
+}
 
 test("a run has no question when the server names none", async ({ page }) => {
   const server = memoryServer({ capture: true });
