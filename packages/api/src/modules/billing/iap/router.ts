@@ -56,6 +56,7 @@ import {
   type VerifiedGoogleReceipt,
 } from "./google";
 import {
+  appleEndOnRecord,
   getEntitlementProjection,
   recordEntitlementEvent,
   recordGoogleEntitlementWithDecision,
@@ -1308,10 +1309,15 @@ async function applyAppleSeatsUnclaimed(note: AppleNotification): Promise<void> 
 /**
  * What runs in this chain now was bought for another workspace. Null: it was not, or nobody has the chain here. The
  * workspace that has the row keeps its own paid time and gets nothing of the new purchase: refused while that time runs or
- * when it is closed already, otherwise the end of that time is what there is to record.
+ * when its end is on record already, otherwise that end is what there is to record. The row is closed before the ledger,
+ * so a closed row alone does not say that the end is on record: a notice that was cut in between is finished here by its
+ * repetition or by the next one.
  */
-async function ownPeriodOfApple(verified: VerifiedReceipt) {
+async function ownPeriodOfApple(note: AppleNotification, verified: VerifiedReceipt, observedAt: Date) {
+  // The end is an event of its own: the same notice may have recorded something else before.
+  const end = { ...note, notificationUUID: `${note.notificationUUID}:own-end`, signedDate: observedAt };
   let row;
+  let recorded = false;
   try {
     row = verified.accountToken === undefined || !accountTokenCheck() ? null : await prisma.mobileSubscription.findUnique({
       where: { originalTransactionId: verified.originalTransactionId },
@@ -1320,16 +1326,18 @@ async function ownPeriodOfApple(verified: VerifiedReceipt) {
     if (!row) return null;
     const owner = { tenantId: row.tenantId, subscriptionId: row.id };
     if (!await runWithTenant(owner.tenantId, () => runsForAnotherWorkspace(prisma, owner, verified))) return null;
+    recorded = await runWithTenant(owner.tenantId, () => appleEndOnRecord(owner.tenantId, verified.originalTransactionId, end.notificationUUID));
   } catch {
     throw new IapTransientDeliveryError("APPLE_PERSISTENCE_FAILED");
   }
   const open = row.status === "active" || row.status === "in_grace_period";
-  if (!open || row.expiresAt.getTime() > Date.now()) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
-  return { row, verified: ownPeriodOnly(verified, row) };
+  if (open ? row.expiresAt.getTime() > Date.now() : recorded) throw new IapPoisonDeliveryError("APPLE_OWNERSHIP_UNRESOLVED");
+  return { row, note: { ...end, productId: row.productId }, verified: ownPeriodOnly(verified, row) };
 }
 
 async function applyAppleReliable(note: AppleNotification): Promise<void> {
   if (note.notificationType === "UNCLAIM_SEATS") return applyAppleSeatsUnclaimed(note);
+  const observedAt = new Date(); // before the read: a purchase handed in meanwhile sorts after what is recorded here
   let verified: Awaited<ReturnType<typeof verifyAppleReceipt>>;
   try {
     verified = await verifyAppleReceipt(note.originalTransactionId, note.productId);
@@ -1337,11 +1345,8 @@ async function applyAppleReliable(note: AppleNotification): Promise<void> {
     providerFailure(error, "APPLE");
   }
 
-  const own = await ownPeriodOfApple(verified);
-  if (own) {
-    verified = own.verified;
-    note = { ...note, productId: own.row.productId };
-  }
+  const own = await ownPeriodOfApple(note, verified, observedAt);
+  if (own) ({ note, verified } = own);
 
   const catalogProduct = getIapProduct(note.productId);
   if (!catalogProduct) {

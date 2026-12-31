@@ -69,5 +69,10 @@ export async function runsForAnotherWorkspace(
  * What such a report says to the workspace: its own paid time, which nothing extends. An App Store chain is one row for
  * all its purchases, so without this a right whose payment was being retried would never be closed.
  */
-export const ownPeriodOnly = (verified: VerifiedReceipt, row: { expiresAt: Date }): VerifiedReceipt =>
-  ({ ...verified, status: "expired", expiresAt: row.expiresAt, autoRenew: false });
+export const ownPeriodOnly = (verified: VerifiedReceipt, row: { status: string; expiresAt: Date }): VerifiedReceipt => ({
+  ...verified,
+  // A row that is closed already keeps the way it was closed.
+  status: row.status === "revoked" || row.status === "paused" ? row.status : "expired",
+  expiresAt: row.expiresAt,
+  autoRenew: false,
+});

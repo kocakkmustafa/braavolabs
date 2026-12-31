@@ -142,11 +142,21 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
   const nothing = { rows: [], aliases: 0, events: [] };
   const plan = async ({ tenantId }: { tenantId: string }) => (await db.tenant.findUniqueOrThrow({ where: { id: tenantId } })).plan;
   const purchase = (s: Said) => { const id = randomBytes(12).toString("hex"); store.set(id, s); return id; };
+  /** What the App Store sends about a purchase as it is now. Sent again it is the same notice. */
+  const notice = (id: string, signedDate = Date.now()) => ({ signedPayload: signed({ notificationType: "DID_RENEW", notificationUUID: randomUUID(), signedDate,
+    data: { bundleId: APP, environment: "Production", signedTransactionInfo: signed(transaction(id, store.get(id)!)), signedRenewalInfo: signed(renewal(id, store.get(id)!)) } }) });
+  const deliver = (sent: object) => post("/apple/notify", sent, "push");
   /** The store reports on a purchase as it is now. */
   const report = (provider: Store, id: string) => provider === "google"
     ? post("/google/notify", { message: { messageId: randomUUID(), publishTime: new Date().toISOString(), data: Buffer.from(JSON.stringify({ packageName: APP, subscriptionNotification: { notificationType: 2, purchaseToken: id } })).toString("base64") } }, "push")
-    : post("/apple/notify", { signedPayload: signed({ notificationType: "DID_RENEW", notificationUUID: randomUUID(), signedDate: Date.now(),
-      data: { bundleId: APP, environment: "Production", signedTransactionInfo: signed(transaction(id, store.get(id)!)), signedRenewalInfo: signed(renewal(id, store.get(id)!)) } }) }, "push");
+    : deliver(notice(id));
+  /** While `work` runs, the database refuses to write one table for this workspace. */
+  async function cut<T>({ tenantId }: Person, table: "entitlement_events" | "tenants" | "activity_log", work: () => Promise<T>): Promise<T> {
+    const name = `cut_${tenantId.replaceAll("-", "")}`;
+    await db.$executeRawUnsafe(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cut'; END $$`);
+    await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE INSERT OR UPDATE ON ${table} FOR EACH ROW WHEN (NEW.${table === "tenants" ? "id" : "tenant_id"} = '${tenantId}') EXECUTE FUNCTION ${name}()`);
+    try { return await work(); } finally { await db.$executeRawUnsafe(`DROP FUNCTION ${name}() CASCADE`); }
+  }
   /** The paid time on our side is over, as if it had passed. */
   const timePasses = ({ tenantId }: { tenantId: string }, status = "active") => db.mobileSubscription.updateMany({ where: { tenantId }, data: { status, expiresAt: new Date(Date.now() - DAY), lastVerifiedAt: new Date(Date.now() - DAY) } });
   const soon = () => Date.now() + 20 * DAY;
@@ -305,10 +315,79 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
       expect(await has(anna)).toEqual(after);
     });
 
-    it("never over a purchase the buyer hands in at that moment", async () => {
+    describe.each([false, true])("a notice that is cut short (kept deliveries: %s)", (reliable) => {
+      beforeEach(() => { env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable; });
+      const taken = { status: 200, body: reliable ? { disposition: "processed" } : { ok: true } };
+      const refused = { status: 200, body: reliable ? { disposition: "poisoned" } : { ok: false } };
+      const told = ({ tenantId }: Person) => db.activityLog.count({ where: { tenantId, action: "billing.iap.notification" } });
+
+      it.each(["entitlement_events", "tenants", "activity_log"] as const)("is finished when it comes again: %s", async (table) => {
+        const { anna, id } = await goesOn("in_grace_period");
+        const sent = notice(id);
+        expect((await cut(anna, table, () => deliver(sent))).status).toBe(503);
+        expect(await deliver(sent)).toMatchObject(taken);
+        const after = await has(anna);
+        expect(after).toMatchObject({ rows: closed, events: ["grace", "revoke"] });
+        expect([await plan(anna), await told(anna)]).toEqual(["MANUAL_REVIEW", 1]);
+        expect(await report("apple", id)).toMatchObject(refused);
+        expect([await has(anna), await told(anna)]).toEqual([after, 1]);
+      });
+
+      it("or by the next one, and then it has nothing left to do", async () => {
+        const { anna, id } = await goesOn("in_grace_period");
+        const sent = notice(id);
+        expect((await cut(anna, "entitlement_events", () => deliver(sent))).status).toBe(503);
+        expect(await report("apple", id)).toMatchObject(taken);
+        const after = await has(anna);
+        expect(after).toMatchObject({ rows: closed, events: ["grace", "revoke"] });
+        expect(await plan(anna)).toBe("MANUAL_REVIEW");
+        expect(await deliver(sent)).toMatchObject(refused);
+        expect(await has(anna)).toEqual(after);
+      });
+
+      it.each(["first", "last"])("also when it told of the own end and the chain went on before it came again: it comes %s", async (order) => {
+        const { anna, ben, id } = await goesOn("in_grace_period");
+        store.set(id, { state: "refunded", ends: Date.now() - DAY, token: tokenOf(anna) });
+        const own = notice(id);
+        expect((await cut(anna, "entitlement_events", () => deliver(own))).status).toBe(503);
+        store.set(id, { state: "active", ends: later(), token: tokenOf(ben) });
+        const next = notice(id);
+        const [one, two] = order === "first" ? [own, next] : [next, own];
+        expect(await deliver(one!)).toMatchObject(taken);
+        const after = await has(anna);
+        expect(after).toMatchObject({ rows: [{ status: "revoked", autoRenew: false }], events: ["grace", "revoke"] });
+        expect(await plan(anna)).toBe("MANUAL_REVIEW");
+        expect(await deliver(two!)).toMatchObject(refused);
+        expect(await has(anna)).toEqual(after);
+      });
+
+      it("also when it had recorded the own grace time before", async () => {
+        const { anna, ben, id } = await goesOn("in_grace_period");
+        store.set(id, { state: "grace", ends: Date.now() - DAY, token: tokenOf(anna) });
+        const own = notice(id, Date.now() - 1000);
+        expect((await cut(anna, "activity_log", () => deliver(own))).status).toBe(503);
+        await timePasses(anna, "in_grace_period");
+        store.set(id, { state: "active", ends: later(), token: tokenOf(ben) });
+        expect(await deliver(own)).toMatchObject(taken);
+        expect((await has(anna)).rows).toMatchObject(closed);
+        expect(await plan(anna)).toBe("MANUAL_REVIEW");
+      });
+    });
+
+    it("a notice that was long on its way ends what was recorded after it was sent", async () => {
+      const { anna, id } = await goesOn("in_grace_period");
+      expect(await deliver(notice(id, Date.now() - 2 * DAY))).toMatchObject({ body: { ok: true } });
+      expect(await plan(anna)).toBe("MANUAL_REVIEW");
+    });
+
+    it.each([false, true])("never over a purchase the buyer hands in at that moment, and the notice is not taken for one of an unknown purchase (kept deliveries: %s)", async (reliable) => {
+      env.IAP_DELIVERY_RELIABILITY_ENABLED = reliable;
+      const bound = env.RLS_BIND_SYSTEM_SCOPE;
       const { anna, id } = await goesOn();
       const mine = new Date(later());
+      const since = new Date();
       let said: ReturnType<typeof report>;
+      env.RLS_BIND_SYSTEM_SCOPE = true;
       await db.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM mobile_subscriptions WHERE tenant_id = ${anna.tenantId} FOR UPDATE`;
         said = report("apple", id);
@@ -319,7 +398,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
         }, { timeout: 10_000, interval: 50 });
         await tx.mobileSubscription.updateMany({ where: { tenantId: anna.tenantId }, data: { status: "active", expiresAt: mine } });
       }, { timeout: 20_000 });
-      expect((await said!).status).toBe(503);
+      expect((await said!.finally(() => { env.RLS_BIND_SYSTEM_SCOPE = bound; })).status).toBe(503);
+      expect(await db.iapWebhookDelivery.findMany({ where: { createdAt: { gte: since } }, select: { status: true, failureCode: true } }))
+        .toEqual(reliable ? [{ status: "RETRYABLE", failureCode: "APPLE_PERSISTENCE_FAILED" }] : []);
       expect(await has(anna)).toMatchObject({ rows: [{ status: "active", expiresAt: mine, autoRenew: true }], events: ["purchase"] });
     });
 
