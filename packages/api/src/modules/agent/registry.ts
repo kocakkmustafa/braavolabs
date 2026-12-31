@@ -589,13 +589,7 @@ registerZodTool({
         take: limit ?? 5,
       });
 
-      // Update use counts
-      if (memories.length > 0) {
-        await tx.memoryItem.updateMany({
-          where: { companyId, company: { tenantId }, status, id: { in: memories.map((m) => m.id) } },
-          data: { useCount: { increment: 1 }, lastUsedAt: new Date() },
-        });
-      }
+      await (await import("../memory/use-count")).markUsed(tx, tenantId, memories);
 
       return {
         query,

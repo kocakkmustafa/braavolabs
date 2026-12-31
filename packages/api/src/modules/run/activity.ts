@@ -55,6 +55,7 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run_step.rollback": "Step rolled back",
   "run_step.rerun": "Step rerun",
   "tool.refused": "Tool call refused",
+  "memory.used": "Saved memory given to a step",
   "approval.requested": "Approval requested",
   "approval.approved": "Approval approved",
   "approval.rejected": "Approval rejected",

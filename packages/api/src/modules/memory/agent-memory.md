@@ -1,0 +1,22 @@
+# Agent memory
+
+A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `APPROVED` after a person's review, `DEPRECATED` when it is replaced, refused or not used for 90 days. Nothing writes `APPROVED` without that review.
+
+| Switch (off unless `true`) | Where | What it opens |
+|---|---|---|
+| `MEMORY_CAPTURE_ASK` | API | the web asks a person before something is remembered (`GET /memory/options` says so) |
+| `MEMORY_CONSENT` | API | review of candidates |
+| `MEMORY_SAVED_READ` | API | one saved item in full |
+| `MEMORY_SAVED_EDIT` | API | a correction and its withdrawal; needs the two above |
+| `MEMORY_EDIT_RECOVERY` | API | open corrections and the earlier version; needs the one above |
+| `MEMORY_IN_PROMPT` | worker | an agent gets the approved items of its company with a step |
+
+## Before something is remembered
+
+`POST /memory/capture-consent` takes one yes for one item: for the exact text a person wrote, or for one tool and one kind in one run. It holds for five minutes and is used up by the first save. Without it nothing is stored. A client shows the question only where `GET /memory/options?companyId=&runId=` answers `capture: true`; `asks` names what the agents of that run could keep. That answer grants nothing, each route checks switch, role and membership again.
+
+## What an agent gets
+
+With `MEMORY_IN_PROMPT` a step that starts gets up to ten approved items, 6,000 characters at most, behind the fence for foreign data. The rights are those of the agent's own `recall_memory` call: the run was started by a member who is still in the company, and the agent lists the tool. So scheduled and webhook runs get nothing, and neither does a step with named reviewers, who did not read it. The run's activity names the items by id, never by text.
+
+A use (here and in `recall_memory`) counts `useCount` and `lastUsedAt` and leaves `updatedAt` alone, because an open correction is bound to the version it was written for.
