@@ -971,6 +971,7 @@
       "loading": "Wczytywanie…",
       "making": "Film jest jeszcze tworzony.",
       "failed": "Nie udało się utworzyć lub pobrać tego filmu.",
+      "tooLarge": "Film został utworzony, ale jest za duży, aby go tu przechować (najwyżej 16 MB).",
       "gone": "Ten plik nie jest już tu przechowywany.",
       "error": "Nie udało się wczytać pliku.",
       "save": "Zapisz"

@@ -971,6 +971,7 @@
       "loading": "Chargement…",
       "making": "La vidéo est encore en cours de création.",
       "failed": "Cette vidéo n’a pas pu être créée ou récupérée.",
+      "tooLarge": "La vidéo a été créée, mais elle est trop volumineuse pour être conservée ici (16 Mo au maximum).",
       "gone": "Ce fichier n’est plus conservé ici.",
       "error": "Le fichier n’a pas pu être chargé.",
       "save": "Enregistrer"

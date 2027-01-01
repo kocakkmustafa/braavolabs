@@ -971,6 +971,7 @@
       "loading": "Loading…",
       "making": "The video is still being made.",
       "failed": "This video could not be made or fetched.",
+      "tooLarge": "The video was made, but it is too large to be kept here (16 MB at most).",
       "gone": "This file is not kept here any more.",
       "error": "The file could not be loaded.",
       "save": "Save"

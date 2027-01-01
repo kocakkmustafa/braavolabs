@@ -971,6 +971,7 @@
       "loading": "Cargando…",
       "making": "El video todavía se está creando.",
       "failed": "No se pudo crear u obtener este video.",
+      "tooLarge": "El video se creó, pero es demasiado grande para guardarse aquí (16 MB como máximo).",
       "gone": "Este archivo ya no se guarda aquí.",
       "error": "No se pudo cargar el archivo.",
       "save": "Guardar"
