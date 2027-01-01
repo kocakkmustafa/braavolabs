@@ -12,9 +12,11 @@ export type SavedView =
   | { state: "loading" | "error" }
   | { state: "list"; rows: Entry[]; outcome?: Outcome }
   | ({ state: "pending" } & PendingPage)
-  | { state: "detail"; entry: Entry; editor?: EditView };
+  /** With an `outcome` the editor has ended and the entry stayed: see `stays`. */
+  | { state: "detail"; entry: Entry; editor?: EditView; outcome?: Outcome };
 
-export function savedReader(companyId: string, port: SavedPort, valid: () => boolean, publish: (view: SavedView) => void) {
+/** `stays`: something else about the open entry is not finished yet. What ends without success then ends the editor only, never the entry. */
+export function savedReader(companyId: string, port: SavedPort, valid: () => boolean, publish: (view: SavedView) => void, stays: () => boolean = () => false) {
   let editor: ReturnType<typeof memoryEditor> | undefined;
   let request: AbortController | undefined;
   let disposed = false;
@@ -50,7 +52,10 @@ export function savedReader(companyId: string, port: SavedPort, valid: () => boo
     if (signal.aborted || disposed || !valid()) return null;
     if (port.edits) {
       editor = memoryEditor({ companyId, parent: detail, port: port.edits, valid: () => !disposed && valid(),
-        publish: next => show({ state: "detail", entry: detail, editor: next }), leave: outcome => { void list(null, outcome); } });
+        publish: next => show({ state: "detail", entry: detail, editor: next }), leave(outcome) {
+          if ("failure" in outcome && stays()) show({ state: "detail", entry: detail, outcome });
+          else void list(null, outcome);
+        } });
       if (candidateId) { await editor.recover(candidateId); return null; }
     }
     return { state: "detail", entry: detail, ...(editor ? { editor: editor.initial } : {}) };
