@@ -9,8 +9,21 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildRelayVectors, expectSame, parseCase, type RelayVectors } from "../contract-vectors";
 import {
+  ComputerMessageSchema,
+  ContinueCommandSchema,
   ControlCommandSchema,
+  ControlCommandV2Schema,
+  ServerMessageSchema,
   SessionEventInputSchema,
+  SessionEventInputV2Schema,
+  StoppedWorkSchema,
+  WorkAgentSchema,
+  WorkComputerSchema,
+  WorkConnectionSchema,
+  WorkProjectSchema,
+  WorkSessionSchema,
+  WorkStopEventSchema,
+  WorkStopSchema,
   SessionRegistrationSchema,
   deliverableTo,
   parseIncludedEventTypes,
@@ -18,6 +31,7 @@ import {
   redactControlCommand,
   redactSessionEventInput,
   redactStructuredId,
+  redactWorkMessage,
 } from "../relay-protocol";
 import { redactClient } from "../redact-client";
 import { RUN_STATUSES } from "../run-status";
@@ -69,6 +83,30 @@ describe("relay contract vectors: consumer replay (what every client test does)"
   it("session events", () => replayParse(SessionEventInputSchema, committed.sessionEvents));
   it("commands", () => replayParse(ControlCommandSchema, committed.commands));
 
+  it("additive relay types behind the receipts switch", () => {
+    replayParse(SessionEventInputV2Schema, committed.receipts.sessionEvents);
+    replayParse(ControlCommandV2Schema, committed.receipts.commands);
+  });
+
+  it("work contract", () => {
+    const w = committed.work;
+    replayParse(WorkStopSchema, w.stops);
+    replayParse(StoppedWorkSchema, w.stoppedWork);
+    replayParse(WorkStopEventSchema, w.workEvents);
+    replayParse(ContinueCommandSchema, w.continueCommands);
+    replayParse(WorkProjectSchema, w.records.project);
+    replayParse(WorkSessionSchema, w.records.session);
+    replayParse(WorkAgentSchema, w.records.agent);
+    replayParse(WorkConnectionSchema, w.records.connection);
+    replayParse(WorkComputerSchema, w.records.computer);
+    replayParse(ComputerMessageSchema, w.computerMessages);
+    replayParse(ServerMessageSchema, w.serverMessages);
+    for (const c of w.redactWork) {
+      const schema = ComputerMessageSchema.safeParse(c.input).success ? ComputerMessageSchema : ServerMessageSchema;
+      expect(JSON.parse(JSON.stringify(redactWorkMessage(schema.parse(c.input)))), c.name).toEqual(c.output);
+    }
+  });
+
   it("redact / redactStructuredId", () => {
     for (const c of committed.redactText) {
       expect(redact(c.input), c.name).toBe(c.server);
@@ -104,5 +142,57 @@ describe("relay contract vectors: consumer replay (what every client test does)"
     expect(() => parseCase(SessionRegistrationSchema, "wrong expectation", { surface: "web" }, "valid")).toThrow(/expected valid/);
     expect(() => parseCase(SessionRegistrationSchema, "wrong want", { surface: "cli", label: " a " }, "valid", { surface: "cli", label: " a " })).toThrow(/hand-written expectation/);
     expect(() => expectSame("x", redact("plain"), "other")).toThrow(/hand-written expectation/);
+  });
+});
+
+describe("work contract: complete, and not accepted anywhere yet", () => {
+  type Row = { expect: string; input: unknown };
+  const types = (union: { options: readonly { shape: { type: { value: string } } }[] }) => union.options.map(o => o.shape.type.value);
+  const typeOf = (row: Row) => (row.input as { type?: string }).type;
+  const w = committed.work;
+
+  it.each([
+    ["session events", types(SessionEventInputV2Schema as never), [...committed.sessionEvents, ...committed.receipts.sessionEvents]],
+    ["commands", types(ControlCommandV2Schema as never), [...committed.commands, ...committed.receipts.commands]],
+    ["computer messages", types(ComputerMessageSchema as never), w.computerMessages],
+    ["server messages", types(ServerMessageSchema as never), w.serverMessages],
+    ["work events", ["work-stop"], w.workEvents],
+    ["continue", ["continue"], w.continueCommands],
+  ] as [string, string[], Row[]][])("every type of %s has an accepted and a refused example", (_name, all, rows) => {
+    for (const type of all) {
+      expect(rows.some(r => r.expect === "valid" && typeOf(r) === type), `${type} accepted`).toBe(true);
+      expect(rows.some(r => r.expect === "invalid" && typeOf(r) === type), `${type} refused`).toBe(true);
+    }
+  });
+
+  it("every value of every list is used by an accepted example", () => {
+    const seen = new Set<string>();
+    const walk = (v: unknown): void => {
+      if (typeof v === "string") seen.add(v);
+      else if (v && typeof v === "object") Object.values(v).forEach(walk);
+    };
+    const visit = (v: unknown): void => {
+      if (Array.isArray(v)) v.forEach(row => { if (row.expect === "valid") walk(row.output); });
+      else if (v && typeof v === "object") Object.values(v).forEach(visit);
+    };
+    visit({ ...w, constants: undefined });
+    for (const [name, list] of Object.entries(w.constants)) {
+      if (Array.isArray(list)) for (const value of list) expect(seen.has(value), `${name}: ${value}`).toBe(true);
+    }
+  });
+
+  it("every accepted message of the work contract is refused by the unions the relay reads today", () => {
+    const rows = [...w.computerMessages, ...w.serverMessages, ...w.workEvents, ...w.continueCommands].filter(r => r.expect === "valid");
+    expect(rows.length).toBeGreaterThan(40);
+    for (const row of rows) {
+      for (const schema of [SessionEventInputSchema, SessionEventInputV2Schema, ControlCommandSchema, ControlCommandV2Schema]) {
+        expect(schema.safeParse(row.input).success, row.name).toBe(false);
+      }
+    }
+  });
+
+  it("limit reached is no run status", () => {
+    expect(RUN_STATUSES.some(s => /LIMIT/.test(s))).toBe(false);
+    for (const status of w.constants.stoppedRunStatuses) expect(RUN_STATUSES).toContain(status);
   });
 });

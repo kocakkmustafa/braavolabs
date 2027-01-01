@@ -5,5 +5,5 @@
     "rootDir": "./src"
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts", "src/__tests__/**", "src/contract-vectors.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts", "src/__tests__/**", "src/contract-vectors.ts", "src/work-contract-vectors.ts", "src/vector-cases.ts"]
 }

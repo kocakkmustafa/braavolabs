@@ -35,12 +35,13 @@ import {
 } from "./relay-protocol";
 import { redactClient } from "./redact-client";
 import { RUN_STATUSES } from "./run-status";
+import { expectSame, json, parseCase, type ParseCase, type RedactionCase } from "./vector-cases";
+import { buildReceiptVectors, buildWorkVectors } from "./work-contract-vectors";
+
+export { expectSame, parseCase };
 
 export const VECTOR_FORMAT = 1;
 
-type Expect = "valid" | "invalid";
-export interface ParseCase { name: string; input: unknown; expect: Expect; output?: unknown }
-export interface RedactionCase { name: string; input: unknown; output: unknown }
 export interface TextCase { name: string; input: string; output: string }
 /** `server`: relay `redact()`; `client`: CLI/desktop send-side `redactClient()` (stricter base64-aware opaque run). */
 export interface RedactProfileCase { name: string; input: string; server: string; client: string }
@@ -54,25 +55,6 @@ const FAKE_SK = "sk-FAKEVECTOR1234567890";
 const FAKE_BEARER = "Bearer fakevector.token-value_123";
 const FAKE_OPAQUE = x("a", 40); // >= 32 opaque chars
 const UUID = "3f2b8a40-5c1d-4e6f-9a7b-0d1e2f3a4b5c"; // 36 chars, structured id
-
-const json = (v: unknown) => JSON.parse(JSON.stringify(v));
-
-/** Throws when a hand-written expectation disagrees with what the schema/function really does. */
-export function expectSame(name: string, got: unknown, want: unknown): void {
-  if (JSON.stringify(json(got)) !== JSON.stringify(json(want))) {
-    throw new Error(`vector "${name}": hand-written expectation ${JSON.stringify(want)} but implementation gave ${JSON.stringify(got)}`);
-  }
-}
-
-export function parseCase(schema: { safeParse(v: unknown): { success: boolean; data?: unknown } }, name: string, input: unknown, expect: Expect, want?: unknown): ParseCase {
-  const r = schema.safeParse(input);
-  if (r.success !== (expect === "valid")) {
-    throw new Error(`vector "${name}": expected ${expect} but schema said ${r.success ? "valid" : "invalid"}`);
-  }
-  if (expect === "invalid") return { name, input, expect };
-  if (want !== undefined) expectSame(name, r.data, want);
-  return { name, input, expect, output: json(r.data) };
-}
 
 const agent = (i: number) => ({ id: `agent_${i}`, name: `Agent ${i}`, role: "Engineer", managerId: null, model: null, effort: null, status: "idle", runsThisMonth: 0 });
 const manyAgents = (n: number) => Array.from({ length: n }, (_, i) => agent(i));
@@ -382,6 +364,10 @@ export function buildRelayVectors() {
       { name: "auth failure keeps the stored session (not a session problem)", stored: "sess_a", response: "auth", action: "retry" },
       { name: "transient failure keeps the stored session and backs off", stored: "sess_a", response: "transient", action: "retry" },
     ],
+    // Additive relay types behind a switch, then the shared work contract. Separate sections: a client that
+    // replays only the ones above keeps passing with a newer file.
+    receipts: buildReceiptVectors(),
+    work: buildWorkVectors(),
   };
   return { format: VECTOR_FORMAT, ...body };
 }

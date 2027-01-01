@@ -7,6 +7,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import * as protocol from "../protocol";
 import {
   BASE_EVENT_TYPES, ControlCommandSchema, SESSION_STATES, SURFACES, SessionEventInputSchema, SessionRegistrationSchema,
   deliverableTo, parseIncludedEventTypes, redact, redactControlCommand, redactSessionEventInput, redactStructuredId,
@@ -46,6 +47,28 @@ describe("API relay protocol replays the shared contract vectors", () => {
     for (const c of v.redactStructured) expect(redactStructuredId(c.input), c.name).toBe(c.output);
     for (const c of v.redactEvents) expect(json(redactSessionEventInput(SessionEventInputSchema.parse(c.input))), c.name).toEqual(c.output);
     for (const c of v.redactCommands) expect(json(redactControlCommand(ControlCommandSchema.parse(c.input))), c.name).toEqual(c.output);
+  });
+  it("additive relay types behind the receipts switch", () => {
+    replay(protocol.SessionEventInputV2Schema, v.receipts.sessionEvents);
+    replay(protocol.ControlCommandV2Schema, v.receipts.commands);
+  });
+  it("work contract", () => {
+    const w = v.work;
+    replay(protocol.WorkStopSchema, w.stops);
+    replay(protocol.StoppedWorkSchema, w.stoppedWork);
+    replay(protocol.WorkStopEventSchema, w.workEvents);
+    replay(protocol.ContinueCommandSchema, w.continueCommands);
+    replay(protocol.WorkProjectSchema, w.records.project);
+    replay(protocol.WorkSessionSchema, w.records.session);
+    replay(protocol.WorkAgentSchema, w.records.agent);
+    replay(protocol.WorkConnectionSchema, w.records.connection);
+    replay(protocol.WorkComputerSchema, w.records.computer);
+    replay(protocol.ComputerMessageSchema, w.computerMessages);
+    replay(protocol.ServerMessageSchema, w.serverMessages);
+    for (const c of w.redactWork) {
+      const schema = protocol.ComputerMessageSchema.safeParse(c.input).success ? protocol.ComputerMessageSchema : protocol.ServerMessageSchema;
+      expect(json(protocol.redactWorkMessage(schema.parse(c.input))), c.name).toEqual(c.output);
+    }
   });
   it("opt-in types and delivery", () => {
     for (const c of v.includedTypes) expect([...parseIncludedEventTypes(c.input ?? undefined)].sort(), c.name).toEqual(c.output);

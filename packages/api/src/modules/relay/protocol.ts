@@ -354,3 +354,312 @@ export function redactControlCommand(cmd: ControlCommand): ControlCommand {
   }
   return cmd;
 }
+
+// ─── Shared work contract (docs: ./work-contract.md) ───────────────────
+// Definitions only. No route, stream or client uses them, and the unions above refuse every
+// new type below like any unknown one until a side is switched on for it.
+// A value nobody knows is an explicit null, never an absent field and never 0.
+const ContractId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const ComputerId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+const ActionHash = z.string().regex(/^[0-9a-f]{64}$/);
+const Count = z.number().int().min(0);
+const Positive = z.number().int().min(1);
+const Instant = z.string().datetime();
+const ModelName = shortText(200);
+const longText = shortText(MAX_TEXT_LEN);
+export const MAX_LEASE_MS = 600_000;
+
+// Limit reached: a reason BESIDE the state of a run, step or chat. The status lists do not change.
+export const LIMIT_REACHED = "limit-reached";
+/** Units of `limitValue` and `used`: turns = turns, time = milliseconds, money = millionths of a US dollar, output and context = tokens. */
+export const LIMIT_KINDS = ["turns", "time", "money", "output", "context"] as const;
+/** Whose limit it was: of this step, run or chat, or the wider one of its agent or company. */
+export const LIMIT_SCOPES = ["step", "run", "chat", "agent", "company"] as const;
+export const WorkStopSchema = z.object({
+  reason: z.literal(LIMIT_REACHED),
+  limit: z.enum(LIMIT_KINDS),
+  scope: z.enum(LIMIT_SCOPES),
+  limitValue: Count.nullable(),
+  /** May be below `limitValue`: a call that could pass the limit is not started. */
+  used: Count.nullable(),
+  kept: z.object({
+    /** Where the work goes on. null: nothing to go on from, it can only be started anew. */
+    checkpointId: ContractId.nullable(),
+    finishedSteps: Count,
+    finishedTurns: Count,
+    /** The answer was cut and the part that came is stored. */
+    partialAnswer: z.boolean(),
+  }),
+  stoppedAt: Instant,
+});
+export type WorkStop = z.infer<typeof WorkStopSchema>;
+
+/** The states a stop may stand beside. Work that stopped at a limit never looks finished, cancelled or running. */
+export const STOPPED_RUN_STATUSES = ["PAUSED", "WAITING_APPROVAL", "FAILED"] as const;
+export const STOPPED_STEP_STATUSES = ["PENDING", "FAILED"] as const;
+export const STOPPED_CHAT_STATES = ["waiting", "idle", "ended"] as const;
+export const StoppedWorkSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("run"), id: ContractId, status: z.enum(STOPPED_RUN_STATUSES), stop: WorkStopSchema }),
+  z.object({ kind: z.literal("step"), id: ContractId, status: z.enum(STOPPED_STEP_STATUSES), stop: WorkStopSchema }),
+  z.object({ kind: z.literal("chat"), id: ContractId, status: z.enum(STOPPED_CHAT_STATES), stop: WorkStopSchema }),
+]);
+export type StoppedWork = z.infer<typeof StoppedWorkSchema>;
+
+const WorkTarget = z.object({ kind: z.enum(["run", "step", "chat"]), id: ContractId });
+/** LOCAL session → companion: work of this session stopped at a limit, or (`stop` null) goes on again. */
+export const WORK_STOP = "work-stop";
+export const WorkStopEventSchema = z.object({ type: z.literal(WORK_STOP), target: WorkTarget, stop: WorkStopSchema.nullable() });
+
+/** A person's word to go on from a checkpoint. Only a money limit takes a new value, and only from here. */
+export const CONTINUE = "continue";
+export const ContinueCommandSchema = z.object({
+  type: z.literal(CONTINUE),
+  commandId: CommandId,
+  target: WorkTarget,
+  checkpointId: ContractId,
+  limit: z.enum(LIMIT_KINDS),
+  /** money: the new total in millionths of a US dollar, as the person saw it. Every other limit: null, the same allowance again. */
+  newLimit: Positive.nullable(),
+}).refine(c => (c.limit === "money") === (c.newLimit !== null), "A money limit, and only that, needs its new value");
+export type ContinueCommand = z.infer<typeof ContinueCommandSchema>;
+
+// Records every surface shows. Never a path, address, key or account name.
+export const WorkProjectSchema = z.object({
+  id: ContractId,
+  name: shortText(120),
+  companyId: ContractId.nullable(),
+  /** The computer that holds its files. null: none. */
+  computerId: ComputerId.nullable(),
+  archived: z.boolean(),
+  updatedAt: Instant,
+});
+export type WorkProject = z.infer<typeof WorkProjectSchema>;
+
+export const WORK_SESSION_KINDS = ["chat", "code", "run"] as const;
+export const WORK_SESSION_STATES = ["running", "waiting", "idle", "ended"] as const;
+export const WorkSessionSchema = z.object({
+  /** Not the id of a relay session: that one names a connection and changes with it. */
+  id: ContractId,
+  kind: z.enum(WORK_SESSION_KINDS),
+  title: shortText(120).nullable(),
+  projectId: ContractId.nullable(),
+  agentId: ContractId.nullable(),
+  /** Required for kind "run", null for the others. */
+  runId: ContractId.nullable(),
+  /** The computer that does the work. null: the server. */
+  computerId: ComputerId.nullable(),
+  /** `PROVIDER/model`, or null while none is chosen. */
+  model: ModelName.nullable(),
+  state: z.enum(WORK_SESSION_STATES),
+  stop: WorkStopSchema.nullable(),
+  updatedAt: Instant,
+}).refine(s => s.stop === null || s.state !== "running", "Stopped work is not running")
+  .refine(s => (s.kind === "run") === (s.runId !== null), "A run session, and only that, names its run");
+export type WorkSession = z.infer<typeof WorkSessionSchema>;
+
+const AgentShape = PanelSnapshotEventSchema.shape.agents.element.shape;
+export const WorkAgentSchema = z.object({
+  id: ContractId,
+  companyId: ContractId,
+  name: AgentShape.name,
+  role: AgentShape.role,
+  managerId: ContractId.nullable(),
+  model: ModelName.nullable(),
+  effort: AgentShape.effort,
+  status: AgentShape.status,
+}).refine(a => a.managerId !== a.id, "An agent does not manage itself");
+export type WorkAgent = z.infer<typeof WorkAgentSchema>;
+
+export const CONNECTION_KINDS = ["model", "tool", "automation"] as const;
+export const CONNECTION_STATES = ["pending", "ready", "expired", "error", "off"] as const;
+export const CONNECTION_KEY_PLACES = ["server", "computer", "phone", "none"] as const;
+/** `unknown` is handled like `paid`, never like `free`. */
+export const CONNECTION_BILLING = ["free", "paid", "unknown"] as const;
+export const WorkConnectionSchema = z.object({
+  id: ContractId,
+  companyId: ContractId.nullable(),
+  kind: z.enum(CONNECTION_KINDS),
+  provider: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/),
+  label: shortText(120).nullable(),
+  state: z.enum(CONNECTION_STATES),
+  /** Where its key lies. The key itself is in no message. */
+  keyPlace: z.enum(CONNECTION_KEY_PLACES),
+  billing: z.enum(CONNECTION_BILLING),
+});
+export type WorkConnection = z.infer<typeof WorkConnectionSchema>;
+
+export const COMPUTER_STATES = ["online", "offline", "unknown"] as const;
+export const WorkComputerSchema = z.object({
+  id: ComputerId,
+  name: shortText(80),
+  surface: z.enum(SURFACES),
+  state: z.enum(COMPUTER_STATES),
+  lastSeenAt: Instant.nullable(),
+});
+export type WorkComputer = z.infer<typeof WorkComputerSchema>;
+
+// The computer that runs the work. `messageId` names one message: sent again after a lost answer, it is
+// the same message with the same content. Everything after the claim names the claim it speaks for.
+const message = { messageId: CommandId, runId: ContractId };
+const claimed = { ...message, claimId: ContractId };
+const ofStep = { ...claimed, stepId: ContractId, attempt: Positive };
+
+export const RunClaimSchema = z.object({ type: z.literal("run-claim"), ...message, computerId: ComputerId });
+/** Renews the lease. `sequence` rises by one with every new heartbeat of a claim. */
+export const RunHeartbeatSchema = z.object({ type: z.literal("run-heartbeat"), ...claimed, sequence: Positive });
+
+export const RUN_STEP_STATES = ["running", "waiting", "completed", "failed", "stopped", "unknown"] as const;
+export const RunStepSchema = z.object({
+  type: z.literal("run-step"),
+  ...ofStep,
+  name: shortText(120),
+  state: z.enum(RUN_STEP_STATES),
+  /** Why the agent does this. Never empty. */
+  reasoning: longText,
+  summary: longText.nullable(),
+  stop: WorkStopSchema.nullable(),
+  at: Instant,
+}).refine(s => (s.state === "stopped") === (s.stop !== null), "A stopped step, and only that, says which limit");
+
+export const RUN_TOOL_STATES = ["started", "succeeded", "failed", "unknown"] as const;
+/** One tool call, without its input and output: they stay on the computer. */
+export const RunToolSchema = z.object({
+  type: z.literal("run-tool"),
+  ...ofStep,
+  callId: ContractId,
+  tool: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/),
+  state: z.enum(RUN_TOOL_STATES),
+  at: Instant,
+});
+
+/**
+ * provider: from the usage the provider reported. worst-case: the call was cut, its highest possible cost.
+ * no-charge: a local model. unknown: the price is not known, which is never the same as free.
+ */
+export const SPEND_BASES = ["provider", "worst-case", "no-charge", "unknown"] as const;
+export const RunSettleSchema = z.object({
+  type: z.literal("run-settle"),
+  ...ofStep,
+  /** One model or tool call. Booked once, whatever `messageId` brings it. */
+  callId: ContractId,
+  model: ModelName,
+  inputTokens: Count.nullable(),
+  outputTokens: Count.nullable(),
+  /** Millionths of a US dollar, rounded up. */
+  costMicros: Count.nullable(),
+  basis: z.enum(SPEND_BASES),
+  at: Instant,
+}).refine(s => (s.basis === "unknown") === (s.costMicros === null), "An unknown cost, and only that, is null")
+  .refine(s => s.basis !== "no-charge" || s.costMicros === 0, "No charge means 0");
+
+export const RUN_CARD_KINDS = ["action", "spend", "question"] as const;
+/** A card for the person. Work that stopped at a limit needs none: `run-end` says it. The same `cardId` never opens a second one. */
+export const RunCardSchema = z.object({
+  type: z.literal("run-card"),
+  ...ofStep,
+  cardId: ContractId,
+  kind: z.enum(RUN_CARD_KINDS),
+  text: longText,
+  /** SHA-256 of exactly the action a yes allows. action and spend need it, a question has none. */
+  actionHash: ActionHash.nullable(),
+  /** spend only. null there: the amount is not known, and the card says so. */
+  amountMicros: Count.nullable(),
+}).refine(c => (c.kind !== "question") === (c.actionHash !== null), "A card that allows an action, and only that, names it")
+  .refine(c => c.kind === "spend" || c.amountMicros === null, "Only a spend card has an amount");
+
+export const RUN_END_OUTCOMES = ["completed", "failed", "cancelled", "stopped", "handed-back", "unknown"] as const;
+/**
+ * The computer is done with the claim. handed-back: nothing outside was begun that is not reported, the run may be
+ * offered again. unknown: an outside action may have happened; the run is not offered again by itself.
+ */
+export const RunEndSchema = z.object({
+  type: z.literal("run-end"),
+  ...claimed,
+  outcome: z.enum(RUN_END_OUTCOMES),
+  summary: longText.nullable(),
+  stop: WorkStopSchema.nullable(),
+  at: Instant,
+}).refine(r => (r.outcome === "stopped") === (r.stop !== null), "A stopped run, and only that, says which limit");
+
+export const ComputerMessageSchema = z.discriminatedUnion("type", [
+  RunClaimSchema, RunHeartbeatSchema, RunStepSchema, RunToolSchema, RunSettleSchema, RunCardSchema, RunEndSchema,
+]);
+export type ComputerMessage = z.infer<typeof ComputerMessageSchema>;
+
+/** Work this computer may claim. `checkpointId` set: it goes on from there, finished work is not done again. */
+export const RunOfferSchema = z.object({
+  type: z.literal("run-offer"),
+  runId: ContractId,
+  companyId: ContractId,
+  projectId: ContractId.nullable(),
+  title: shortText(120),
+  checkpointId: ContractId.nullable(),
+});
+export const RunClaimedSchema = z.object({
+  type: z.literal("run-claimed"),
+  ...claimed,
+  /** From the moment the claim was sent, on the computer's own monotonic clock. */
+  leaseMs: z.number().int().min(1).max(MAX_LEASE_MS),
+  /** What may still be spent, in millionths of a US dollar. null: the person set no limit. */
+  budgetMicros: Count.nullable(),
+});
+/** The message was taken. `duplicate`: it had been taken before. `leaseMs`: only the answer to a heartbeat. */
+export const RunAckSchema = z.object({
+  type: z.literal("run-ack"),
+  ...claimed,
+  duplicate: z.boolean(),
+  leaseMs: z.number().int().min(1).max(MAX_LEASE_MS).nullable(),
+});
+/**
+ * refused: also for a run or computer that does not exist or belongs to somebody else, without saying which.
+ * taken: another computer of the same person holds it. stale-claim: the claim ended. stopped: the person stopped the run.
+ * conflict: this `messageId`, `callId` or `cardId` was taken with other content.
+ */
+export const RUN_REFUSALS = ["refused", "taken", "stale-claim", "stopped", "conflict"] as const;
+export const RunRefusedSchema = z.object({ type: z.literal("run-refused"), ...message, reason: z.enum(RUN_REFUSALS) });
+export const CARD_DECISIONS = ["approved", "rejected", "answered", "withdrawn"] as const;
+/** withdrawn: nobody decided and the card is closed, for example because the run was stopped. */
+export const RunDecisionSchema = z.object({
+  type: z.literal("run-decision"),
+  ...claimed,
+  cardId: ContractId,
+  decision: z.enum(CARD_DECISIONS),
+  /** approved only: the hash of the card. The computer acts only when it equals the action in front of it. */
+  actionHash: ActionHash.nullable(),
+  /** answered only. */
+  answer: longText.nullable(),
+  decidedAt: Instant,
+}).refine(d => (d.decision === "approved") === (d.actionHash !== null), "A yes, and only that, names its action")
+  .refine(d => (d.decision === "answered") === (d.answer !== null), "An answer, and only that, has text");
+/** The person stopped the run: start nothing new, settle what was sent, then `run-end`. */
+export const RunStopSchema = z.object({ type: z.literal("run-stop"), ...claimed });
+
+export const ServerMessageSchema = z.discriminatedUnion("type", [
+  RunOfferSchema, RunClaimedSchema, RunAckSchema, RunRefusedSchema, RunDecisionSchema, RunStopSchema,
+]);
+export type ServerMessage = z.infer<typeof ServerMessageSchema>;
+
+/**
+ * The redaction rule for the messages above. Free text gets the full pass. Ids, hashes, tool and model
+ * names reach the other side exactly as sent: their patterns allow no free text, a model name gets the narrower pass.
+ */
+export function redactWorkMessage<T extends ComputerMessage | ServerMessage>(msg: T): T;
+export function redactWorkMessage(msg: ComputerMessage | ServerMessage): ComputerMessage | ServerMessage {
+  const text = (value: string | null) => (value === null ? null : redact(value));
+  switch (msg.type) {
+    case "run-step":
+      return { ...msg, name: redact(msg.name), reasoning: redact(msg.reasoning), summary: text(msg.summary) };
+    case "run-settle":
+      return { ...msg, model: redactStructuredId(msg.model) };
+    case "run-card":
+      return { ...msg, text: redact(msg.text) };
+    case "run-end":
+      return { ...msg, summary: text(msg.summary) };
+    case "run-offer":
+      return { ...msg, title: redact(msg.title) };
+    case "run-decision":
+      return { ...msg, answer: text(msg.answer) };
+    default:
+      return msg;
+  }
+}

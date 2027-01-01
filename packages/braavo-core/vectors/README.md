@@ -16,10 +16,14 @@ generator, which throws when the implementation disagrees — it cannot silently
   (`run-status-parity.test.ts`), the CLI and the desktop app (each keeps a copy), later mobile and the Rust crates.
 - **Order of change:** contract change here first (platform PR), clients second.
 - **Sections:** `constants` · `registration` · `sessionEvents` · `commands` · `redactText` · `redactStructured` ·
-  `redactEvents` · `redactCommands` · `includedTypes` · `deliverable` · `daemonSession`.
+  `redactEvents` · `redactCommands` · `includedTypes` · `deliverable` · `daemonSession` · `receipts` · `work`.
   - `daemonSession` is a **definition** (decision table for relay session reuse and re-registration after a 404,
     BRA-095), not code; each client implements it as a pure function and replays the rows.
   - Server-only sections (clients need not implement them): `includedTypes`, `deliverable`.
+  - `receipts`: the additive types of `relay-commands-v2.md` (`sessionEvents`, `commands`), read by the v2 schemas only.
+  - `work`: the shared work contract (`packages/api/src/modules/relay/work-contract.md`): `constants`, `stops`, `stoppedWork`,
+    `workEvents`, `continueCommands`, `records`, `computerMessages`, `serverMessages`, `redactWork`. Nothing accepts these types
+    yet. The rows start from one full example for each type and take every field away once.
 - **Two redaction profiles** (`redactText[].server` / `.client`): the relay `redact()` (API, this package) and the
   send-side `redactClient()` (CLI, desktop), which also folds `+ / =` into the opaque run. Cases named
   `PROFILES DIFFER` show where they diverge on purpose; whether to unify is a pending product decision.
@@ -35,6 +39,7 @@ generator, which throws when the implementation disagrees — it cannot silently
   - `datetime` is strict: seconds are required, `T` and `Z` must be upper case, the only offset is `Z` (optional fractional
     seconds; `+00:00` is rejected), and the date must exist (leap days are fine);
   - integers must be JS safe integers;
+  - `$` in an id pattern is the end of the text, not the place before a last line break;
   - `output` with malformed base64 (unpadded, URL-safe alphabet, stray characters, `"!!!!"`) is **undefined**: Node decodes it
     leniently and no vector depends on it. Clients must not rely on it;
   - `KNOWN GAP` rows pin current behaviour that is a weakness. Today: the `Bearer` pattern has no `+ / =` in its class, so a
