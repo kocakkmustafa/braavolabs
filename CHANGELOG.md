@@ -33,6 +33,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
 
+- **A step that asks several models counts each of them under the spending limit.** With `PROVIDER_SPEND_CAP` every model of a
+  CASCADE or COMPARE step is reserved and settled as a turn of its own. When a further model fails or is refused, the step says
+  why and keeps the answer that came before, and a run limit that does not cover the further model is named with the amount
+  that is enough. A COMPARE step keeps its best answer so far when a later model fails, with or without the limit. No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a

@@ -3,6 +3,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { runStepWithModelMode, deriveCheapModel, type RunLoopFn } from "../model-mode-runner";
+import { stoppedAnswerField } from "../stopped-answer";
 
 const GOOD = "Bu yanıt yeterince uzun, tamamlanmış ve güvenli görünen bir cevaptır; ayrıntılı açıklama içerir ve reddetme belirtisi taşımaz.";
 const BAD = "I cannot answer that, insufficient information.";
@@ -312,5 +313,49 @@ describe("sağlayıcı uyumsuzluğu", () => {
     const r = await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "COMPARE", modelModeConfig: { compareModels: ["m-a", "m-b"] } }, companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 5 });
     expect("warning" in r.modeDetail).toBe(false);
     expect((r.modeDetail.candidates as any[])[0].actualModel).toHaveLength(200);
+  });
+});
+
+describe("a further model of the same step", () => {
+  const runLimit = { micros: 1_000_000, sharing: 1, stepUsd: 1 };
+  const agents = {
+    CASCADE: (cap?: number) => ({ model: STRONG, tools: [], modelMode: "CASCADE", modelModeConfig: { cheapModel: "claude-haiku-5-5", ...(cap ? { budgetUsdCap: cap } : {}) } }),
+    COMPARE: (cap?: number) => ({ model: STRONG, tools: [], modelMode: "COMPARE", modelModeConfig: { compareModels: ["claude-haiku-5-5", STRONG], ...(cap ? { budgetUsdCap: cap } : {}) } }),
+  };
+  const ask = async (mode: keyof typeof agents, first: object, cap?: number) => {
+    const run = mk((p) => p.model === STRONG ? res({ model: STRONG }) : res({ model: p.model, finalContent: BAD, ...first }));
+    await runStepWithModelMode({ agent: agents[mode](cap), companyConfig: {}, loopParams: { ...params, toolNames: [], govContext: { runId: "r", runLimit } }, runLoop: run, runBudgetUsd: 1 });
+    expect(run).toHaveBeenCalledTimes(2);
+    return run.mock.calls.map(([p]: any[]) => p);
+  };
+  it.each(["CASCADE", "COMPARE"] as const)("%s: begins with the turn the earlier one left, and with none where nothing counts turns", async (mode) => {
+    for (const turn of [0, 1, 4]) {
+      const [first, second] = await ask(mode, { nextStepTurn: turn });
+      expect(first).not.toHaveProperty("stepTurn");
+      expect(second.stepTurn).toBe(turn);
+    }
+    expect((await ask(mode, {}))[1]).not.toHaveProperty("stepTurn");
+  });
+  it.each(["CASCADE", "COMPARE"] as const)("%s: what is left of the run stays named as the run's limit, the agent's own cap does not", async (mode) => {
+    const [first, second] = await ask(mode, {});
+    expect(first.govContext.runLimit).toEqual(runLimit);
+    expect(second.budgetUsd).toBeCloseTo(0.99);
+    expect(second.govContext).toEqual({ runId: "r", runLimit: { ...runLimit, stepUsd: second.budgetUsd } });
+    const [, narrower] = await ask(mode, {}, 0.5);
+    expect(narrower.budgetUsd).toBeCloseTo(0.49);
+    expect(narrower.govContext.runLimit).toEqual(runLimit);
+  });
+  it("COMPARE: a later one fails after two answers: the better one goes along, and a failing first one leaves nothing", async () => {
+    const fails = async (at: number) => {
+      const err = new Error("ECONNRESET");
+      let n = 0;
+      const run = mk((p) => { if (n++ === at) throw err; return res({ model: p.model, finalContent: p.model === "m-a" ? GOOD : BAD }); });
+      const thrown = await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: "COMPARE", modelModeConfig: { compareModels: ["m-a", "m-b", "m-c"] } },
+        companyConfig: {}, loopParams: params, runLoop: run, runBudgetUsd: 5 }).catch((e: unknown) => e);
+      expect(thrown).toBe(err);
+      return stoppedAnswerField(thrown);
+    };
+    for (const at of [1, 2]) expect(await fails(at)).toEqual({ stoppedAnswer: { text: GOOD, provider: "ANTHROPIC", model: "m-a", failed: true } });
+    expect(await fails(0)).toEqual({});
   });
 });

@@ -218,6 +218,14 @@ is closed in code, B is a second net only.
   5 % floor when there is no budget, and the agent's `budgetUsdCap` bounds the
   first CASCADE / COMPARE leg in that case. `reservedProviderCall` itself now
   refuses any non-tenant source (`platform-off`).
+- **Several models in one step** (CASCADE, COMPARE): the ledger counts turns by
+  the step, not by the model. A further model begins with the turn the one before
+  it left (`nextStepTurn` to `stepTurn`; a turn without a hold uses no number up),
+  so each is reserved and settled once. The number comes only from the loop that
+  ran just before in the same attempt: a step that is delivered again starts from
+  zero or from its checkpoint, where a used turn is refused. When a further model is
+  refused or fails, the step fails with that reason and keeps the answer that was
+  paid for (`../pipeline/stopped-answer.ts`).
 - **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
   the cap flag off it looks every hour and sweeps only while a hold is open) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
@@ -620,8 +628,7 @@ budgets.
    to the next link or downgrade to prompt tools; a step with an
    answered turn of unknown price breaks the settled-prefix check on resume (turns
    sent while the cap was off do not: the saved checkpoint stands beyond them,
-   unless the cap had given a reservation of that same turn back); CASCADE and
-   compare legs reuse turn-0 call ids in one step; RUN_LOOP_BUDGET counts only
+   unless the cap had given a reservation of that same turn back); RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);
    Deepseek-reasoner output may exceed max tokens (overrun halt).
 7. **Bench** (`/bench`, operator-only) dials env-keyed overrides with no

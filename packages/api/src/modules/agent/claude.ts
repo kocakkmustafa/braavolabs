@@ -321,6 +321,8 @@ export interface AgentLoopResult {
    * when this is "trial" (a trial link that failed over mid-run did NOT
    * serve the run and must not burn the slot). */
   servedBy?: ProviderChainSource;
+  /** Under PROVIDER_SPEND_CAP: the first turn of this step that no reservation of this loop or of an earlier one has used (`stepTurn` of the next loop). */
+  nextStepTurn?: number;
 }
 
 /**
@@ -1219,6 +1221,12 @@ export interface ProviderAgentLoopConfig {
    */
   overrideSource?: ProviderChainSource;
   /**
+   * Another model of the same step has finished its loop in this very attempt (pipeline/model-mode-runner.ts): the turn this loop
+   * begins with, as that one answered it (`nextStepTurn`). The ledger counts turns by the step, not by the model. Only that caller
+   * sets it: a step that is delivered again starts from zero or from its checkpoint, and a turn that is used is never sent again.
+   */
+  stepTurn?: number;
+  /**
    * E3/T6 handoff resume (§2.5): the frozen canonical transcript the LEAVING
    * provider left off at (handoff_ledger.checkpoint.messages). When present the
    * loop SEEDS its canonical transcript with these messages followed by a short
@@ -1568,12 +1576,15 @@ async function runProviderAgentLoopInner(
   if (govContext && capped && env.OFFLINE_MODE && (!offlineLocal || process.env.RUN_LOOP_BUDGET === "true")) {
     throw new SpendBlocked("offline route unavailable");
   }
-  const turnBase = govContext && capped && !offlineLocal && config.resumeMessages?.length
+  const counted = !!govContext && capped && !offlineLocal;
+  const turnBase = counted && config.stepTurn !== undefined ? config.stepTurn : counted && config.resumeMessages?.length
     ? await resumedTurnBase(govContext).catch((err) => {
       // Paused again before its first request: the saved turns stay as they are.
       if (err instanceof SpendWaits) throw new HandoffInterrupt(govContext.runId, err.runStatus, null, 0);
       throw err;
     }) : 0;
+  // Only a turn that was held uses its number up: one of a local model or of unknown price left nothing in the ledger.
+  let nextStepTurn = turnBase;
   // While a turn is under way: the messages before the steering it took in, which only its answer uses.
   let beforeSteering: ChatMessage[] | null = null;
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1708,6 +1719,7 @@ async function runProviderAgentLoopInner(
               customerAllowance: config.budgetUsd !== undefined,
             }, checkAttempt);
             settled = posted;
+            nextStepTurn = turnBase + turn + 1;
             return posted.result;
           } catch (err) {
             if (err instanceof HandoffInterrupt || err instanceof ResumeClaimError || err instanceof SpendBlocked || isRetiredRefusal(err)) throw err;
@@ -2079,6 +2091,7 @@ async function runProviderAgentLoopInner(
     model: callConfig.model,
     ...(chosen && !chosenRan && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
+    ...(counted ? { nextStepTurn } : {}),
   };
 }
 
@@ -2130,6 +2143,8 @@ export async function runAgentLoop(config: {
    * without aiConfigOverride.
    */
   overrideSource?: ProviderChainSource;
+  /** See ProviderAgentLoopConfig. */
+  stepTurn?: number;
   /**
    * E3/T6 handoff resume (§2.5): the frozen checkpoint transcript to seed the
    * takeover loop with (ending in the handoff-note user turn). Threaded straight

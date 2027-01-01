@@ -31,6 +31,10 @@ import { priceForModel } from "../../lib/modelPricing";
 /** Ek denemenin başlayabilmesi için koşu bütçesinin en az bu oranı kalmış olmalı (tur sonu denetimi → taşma payı). */
 const MIN_ATTEMPT_BUDGET_FRACTION = 0.05;
 
+/** An answer that is paid for goes along with the error that ends the step. Under the spend limits also with their refusal. */
+const handOver = (err: unknown, earlier: AgentLoopResult, asked: string) => keepAnswer(err,
+  { text: earlier.finalContent ?? "", provider: clip(earlier.provider), model: clip(earlier.model ?? asked) }, process.env.PROVIDER_SPEND_CAP === "true");
+
 type LoopParams = Parameters<typeof runAgentLoop>[0];
 export type ModeLoopParams = Omit<LoopParams, "model">;
 export type RunLoopFn = (params: LoopParams) => Promise<AgentLoopResult>;
@@ -67,6 +71,30 @@ export interface ModelModeRunResult {
   /** Fiilen uygulanan kip. */
   modelMode: ModelMode;
   modeDetail: Record<string, unknown>;
+}
+
+/** `reason`: why no further model is tried. `ofRun`: what is left of the run is the limit, not the agent's own cap. */
+type Allowance = { usd: number; ofRun?: boolean; reason?: "budget" | "budget_cap" };
+
+interface Candidate {
+  model: string;
+  provider: string | null;
+  actualModel: string | null;
+  actualProvider: string | null;
+  costUsd: number;
+  confidence: number | null;
+  selected: boolean;
+  skipped?: string;
+  run?: AgentLoopResult;
+}
+
+/** The candidate with the highest confidence; of two with the same one, the earlier. */
+function bestOf(candidates: Candidate[]) {
+  let best: Candidate & { run: AgentLoopResult } | undefined;
+  for (const c of candidates) {
+    if (c.run && c.confidence !== null && (!best || c.confidence > best.confidence!)) best = c as Candidate & { run: AgentLoopResult };
+  }
+  return best;
 }
 
 /** modeDetail model adı alanları: ≤200 karakter, string değilse null. */
@@ -138,7 +166,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
   return runCompare();
 
   /** Sonraki denemeye verilebilecek bütçe: min(koşu kalanı, cap - harcanan). <=0 ise deneme atlanır. */
-  function allowance(legSpent: number): { usd: number; reason?: "budget" | "budget_cap" } {
+  function allowance(legSpent: number): Allowance {
     const spent = legSpent + Math.max(0, opts.priorSpentUsd ?? 0);
     // The first loop already received a share net of previous steps, paused legs and replay.
     const remaining = Math.min(runBudgetUsd - spent, (loopParams.budgetUsd ?? Infinity) - legSpent);
@@ -149,7 +177,18 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const floor = Number.isFinite(runBudgetUsd) ? runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION : 0;
     if (capLeft <= 0 || capLeft < floor) return { usd: capLeft, reason: "budget_cap" };
     if (remaining <= 0 || remaining < floor) return { usd: remaining, reason: "budget" };
-    return { usd: Math.min(remaining, capLeft) };
+    return { usd: Math.min(remaining, capLeft), ofRun: remaining <= capLeft };
+  }
+
+  /** What a further model of the same step gets: what is left, and the turn it begins with (none without the spend limits, nothing counts turns then). */
+  function goesOn(earlier: AgentLoopResult, allow: Allowance): Partial<ModeLoopParams> {
+    const gov = loopParams.govContext;
+    return {
+      budgetUsd: allow.usd,
+      ...(earlier.nextStepTurn === undefined ? {} : { stepTurn: earlier.nextStepTurn }),
+      // A refusal names the limit of the run only where nothing narrower is the limit.
+      ...(gov?.runLimit && allow.ofRun ? { govContext: { ...gov, runLimit: { ...gov.runLimit, stepUsd: allow.usd } } } : {}),
+    };
   }
 
   async function runCascade(): Promise<ModelModeRunResult> {
@@ -194,9 +233,9 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const allow = allowance(cheap.totalCostUsd);
     if (allow.reason) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
 
-    const strong = await runLoop({ ...loopParams, model: strongModel, budgetUsd: allow.usd }).catch((err: unknown) => {
-      // The first answer is paid for: a Stop or a fault at the second model must not lose it.
-      throw keepAnswer(err, { text: cheap.finalContent ?? "", provider: clip(cheap.provider), model: clip(cheap.model ?? cheapModel) });
+    const strong = await runLoop({ ...loopParams, ...goesOn(cheap, allow), model: strongModel }).catch((err: unknown) => {
+      // The first answer is paid for: a Stop, a fault or a refusal at the second model must not lose it.
+      throw handOver(err, cheap, cheapModel);
     });
     const merged: AgentLoopResult = {
       ...strong,
@@ -237,31 +276,25 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     // Araçsız çalışır: toolNames boş, connector araçları (extraTools) da verilmez.
     const { extraTools: _drop, ...toolless } = loopParams;
     void _drop;
-    const candidates: Array<{
-      model: string;
-      provider: string | null;
-      actualModel: string | null;
-      actualProvider: string | null;
-      costUsd: number;
-      confidence: number | null;
-      selected: boolean;
-      skipped?: string;
-      run?: AgentLoopResult;
-    }> = [];
+    const candidates: Candidate[] = [];
     let spent = 0;
-    let ranAny = false;
+    let last: AgentLoopResult | undefined;
     for (const model of models) {
-      let budget: number | undefined;
-      if (ranAny) {
+      let leg = firstLeg;
+      if (last) {
         const allow = allowance(spent);
         if (allow.reason) {
           candidates.push({ model: clip(model) as string, provider: null, actualModel: null, actualProvider: null, costUsd: 0, confidence: null, selected: false, skipped: allow.reason });
           continue;
         }
-        budget = allow.usd;
+        leg = goesOn(last, allow);
       }
-      const run = await runLoop({ ...toolless, toolNames: [], model, ...(budget !== undefined ? { budgetUsd: budget } : firstLeg) });
-      ranAny = true;
+      const run: AgentLoopResult = await runLoop({ ...toolless, ...leg, toolNames: [], model })
+        .catch((err: unknown) => {
+          const best = bestOf(candidates);
+          throw best ? handOver(err, best.run, best.model) : err;
+        });
+      last = run;
       spent += run.totalCostUsd;
       candidates.push({
         model: clip(model) as string,
@@ -275,13 +308,8 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       });
     }
 
-    let winner: (typeof candidates)[number] | undefined;
-    for (const c of candidates) {
-      if (!c.run || c.confidence === null) continue;
-      if (!winner || c.confidence > (winner.confidence as number)) winner = c;
-    }
-    // İlk aday her zaman çalışır; winner tanımsız olamaz.
-    const chosen = winner as (typeof candidates)[number] & { run: AgentLoopResult };
+    // İlk aday her zaman çalışır; sonuç tanımsız olamaz.
+    const chosen = bestOf(candidates)!;
     chosen.selected = true;
     const result: AgentLoopResult = {
       ...chosen.run,

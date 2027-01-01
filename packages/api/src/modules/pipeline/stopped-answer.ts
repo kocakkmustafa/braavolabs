@@ -1,4 +1,4 @@
-// A Stop refuses the next call, or the next model fails. What an earlier model of the same cascade already answered is paid for: it
+// A Stop refuses the next call, or the next model fails, or (a step under the spend limits) a limit refuses it. What an earlier model of the same cascade already answered is paid for: it
 // travels with the error, so whoever ends the work can hand it over. No decision reads it, nothing more is sent for it, and it is
 // never the result of the step.
 import { ResumeClaimError } from "../agent/resume-claim";
@@ -13,7 +13,7 @@ export interface StoppedAnswer {
   text: string;
   provider: string | null;
   model: string | null;
-  /** The next model failed. Absent: the work was stopped. */
+  /** The next model failed. Absent: the work was stopped, or the next model was refused before it was asked. */
   failed?: true;
 }
 
@@ -48,11 +48,23 @@ export function standsFor<E extends Error>(refusal: E, cause: unknown): E {
   return refusal;
 }
 
-/** Gives the error back. An empty answer, and every error that is neither a Stop nor a fault, stays as it was. */
-export function keepAnswer<E>(err: E, answer: StoppedAnswer | undefined): E {
+/** A refusal of the call with a reason of its own: a limit, a model without a price, a rule of the team. Not a run that only waits, and
+ * not an action that was not started: there the next model had answered. */
+function isRefusal(err: unknown): err is Error {
+  if (!(err instanceof Error) || err.name === "ActionRefusedError") return false;
+  const reason = thrownReason(err);
+  return reason ? reason.code !== "RUN_WAITS" : isSpendBlocked(err);
+}
+/** Not certain that nothing was sent. A limit (`limit` of SpendBlocked) is checked before the send, whatever its words are. */
+const mayBeSent = (err: Error) => !(err as { limit?: unknown }).limit && thrownReason(err)?.code === "SPEND_OUTCOME_UNKNOWN";
+
+/** Gives the error back. An empty answer, and every error that is neither a Stop nor a fault, stays as it was.
+ * `refusals`: one that is refused keeps the answer too; `failed` then only where it is not certain that nothing was sent. */
+export function keepAnswer<E>(err: E, answer: StoppedAnswer | undefined, refusals = false): E {
   if (!answer?.text.trim()) return err;
   if (isStop(err)) kept.set(err, answer);
   else if (isFault(err)) kept.set(err, { ...answer, failed: true });
+  else if (refusals && isRefusal(err)) kept.set(err, mayBeSent(err) ? { ...answer, failed: true } : answer);
   else return err;
   return triedBefore(err);
 }

@@ -1,5 +1,5 @@
-/** A Stop or a fault at the second model of a cascade keeps the first answer, which is paid for; nothing else keeps one. */
-import { describe, expect, it, vi } from "vitest";
+/** A Stop or a fault at the second model of a cascade keeps the first answer, which is paid for, and under the spend limits a refusal too; nothing else keeps one. */
+import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../config/env", () => ({ env: { NODE_ENV: "test" } }));
 vi.mock("../../../lib/db", () => ({ prisma: {} }));
 import { SpendBlocked, SpendWaits } from "../../../lib/provider-reservation";
@@ -33,6 +33,7 @@ async function cascade(err: unknown, finalContent = FIRST) {
   return stoppedAnswerField(thrown);
 }
 const kept = { stoppedAnswer: { text: FIRST, provider: "ANTHROPIC", model: "claude-haiku-5-5" } };
+const failedToo = { stoppedAnswer: { ...kept.stoppedAnswer, failed: true } };
 const interrupt = (runStatus: string, handoffLedgerId: string | null = null) => new HandoffInterrupt("run", runStatus, handoffLedgerId);
 
 describe("the answer a Stop or a fault leaves behind", () => {
@@ -97,5 +98,36 @@ describe("the answer a Stop or a fault leaves behind", () => {
       expect(thrownReason(stop)!.params).not.toHaveProperty("mayHaveCost");
     }
     for (const odd of [null, undefined, "x", 5]) expect(stoppedAnswerField(odd)).toEqual({});
+  });
+});
+
+describe("under the spend limits a refusal of the second model leaves the first answer too", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const on = () => vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+
+  it("one that is checked before the send: the work was stopped there", async () => {
+    on();
+    for (const err of [new SpendBlocked("tenant", "tenant"), new SpendBlocked("forbidden", "step"), new SpendBlocked("price-unknown"), new SpendBlocked("halted"), new SpendBlocked("a reason without words"), new PlatformSpendOff(), new TeamModelDenied()]) {
+      const { message } = err;
+      expect(await cascade(err)).toEqual(kept);
+      expect(err).toMatchObject({ message, mayHaveCost: true });
+    }
+  });
+  it("one after which a call may have left: the further model failed", async () => {
+    on();
+    for (const reason of ["overrun", "model mismatch", "unavailable", "forbidden"]) expect(await cascade(new SpendBlocked(reason))).toEqual(failedToo);
+  });
+  it("what goes on later, and an action that was not started, keep none there either", async () => {
+    on();
+    for (const err of [new SpendWaits("PAUSED"), interrupt("PAUSED"), interrupt("RUNNING"), new ApprovalPauseInterrupt("run", ["a"]), new ResumeClaimError(false), new ResumeClaimError(true),
+      new AppError(409, "Conversation is closed"), new ActionRefusedError("A tool call of this step was not started, so the step was stopped."),
+      new ActionRefusedError("the spend could not be recorded; the action was not run")]) {
+      expect(await cascade(err)).toEqual({});
+      expect(err).not.toHaveProperty("mayHaveCost");
+    }
+  });
+  it("only a step of a run does so: what calls keepAnswer without saying it keeps none", () => {
+    on();
+    expect(stoppedAnswerField(keepAnswer(new SpendBlocked("tenant", "tenant"), kept.stoppedAnswer))).toEqual({});
   });
 });
