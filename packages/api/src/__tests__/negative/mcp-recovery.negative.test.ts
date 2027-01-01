@@ -13,6 +13,7 @@ vi.mock("../../lib/db", () => ({
   prisma: {
     tenantConnector: { findFirst, findMany, update: vi.fn(), updateMany: async () => ({ count: 1 }) },
     toolCall: { create: toolCallCreate },
+    run: { findFirst: async () => ({ status: "RUNNING" }) }, // read right before an action starts
   },
 }));
 vi.mock("../../lib/encryption", () => ({ decrypt }));
