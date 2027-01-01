@@ -398,7 +398,7 @@ export default function IdentitySettingsPage() {
                 style={{
                   background: "rgba(255,77,77,0.08)",
                   border: "1px solid rgba(255,77,77,0.25)",
-                  color: "#FF8A8A",
+                  color: "var(--color-error)",
                   fontSize: 13,
                 }}
               >

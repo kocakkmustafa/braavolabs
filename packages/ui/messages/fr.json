@@ -1347,6 +1347,34 @@
       "dealPipeline": "Pipeline de ventes",
       "back": "Retour"
     },
+    "outreachPaused": {
+      "title": "Séquences d'e-mails arrêtées",
+      "help": "Ces contacts ne reçoivent plus d'e-mails de la séquence.",
+      "step": "Étape {n}",
+      "since": "arrêtée le {when}",
+      "noName": "Contact sans nom",
+      "resume": "Relancer",
+      "starting": "Relance…",
+      "resumeHelp": "Si vous la relancez, le prochain e-mail peut partir aussitôt.",
+      "notNow": "Elle pourra être relancée une fois l'envoi d'e-mails activé.",
+      "started": "La séquence pour {name} a été relancée.",
+      "gone": "La séquence pour {name} n'est plus arrêtée.",
+      "failed": "La séquence n'a pas pu être relancée.",
+      "loadFailed": "Les séquences d'e-mails arrêtées n'ont pas pu être chargées.",
+      "retry": "Réessayer",
+      "more": "Afficher plus",
+      "reason": {
+        "job_lost": "Le prochain e-mail avait plus d'un jour de retard, il a donc été retenu.",
+        "delivery_uncertain": "Il n'est pas certain que le dernier e-mail ait été envoyé, donc plus rien ne part.",
+        "consent_not_recorded": "Rien n'indique que ce contact a accepté de recevoir des e-mails.",
+        "contact_without_email": "Le contact n'a pas d'adresse e-mail.",
+        "address_changed": "L'adresse du contact a changé depuis son accord pour recevoir des e-mails.",
+        "company_not_active": "L'entreprise n'était pas active.",
+        "steps_unreadable": "Les étapes de la séquence n'ont pas pu être lues.",
+        "account_closed": "L'espace de travail n'avait aucun compte ouvert.",
+        "unknown": "Aucune raison n'a été enregistrée."
+      }
+    },
     "companyNew": {
       "errDescribe": "Veuillez décrire votre idée d'entreprise avant de continuer.",
       "specReady": "Votre spécification d'entreprise est prête ! Consultez-la ci-dessous.",

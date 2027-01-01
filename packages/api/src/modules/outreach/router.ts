@@ -9,6 +9,7 @@ import { assertOutboundFeatureEnabled } from "../../lib/outbound-gates";
 import { normalizeEmail, optOutContact } from "../../lib/email-suppression";
 import { assertSequencesCanSend, enrollContact } from "./enroll";
 import { resumeLost } from "./lost-steps";
+import { pausedEnrollments } from "./paused";
 import { consentBasisSchema, MAX_DELAY_HOURS, MAX_STEPS } from "./steps";
 
 export const outreachRouter = Router();
@@ -140,6 +141,16 @@ outreachRouter.get("/enrollments", async (req, res, next) => {
     });
 
     res.json(enrollments);
+  } catch (err) { next(err); }
+});
+
+// GET /api/v1/outreach/paused?companyId=xxx&after=xxx — which enrollments of a company stand still, and why
+outreachRouter.get("/paused", async (req, res, next) => {
+  try {
+    const { companyId, after } = z.object({ companyId: z.string().min(1), after: z.string().min(1).optional() }).parse(req.query);
+    const company = await prisma.company.findFirst({ where: { id: companyId, ...memberCompany(req.auth!) }, select: { id: true } });
+    if (!company) throw new AppError(404, "Company not found");
+    res.json(await pausedEnrollments(req.auth!.tenantId, company.id, after));
   } catch (err) { next(err); }
 });
 

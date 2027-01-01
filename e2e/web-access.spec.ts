@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
     "/companies": [company],
     "/companies/c1": company,
     "/companies/c1/agents": [agent],
+    "/starters": { templates: [{ id: "s1", name: "Invented studio", tagline: "Writes notes.", emoji: "📝", description: "Writes invented notes.", outcome: "A note a day", trialCost: 1, primitives: ["research"], agentCount: 1, pipelineCount: 1, pipelineSteps: 2 }] },
     "/companies/c1/models": { models: [] },
     "/research/compare/options": { companyId: "c1", maxCandidates: 3, selections: [{ provider: "ANTHROPIC", model: "demo-model-2", reasoningEfforts: [] }] },
     "/pipelines": [pipeline],
@@ -42,7 +43,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
   };
 }
 
-async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string, refused: string[] = []) {
+async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string, refused: string[] = [], more: Record<string, unknown> = {}) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript((t) => {
     try {
@@ -51,7 +52,7 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
       localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme: t }, version: 0 }));
     } catch { /* storage unavailable */ }
   }, theme);
-  const data = answers(waiting);
+  const data = { ...answers(waiting), ...more };
   if (longName) {
     const rows = [{ ...run("run-aaaaaaaaaaaa1", "COMPLETED"), pipelineName: longName, pipeline: { name: longName, companyName: longName }, companyName: longName }];
     data["/dashboard/runs"] = { runs: rows, total: 1 };
@@ -306,6 +307,66 @@ for (const theme of ["dark", "light"] as const) {
     await page.waitForLoadState("networkidle");
     expect(await scan(page)).toEqual([]);
   });
+}
+
+// what a page says when something failed or a field is not right yet
+const abTest = { id: "t1", name: "Tone", status: "DRAFT", variantCount: 2, totalRuns: 0, companyName: "Example Co", agentName: "Scout", variants: [] };
+const SAID: Array<{ name: string; url: string; refused?: string[]; more?: Record<string, unknown>; say: (page: Page) => Promise<Locator> }> = [
+  { name: "the models cannot be loaded", url: `${UI_LAB}/settings/models`, refused: ["GET /companies/c1/models"], say: async (page) => page.getByTestId("models-error") },
+  { name: "the state of a company cannot be loaded", url: `${UI_LAB}/companies/c1/status`, refused: ["GET /companies/c1"], say: async (page) => page.getByTestId("company-error") },
+  { name: "an A/B test without a name", url: "/ab-tests", say: async (page) => {
+    await page.getByRole("button", { name: en.app.abTests.newTest }).first().click();
+    await page.getByRole("button", { name: en.app.abTests.createTest }).click();
+    return page.getByText(en.app.abTests.errNameRequired);
+  } },
+  { name: "an A/B test cannot be started", url: "/ab-tests", refused: ["PATCH /ab-tests/t1/start"], more: { "/ab-tests": [abTest] }, say: async (page) => {
+    await page.getByRole("button", { name: en.app.abTests.expand }).first().click();
+    await page.getByRole("button", { name: en.app.abTests.startTest }).first().click();
+    return page.getByText(en.surface.error.generic);
+  } },
+  { name: "a company without a description", url: "/companies/new", say: async (page) => {
+    await page.getByRole("button", { name: en.app.companyNew.continueBtn }).click();
+    return page.getByText(en.app.companyNew.enterDesc);
+  } },
+  { name: "a description that is too short", url: "/companies/new", say: async (page) => {
+    await page.getByPlaceholder(en.app.companyNew.descPlaceholder).fill("Short");
+    return page.getByText(/at least 10 characters \(5 more needed\)/);
+  } },
+  { name: "a company cannot be planned", url: "/companies/new", refused: ["POST /companies/build"], say: async (page) => {
+    await page.getByPlaceholder(en.app.companyNew.descPlaceholder).fill("An invented bakery");
+    await page.getByRole("button", { name: en.app.companyNew.continueBtn }).click();
+    return page.getByText(en.app.companyNew.failStart);
+  } },
+  { name: "the sign-in of a team cannot be loaded", url: "/settings/identity", refused: ["GET /sso/oidc"], say: async (page) => page.getByRole("alert").filter({ hasText: en.surface.error.generic }) },
+  { name: "a reset link cannot be sent", url: "/reset-password", refused: ["POST /auth/forgot-password"], say: async (page) => {
+    await page.locator('input[type="email"]').fill("e2e@example.invalid");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.errors.generic);
+  } },
+  { name: "a new password that breaks the rules", url: "/reset-password?token=invented", say: async (page) => {
+    await page.locator('input[type="password"]').first().fill("abc");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.validation.rules.intro);
+  } },
+  { name: "two new passwords that differ", url: "/reset-password?token=invented", say: async (page) => {
+    await page.locator('input[type="password"]').first().fill("Invented12345");
+    await page.locator('input[type="password"]').nth(1).fill("Invented12346");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.validation.passwordsMismatch);
+  } },
+];
+for (const theme of ["dark", "light"] as const) {
+  for (const { name, url, refused, more, say } of SAID) {
+    test(`scan, ${theme}: ${name}`, async ({ page }) => {
+      await open(page, url, theme, undefined, "some", undefined, refused, more);
+      const said = await say(page);
+      await expect(said).toBeVisible();
+      // the theme's own colour for an error, not one that suits only the other theme
+      expect(await said.evaluate((el) => getComputedStyle(el).color)).toBe(theme === "dark" ? "rgb(255, 138, 138)" : "rgb(186, 26, 26)");
+      await page.waitForLoadState("networkidle");
+      expect(await scan(page)).toEqual([]);
+    });
+  }
 }
 
 // a list without rows must not be half a table

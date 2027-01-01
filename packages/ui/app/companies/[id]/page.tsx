@@ -28,6 +28,7 @@ import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
 import AgentMemory from "../../../components/memory/AgentMemory";
+import PausedSequences from "../../../components/outreach/PausedSequences";
 import DraftPreview from "../../../components/agents/DraftPreview";
 import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
@@ -800,7 +801,7 @@ export default function CompanyDetailPage() {
       )}
 
       {/* ── CRM / Contacts tab ── */}
-      {tab === "contacts" && <DealsKanban companyId={company.id} token={token!} />}
+      {tab === "contacts" && <><PausedSequences companyId={company.id} /><DealsKanban companyId={company.id} token={token!} /></>}
 
       {/* ── Memory tab ── */}
       {tab === "memory" && (
