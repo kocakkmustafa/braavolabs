@@ -26,8 +26,10 @@ export interface EntitlementView {
   autoRenew: boolean | null;
   /** "in_grace_period": the plan goes on while the payment is tried again. Older servers do not send it. */
   status?: string | null;
-  /** The store that still tries to collect the payment of a plan that is off now; absent = none does. */
+  /** The store may still collect a payment, so no second plan is sold. Also set before the store has reported anything. */
   paymentRetry?: string | null;
+  /** The store that reported a failed payment of a plan that is off now; absent = none did. */
+  paymentFailed?: string | null;
 }
 
 export interface SubscriptionLine {
@@ -133,7 +135,7 @@ export function paymentNotice(input: {
   // Without the ledger it is unknown which source grants the plan, so nothing is said about a payment either.
   if (!entitlement) return null;
   if (stripeOwes) return { source: "stripe", planOff: planNone };
-  const store = knownSource(entitlement.paymentRetry);
+  const store = knownSource(entitlement.paymentFailed);
   return store && store !== "stripe" ? { source: store, planOff: planNone } : null;
 }
 

@@ -1246,6 +1246,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       ...(beside?.unrecordedPlan || beside?.storePlanRuns ? { unrecordedPlan: true } : {}),
       ...(beside?.storePlanPaused ? { storePlanPaused: beside.storePlanPaused } : {}),
       ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
+      ...(beside?.paymentFailed ? { paymentFailed: beside.paymentFailed } : {}),
       ...(beside?.storeHoldEndsAt ? { storeHoldEndsAt: beside.storeHoldEndsAt } : {}),
       ...(hasPendingManualReview && !projection.hasManualReview && beside?.reviewsEnded ? { manualReviewEnded: true } : {}),
     });

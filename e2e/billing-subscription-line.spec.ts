@@ -220,7 +220,7 @@ test.describe("a payment that failed", () => {
 
   for (const c of [
     { name: "web", bought: "Stripe", state: { plan: "MANUAL_REVIEW", stripe: { status: "unpaid", end: past }, entitlement: NONE } },
-    { name: "App Store", bought: "App Store", state: { plan: "MANUAL_REVIEW", entitlement: { ...NONE, status: "inactive", paymentRetry: "apple" } } },
+    { name: "App Store", bought: "App Store", state: { plan: "MANUAL_REVIEW", entitlement: { ...NONE, status: "inactive", paymentRetry: "apple", paymentFailed: "apple" } } },
   ] satisfies { name: string; bought: string; state: State }[]) {
     test(`${c.name}: the plan is off and comes back with the payment; not "No subscription", not "Ended", no second plan offered`, async ({ page }, testInfo) => {
       await stub(page, c.state);

@@ -33,17 +33,19 @@ describe("paymentNotice (N074a)", () => {
     expect(said(null, ent({ provider: "revenuecat", status: "in_grace_period" }))).toEqual({ source: null, planOff: false });
   });
   it("the plan is off and comes back with the payment", () => {
-    for (const source of ["apple", "google"] as const) expect(said(null, { ...off, paymentRetry: source }, true)).toEqual({ source, planOff: true });
+    for (const source of ["apple", "google"] as const) expect(said(null, { ...off, paymentFailed: source }, true)).toEqual({ source, planOff: true });
     for (const status of ["past_due", "unpaid"]) expect(said(stripe({ status }), off, true)).toEqual({ source: "stripe", planOff: true });
     // the plan itself cannot be named, or is granted by an older record: no claim that it is off
-    expect(said(null, { ...off, paymentRetry: "apple" })).toEqual({ source: "apple", planOff: false });
+    expect(said(null, { ...off, paymentFailed: "apple" })).toEqual({ source: "apple", planOff: false });
     expect(said(stripe({ status: "unpaid" }), off)).toEqual({ source: "stripe", planOff: false });
   });
   it("paid, never bought, over, or not known: nothing is said", () => {
     expect(said(stripe(), ent({ status: "active" }))).toBeNull();
     expect(said(null, off, true)).toBeNull();
+    // a renewal the store has not reported on: a second sale stays blocked, but no payment failed
+    expect(said(null, { ...off, paymentRetry: "apple" }, true)).toBeNull();
     for (const status of ["canceled", "incomplete", "incomplete_expired", "paused", "trialing", "new"]) expect(said(stripe({ status }), off, true)).toBeNull();
-    for (const paymentRetry of [null, "stripe", "other"]) expect(said(null, { ...off, paymentRetry }, true)).toBeNull();
+    for (const paymentFailed of [null, "stripe", "other"]) expect(said(null, { ...off, paymentFailed }, true)).toBeNull();
     expect(said(stripe({ status: "past_due" }), null)).toBeNull();
     // an unpaid web subscription beside a plan that a store grants
     expect(said(stripe({ status: "past_due" }), ent({ provider: "apple", status: "active" }))).toBeNull();
