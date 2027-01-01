@@ -183,7 +183,7 @@ export default function GdprPage() {
       </header>
 
       {/* ── Two-column legal layout ── */}
-      <div
+      <main
         id="main-content"
         tabIndex={-1}
         style={{
@@ -306,7 +306,7 @@ export default function GdprPage() {
             );
           })}
         </article>
-      </div>
+      </main>
 
       {/* Responsive: hide TOC on mobile */}
       <style>{`

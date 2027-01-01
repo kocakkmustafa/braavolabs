@@ -652,7 +652,7 @@ function SettingsContent() {
         <div className="grid gap-7 grid-cols-1 sm:grid-cols-[200px_minmax(0,1fr)]" style={{ alignItems: "start" }}>
 
           {/* Sticky subnav (BRA-273: on a phone it stacks above the panel instead of pushing the panel off-screen) */}
-          <nav data-testid="settings-nav" className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
+          <nav data-testid="settings-nav" aria-label={t("nav.settings")} className="flex flex-col gap-0.5 sm:sticky sm:top-[80px]">
             {NAV_ITEMS.map((item) => (
               <button
                 key={item.id}

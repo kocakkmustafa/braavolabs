@@ -119,6 +119,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **Finding one's way in the web app.** Each page names itself in the browser tab and has
+  a heading and its main part, which a screen reader can move between. Where resuming a
+  Make scenario cannot be undone, the approval on the approvals and inbox pages says so.
+
 - **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
   with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for

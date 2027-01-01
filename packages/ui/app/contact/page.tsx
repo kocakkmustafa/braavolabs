@@ -66,7 +66,7 @@ export default function ContactPage() {
       </nav>
 
       {/* Main two-column layout */}
-      <div id="main-content" tabIndex={-1} className="max-w-[1200px] mx-auto px-6 md:px-10 py-14 md:py-20">
+      <main id="main-content" tabIndex={-1} className="max-w-[1200px] mx-auto px-6 md:px-10 py-14 md:py-20">
         <div className="grid grid-cols-1 md:grid-cols-[1fr_1.1fr] gap-12 md:gap-16 items-center min-h-[calc(100vh-120px)] md:min-h-0">
 
           {/* Left: emblem + headline + channels */}
@@ -255,7 +255,7 @@ export default function ContactPage() {
             )}
           </div>
         </div>
-      </div>
+      </main>
 
       {/* Footer */}
       <footer className="border-t border-outline-variant/30 mt-16">
@@ -268,19 +268,19 @@ export default function ContactPage() {
             <p className="bv-caption max-w-[28ch]">{uiText("m2b4a9f22ba8d")}</p>
           </div>
           <div className="flex flex-col gap-2">
-            <h5 className="bv-micro mb-1">{uiText("md69e46192627")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-1">{uiText("md69e46192627")}</h5>
             <a href="/features" className="bv-caption hover:text-on-surface transition-colors">{t("nav.features")}</a>
             <a href="/pricing" className="bv-caption hover:text-on-surface transition-colors">{t("nav.pricing")}</a>
             <a href="/changelog" className="bv-caption hover:text-on-surface transition-colors">{t("static.changelog.title")}</a>
           </div>
           <div className="flex flex-col gap-2">
-            <h5 className="bv-micro mb-1">{uiText("m6d80848fe489")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-1">{uiText("m6d80848fe489")}</h5>
             <a href="/about" className="bv-caption hover:text-on-surface transition-colors">{uiText("m0fb85ef7ffda")}</a>
             <a href="/blog" className="bv-caption hover:text-on-surface transition-colors">{uiText("m260fed5ac47c")}</a>
             <a href="/status" className="bv-caption hover:text-on-surface transition-colors">{uiText("m3a006e3e0878")}</a>
           </div>
           <div className="flex flex-col gap-2">
-            <h5 className="bv-micro mb-1">{uiText("md2c8631b73dd")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-1">{uiText("md2c8631b73dd")}</h5>
             <a href="/privacy" className="bv-caption hover:text-on-surface transition-colors">{t("footer.privacy")}</a>
             <a href="/terms" className="bv-caption hover:text-on-surface transition-colors">{t("footer.terms")}</a>
             <a href="/kvkk" className="bv-caption hover:text-on-surface transition-colors">KVKK</a>

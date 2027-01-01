@@ -189,7 +189,7 @@ export default function SupportPage() {
       </header>
 
       {/* ── Article grid (TOC + prose) ── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[1040px] mx-auto px-6 md:px-8 mt-10 mb-24 grid grid-cols-1 md:grid-cols-[230px_1fr] gap-12">
+      <main id="main-content" tabIndex={-1} className="max-w-[1040px] mx-auto px-6 md:px-8 mt-10 mb-24 grid grid-cols-1 md:grid-cols-[230px_1fr] gap-12">
         {/* Sticky TOC (desktop) */}
         <nav className="hidden md:block sticky top-[72px] self-start" aria-label={uiText("m57cd0c28916e")}>
           <p className="bv-micro mb-[14px]">{uiText("m57cd0c28916e")}</p>
@@ -247,7 +247,7 @@ export default function SupportPage() {
             </div>
           </div>
         </article>
-      </div>
+      </main>
 
       {/* ── Footer ── */}
       <footer className="border-t border-outline-variant">
@@ -263,7 +263,7 @@ export default function SupportPage() {
               <p className="text-sm text-on-surface-variant leading-relaxed">{uiText("m69772795df01")}</p>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m691ce9b2c824")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m691ce9b2c824")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/features" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("maf2d75b446d2")}</a>
                 <a href="/pricing" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("mf11c295fe6b2")}</a>
@@ -271,7 +271,7 @@ export default function SupportPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m43dbdbcb4213")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m43dbdbcb4213")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/about" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("ma046b81f5cad")}</a>
                 <a href="/blog" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("m0fb5d8aef58c")}</a>
@@ -279,7 +279,7 @@ export default function SupportPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m29dff0f6e658")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m29dff0f6e658")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/privacy" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("mb8ffce79447d")}</a>
                 <a href="/terms" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{uiText("mb295f0dd3165")}</a>

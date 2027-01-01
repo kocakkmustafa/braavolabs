@@ -251,7 +251,7 @@ export default function LoginPage() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/braavolabs-logo.png"
-            alt="Braavolabs"
+            alt=""
             style={{ width: 34, height: 34, borderRadius: "50%" }}
           />
           <span
@@ -298,7 +298,7 @@ export default function LoginPage() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/braavolabs-logo.png"
-              alt="Braavolabs"
+              alt=""
               style={{ width: 30, height: 30, borderRadius: "50%" }}
             />
             <span
