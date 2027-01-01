@@ -26,6 +26,8 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
     "/companies": [company],
     "/companies/c1": company,
     "/companies/c1/agents": [agent],
+    "/companies/c1/models": { models: [] },
+    "/research/compare/options": { companyId: "c1", maxCandidates: 3, selections: [{ provider: "ANTHROPIC", model: "demo-model-2", reasoningEfforts: [] }] },
     "/pipelines": [pipeline],
     "/dashboard/runs": { runs: [run("run-aaaaaaaaaaaa1", "COMPLETED"), run("run-aaaaaaaaaaaa2", "RUNNING")], total: 2 },
     "/approvals": waiting.items,
@@ -40,7 +42,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
   };
 }
 
-async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string) {
+async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string, refused: string[] = []) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript((t) => {
     try {
@@ -67,6 +69,7 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
     }
     // as a server without the opening of a card: the answer goes straight through
     if (/^\/approvals\/[^/]+\/open$/.test(path)) return route.fulfill({ status: 404, headers: cors, json: { error: "not found" } });
+    if (refused.includes(`${req.method()} ${path}`)) return route.fulfill({ status: 500, headers: cors, json: { error: "invented" } });
     if (path === "/dashboard/runs" && runs === "loading") return; // never answered
     if (path === "/dashboard/runs" && runs === "failed") return route.fulfill({ status: 500, headers: cors, json: { error: "invented" } });
     if (path === "/dashboard/runs" && runs === "none") return route.fulfill({ status: 200, headers: cors, json: { runs: [], total: 0 } });
@@ -285,6 +288,24 @@ for (const theme of ["dark", "light"] as const) {
       if (url === "/terms") expect(found[0]).not.toContain(`on ${bare}`);
     });
   }
+}
+
+// the notes of the model picker in its two failed states
+for (const theme of ["dark", "light"] as const) {
+  test(`scan, ${theme}: the model choices cannot be loaded`, async ({ page }) => {
+    await open(page, `${UI_LAB}/settings/models`, theme, undefined, "some", undefined, ["GET /research/compare/options"]);
+    await expect(page.getByTestId("model-picker-load-error")).toHaveText(en.app.models.pickerLoadError);
+    await page.waitForLoadState("networkidle");
+    expect(await scan(page)).toEqual([]);
+  });
+
+  test(`scan, ${theme}: the chosen model cannot be saved`, async ({ page }) => {
+    await open(page, `${UI_LAB}/settings/models`, theme, undefined, "some", undefined, ["PATCH /companies/c1/agents/a1"]);
+    await page.getByTestId("model-picker-apply").click();
+    await expect(page.getByTestId("model-picker-status")).toHaveText(en.app.models.pickerError);
+    await page.waitForLoadState("networkidle");
+    expect(await scan(page)).toEqual([]);
+  });
 }
 
 // a list without rows must not be half a table

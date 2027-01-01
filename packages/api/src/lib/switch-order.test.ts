@@ -39,6 +39,11 @@ describe("switches that only work together", () => {
     expect(switchOrderNotes({ MCP_RUN_AUTHORITY: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
   });
 
+  it("names both switches when connector calls always ask without the exact approval", () => {
+    expect(switchOrderNotes({ CONNECTOR_CALLS_ALWAYS_ASK: "true" })).toEqual([expect.stringMatching(/^CONNECTOR_CALLS_ALWAYS_ASK is on and EXACT_ACTION_APPROVAL is off: /)]);
+    expect(switchOrderNotes({ CONNECTOR_CALLS_ALWAYS_ASK: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
+  });
+
   it("names each switch the capped connector calls miss", () => {
     const all = { CAPPED_CONNECTOR_CALLS: "true", PROVIDER_SPEND_CAP: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true" };
     expect(switchOrderNotes(all)).toEqual([]);
