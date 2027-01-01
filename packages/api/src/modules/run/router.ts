@@ -48,6 +48,8 @@ import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval 
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
+import { runReadings, stepWithReading } from "../pipeline/second-read";
+import { onlyReader } from "../pipeline/second-read-choice";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";
 import { RUN_NOT_READY, askForBudget, leaveToolPause, noStepAtWork, assertTransitioned, resumeToRunning, AlreadyRunningError, revertRunAfterEnqueueFailure, endOfLastTry } from "./resume";
@@ -267,7 +269,7 @@ runRouter.get("/:id", async (req, res, next) => {
     const graph = deriveStepGraph(run.steps, run.pipeline);
     const marks = await readRefusalMarks({ tenantId: req.auth!.tenantId, resource: "run", resourceId: run.id },
       [run.error, ...run.steps.flatMap(s => [s.error, s.reasoning, ...(s.toolCalls ?? []).map(c => c.error)])]);
-    const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => withStepReasons({ ...s, ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }, marks));
+    const steps = run.steps.map(({ outsideActionAt: _internal, ...s }) => withStepReasons({ ...stepWithReading(s), ...graph.get(s.id), input: publicStepInput(s.input), transcript: publicTranscript(s.transcript) }, marks));
     const labels = await costLabels(req.auth!.tenantId, [run.id]);
     const receipts = process.env.RUN_RECEIPT_USAGE === "true"
       ? await readReceiptUsage(req.auth!.tenantId, run.id) : undefined;
@@ -284,9 +286,10 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
+    const secondRead = await runReadings(run, req.auth!.tenantId, steps); // KOD-10: absent unless a second model was to read a step
     const onComputer = await computerSteps(req.auth!.tenantId, run); // BIL-08: absent unless a step asked for something on a computer
     if (onComputer.computerSteps) res.set("Cache-Control", "private, no-store");
-    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error, marks, { paid: Number(run.costUsd ?? 0) > 0 }), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, ...onComputer, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error, marks, { paid: Number(run.costUsd ?? 0) > 0 }), ...(waitingFor ? { waitingFor } : {}), ...(secondRead ? { secondRead } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, ...onComputer, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 
@@ -1596,6 +1599,9 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
       // EKP-08 d: with ORDERED_REVIEW_GATE ON every step of an ordered plan keeps its config: the frozen plan is compared with it.
       if ((isStepApprovalGateEnabled() || hasOrderedReview(matchingStep) || (ordered && isOrderedReviewGateEnabled())) && matchingStep.config !== undefined && matchingStep.config !== null) {
         stepDef.config = matchingStep.config; // false/0/"" dahil: stepRequiresApproval fail-closed gated sayar
+      } else {
+        const reader = onlyReader(matchingStep.config); // KOD-10: the new result is read again
+        if (reader) stepDef.config = reader;
       }
     }
     // Kapı açık + gated adım: bitmiş koşuya rerun onay kapısına giremez (FAILED/CANCELLED/COMPLETED →

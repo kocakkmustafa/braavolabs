@@ -42,6 +42,7 @@ import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverOrEnd, refuseWithCards, tellHeld } from "../run/ended-cards";
 import { holdForMilestone, waitingForMilestone } from "./milestone-park";
+import { waitingForReader } from "./second-read";
 import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
@@ -679,6 +680,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     (!stopGateEnabled() && !isJobStateDualWriteEnabled() && !(await (await import("../governance/engine")).hardStopped(tenantId, runId)) && await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: ["FAILED"] }));
 
   let globalStepIndex = 0;
+  /** KOD-10: a finished step of this group paused the run for its owner. Whoever continues it starts a new pass. */
+  let heldRun = false;
 
   for (const orderIndex of sortedOrders) {
     const stepsAtOrder = stepGroups.get(orderIndex)!;
@@ -899,6 +902,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           }
         }
 
+        heldRun ||= result.heldRun === true;
+
         // Track tool calls
         if (result.toolCallIds.length > 0) {
           await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -1021,6 +1026,7 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       }
 
       previousOutput = result.output;
+      heldRun ||= result.heldRun === true;
 
       if (result.toolCallIds.length > 0) {
         await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -1041,6 +1047,13 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           },
         },
       });
+    }
+
+    // Also after the last group: the run ends only once its owner continued it.
+    if (heldRun) {
+      logger.info({ runId, order: orderIndex }, "Run paused after a second reading — exiting without finalize");
+      await publishRunEvent(runId, { type: "RUN_STATUS", status: "PAUSED", reason: "a second model called the result of a step risky" });
+      return;
     }
   }
 
@@ -1380,6 +1393,7 @@ export type TickSkipReason =
   | "quota_exhausted"
   | "waiting_approval"
   | "waiting_milestone"
+  | "waiting_second_read"
   | "overlap"
   | "admission_lost"
   | "scope_stop"
@@ -1664,6 +1678,14 @@ export async function processScheduledTick(
   }
 
   const scope = { tenantId: pipeline.company.tenantId, companyId: pipeline.companyId, pipelineId };
+  // KOD-10: the last run waits for a person to look at a result that a second model called risky. Asked after the look for a run
+  // at work, so a run that is paused in between is seen here.
+  const readerRunId = await waitingForReader(scope.tenantId, pipelineId);
+  if (readerRunId) {
+    logger.info({ pipelineId, waitingRunId: readerRunId, slotMs }, "Scheduled tick skipped — previous run waits after a second reading");
+    await logTickSkip(scope.tenantId, pipelineId, "waiting_second_read", { slotMs, waitingRunId: readerRunId });
+    return;
+  }
   // KOD-02 (COMPUTER_TARGET, default OFF): a person chooses the computer of such a task; a schedule has nobody to ask.
   if (await onlyOnComputer(pipeline)) {
     logger.info({ pipelineId, slotMs }, "Scheduled tick skipped — a computer task is started by a person");

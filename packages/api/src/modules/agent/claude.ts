@@ -96,6 +96,11 @@ export interface AgentGovContext {
   rerun?: RerunStand;
   /** The run's own USD limit and the part of it this step got (loop-budget.ts, runLimitOf). Only names the limit in a refusal. */
   runLimit?: { micros: number; sharing: number; stepUsd: number };
+  /**
+   * KOD-10: this loop only reads the finished result of the step (pipeline/second-read.ts). It is no turn of the step: it takes in no
+   * message to the run, saves nothing over the step's own turns and hands nothing over when the run stops. Limits and stops hold as always.
+   */
+  secondRead?: boolean;
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
   /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
@@ -801,6 +806,7 @@ async function persistTurnCheckpoint(
   /** A call of the last turn has no known result: the note about an outside action stays on the step. */
   unknown = false,
 ): Promise<boolean> {
+  if (govContext.secondRead) return true;
   const live = govContext.onCheckpoint?.(checkpoint, finalContent) ?? checkpoint;
   try {
     // Tenant-bound write (rule #10): a step of another tenant is never touched.
@@ -901,6 +907,8 @@ async function checkTurnBoundaryInterrupt(
       (runStatus === "WAITING_APPROVAL" && !!refused) ||
       (runStatus === "WAITING_APPROVAL" && await govContext.scopeStopped?.(buildCheckpoint().turn) === true));
   if (!interrupted) return;
+  // A reading that does not happen leaves the step and a handoff as they are: the finished step meets the handoff at its end.
+  if (govContext.secondRead) throw new HandoffInterrupt(govContext.runId, runStatus ?? "RUNNING", openLedger?.id ?? null, 0);
 
   const checkpoint = buildCheckpoint();
   const persisted = await persistTurnCheckpoint(govContext, checkpoint, undefined, taken);
@@ -1295,7 +1303,7 @@ export async function runProviderAgentLoop(
   // with a cost ledger (the hierarchical runner) can record it. HandoffInterrupt already carries its own.
   const ledger = { usd: 0, acted: false };
   const observation = observeServerLoop(config.govContext);
-  const taken = config.govContext ? new TakenMessages(config.govContext) : undefined;
+  const taken = config.govContext && !config.govContext.secondRead ? new TakenMessages(config.govContext) : undefined;
   try {
     const done = await runProviderAgentLoopInner(config, aiConfig, failover, ledger, observation, taken);
     await taken?.settle();
@@ -1730,7 +1738,7 @@ async function runProviderAgentLoopInner(
         if (budgeted) throw new SpendBlocked("budget requires a governed run");
       }
       // Without the record nothing is paid either, only the step could not be taken up again later: it goes on.
-      if (govContext?.runStepId && route === "local") {
+      if (govContext?.runStepId && route === "local" && !govContext.secondRead) {
         await noteLocalTurn({ ...govContext, runStepId: govContext.runStepId }, turnBase + turn).catch((err) =>
           logger.warn({ err, runId: govContext.runId, runStepId: govContext.runStepId }, "local turn after a returned hold could not be recorded"));
       }

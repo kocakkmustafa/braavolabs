@@ -114,6 +114,7 @@ const API_FLAGS = [
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
   "SIGNED_BUNDLES",
+  "SECOND_MODEL_READ",
   "SIGN_OUT_EVERYWHERE",
   "SECOND_STEP_SIGN_IN",
   "SKILL_INSTALL_AUTHORITY",
@@ -185,6 +186,7 @@ const WORKER_FLAGS = [
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
+  "SECOND_MODEL_READ", // the reading happens where the step runs
   "SPEND_CAP_LOCAL_FALLBACK", // the limit is met where the step runs
   "TEAM_APPROVAL_DEFAULTS",
   "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)

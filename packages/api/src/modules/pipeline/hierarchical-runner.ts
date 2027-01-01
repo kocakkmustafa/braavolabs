@@ -17,6 +17,7 @@ import { agentEffort } from "../../services/reasoning-effort";
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
+import { delegatedReading } from "./second-read";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { currentRunOwner } from "../run/owner-context";
@@ -553,6 +554,7 @@ function ensureDelegateToolRegistered(): void {
           ...workerSpend.tokens(),
           error: workerError ?? null,
           completedAt: new Date(),
+          ...(workerError ? {} : delegatedReading(worker)), // KOD-10
           // Same as a sequential COMPLETED step: the per-turn checkpoint is only a crash carrier.
           ...(workerError ? {} : { transcript: Prisma.DbNull }),
         },

@@ -5,6 +5,7 @@ import { AppError } from "../../middleware/error";
 import { guardAgentTools } from "../agent/tool-policy";
 import { followOwnChange } from "../pipeline/schedule-session";
 import type { ReasoningEffort } from "../../services/reasoning-effort";
+import { assertAgentReader, keepReader, loadReaderScope, secondReadEnabled } from "../pipeline/second-read-choice";
 import { assertModelChange, loadModelAuthority, modelAuthorityEnabled, touchesModel } from "./model-authority";
 
 type AgentChanges = Pick<Prisma.AgentUpdateInput,
@@ -32,6 +33,8 @@ export async function updateAgentWithHistory(input: {
   const authority = touchesModel(input.data)
     ? await loadModelAuthority({ tenantId: input.tenantId, companyId: input.companyId, role: input.toolActor.role }).catch(() => undefined)
     : undefined;
+  const readers = secondReadEnabled()
+    ? await loadReaderScope({ tenantId: input.tenantId, companyId: input.companyId, role: input.toolActor.role }).catch(() => undefined) : undefined;
   return tenantTx(async (tx) => {
     const company = await tx.company.findFirst({
       where: { id: input.companyId, tenantId: input.tenantId },
@@ -68,6 +71,9 @@ export async function updateAgentWithHistory(input: {
       });
       data = { ...input.data, tools: accepted as any };
     }
+    // KOD-10: the second model that reads its results is never the one that writes them.
+    if (data.modelModeConfig !== undefined) data = { ...data, modelModeConfig: keepReader(data.modelModeConfig, agent.modelModeConfig) };
+    assertAgentReader({ model: data.model ?? agent.model, modelModeConfig: data.modelModeConfig === undefined ? agent.modelModeConfig : data.modelModeConfig }, agent, readers);
     // MAL-08: a new model on the agent needs the role, the route, the policy and room in the company limit.
     await assertModelChange({
       tenantId: input.tenantId, companyId: company.id, role: input.toolActor.role,

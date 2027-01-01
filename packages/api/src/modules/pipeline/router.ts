@@ -47,6 +47,7 @@ import { isMilestoneEvidenceGateEnabled } from "./milestone-evidence";
 import { assertGatesCanBeKept } from "./stage-approval";
 import { codeJobsRouter } from "./code-jobs.router";
 import { assertNotOwnReviewer, assertReviewersCanSign, assertStepsUnchanged, reviewerChoice, sameSteps, startsAlone, stepsChangedError, stepsRevision } from "./reviewer-choice";
+import { assertReaders, secondReadEnabled } from "./second-read-choice";
 import { isOrderedReviewGateEnabled } from "./ordered-review";
 import { orderedReviewRouter } from "./ordered-review-router";
 import { foreignStart } from "./foreign-data";
@@ -252,6 +253,7 @@ Rules:
 
     // EKP-08: a model names no reviewer that a person could not choose.
     await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: companyId, steps: pipelineConfig.steps, pipelineType: "SEQUENTIAL", requester: null });
+    await assertReaders({ tenantId: req.auth!.tenantId, companyId, role: req.auth!.role, steps: pipelineConfig.steps }); // KOD-10
     assertNotOwnReviewer(req.auth!.userId, { trigger: pipelineConfig.trigger ?? "MANUAL", enabled: true, steps: pipelineConfig.steps });
 
     // Use provided name if given
@@ -475,6 +477,7 @@ pipelineRouter.post("/", async (req, res, next) => {
 
     // EKP-08: only people who may approve, and never the one a run by itself would answer for.
     await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: data.steps, pipelineType: data.pipelineType, requester: null });
+    await assertReaders({ tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role, steps: data.steps, pipelineType: data.pipelineType }); // KOD-10
     assertNotOwnReviewer(req.auth!.userId, { trigger: data.trigger, enabled: true, steps: data.steps });
 
     const pipeline = await prisma.pipeline.create({ data: { ...data, steps: data.steps as any } });
@@ -781,7 +784,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
-    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...(secondReadEnabled() ? { secondRead: true } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
@@ -876,6 +879,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: result.steps, before: alone ? undefined : pipeline.steps, pipelineType: pipeline.pipelineType, requester: null });
     }
     assertNotOwnReviewer(req.auth!.userId, result);
+    if (patchData.steps !== undefined) await assertReaders({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, role: req.auth!.role, steps: patchData.steps, before: pipeline.steps, pipelineType: pipeline.pipelineType }); // KOD-10
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
     if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
@@ -1046,6 +1050,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     assertNoReservedStepNames(snapshot);
     // EKP-08: nor a reviewer who may not approve any more.
     await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, steps: snapshot, pipelineType: pipeline.pipelineType, requester: null });
+    await assertReaders({ tenantId: req.auth!.tenantId, companyId: pipeline.companyId, role: req.auth!.role, steps: snapshot, before: pipeline.steps, pipelineType: pipeline.pipelineType }); // KOD-10
     assertNotOwnReviewer(req.auth!.userId, { trigger: pipeline.trigger, enabled: pipeline.enabled, steps: snapshot });
 
     // Snapshot the CURRENT steps as a new revision so the restore is reversible,

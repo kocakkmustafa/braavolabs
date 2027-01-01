@@ -44,6 +44,11 @@ export function isSafeModelName(v: unknown): v is string {
   );
 }
 const CONFIG_KEYS = new Set(["cheapModel", "compareModels", "confidenceThreshold", "budgetUsdCap"]);
+/** Only while a second model may read results (pipeline/second-read-choice.ts). */
+const REVIEW_KEYS = new Set(["reviewModel", "reviewWait"]);
+
+/** `null` takes the reading model away; a client that does not know the field leaves it as it is (keepReviewModel). */
+export type ModelModeConfigInput = Omit<ModelModeConfig, "reviewModel"> & { reviewModel?: string | null };
 
 export type Validation<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -52,12 +57,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** Ajanın modelModeConfig'i (güvenilmeyen girdi). Bilinmeyen alan, geçersiz değer -> hata. */
-export function validateModelModeConfigInput(raw: unknown): Validation<ModelModeConfig> {
+export function validateModelModeConfigInput(raw: unknown, review = false): Validation<ModelModeConfigInput> {
   if (!isPlainObject(raw)) return { ok: false, error: "modelModeConfig must be an object or null" };
   for (const k of Object.keys(raw)) {
-    if (!CONFIG_KEYS.has(k)) return { ok: false, error: `modelModeConfig has unknown field: ${k}` };
+    if (!CONFIG_KEYS.has(k) && !(review && REVIEW_KEYS.has(k))) return { ok: false, error: `modelModeConfig has unknown field: ${k}` };
   }
-  const out: ModelModeConfig = {};
+  const out: ModelModeConfigInput = {};
   if (raw.cheapModel !== undefined) {
     if (!isSafeModelName(raw.cheapModel)) {
       return { ok: false, error: "cheapModel must be a plain model id (1-100 chars; no URLs, paths or key-like values)" };
@@ -89,6 +94,17 @@ export function validateModelModeConfigInput(raw: unknown): Validation<ModelMode
       return { ok: false, error: `budgetUsdCap must be a number > 0 and <= ${MAX_MODE_BUDGET_USD}` };
     }
     out.budgetUsdCap = v;
+  }
+  if (raw.reviewModel !== undefined) {
+    if (raw.reviewModel !== null && !isSafeModelName(raw.reviewModel)) {
+      return { ok: false, error: "reviewModel must be a plain model id (1-100 chars; no URLs, paths or key-like values) or null" };
+    }
+    out.reviewModel = raw.reviewModel as string | null;
+  }
+  if (raw.reviewWait !== undefined) {
+    if (typeof raw.reviewWait !== "boolean") return { ok: false, error: "reviewWait must be true or false" };
+    if (typeof raw.reviewModel !== "string") return { ok: false, error: "reviewWait needs a reviewModel" };
+    out.reviewWait = raw.reviewWait;
   }
   return { ok: true, value: out };
 }

@@ -117,6 +117,29 @@ function attemptId(tenant: string, run: string, step: string, turn: number, agai
   return digest(["provider.v1", tenant, run, step, turn, ...(again ? [again] : [])]);
 }
 
+/** KOD-10: the calls that only read a finished result (pipeline/second-read.ts) have their own numbers: they are no turn of the step. */
+const readingId = (tenant: string, run: string, step: string, n: number) => digest(["second-read.v1", tenant, run, step, n]);
+/** How many readings of this step are on record among these rows. */
+function readings(s: { tenantId: string; runId: string; stepId: string }, ids: { has(callId: string): boolean }): number {
+  let n = 0;
+  while (ids.has(readingId(s.tenantId, s.runId, s.stepId, n))) n++;
+  return n;
+}
+const readingsOnRecord = async (tx: Prisma.TransactionClient, s: { tenantId: string; runId: string; stepId: string }) =>
+  readings(s, new Set((await tx.spendHold.findMany({ where: { tenantId: s.tenantId, runId: s.runId, stepId: s.stepId }, select: { callId: true } }))
+    .map(r => r.callId)));
+
+/**
+ * May a reading be reserved now? The step's own calls are over: none of its holds is open, a reading's neither, and all of them
+ * belong to this step. Whether this very result was read before is decided by whoever asks for the reading.
+ */
+async function mayRead(tx: Prisma.TransactionClient,
+  s: { tenantId: string; runId: string; stepId: string; agentId: string; companyId: string; projectId: string }): Promise<boolean> {
+  const rows = await tx.spendHold.findMany({ where: { tenantId: s.tenantId, runId: s.runId, stepId: s.stepId },
+    select: { state: true, agentId: true, companyId: true, projectId: true } });
+  return rows.every(r => r.state !== "open" && r.agentId === s.agentId && r.companyId === s.companyId && r.projectId === s.projectId);
+}
+
 /** A reservation an earlier claim of the step gave back: the ledger holds the proof that nothing was sent. */
 const givenBack = (row: { state: string; actual: bigint | null; claimAt: Date } | undefined, claim: Date | undefined) =>
   row?.state === "cancelled" && row.actual === null && !!claim && row.claimAt.getTime() < claim.getTime();
@@ -152,7 +175,8 @@ async function settledPrefix(
   // that waited while the cap was switched on (or off and on), and one a local model answered. It is passed over only when the
   // saved checkpoint is beyond it; its cost is in the run and step cost, and it is not sent again.
   // A turn that has nothing but what was given back is one of these only when a local model is on record for it (noteLocalTurn).
-  let known = 0;
+  // A reading of an earlier result is no turn of the step, whatever became of it.
+  let known = readings(scope, byId);
   let ungoverned = -1;
   const returned: number[] = [];
   for (let turn = 0; turn <= turns; turn++) {
@@ -259,7 +283,8 @@ function limitTooSmall({ micros, sharing }: RunLimit, maximum: bigint, left: big
 
 export async function reservedProviderCall(
   scope: { tenantId: string; runId: string; runStepId: string; companyId: string;
-    claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker"; rerun?: RerunStand },
+    claimStartedAt?: Date; providerAuthority?: ProviderAuthority; hierarchical?: "manager" | "worker"; rerun?: RerunStand;
+    /** KOD-10: this call only reads the finished result of the step. */ secondRead?: boolean },
   request: { provider: string; model: string; source?: ProviderChainSource; remaining: number; turn: number; payload: unknown[];
     bound?: CallBound;
     /** Set only when `remaining` comes from the run's own limit and nothing narrower. */ runLimit?: RunLimit;
@@ -281,8 +306,11 @@ export async function reservedProviderCall(
   // Same logical attempt on redelivery cannot spend again. The separate
   // binding also detects changed model, credential route or request.
   // Only a turn that an earlier claim reserved and gave back unsent (a pause in that moment) gets a number of its own.
-  const again = await runWithTenant(tenantId, () => tenantTx(tx => sendsAgain(tx, { tenantId, runId, stepId, claim: claimStartedAt }, turn)));
-  const callId = attemptId(tenantId, runId, stepId, turn, again);
+  const reading = scope.secondRead === true;
+  const again = await runWithTenant(tenantId, () => tenantTx(tx => reading ? readingsOnRecord(tx, { tenantId, runId, stepId })
+    : sendsAgain(tx, { tenantId, runId, stepId, claim: claimStartedAt }, turn)));
+  const callId = reading ? readingId(tenantId, runId, stepId, again) : attemptId(tenantId, runId, stepId, turn, again);
+  const inOrder = (tx: Prisma.TransactionClient, s: Parameters<typeof settledPrefix>[1]) => reading ? mayRead(tx, s) : settledPrefix(tx, s, turn, claimStartedAt);
   const payload = JSON.parse(JSON.stringify(request.payload)) as unknown[];
   if (request.bound !== undefined && !validBound(request.bound)) throw new SpendBlocked("invalid bound");
   const bound = request.bound === undefined ? undefined : Object.freeze({ ...request.bound });
@@ -319,7 +347,7 @@ export async function reservedProviderCall(
       }
       // Recheck under the spend fence, including between checkpoint read
       // and dispatch. A timeout cannot be bypassed by advancing the turn.
-      if (!await settledPrefix(tx, { ...a, tenantId }, turn, claimStartedAt)) return null;
+      if (!await inOrder(tx, { ...a, tenantId })) return null;
       return rerun ? { ...a, rerun } : a;
     },
     reconcile: async () => false,
@@ -333,8 +361,8 @@ export async function reservedProviderCall(
           run: { pipeline: { companyId, company: { tenantId } } } },
         select: { agentId: true, run: { select: { pipelineId: true, status: true, completedAt: true } } },
       });
-      return !!step?.agentId && mayWork(rerun, step.run) && settledPrefix(tx, { tenantId, runId, stepId, companyId,
-        agentId: step.agentId, projectId: step.run.pipelineId }, turn, claimStartedAt);
+      return !!step?.agentId && mayWork(rerun, step.run) && inOrder(tx, { tenantId, runId, stepId, companyId,
+        agentId: step.agentId, projectId: step.run.pipelineId });
     }));
     if (!ready) throw await refusal(scope, new SpendBlocked("unverified turn"));
     const { runLoopStore } = await import("./run-loop-store");

@@ -29,6 +29,10 @@ export interface ModelModeConfig {
   confidenceThreshold?: number;
   /** CASCADE/COMPARE: adım başına USD tavanı; aşılırsa yükseltme/ek aday durur. */
   budgetUsdCap?: number;
+  /** A second model that reads each finished result of this agent (pipeline/second-read.ts). Its word is an opinion, never an approval. */
+  reviewModel?: string;
+  /** The run waits for a person when that model calls the result risky. */
+  reviewWait?: boolean;
 }
 
 /**
@@ -63,6 +67,11 @@ export function normalizeModelModeConfig(raw: unknown): ModelModeConfig {
   }
   if (typeof r.budgetUsdCap === "number" && Number.isFinite(r.budgetUsdCap) && r.budgetUsdCap > 0) {
     out.budgetUsdCap = r.budgetUsdCap;
+  }
+  const reviewer = name(r.reviewModel);
+  if (reviewer) {
+    out.reviewModel = reviewer;
+    if (r.reviewWait === true) out.reviewWait = true;
   }
   return out;
 }

@@ -14,6 +14,7 @@ import {
   HandoffInterrupt,
   ApprovalPauseInterrupt,
   buildHandoffResumeNote,
+  type AgentGovContext,
   type AgentLoopResult,
 } from "../agent/claude";
 import { isHandoffTriggerEligible } from "../../services/provider-chain";
@@ -37,6 +38,8 @@ import { requireStepApproval } from "./step-approval";
 import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
+import { parkForReader, readResult } from "./second-read";
+import { readerOf, secondReadEnabled, stepCapUsd, withoutReader } from "./second-read-choice";
 import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
@@ -398,6 +401,8 @@ export interface StepExecutionResult {
   reasoning: string;
   /** AJS-09: INTERRUPTED because the run waits for this; said to whoever follows the run live. */
   waitReason?: string;
+  /** KOD-10: this finished step paused the run, because its result was called risky and the owner wants to look first. */
+  heldRun?: true;
   output: unknown;
   costUsd: number;
   toolCallIds: string[];
@@ -787,9 +792,12 @@ export async function executeStep(
   let stopParked = false;
   /** Turns its checkpoint covers. Without one there is nothing to continue: the step starts fresh and repeats nothing. */
   let parkedTurns = 0;
-  const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
+  /** `first`: what has to happen together with this end of the step. It runs before it, as every writer locks the run before its steps. */
+  const finishOwned = async (data: Prisma.RunStepUpdateInput, first?: (tx: Prisma.TransactionClient) => Promise<unknown>): Promise<boolean> => {
+    const write = { where: owned, data: rerunClaim ? { ...data, rerunClaim: null } : data };
     try {
-      await prisma.runStep.update({ where: owned, data: rerunClaim ? { ...data, rerunClaim: null } : data });
+      if (first) await tenantTx(async (tx) => { await first(tx); await tx.runStep.update(write); });
+      else await prisma.runStep.update(write);
       return true;
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") return false;
@@ -1102,11 +1110,13 @@ export async function executeStep(
     const { withNote } = await import("../marketplace/withheld-tools");
     // An empty list means that the step starts from its prompt, which has the note already.
     const goesOnWith = (messages: ChatMessage[]) => messages.length > 0 ? withNote(messages, withheld?.agent ?? null) : messages;
+    /** KOD-10: the same authority, claim and cost record for the reading of the result. */
+    let loopGov: AgentGovContext | undefined;
     const modeRun = await runStepWithModelMode({
       // Whoever handed the run over picked provider and model together: the agent's own model must not win over that one.
       agent: takeover ? { ...agent, model: takeover.aiConfig.model } : agent,
       companyConfig: run.pipeline.company.config,
-      runLoop: (p) => runAgentLoop(p),
+      runLoop: (p) => { loopGov = p.govContext; return runAgentLoop(p); },
       // Keep the original run limit for the minimum escalation threshold.
       // MAL-01: the customer's task budget; +Infinity when none is set (no platform-imposed allowance).
       runBudgetUsd: modelAllowanceMicros(run.budgetUsd, (run as { jobBudget?: unknown }).jobBudget) / 1_000_000,
@@ -1164,8 +1174,10 @@ export async function executeStep(
     });
     const result = modeRun.result;
     const unknownModel = takeover ? takeover.unknownModel : result.unknownModel;
+    // KOD-10 (SECOND_MODEL_READ, default OFF): the second model named for this step, if any. Its call is paid like the step's own.
+    const reader = secondReadEnabled() ? readerOf(stepDef, agent) : null;
     // BRA-335 PR-2: every exit first drains the live cost writes (bounded), so none starts after the step ended
-    await costTail?.finish();
+    if (!reader) await costTail?.finish();
 
     // Extract reasoning from agent response (MANDATORY)
     let reasoning = extractReasoning(result);
@@ -1189,6 +1201,17 @@ export async function executeStep(
     const atLimit = await localFallbackNote({ tenantId: run.pipeline.company.tenantId, runId, runStepId: runStep.id });
     if (atLimit) reasoning = `${reasoning} ${atLimit}`.trim();
 
+    const read = reader && loopGov ? await readResult({
+      choice: reader, tenantId: run.pipeline.company.tenantId, step: { id: runStep.id, claimStartedAt }, task: plainPrompt, result,
+      ...(takeover ? { alsoWrote: [agent.model] } : {}),
+      leftUsd: Math.min(remaining / 1_000_000, stepCapUsd(agent) - priorCostUsd - replayUsd()) - result.totalCostUsd,
+      signed: !!gate.signed, gov: loopGov, runLoop: runAgentLoop,
+    }) : null;
+    if (reader) await costTail?.finish();
+    /** What this leg paid for: the step's own calls and the reading of their result. */
+    const legUsd = result.totalCostUsd + (read?.costUsd ?? 0);
+    let heldRun = false;
+
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
     // this (second) stepIndex row back to the handoff it resumed.
@@ -1207,23 +1230,26 @@ export async function executeStep(
       } as any,
       // BRA-227 PR-1: a resumed step's row is the whole step (paused leg(s) + this leg); the RESULT below carries only
       // this leg because the runner seeds the paused part itself.
-      costUsd: priorCostUsd + replayUsd() + result.totalCostUsd,
+      costUsd: priorCostUsd + replayUsd() + legUsd,
       // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
       modelMode: modeRun.modelMode,
-      modeDetail: modeRun.modeDetail as any,
+      modeDetail: (read ? { ...modeRun.modeDetail, secondRead: read.stored } : modeRun.modeDetail) as any,
       // Forge P1: real per-call token counts alongside the cost they
       // produced — same call site, so cost_usd and the token split can
       // never drift apart. AgentLoopResult always reports these (0 for a
       // zero-turn loop), so this is never a fabricated value.
-      promptTokens: result.totalInputTokens,
-      completionTokens: result.totalOutputTokens,
+      promptTokens: result.totalInputTokens + (read?.inputTokens ?? 0),
+      completionTokens: result.totalOutputTokens + (read?.outputTokens ?? 0),
       completedAt: new Date(),
       // E3/T2 hygiene (§2.2-3): the live checkpoint served its purpose —
       // a COMPLETED step's durable truth lives in output/tool_calls (and,
       // for handoffs, in the frozen ledger checkpoint). Nulling keeps
       // run_steps lean.
       transcript: Prisma.DbNull,
-    })) return lostClaim(result.totalCostUsd);
+    // A repeated step belongs to a run that is over or goes on beside it: nothing to hold there.
+    }, reader?.wait && read?.stored.state === "risky" && delivery.rerunOf === undefined ? async (tx) => {
+      heldRun = await parkForReader(tx, { id: runId, tenantId: run.pipeline.company.tenantId }, { id: runStep.id, index: stepIndex, name: stepDef.name });
+    } : undefined)) return lostClaim(legUsd);
 
     // E3/T6 (§2.5): the takeover step COMPLETED → close its ledger COMPLETED.
     // Error-swallowed — the step is authoritative; a ledger bookkeeping miss must
@@ -1270,7 +1296,7 @@ export async function executeStep(
       type: "STEP_COMPLETED",
       stepId: runStep.id,
       reasoning: reasoning || undefined,
-      costUsd: result.totalCostUsd + replayUsd(),
+      costUsd: legUsd + replayUsd(),
     });
 
     // Write output to shared memory if a key is specified
@@ -1283,10 +1309,11 @@ export async function executeStep(
       status: "COMPLETED",
       reasoning: reasoning || "No explicit reasoning provided.",
       output: result.finalContent,
-      costUsd: result.totalCostUsd + replayUsd() + carriedCostUsd,
+      costUsd: legUsd + replayUsd() + carriedCostUsd,
       priorPortionUsd: carriedCostUsd,
       toolCallIds,
       memoryKey: stepDef.writeMemoryKey,
+      ...(heldRun ? { heldRun } : {}),
     };
   } catch (err) {
     await costTail?.finish(); // BRA-335 PR-2: drain first on every exit below (park, re-park, cut, failure); never throws
@@ -1551,10 +1578,11 @@ export function buildStepPrompt(
     parts.push("=== End of shared context ===");
   }
 
-  if (stepDef.config) {
+  const config = withoutReader(stepDef.config);
+  if (config) {
     // EKP-08: reviewer account ids are approval data, not model input.
     // A stored config can be any JSON value (natural-language pipelines), so only a plain object is touched.
-    let shown: unknown = stepDef.config;
+    let shown: unknown = config;
     if (typeof shown === "object" && shown !== null && !Array.isArray(shown) && "orderedApprovers" in shown) {
       const { orderedApprovers: _reviewers, ...rest } = shown;
       shown = rest;

@@ -137,3 +137,12 @@ it("the switch that lets every connector call ask: a mistyped value stops the bo
   expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").match(/^ {6}CONNECTOR_CALLS_ALWAYS_ASK: \$\{CONNECTOR_CALLS_ALWAYS_ASK:-false\}$/gm)).toHaveLength(2);
   expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^CONNECTOR_CALLS_ALWAYS_ASK=false$/m);
 });
+
+it("the switch of the second model: a mistyped value stops the boot, compose passes it to api and worker, off", async () => {
+  expect((await loadEnv({})).SECOND_MODEL_READ).toBeUndefined();
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ SECOND_MODEL_READ: value })).SECOND_MODEL_READ).toBe(value);
+  for (const value of ["1", "0", "TRUE", "yes"]) await expect(loadEnv({ SECOND_MODEL_READ: value })).rejects.toThrow();
+  const root = join(__dirname, "../../../../..");
+  expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").match(/^ {6}SECOND_MODEL_READ: \$\{SECOND_MODEL_READ:-false\}$/gm)).toHaveLength(2);
+  expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^SECOND_MODEL_READ=false$/m);
+});

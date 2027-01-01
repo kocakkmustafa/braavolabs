@@ -40,6 +40,7 @@ import { REASONING_EFFORTS, type ReasoningEffort } from "../../services/reasonin
 import { configSwap } from "./config-swap";
 import { buildModelsOverview } from "./models-overview";
 import { assertCompanyModeChange, assertModelChange, buildModelOptions, loadModelAuthority, modelAuthorityEnabled } from "./model-authority";
+import { assertAgentReader, keepReader, loadReaderScope, readerModels, secondReadEnabled } from "../pipeline/second-read-choice";
 import { buildCompanySummary } from "./summary";
 import { buildProjectBudget } from "./budget-projects";
 import { budgetLedger } from "./budget-ledger";
@@ -137,7 +138,8 @@ companyRouter.get("/:id", async (req, res, next) => {
       include: { agents: true, pipelines: true },
     });
     if (!company) throw new AppError(404, "Company not found");
-    res.json(toPublicCompany(company));
+    // KOD-10: absent while the switch is off, so the web offers no choice that nothing would keep.
+    res.json({ ...toPublicCompany(company), ...(secondReadEnabled() ? { secondRead: true } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -519,6 +521,17 @@ companyRouter.get("/:id/models/options", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// GET /api/v1/companies/:id/second-readers (KOD-10): the models that may read the results of an agent or a step. Every save judges
+// the choice again. 404 while SECOND_MODEL_READ is off.
+companyRouter.get("/:id/second-readers", async (req, res, next) => {
+  try {
+    if (!secondReadEnabled()) throw new AppError(404, "Not found");
+    const company = await prisma.company.findFirst({ where: { id: req.params.id, tenantId: req.auth!.tenantId }, select: { id: true } });
+    if (!company) throw new AppError(404, "Company not found");
+    res.json({ models: await readerModels(req.auth!.tenantId, company.id) });
+  } catch (err) { next(err); }
+});
+
 // GET /api/v1/companies/:id/summary — salt-okur şirket özeti (BRA-P0-11b)
 companyRouter.get("/:id/summary", async (req, res, next) => {
   try {
@@ -685,7 +698,7 @@ function agentModeFields(input: { modelMode?: ModelMode | null; modelModeConfig?
     if (input.modelModeConfig === null) {
       out.modelModeConfig = Prisma.DbNull;
     } else {
-      const v = validateModelModeConfigInput(input.modelModeConfig);
+      const v = validateModelModeConfigInput(input.modelModeConfig, secondReadEnabled());
       if (!v.ok) throw new AppError(400, v.error);
       out.modelModeConfig = v.value as Prisma.InputJsonValue;
     }
@@ -733,6 +746,12 @@ companyRouter.post("/:id/agents", async (req, res, next) => {
       tenantId: req.auth!.tenantId, role: req.auth!.role, requested: data.tools ?? [], previous: [], where: "company.agent.create",
     });
     const modeFields = agentModeFields(data);
+    // KOD-10: the second model that reads its results is never the one that writes them.
+    if (secondReadEnabled()) {
+      modeFields.modelModeConfig = keepReader(modeFields.modelModeConfig, null);
+      assertAgentReader({ model: NEW_AGENT_MODEL, modelModeConfig: modeFields.modelModeConfig }, null,
+        await loadReaderScope({ tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role }));
+    }
     // MAL-08: a new agent may name models only through its model mode; those are choices like any other.
     await assertModelChange({
       tenantId: req.auth!.tenantId, companyId: company.id, role: req.auth!.role,
