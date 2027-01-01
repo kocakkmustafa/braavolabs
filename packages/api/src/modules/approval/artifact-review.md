@@ -60,11 +60,13 @@ field. Clients are released after the server.
 
 - **Words.** 1 to 1000 characters (Unicode code points), not only blanks. Refused: half pairs, signs that turn the writing direction, and
   every control character except tab and line feed. They are sent exactly as signed: no trimming, no normalising afterwards. `wordsDigest` is
-  the SHA-256 of their UTF-8 bytes in lower-case hex. An outcome with words can have about 4,500 bytes.
+  the SHA-256 of their UTF-8 bytes in lower-case hex. An outcome with words can have about 4,500 bytes. Signs without width (U+200B)
+  are no blanks here: a phone that wants to refuse words nobody can see does so before it signs.
 - **Once.** The transaction that answers `/outcome` with the words erases them. Asked again, `words` is null and `wordsDigest` still says
   that there were some. A computer that does not name version 2 takes nothing away.
 - **Kept** for five minutes after the decision at most, by the database clock. After that `words` is null even where nothing has erased them
   yet; a timer, the person's next publish and the hourly sweep erase them, also with both switches off. They go with the account.
+  The hourly sweep finds them at any age, also after days without a server.
   The digest stays, like the digest of the draft. No log, audit line, trace or error report carries the words.
 - **Vectors:** `__tests__/artifact-review-vectors.json` holds version 1, version 2 and the allowed and refused words. Both clients copy
   it unchanged.

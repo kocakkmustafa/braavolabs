@@ -98,14 +98,26 @@ async function sweep({ tenantId, userId }: Pick<Scope, "tenantId" | "userId">) {
   }
 }
 
-/** Hourly, from the approval expiry cron: everyone who sent a draft in the last two days, or whose anchor is still open. */
+/** Hourly, from the approval expiry cron: everyone who sent a draft in the last two days, or whose anchor is still open, or whose
+ * rejection left words, however old: the answer closed that anchor, so only the draft tells. */
 export async function sweepLeftDrafts() {
+  const anchor = { id: { startsWith: draftAnchorPrefix } };
   const people = await prisma.run.findMany({ distinct: ["tenantId", "ownerUserId"], select: { tenantId: true, ownerUserId: true },
-    where: { id: { startsWith: draftAnchorPrefix }, OR: [{ createdAt: { gte: new Date(Date.now() - 48 * 3_600_000) } }, openAnchor] } });
+    where: { ...anchor, OR: [{ createdAt: { gte: new Date(Date.now() - 48 * 3_600_000) } }, openAnchor] } });
   for (const { tenantId, ownerUserId: userId } of people) {
     if (!tenantId || !userId) continue;
     try { await runWithTenant(tenantId, () => sweep({ tenantId, userId })); }
     catch (err) { logger.error({ tenantId, err }, "Erasing left drafts failed"); }
+  }
+  // The app's own role cannot read drafts: the pairing executor looks, one tenant at a time.
+  for (const { tenantId } of await prisma.run.findMany({ distinct: ["tenantId"], select: { tenantId: true }, where: anchor })) {
+    if (!tenantId) continue;
+    try {
+      await runWithTenant(tenantId, () => transaction(async tx => {
+        for (const { userId } of await tx.artifactDraft.findMany({ distinct: ["userId"], select: { userId: true }, where: { tenantId, words: { not: null } } }))
+          await eraseLeftWords(tx, { tenantId, userId });
+      }));
+    } catch (err) { logger.error({ tenantId, err }, "Erasing left words failed"); }
   }
 }
 

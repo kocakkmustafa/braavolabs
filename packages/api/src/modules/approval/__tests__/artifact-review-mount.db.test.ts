@@ -529,6 +529,36 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     expect(await db.artifactDraft.count({ where: { revision: last.d.revision } })).toBe(0);
   });
 
+  it("gives them to one of three readers that wait for the same row", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const { d, approvalId } = await rejected(p);
+    let reads!: Promise<any[]>;
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 FROM artifact_drafts WHERE revision = ${d.revision}::uuid FOR UPDATE`;
+      reads = Promise.all([0, 1, 2].map(() => outcomeV2(p, approvalId)));
+      await vi.waitFor(async () => expect((await db.$queryRaw<unknown[]>`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+        WHERE NOT l.granted AND l.locktype IN ('transactionid', 'tuple') AND a.datname = current_database() AND a.query ILIKE '%UPDATE%artifact_drafts%'`).length)
+        .toBe(3), { timeout: 5_000 });
+    }, { timeout: 10_000 });
+    expect((await reads).map(a => a.body.words).sort()).toEqual([words, null, null].sort());
+  });
+
+  it("the hourly sweep finds words of any age, their anchor closed long ago", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const { sweepLeftDrafts } = await import("../artifact-review-mount");
+    for (const hours of [49, 24 * 400]) {
+      const p = await paired(await person()), q = await paired(await person());
+      const { d } = await rejected(p), fresh = (await rejected(q, "Still waiting")).d;
+      await later(d, hours * 60);
+      await db.$executeRaw`UPDATE runs SET created_at = created_at - make_interval(hours => ${hours}::int), deadline = deadline - make_interval(hours => ${hours}::int),
+        completed_at = completed_at - make_interval(hours => ${hours}::int) WHERE id = ${(await run(p, d)).runId}`;
+      await runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
+      expect(await run(p, d)).toMatchObject({ words: null, wordsDigest: sha(words) });
+      expect((await run(q, fresh)).words).toBe("Still waiting");
+    }
+  });
+
   it("erases them by its own timer after the answer", async () => {
     vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
     const p = await paired(await person());
