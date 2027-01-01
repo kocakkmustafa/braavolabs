@@ -80,6 +80,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **German says “du”.** The German version of the web addresses you with “du” outside the legal texts, and a test
   keeps it so, for the mails and notifications of the server too. No migration.
 
+- **Referral section: wording after a code is accepted.** The settings page says in the app's own language that a
+  code was accepted, and counts the people referred and converted. No migration.
+
 - **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
