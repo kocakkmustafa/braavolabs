@@ -98,7 +98,8 @@ describe("index.ts mount order", () => {
     // 71 → 72: ENT-03 body parser of `/skill-install/v1/consume` (reads nothing while SKILL_INSTALL_AUTHORITY is off).
     // 72 → 73: OTO-02 an outside flow asks for an approval, `/hooks/outside/asks` (passes on while OUTSIDE_APPROVAL_ASKS is off).
     // 73 → 74: GUV-01 support removes a lost second step, `/ops/second-step` (404 while SECOND_STEP_SIGN_IN is off).
-    expect(mounts().length).toBe(74);
+    // 74 → 75: EKP-12 skill texts a company shares, `/team-skills` (404 while TEAM_SKILLS is off).
+    expect(mounts().length).toBe(75);
   });
 
   it("mounts /bench/compare before the public /bench router (BRA-P1-05-N1)", () => {

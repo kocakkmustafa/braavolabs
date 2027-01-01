@@ -55,7 +55,7 @@ import { deniedBeforeSend } from "../../../lib/egress-rules";
 import { interrupted } from "../../../lib/mcp-recovery";
 import { runWithToolCallContext } from "../../../lib/tool-call-context";
 import { listConnectorToolsForTenant, executeMcpTool } from "../dynamic-tools";
-import { cappedConnectorCallsEnabled, connectorBill, connectorCallCeilingUsd, paidCallClosedByCap, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
+import { cappedConnectorCallsEnabled, closedWithoutMark, connectorBill, connectorCallCeilingUsd, paidCallClosedByCap, pricedConnectorMeta, reportedConnectorCostUsd, ungovernedConnectorRefusal } from "../connector-spend";
 
 const ENV_KEYS = ["MCP_SPEND_PARITY", "EXACT_ACTION_APPROVAL", "PROVIDER_SPEND_CAP", "MCP_RUN_AUTHORITY", "CONNECTOR_SPEND_TABLE"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -448,5 +448,24 @@ describe("CAPPED_CONNECTOR_CALLS: what may be paid under the provider spend cap"
     for (const none of [undefined, {}, { costUsd: null }]) expect(connectorBill(none)).toEqual({ usd: null, implausible: false });
     for (const odd of [-1, Number.NaN, Number.NEGATIVE_INFINITY, "3", {}, true]) expect(connectorBill({ costUsd: odd })).toEqual({ usd: null, implausible: true });
     for (const huge of [1_000_000.01, 1e300, Number.POSITIVE_INFINITY]) expect(connectorBill({ costUsd: huge })).toEqual({ usd: 1_000_000, implausible: true });
+  });
+});
+
+describe("closedWithoutMark (FREE_CONNECTOR_MARK)", () => {
+  const on = { FREE_CONNECTOR_MARK: "true", PROVIDER_SPEND_CAP: "true" } as unknown as NodeJS.ProcessEnv;
+  const free = { spendCapUsd: null, markedFree: true };
+  it("under the spend cap only a connector with a cap, or a marked one that never cost anything, stays open", () => {
+    expect(closedWithoutMark({ spendCapUsd: null, markedFree: false }, 0, on)).toBe(true);
+    expect(closedWithoutMark({}, 0, on)).toBe(true);
+    expect(closedWithoutMark(free, 0, on)).toBe(false);
+    expect(closedWithoutMark(free, 0.000001, on)).toBe(true);
+    expect(closedWithoutMark(free, Number.POSITIVE_INFINITY, on)).toBe(true); // an amount nobody can read
+    expect(closedWithoutMark({ spendCapUsd: "4.00", markedFree: false }, 9, on)).toBe(false);
+    expect(closedWithoutMark({ spendCapUsd: "0", markedFree: false }, 0, on)).toBe(true);
+  });
+  it("needs both switches, each with the word true", () => {
+    for (const env of [{}, { ...on, FREE_CONNECTOR_MARK: "false" }, { ...on, PROVIDER_SPEND_CAP: "" }, { ...on, FREE_CONNECTOR_MARK: "1" }]) {
+      expect(closedWithoutMark({ spendCapUsd: null, markedFree: false }, 0, env as NodeJS.ProcessEnv)).toBe(false);
+    }
   });
 });

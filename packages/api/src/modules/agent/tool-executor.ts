@@ -1163,6 +1163,12 @@ async function runTool(
       // (BRA-111 workers/managers: a separate ticket)
       return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}" is not available in hierarchical runs` };
     }
+    // Nobody is asked about a call that its tool cannot carry out. An approved call goes to its handler, which settles what was reserved.
+    if (!dynamicTool && !context.replayApproved && tool.refuseBeforeCard && context.companyId) {
+      const reason = await tool.refuseBeforeCard(scopedInput, { tenantId: context.tenantId, companyId: context.companyId })
+        .catch(() => "it could not be checked whether this can be done");
+      if (reason) return { output: null, status: "FAILED", durationMs: Date.now() - start, error: `Tool "${toolName}": ${reason}` };
+    }
     if (!context.runId) {
       logger.error({ toolName }, "Approval required but no runId in context — blocking");
       return {

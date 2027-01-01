@@ -938,23 +938,28 @@ export async function executeStep(
     try {
       // BRA-243: only the connector tools THIS agent lists by name are spliced. The same map feeds the loop and the
       // approved-call replay, so an unlisted connector tool is neither offered to the model nor callable.
+      const closed: string[] = [];
       let connectorTools = toolNames?.length
-        ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId), toolNames)
+        ? selectAgentConnectorTools(await listConnectorToolsForTenant(stepTenantId, closed), toolNames)
         : [];
+      const unmarked = closed.filter(name => toolNames?.includes(name));
       // A mark that cannot be read ends in the catch below: no connector tools, never the unbound ones.
       markUnread = true;
       const mcpActor = connectorTools.length > 0 ? await (await import("../marketplace/withheld-tools")).starterMark(run.id, stepTenantId) : null;
       markUnread = false;
+      const listed = connectorTools;
       if (connectorTools.length > 0 && (mcpActor || process.env.MCP_RUN_AUTHORITY === "true")) {
         underPermission = true;
         const { bindRunTools } = await import("../marketplace/tool-authority");
-        const listed = connectorTools;
         connectorTools = await bindRunTools({
           tenantId: stepTenantId, companyId: run.pipeline.company.id, runId: run.id, runStepId: runStep.id, claimMs: claimStartedAt.getTime(),
         }, agent.id, connectorTools);
+      }
+      if (underPermission || unmarked.length > 0) {
+        underPermission = true;
         // What the step goes without is said to the agent, in the step and in the activity of the run.
         withheld = await (await import("../marketplace/withheld-tools")).tellWithheld({ tenantId: stepTenantId, companyId: run.pipeline.company.id,
-          pipelineId: run.pipelineId, run: { ...run, mcpActor }, stepId: runStep.id, stepIndex, resumed: resumed !== null }, listed, connectorTools);
+          pipelineId: run.pipelineId, run: { ...run, mcpActor }, stepId: runStep.id, stepIndex, resumed: resumed !== null }, listed, connectorTools, unmarked);
         if (withheld) stepPrompt = `${stepPrompt}\n\n${withheld.agent}`;
       }
       if (gate.signed) connectorTools = await keepSignedConnectors(connectorTools, stepTenantId, gate.signed.connectors);

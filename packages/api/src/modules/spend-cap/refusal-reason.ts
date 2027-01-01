@@ -152,6 +152,7 @@ const RULES: readonly Rule[] = [
   [/^The approval time could not be checked\. The action was not run\.$/, "ACTION_NOT_RUN"],
   [/^Approval is no longer valid for "[^"]*" \(expired, already used or changed\); the action was not run$/, "ACTION_NOT_RUN"],
   [/^(?:Run stopped before dispatch|Task dispatch unavailable); the action was not started$/, "ACTION_NOT_RUN"],
+  [/^Connector "[^"]*" has no spend cap and is not marked as free; the action was not run$/, "CONNECTOR_NOT_FREE"],
   [/^Connector "[^"]*" has spent money without a spend cap\. Set a cap on Settings → Marketplace\.$/, "ACTION_NOT_RUN"],
   [/^is a paid tool and does not run on this path \(it needs a governed pipeline run with an approval and a budget share\)$/, "ACTION_NOT_RUN"],
   [/^requires spend approval and cannot run outside a governed pipeline run$/, "ACTION_NOT_RUN"],

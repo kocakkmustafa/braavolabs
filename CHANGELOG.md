@@ -97,6 +97,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **A company shares skill texts with its members.** `/api/v1/team-skills`: every member of the company lists and reads the
+  shared texts (one `SKILL.md` per name, 64 KB at most, 200 per company); an owner or administrator of the workspace who is a
+  member shares, replaces and removes them. Sharing takes a preview first, with what the automatic look found and what would be
+  replaced, and only a yes to exactly that stores the text; somebody else's change in between is never written over. Nothing
+  installs or runs a text. Behind `TEAM_SKILLS` (OFF: no route answers). One migration.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
@@ -117,7 +123,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
   with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
   exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
-  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come, with `details.reason` `TOO_LARGE` for a finished one
+  of more than 16 MB; the page says so in words. A file that the call cannot use is refused before an approval is asked. The policy of the signed-in pages allows
   `blob:` for pictures and media. The tools stay closed for every plan. No migration.
 
 - **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
@@ -158,6 +165,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **An administrator says which connectors cost nothing.** The web settings list the connected tools and what each may
+  cost; one that never bills is marked as free there. Under the spending limit a connector without a limit of its own is
+  used only with that mark, and the step says which tools were left out. Connecting again, other tools after a refresh
+  or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
+  `packages/api/src/modules/marketplace/connector-spend.md`.
+
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the

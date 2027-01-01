@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Ce que les connecteurs peuvent coûter",
+      "subtitle": "Les connecteurs sont des services externes que vos agents utilisent. Certains facturent chaque appel, et rien ne l’indique avant la première facture.",
+      "askedOn": "La limite de dépenses est active : un connecteur sans limite propre n’est utilisé que si un administrateur l’a marqué comme gratuit.",
+      "askedOff": "La limite de dépenses n’est pas encore active. Dès qu’elle le sera, un connecteur sans limite propre ne sera utilisé que si un administrateur l’a marqué comme gratuit.",
+      "limited": "Limite propre : {limit}",
+      "billed": "Aucune limite, et il a déjà signalé un coût ou son coût est illisible. Il pourra être utilisé une fois reconnecté avec une limite.",
+      "free": "Marqué comme gratuit",
+      "unmarked": "Aucune limite et non marqué comme gratuit",
+      "closed": "Non utilisé pour le moment.",
+      "sure": "Ne le marquez que si le service derrière lui ne facture jamais un appel. Ce qu’il facturerait ne compterait pas dans votre limite de dépenses.",
+      "mark": "Marquer comme gratuit",
+      "confirm": "Oui, il ne coûte rien",
+      "unmark": "Retirer la marque",
+      "cancel": "Annuler",
+      "marked": "{name} est marqué comme gratuit.",
+      "markGone": "{name} n’est plus marqué comme gratuit.",
+      "loadFailed": "Impossible de charger ce que les connecteurs peuvent coûter.",
+      "retry": "Réessayer",
+      "errChanged": "Ce connecteur a été modifié entre-temps. Vérifiez-le et réessayez.",
+      "errCosts": "Un connecteur qui a une limite ou un coût signalé ne peut pas être marqué comme gratuit."
+    },
     "egress": {
       "title": "Destinations approuvées",
       "subtitle": "Adresses web que vos propres réglages peuvent contacter, comme un modèle personnalisé, un fournisseur de connexion ou un connecteur.",
@@ -971,6 +993,7 @@
       "loading": "Chargement…",
       "making": "La vidéo est encore en cours de création.",
       "failed": "Cette vidéo n’a pas pu être créée ou récupérée.",
+      "tooLarge": "La vidéo a été créée, mais elle est trop volumineuse pour être conservée ici (16 Mo au maximum).",
       "gone": "Ce fichier n’est plus conservé ici.",
       "error": "Le fichier n’a pas pu être chargé.",
       "save": "Enregistrer"
@@ -4093,6 +4116,7 @@
       "stoppedAfterWork": "Ceci a été arrêté. Ce qui était déjà fait reste fait et a pu coûter de l’argent. Relancer l’exécution peut en refaire certaines parties une seconde fois.",
       "paidBefore": "Ce qui a été exécuté avant a pu coûter de l’argent.",
       "connectorGone": "Ce connecteur a été désactivé ou n’a plus de plafond de dépenses ; cette action n’a donc pas été exécutée. Vérifiez-le dans les paramètres de la place de marché.",
+      "connectorNotFree": "Ce connecteur n’a pas de limite de dépenses et n’est pas marqué comme gratuit ; cette action n’a donc pas été exécutée. Un administrateur peut le marquer dans Paramètres, Intégrations.",
       "handoff": "Votre décision a été enregistrée, mais la reprise n’a pas abouti. Regardez l’état de l’exécution avant de la relancer.",
       "stoppedAnswer": "Réponse d’un modèle précédent",
       "stoppedAnswerNote": "Le travail a été arrêté avant qu’un autre modèle ait répondu. Ceci est seulement la réponse d’un modèle interrogé avant. Elle peut être incomplète ou fausse, et elle a pu coûter de l’argent.",

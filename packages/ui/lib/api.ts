@@ -1,3 +1,4 @@
+import { parseConnectorCost } from "./connector-cost";
 import { parseEgressView, type EgressApproval, type EgressRule } from "./egress-rules";
 import type { ComputerScope, ComputerScopes } from "./computer-scope";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
@@ -52,6 +53,8 @@ export class ApiRequestError extends Error {
   replayed = false;
   /** The refusal behind this answer, unread: see lib/refusal.ts. */
   errorReason?: unknown;
+  /** Only with MEDIA_FAILED, unread: see lib/kept-media.ts. */
+  mediaReason?: unknown;
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
     /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown,
@@ -195,6 +198,7 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
   error.replayed = (res.headers?.get("Idempotency-Replayed") ?? null) !== null;
   error.errorReason = body?.errorReason;
+  if (body?.code === "MEDIA_FAILED") error.mediaReason = body.details?.reason;
   throw error;
 }
 
@@ -308,6 +312,9 @@ export interface ExternalControlReview {
 }
 
 export const api = {
+  connectorCost: async (token: string) => parseConnectorCost(await apiFetch<unknown>("/marketplace/free-marks", { token, cache: "no-store" })),
+  markConnectorFree: (token: string, id: string, body: { markedFree: boolean; accountRevision: string }) =>
+    apiFetch<{ success: boolean }>(`/marketplace/free-marks/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body), token }),
   egressRules: async (token: string) => parseEgressView(await apiFetch<unknown>("/egress-rules", { token })),
   approveEgressRule: (token: string, body: EgressApproval) =>
     apiFetch<{ rule: EgressRule }>("/egress-rules", { method: "POST", body: JSON.stringify(body), token }),
