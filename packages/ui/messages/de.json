@@ -220,7 +220,7 @@
       "statsFailedRuns": "FEHLGESCHLAGENE RUNS",
       "tabRisks": "Risikoereignisse",
       "tabActivity": "Aktivitätsprotokoll",
-      "labelHardStop": "Notbremse",
+      "labelHardStop": "Harter Stopp",
       "labelLoopDetected": "Loop erkannt",
       "labelCostAnomaly": "Kostenanomalie",
       "labelSpamProtection": "Spam-Schutz",
@@ -740,7 +740,7 @@
         "set_budget": "Budget festlegen",
         "spent_so_far": "In {days} Tagen diesen Monat ausgegeben",
         "projected_to_eom": "Prognose Monatsende: {amount} (Ø {daily}/Tag)",
-        "of_budget": "des prognostizierten Budgets",
+        "of_budget": "des Budgets prognostiziert",
         "over_budget_warning": "Über dem Budget. Automatische Ausgabenfreigaben sind gesperrt, bis du das Limit erhöhst oder ein neuer Monat beginnt.",
         "monthly_budget_usd": "Monatliches Budget (USD)",
         "save": "Speichern",
@@ -845,7 +845,7 @@
         "ask": "Von {from} auf {to} Plätze ändern? Das ändert deine Rechnung.",
         "askYes": "Ja, ändern",
         "cancel": "Abbrechen",
-        "inUse": "Mehr Personen haben einen Platz. Nimm zuerst Plätze zurück.",
+        "inUse": "Mehr Personen als diese Zahl haben einen Platz. Nimm zuerst Plätze zurück.",
         "stale": "Die Plätze haben sich inzwischen geändert. Prüfe sie und versuche es erneut."
       }
     },
@@ -1792,7 +1792,7 @@
         "unknown": "k. A.",
         "later": "Routing- und Berechtigungsdetails folgen in einer späteren Version.",
         "runErrorTitle": "Dieser Auftrag wurde mit einem Fehler beendet",
-        "runErrorPlain": "Mit der Schaltfläche „Erneut versuchen“ unter dem Auftrag kannst du es noch einmal probieren.",
+        "runErrorPlain": "Mit der Schaltfläche „Wiederholen“ unter dem Auftrag kannst du es noch einmal probieren.",
         "budget": "Budget genutzt: {cost} / {budget} ({percent})",
         "agent": "Agentenrolle",
         "duration": "Dauer",
@@ -1943,7 +1943,7 @@
       "run": "Ausführen",
       "cancel": "Abbrechen",
       "starting": "Wird gestartet …",
-      "approvalGate": "Dieser Auftrag braucht eine Freigabe; sie ist derzeit ausgeschaltet.",
+      "approvalGate": "Dieser Auftrag braucht eine Freigabe; die Freigabesperre für Schritte ist derzeit ausgeschaltet.",
       "planChanged": "Der Plan hat sich geändert. Bitte erneut einen Plan vorschlagen.",
       "workspaceRequired": "Bitte zuerst einen Arbeitsbereich wählen.",
       "replan": "Plan erneut vorschlagen",
@@ -3641,7 +3641,7 @@
             "text": "Unterstützte Aktionen können ausstehende Freigaben erzeugen. Eine ask_user-Entscheidung fragt Informationen ab und erteilt keine Ausgabenerlaubnis. Lies die Frage und ihren Umfang, bevor du etwas erlaubst, ablehnst oder beantwortest. Die Inferenz des Anbieters wird separat abgerechnet und wartet nicht zwangsläufig auf einen Eintrag in der Freigabeliste."
           },
           "5": {
-            "text": "Zu den Governance-Prüfungen gehören die Stopps hard, loop, cost, spam und brand. Ihre Abdeckung hängt vom Ausführungspfad und der Konfiguration ab. Ein Stopp verhindert an einer Prüfgrenze weitere unterstützte Arbeit; er kann eine bereits gesendete Anfrage nicht zurücknehmen."
+            "text": "Zu den Governance-Prüfungen gehören der harte Stopp sowie Schleifen-, Kosten-, Spam- und Markenstopps. Ihre Abdeckung hängt vom Ausführungspfad und der Konfiguration ab. Ein Stopp verhindert an einer Prüfgrenze weitere unterstützte Arbeit; er kann eine bereits gesendete Anfrage nicht zurücknehmen."
           },
           "6": {
             "text": "Den aufgezeichneten Zustand lesen"
@@ -3865,8 +3865,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Die fünf Risiko-Stopps und ihre Grenzen",
-        "desc": "Prüfungen für hard, loop, cost, spam und brand helfen, unterstützte Ausführungspfade zu kontrollieren.",
-        "body": "Braavolabs benennt fünf Governance-Prüfungen: hard, loop, cost, spam und brand. Um ihren Zweck zu verstehen, muss man auch wissen, wann sie eingreifen können.\n\n## Fünf Prüfungen\n\nDer hard-Stopp prüft eine Stoppbedingung. Die loop-Prüfung sucht nach wiederholtem Verhalten. Die cost-Prüfung vergleicht aufgezeichnete Nutzung mit konfigurierten Grenzwerten. Spam- und brand-Prüfungen wenden Richtlinien auf unterstützte Kontaktaufnahme- und Inhaltspfade an. Prüfe die Konfiguration und den Ausführungspfad, statt anzunehmen, dass jedes Werkzeug dieselben Prüfungen durchläuft.\n\n## Grenzen sind entscheidend\n\nEine Prüfung kann weitere unterstützte Arbeit verhindern, sobald die Ausführung sie erreicht. Sie kann weder eine bereits an einen Anbieter gesendete Anfrage zurückrufen noch eine externe Wirkung rückgängig machen. Nutzungsdaten können erst nach einer Belastung eintreffen; ein konfiguriertes Budget garantiert daher nicht, dass die Anbieterrechnung es niemals übersteigt.\n\n## Das Ergebnis lesen\n\nWenn eine Prüfung den Laufzustand ändert, untersuche den aufgezeichneten Grund und den betreffenden Schritt. Fehlende Status- oder Kostendaten sind unbekannt und kein Beleg dafür, dass der Lauf sicher oder kostenlos ist. Benachrichtigungen hängen von Berechtigung und Zustellung ab; bestätige den Zustand im aktuellen Laufdatensatz. Prüfe vor dem Fortsetzen sowohl das lokale Ergebnis als auch jeden beteiligten externen Dienst."
+        "desc": "Harter Stopp sowie Schleifen-, Kosten-, Spam- und Markenprüfungen helfen, unterstützte Ausführungspfade zu kontrollieren.",
+        "body": "Braavolabs benennt fünf Governance-Prüfungen: harter Stopp, Schleifen-, Kosten-, Spam- und Markenprüfung. Um ihren Zweck zu verstehen, muss man auch wissen, wann sie eingreifen können.\n\n## Fünf Prüfungen\n\nDer harte Stopp prüft eine Stoppbedingung. Die Schleifenprüfung sucht nach wiederholtem Verhalten. Die Kostenprüfung vergleicht aufgezeichnete Nutzung mit konfigurierten Grenzwerten. Spam- und Markenprüfungen wenden Richtlinien auf unterstützte Kontaktaufnahme- und Inhaltspfade an. Prüfe die Konfiguration und den Ausführungspfad, statt anzunehmen, dass jedes Werkzeug dieselben Prüfungen durchläuft.\n\n## Grenzen sind entscheidend\n\nEine Prüfung kann weitere unterstützte Arbeit verhindern, sobald die Ausführung sie erreicht. Sie kann weder eine bereits an einen Anbieter gesendete Anfrage zurückrufen noch eine externe Wirkung rückgängig machen. Nutzungsdaten können erst nach einer Belastung eintreffen; ein konfiguriertes Budget garantiert daher nicht, dass die Anbieterrechnung es niemals übersteigt.\n\n## Das Ergebnis lesen\n\nWenn eine Prüfung den Laufzustand ändert, untersuche den aufgezeichneten Grund und den betreffenden Schritt. Fehlende Status- oder Kostendaten sind unbekannt und kein Beleg dafür, dass der Lauf sicher oder kostenlos ist. Benachrichtigungen hängen von Berechtigung und Zustellung ab; bestätige den Zustand im aktuellen Laufdatensatz. Prüfe vor dem Fortsetzen sowohl das lokale Ergebnis als auch jeden beteiligten externen Dienst."
       },
       "byok-routing-without-lock-in": {
         "title": "Cloud- und lokale Modellzugänge wählen",
@@ -4613,7 +4613,7 @@
     "m6dc7542014dc": "Freigabeanfragen",
     "m29a34a94a498": "Push-Benachrichtigung, wenn ein Lauf eine Ausgabenfreigabe benötigt",
     "m84ed19090410": "Risiko-Stopp ausgelöst",
-    "mb195583a6e7f": "Push-Benachrichtigung, wenn ein Hard-Stopp einen Lauf anhält",
+    "mb195583a6e7f": "Push-Benachrichtigung, wenn ein harter Stopp einen Lauf anhält",
     "m13641fc2a8c0": "Lauf abgeschlossen",
     "m6e87b3db013a": "Benachrichtigen, wenn ein Lauf endet",
     "mc058d692e6cc": "Ausgabenfreigabe erforderlich",

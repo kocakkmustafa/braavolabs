@@ -260,7 +260,7 @@
     },
     "errors": {
       "title": "Błędy i zdarzenia ryzyka",
-      "subtitle": "Nieudane wykonania i zdarzenia ryzyka zasad działania agentów AI",
+      "subtitle": "Nieudane wykonania i zdarzenia ryzyka związane z nadzorem nad agentami AI",
       "failedSectionTemplate": "Nieudane i anulowane wykonania ({count})",
       "riskSectionTemplate": "Zdarzenia ryzyka ({count})",
       "stepsLabel": "kroki",
@@ -740,7 +740,7 @@
         "set_budget": "Ustaw budżet",
         "spent_so_far": "Wydatki w ciągu {days} dni tego miesiąca",
         "projected_to_eom": "Prognoza na koniec miesiąca: {amount} (średnio {daily}/dzień)",
-        "of_budget": "prognozowanego budżetu",
+        "of_budget": "budżetu (prognoza)",
         "over_budget_warning": "Budżet przekroczony. Automatyczne zgody na wydatki są zablokowane do zwiększenia limitu lub rozpoczęcia nowego miesiąca.",
         "monthly_budget_usd": "Budżet miesięczny (USD)",
         "save": "Zapisz",
@@ -845,7 +845,7 @@
         "ask": "Zmienić liczbę miejsc z {from} na {to}? To zmieni rachunek.",
         "askYes": "Tak, zmień",
         "cancel": "Anuluj",
-        "inUse": "Miejsce ma więcej osób. Najpierw odbierz miejsca.",
+        "inUse": "Miejsce ma więcej osób niż tyle. Najpierw odbierz miejsca.",
         "stale": "Miejsca zmieniły się w międzyczasie. Sprawdź je i spróbuj ponownie."
       }
     },
@@ -1943,7 +1943,7 @@
       "run": "Uruchom",
       "cancel": "Anuluj",
       "starting": "Uruchamianie…",
-      "approvalGate": "To zadanie wymaga zatwierdzenia; jest ono teraz wyłączone.",
+      "approvalGate": "To zadanie wymaga zatwierdzenia; bramka zatwierdzania kroków jest teraz wyłączona.",
       "planChanged": "Plan się zmienił. Zaproponuj plan ponownie.",
       "workspaceRequired": "Najpierw wybierz przestrzeń roboczą.",
       "replan": "Zaproponuj plan ponownie",
@@ -3641,7 +3641,7 @@
             "text": "Obsługiwane działania mogą generować oczekujące zatwierdzenia. Decyzja ask_user prosi o informacje, a nie zgodę na wydatek. Przed zezwoleniem, odrzuceniem lub odpowiedzią przeczytaj pytanie i zakres. Inferencja dostawcy jest rozliczana oddzielnie i nie musi czekać na wpis zatwierdzenia."
           },
           "5": {
-            "text": "Kontrole nadzoru obejmują zatrzymania hard, loop, cost, spam i brand. Ich zasięg zależy od ścieżki wykonania i konfiguracji. Zatrzymanie blokuje dalszą obsługiwaną pracę na granicy kontroli; nie może wycofać już wysłanego żądania."
+            "text": "Kontrole nadzoru obejmują twarde zatrzymanie oraz zatrzymania za pętle, koszty, spam i naruszenie marki. Ich zasięg zależy od ścieżki wykonania i konfiguracji. Zatrzymanie blokuje dalszą obsługiwaną pracę na granicy kontroli; nie może wycofać już wysłanego żądania."
           },
           "6": {
             "text": "Odczytaj zapisany stan"
@@ -3865,8 +3865,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Pięć zatrzymań ryzyka i ich granice",
-        "desc": "Kontrole hard, loop, cost, spam i brand pomagają nadzorować obsługiwane ścieżki wykonania.",
-        "body": "Braavolabs wyróżnia pięć kontroli nadzoru: hard, loop, cost, spam i brand. Zrozumienie ich celu oznacza też zrozumienie, kiedy mogą zadziałać.\n\n## Pięć kontroli\n\nKontrola hard sprawdza warunek zatrzymania. Kontrola loop szuka powtarzającego się zachowania. Kontrola cost porównuje zapisane użycie ze skonfigurowanymi limitami. Kontrole spam i brand stosują politykę do obsługiwanych ścieżek kontaktu i treści. Sprawdź konfigurację i ścieżkę wykonania, zamiast zakładać, że każde narzędzie przechodzi te same kontrole.\n\n## Granice mają znaczenie\n\nKontrola może zablokować dalszą obsługiwaną pracę, gdy wykonanie do niej dotrze. Nie może wycofać żądania wysłanego już do dostawcy ani odwrócić zewnętrznego skutku. Zapisy użycia mogą pojawić się po naliczeniu opłaty, więc skonfigurowany budżet nie gwarantuje, że rachunek dostawcy nigdy go nie przekroczy.\n\n## Odczytaj wynik\n\nGdy kontrola zmienia stan uruchomienia, sprawdź zapisaną przyczynę i odpowiedni krok. Brakujące dane stanu lub kosztu są nieznane, a nie dowodem bezpieczeństwa czy bezpłatności. Powiadomienia zależą od zgody i dostarczenia; stan należy potwierdzić w bieżącym zapisie uruchomienia. Przed wznowieniem przejrzyj wynik lokalny i każdą zaangażowaną usługę zewnętrzną."
+        "desc": "Twarde zatrzymanie oraz kontrole pętli, kosztów, spamu i marki pomagają nadzorować obsługiwane ścieżki wykonania.",
+        "body": "Braavolabs wyróżnia pięć kontroli nadzoru: twarde zatrzymanie, pętle, koszty, spam i markę. Zrozumienie ich celu oznacza też zrozumienie, kiedy mogą zadziałać.\n\n## Pięć kontroli\n\nTwarde zatrzymanie sprawdza warunek zatrzymania. Kontrola pętli szuka powtarzającego się zachowania. Kontrola kosztów porównuje zapisane użycie ze skonfigurowanymi limitami. Kontrole spamu i marki stosują politykę do obsługiwanych ścieżek kontaktu i treści. Sprawdź konfigurację i ścieżkę wykonania, zamiast zakładać, że każde narzędzie przechodzi te same kontrole.\n\n## Granice mają znaczenie\n\nKontrola może zablokować dalszą obsługiwaną pracę, gdy wykonanie do niej dotrze. Nie może wycofać żądania wysłanego już do dostawcy ani odwrócić zewnętrznego skutku. Zapisy użycia mogą pojawić się po naliczeniu opłaty, więc skonfigurowany budżet nie gwarantuje, że rachunek dostawcy nigdy go nie przekroczy.\n\n## Odczytaj wynik\n\nGdy kontrola zmienia stan uruchomienia, sprawdź zapisaną przyczynę i odpowiedni krok. Brakujące dane stanu lub kosztu są nieznane, a nie dowodem bezpieczeństwa czy bezpłatności. Powiadomienia zależą od zgody i dostarczenia; stan należy potwierdzić w bieżącym zapisie uruchomienia. Przed wznowieniem przejrzyj wynik lokalny i każdą zaangażowaną usługę zewnętrzną."
       },
       "byok-routing-without-lock-in": {
         "title": "Wybór chmurowych i lokalnych ścieżek modeli",

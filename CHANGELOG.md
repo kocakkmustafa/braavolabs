@@ -130,6 +130,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **Translations say what the English says.** In the web app and site, many sentences in thirteen languages are
+  reworded to match the English: which approval switch is off, Pause and Stop in Hindi, the names of the five
+  checks, one form of address on more screens in French, Spanish and Indonesian. No new text keys, no migration.
+
 - **A company shares skill texts with its members.** `/api/v1/team-skills`: every member of the company lists and reads the
   shared texts (one `SKILL.md` per name, 64 KB at most, 200 per company); an owner or administrator of the workspace who is a
   member shares, replaces and removes them. Sharing takes a preview first, with what the automatic look found and what would be

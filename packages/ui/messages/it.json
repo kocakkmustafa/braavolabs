@@ -845,7 +845,7 @@
         "ask": "Passare da {from} a {to} posti? Questo cambia la tua fattura.",
         "askYes": "Sì, modifica",
         "cancel": "Annulla",
-        "inUse": "Più persone hanno un posto. Togli prima dei posti.",
+        "inUse": "Le persone con un posto sono più di così. Togli prima dei posti.",
         "stale": "I posti sono cambiati nel frattempo. Controllali e riprova."
       }
     },
@@ -1943,7 +1943,7 @@
       "run": "Esegui",
       "cancel": "Annulla",
       "starting": "Avvio…",
-      "approvalGate": "Questo lavoro richiede approvazione; al momento è disattivata.",
+      "approvalGate": "Questo lavoro richiede approvazione; il controllo di approvazione del passaggio è al momento disattivato.",
       "planChanged": "Il piano è cambiato. Proponi di nuovo un piano.",
       "workspaceRequired": "Scegli prima uno spazio di lavoro.",
       "replan": "Proponi di nuovo il piano",
@@ -3641,7 +3641,7 @@
             "text": "Le azioni supportate possono generare approvazioni in sospeso. Una decisione ask_user richiede informazioni, non il permesso di spendere. Leggi domanda e ambito prima di consentire, rifiutare o rispondere. L’inferenza del provider è fatturata separatamente e non attende necessariamente una riga di approvazione."
           },
           "5": {
-            "text": "I controlli di governance comprendono gli arresti hard, loop, cost, spam e brand. La copertura dipende dal percorso di esecuzione e dalla configurazione. Un arresto impedisce ulteriore lavoro supportato al confine di un controllo; non può ritirare una richiesta già inviata."
+            "text": "I controlli di governance comprendono l’arresto obbligatorio e gli arresti per ciclo, costo, spam e marchio. La copertura dipende dal percorso di esecuzione e dalla configurazione. Un arresto impedisce ulteriore lavoro supportato al confine di un controllo; non può ritirare una richiesta già inviata."
           },
           "6": {
             "text": "Leggi lo stato registrato"
@@ -3865,8 +3865,8 @@
       },
       "five-risk-stops-explained": {
         "title": "I cinque arresti di rischio e i loro limiti",
-        "desc": "I controlli hard, loop, cost, spam e brand aiutano a governare i percorsi di esecuzione supportati.",
-        "body": "Braavolabs identifica cinque controlli di governance: hard, loop, cost, spam e brand. Comprenderne lo scopo significa anche capire quando possono intervenire.\n\n## Cinque controlli\n\nIl controllo hard verifica una condizione di arresto. Il controllo loop cerca comportamenti ripetuti. Il controllo cost confronta l’utilizzo registrato con i limiti configurati. I controlli spam e brand applicano le politiche ai percorsi supportati di contatto e contenuto. Esamina configurazione e percorso di esecuzione anziché presumere che ogni strumento riceva gli stessi controlli.\n\n## I confini contano\n\nUn controllo può impedire ulteriore lavoro supportato quando l’esecuzione lo raggiunge. Non può ritirare una richiesta già inviata a un provider né annullare un effetto esterno. I dati di utilizzo possono arrivare dopo un addebito: un budget configurato non garantisce che la fattura del provider non possa mai superarlo.\n\n## Leggi il risultato\n\nQuando un controllo cambia lo stato dell’esecuzione, verifica il motivo registrato e il passo pertinente. Dati di stato o costo mancanti sono sconosciuti, non prove che l’esecuzione sia sicura o gratuita. Le notifiche dipendono da permesso e consegna; lo stato va confermato nel registro attuale dell’esecuzione. Prima di riprendere, verifica il risultato locale e gli eventuali servizi esterni coinvolti."
+        "desc": "L’arresto obbligatorio e i controlli su cicli, costi, spam e marchio aiutano a governare i percorsi di esecuzione supportati.",
+        "body": "Braavolabs identifica cinque controlli di governance: arresto obbligatorio, ciclo, costo, spam e marchio. Comprenderne lo scopo significa anche capire quando possono intervenire.\n\n## Cinque controlli\n\nL’arresto obbligatorio verifica una condizione di arresto. Il controllo sui cicli cerca comportamenti ripetuti. Il controllo sui costi confronta l’utilizzo registrato con i limiti configurati. I controlli su spam e marchio applicano le politiche ai percorsi supportati di contatto e contenuto. Esamina configurazione e percorso di esecuzione anziché presumere che ogni strumento riceva gli stessi controlli.\n\n## I confini contano\n\nUn controllo può impedire ulteriore lavoro supportato quando l’esecuzione lo raggiunge. Non può ritirare una richiesta già inviata a un provider né annullare un effetto esterno. I dati di utilizzo possono arrivare dopo un addebito: un budget configurato non garantisce che la fattura del provider non possa mai superarlo.\n\n## Leggi il risultato\n\nQuando un controllo cambia lo stato dell’esecuzione, verifica il motivo registrato e il passo pertinente. Dati di stato o costo mancanti sono sconosciuti, non prove che l’esecuzione sia sicura o gratuita. Le notifiche dipendono da permesso e consegna; lo stato va confermato nel registro attuale dell’esecuzione. Prima di riprendere, verifica il risultato locale e gli eventuali servizi esterni coinvolti."
       },
       "byok-routing-without-lock-in": {
         "title": "Scegliere percorsi di modello cloud e locali",

@@ -420,14 +420,14 @@
       "memberSince": "Membre depuis {year}",
       "saveFailedToast": "Échec de l'enregistrement — réessayez.",
       "exportMyData": "Télécharger mes données",
-      "exportMyDataHint": "Télécharge tes données personnelles dans un ou plusieurs fichiers JSON. Les mots de passe, jetons et clés sont toujours exclus.",
+      "exportMyDataHint": "Téléchargez vos données personnelles dans un ou plusieurs fichiers JSON. Les mots de passe, jetons et clés sont toujours exclus.",
       "exportPreparing": "Préparation de la partie {page}…",
       "exportRequested": "Fichier demandé. Vérifiez les téléchargements de votre navigateur.",
       "exportNext": "Télécharger la partie {page}",
       "exportMore": "Partie {page} demandée. Il reste des données à télécharger.",
-      "exportComplete": "Toutes les parties ont été demandées. Vérifie les téléchargements de ton navigateur.",
+      "exportComplete": "Toutes les parties ont été demandées. Vérifiez les téléchargements de votre navigateur.",
       "exportPartial": "Ce fichier est incomplet. Le serveur ne peut pas fournir les données restantes.",
-      "exportRestart": "Ce téléchargement a expiré ou est invalide. Recommence à la première partie.",
+      "exportRestart": "Ce téléchargement a expiré ou est invalide. Recommencez à la première partie.",
       "exportFailedToast": "Impossible de préparer vos données — réessayez plus tard.",
       "localPlanRequired": "Choisissez une offre compatible pour configurer un fournisseur local",
       "planRequired": "Offre requise",
@@ -740,7 +740,7 @@
         "set_budget": "Définir le budget",
         "spent_so_far": "Dépensé en {days} jours ce mois-ci",
         "projected_to_eom": "Projection fin de mois : {amount} ({daily}/jour moy.)",
-        "of_budget": "du budget prévu",
+        "of_budget": "du budget (projection)",
         "over_budget_warning": "Budget dépassé. Les approbations automatiques de dépenses sont bloquées jusqu'à ce que vous augmentiez le plafond ou qu'un nouveau mois commence.",
         "monthly_budget_usd": "Budget mensuel (USD)",
         "save": "Enregistrer",
@@ -748,7 +748,7 @@
         "cancel": "Annuler",
         "invalid": "Saisissez un nombre positif",
         "top_cost_tools": "Principales sources de coût",
-        "budget_bar_label": "{pct} % du budget mensuel prévu"
+        "budget_bar_label": "{pct} % du budget mensuel (projection)"
       },
       "statusQuiet": "Tout est calme — aucune exécution active",
       "statusStreaming": "{count, plural, one {# exécution en direct} other {# exécutions en direct}}",
@@ -845,7 +845,7 @@
         "ask": "Passer de {from} à {to} places ? Cela modifie votre facture.",
         "askYes": "Oui, modifier",
         "cancel": "Annuler",
-        "inUse": "Plus de personnes ont une place. Retirez d’abord des places.",
+        "inUse": "Le nombre de personnes ayant une place dépasse ce chiffre. Retirez d’abord des places.",
         "stale": "Les places ont changé entre-temps. Vérifiez-les et réessayez."
       }
     },
@@ -911,8 +911,8 @@
       "steerHelp": "Envoyez un message pour réorienter l'agent en cours d'exécution — il est injecté comme consigne d'opérateur à son prochain tour.",
       "steerPlaceholder": "ex. Concentre-toi uniquement sur les comptes entreprise — ignore le segment PME.",
       "steerSent": "Demande de réorientation envoyée. Vérifiez l’état et les résultats ultérieurs de l’exécution.",
-      "steerFailed": "Échec de l'envoi du pilotage",
-      "sendSteer": "Envoyer le pilotage",
+      "steerFailed": "Échec de l'envoi de la consigne",
+      "sendSteer": "Envoyer la consigne",
       "timeline": "Chronologie des étapes",
       "toolCallCount": "{n, plural, one {# appel d'outil} other {# appels d'outils}}",
       "reasoning": "RAISONNEMENT",
@@ -920,7 +920,7 @@
       "toolCalls": "APPELS D'OUTILS",
       "inputLabel": "Entrée",
       "outputLabel": "Sortie",
-      "rollback": "Annuler",
+      "rollback": "Revenir en arrière",
       "rerunStep": "Réexécuter l'étape",
       "loginFirst": "Veuillez d'abord vous connecter.",
       "actionFailed": "Échec de l'action",
@@ -1323,7 +1323,7 @@
     "companyDetail": {
       "updateModelFailed": "Échec de la mise à jour du modèle",
       "modelUpdated": "Modèle mis à jour vers {model}",
-      "composerFailed": "Échec du compositeur. Vérifiez Paramètres → Fournisseur d'IA pour une clé valide.",
+      "composerFailed": "Échec de la génération. Vérifiez Paramètres → Fournisseur d'IA pour une clé valide.",
       "agentAdded": "{name} a été ajouté à votre espace de travail",
       "tabOverview": "Aperçu",
       "tabAgents": "Agents",
@@ -1572,7 +1572,7 @@
       "desc": {
         "SUPERVISED": "S'arrête pour votre approbation lors des dépenses et des actions classées à risque moyen ou élevé. Les modifications à faible risque, comme les fiches de contact, se font sans demande.",
         "BALANCED": "S'arrête sur les dépenses et les actions risquées ; le travail courant s'exécute seul.",
-        "AUTONOMOUS": "Fonctionne de façon autonome. Les actions liées à l'argent, au déploiement, à la fusion et aux séquences d'e-mails ainsi que les arrêts de risque peuvent l'arrêter."
+        "AUTONOMOUS": "Fonctionne de façon autonome. Les actions liées à l'argent, au déploiement, à la fusion et aux séquences d'e-mails ainsi que les arrêts de risque peuvent le mettre en pause."
       }
     },
     "revisions": {
@@ -1792,7 +1792,7 @@
         "unknown": "n/d",
         "later": "Le détail du routage et des autorisations arrivera dans une version ultérieure.",
         "runErrorTitle": "Ce travail s'est arrêté sur une erreur",
-        "runErrorPlain": "Tu peux réessayer avec le bouton Réessayer sous le travail.",
+        "runErrorPlain": "Vous pouvez réessayer avec le bouton Réessayer sous le travail.",
         "budget": "Budget utilisé : {cost} / {budget} ({percent})",
         "agent": "Rôle de l'agent",
         "duration": "Durée",
@@ -1864,8 +1864,8 @@
       "classic": "Vue détaillée classique",
       "loading": "Chargement de la tâche…",
       "errorTitle": "Impossible d'ouvrir cette tâche",
-      "errorBody": "Vérifie ta connexion et réessaie.",
-      "notFound": "Cette tâche est introuvable ou tu n'y as pas accès.",
+      "errorBody": "Vérifiez votre connexion et réessayez.",
+      "notFound": "Cette tâche est introuvable ou vous n'y avez pas accès.",
       "label": "Espace de travail : {title}"
     },
     "approvalCenter": {
@@ -1943,7 +1943,7 @@
       "run": "Lancer",
       "cancel": "Annuler",
       "starting": "Démarrage…",
-      "approvalGate": "Cette tâche requiert une approbation ; elle est actuellement désactivée.",
+      "approvalGate": "Cette tâche requiert une approbation ; le blocage d’approbation par étape est désactivé pour le moment.",
       "planChanged": "Le plan a changé. Proposez à nouveau un plan.",
       "workspaceRequired": "Choisissez d'abord un espace de travail.",
       "replan": "Proposer à nouveau le plan",
@@ -1956,8 +1956,8 @@
     },
     "intent": {
       "title": "Démarrer",
-      "label": "Que veux-tu faire ?",
-      "placeholder": "Décris une tâche, pose une question ou demande un agent…",
+      "label": "Que voulez-vous faire ?",
+      "placeholder": "Décrivez une tâche, posez une question ou demandez un agent…",
       "barLabel": "Barre d'intention",
       "understood": "Ce que j'ai compris :",
       "kind": {
@@ -1973,7 +1973,7 @@
       "lowConfidence": "Je ne suis pas sûr : c'est traité comme une discussion ; choisis « Tâche » pour la planifier comme tâche.",
       "previewNote": "« Ce que j'ai compris » est un indice local ; à l'étape du plan, le serveur décide lui-même.",
       "chat": {
-        "unavailable": "La discussion n'est pas encore disponible : cette version planifie seulement des tâches et crée des agents. Ton message n'a créé aucun enregistrement de tâche ; rien n'a été dépensé.",
+        "unavailable": "La discussion n'est pas encore disponible : cette version planifie seulement des tâches et crée des agents. Votre message n'a créé aucun enregistrement de tâche ; rien n'a été dépensé.",
         "asJob": "Planifier comme tâche"
       },
       "plan": {
@@ -1993,7 +1993,7 @@
         "saved": "Agent enregistré.",
         "close": "Fermer",
         "tooShort": "La description de l'agent doit faire au moins 10 caractères : précise un peu ce qu'il doit faire.",
-        "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents."
+        "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifiez d'abord la liste des agents."
       }
     },
     "models": {
@@ -2067,21 +2067,21 @@
         }
       },
       "pickerTitle": "Changer de modèle",
-      "pickerHelp": "Choisis où le modèle s'applique et lequel utiliser. Agent : uniquement cet agent. Défaut du compte : utilisé par les agents sans modèle propre.",
+      "pickerHelp": "Choisissez où le modèle s'applique et lequel utiliser. Agent : uniquement cet agent. Défaut du compte : utilisé par les agents sans modèle propre.",
       "pickerTarget": "S'applique à",
       "pickerDefault": "Défaut du compte (agents sans modèle propre)",
       "pickerModel": "Modèle",
       "pickerApply": "Appliquer",
       "pickerSaving": "Enregistrement…",
       "pickerSaved": "Enregistré.",
-      "pickerError": "Échec de l'enregistrement. Réessaie.",
+      "pickerError": "Échec de l'enregistrement. Réessayez.",
       "pickerLoadError": "Impossible de charger les agents ou les modèles.",
-      "pickerEmpty": "Aucun modèle configuré pour l'instant. Ajoute une clé ou un modèle local dans les Réglages.",
+      "pickerEmpty": "Aucun modèle configuré pour l'instant. Ajoutez une clé ou un modèle local dans les Réglages.",
       "pickerCurrent": "Actuel : {model}",
       "pickerCurrentUnknown": "Actuel : Inconnu",
       "pickerLocalHint": "Les fournisseurs locaux et personnalisés se règlent uniquement dans les Réglages.",
-      "pickerForbidden": "Tu n'as pas l'autorisation de modifier ceci.",
-      "pickerPlan": "Ton forfait ne le permet pas."
+      "pickerForbidden": "Vous n'avez pas l'autorisation de modifier ceci.",
+      "pickerPlan": "Votre forfait ne le permet pas."
     },
     "companyStatus": {
       "title": "État de l'entreprise",
@@ -2219,17 +2219,17 @@
       "title": "Agents",
       "new": "Nouvel agent",
       "company": "Espace de travail",
-      "noCompany": "Crée d'abord un espace de travail : les agents appartiennent à un espace.",
+      "noCompany": "Créez d'abord un espace de travail : les agents appartiennent à un espace.",
       "companiesError": "Impossible de charger les espaces de travail.",
       "retry": "Réessayer",
       "composerTitle": "Nouvel agent",
-      "describe": "Quel type de collègue veux-tu ?",
+      "describe": "Quel type de collègue voulez-vous ?",
       "placeholder": "p. ex. Résumer les e-mails commerciaux chaque matin",
-      "tooShort": "Décris l'agent en au moins 10 caractères.",
+      "tooShort": "Décrivez l'agent en au moins 10 caractères.",
       "tooLong": "La description est trop longue (4000 caractères maximum).",
       "draftButton": "Brouillon",
       "drafting": "Préparation du brouillon…",
-      "draftNote": "Le brouillon n'enregistre rien. L'agent n'est créé que lorsque tu appuies sur Créer.",
+      "draftNote": "Le brouillon n'enregistre rien. L'agent n'est créé que lorsque vous appuyez sur Créer.",
       "previewTitle": "Aperçu du brouillon",
       "notSaved": "pas encore enregistré",
       "name": "Nom",
@@ -2243,7 +2243,7 @@
       "creating": "Création…",
       "discard": "Abandonner le brouillon",
       "created": "a été créé.",
-      "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifie d'abord la liste des agents.",
+      "maybeSaved": "Aucune réponse claire n'est arrivée, l'agent est peut-être déjà enregistré. Vérifiez d'abord la liste des agents.",
       "listTitle": "Agents",
       "listError": "Impossible de charger la liste des agents.",
       "empty": "Aucun agent dans cet espace de travail pour l'instant.",
@@ -2253,19 +2253,19 @@
       "pairSep": "·",
       "listSep": ", ",
       "error": {
-        "session": "Ta connexion n'a pas pu être vérifiée. Reconnecte-toi.",
-        "payment": "Une limite de forfait ou de budget est atteinte (402). Vérifie les limites puis réessaie.",
-        "forbidden": "Tu n'as pas l'autorisation pour cela.",
+        "session": "Votre connexion n'a pas pu être vérifiée. Reconnectez-vous.",
+        "payment": "Une limite de forfait ou de budget est atteinte (402). Vérifiez les limites puis réessayez.",
+        "forbidden": "Vous n'avez pas l'autorisation pour cela.",
         "notFound": "Cet espace de travail est introuvable.",
-        "rateLimit": "Trop de requêtes (429). Patiente un instant puis réessaie.",
+        "rateLimit": "Trop de requêtes (429). Patientez un instant puis réessayez.",
         "timeout": "La requête a expiré.",
-        "network": "Le serveur est injoignable. Vérifie la connexion et réessaie.",
-        "noProvider": "Aucun fournisseur d'IA n'est configuré. Ajoutes-en un dans les Réglages puis réessaie.",
+        "network": "Le serveur est injoignable. Vérifiez la connexion et réessayez.",
+        "noProvider": "Aucun fournisseur d'IA n'est configuré. Ajoutez-en un dans les Réglages puis réessayez.",
         "paidBefore": "Cette demande a déjà été envoyée une fois et a peut-être été payée, mais son résultat n’est plus disponible. Vérifiez d’abord s’il est présent : la relancer peut coûter à nouveau.",
-        "badDraft": "Le brouillon a été refusé. Décris l'agent autrement et refais un brouillon.",
+        "badDraft": "Le brouillon a été refusé. Décrivez l'agent autrement et refaites un brouillon.",
         "badResponse": "La réponse du serveur n'a pas été comprise. Rien n'a été affiché comme enregistré.",
         "stopped": "L'arrêt global est activé, l'action n'a donc pas été effectuée. Un administrateur peut lever l'arrêt ; réessayez ensuite.",
-        "generic": "Une erreur inattendue s'est produite. Réessaie."
+        "generic": "Une erreur inattendue s'est produite. Réessayez."
       },
       "refreshList": "Actualiser la liste",
       "loading": "Chargement…"
@@ -2442,7 +2442,7 @@
       "releaseTitle": "v0.1.0 — Aperçu public",
       "releaseDate": "Mai 2026",
       "items": [
-        "Le routage BYOK du tenant et les routes locales configurées échouent de manière fermée sans route éligible.",
+        "Le routage BYOK du tenant et les routes locales configurées bloquent l’exécution sans route éligible.",
         "DRM d'export de pipeline avec licences JWT hors ligne.",
         "Connexion Google + GitHub OAuth.",
         "Déploiement durci : webhooks HMAC, verrouillage de compte, CSP, HSTS.",
@@ -2768,7 +2768,7 @@
       "cannotConnect": "Impossible de se connecter au serveur API. Vérifiez que le backend est démarré.",
       "googleFailed": "Connexion Google échouée. Essayez avec email/mot de passe.",
       "githubFailed": "Connexion GitHub échouée. Essayez avec email/mot de passe.",
-      "appleNotConfigured": "Apple Sign-In n'est pas configuré sur ce serveur. Utilise email/mot de passe.",
+      "appleNotConfigured": "Apple Sign-In n'est pas configuré sur ce serveur. Utilisez email/mot de passe.",
       "appleFailed": "Connexion Apple échouée. Essayez avec email/mot de passe.",
       "ssoToggle": "SSO d’entreprise — en développement →",
       "ssoSlugPlaceholder": "slug du workspace",
@@ -3641,7 +3641,7 @@
             "text": "Les actions prises en charge peuvent produire des approbations en attente. Une décision ask_user demande des informations, pas une autorisation de dépenser. Lisez sa question et sa portée avant d'autoriser, de refuser ou de répondre. L'inférence du fournisseur est facturée séparément et n'attend pas nécessairement une entrée d'approbation."
           },
           "5": {
-            "text": "Les contrôles de gouvernance comprennent les arrêts hard, loop, cost, spam et brand. Leur couverture dépend du chemin d'exécution et de la configuration. Un arrêt empêche la poursuite des travaux pris en charge à un point de contrôle ; il ne peut pas retirer une requête déjà envoyée."
+            "text": "Les contrôles de gouvernance comprennent l’arrêt forcé ainsi que les arrêts pour boucle, coût, spam et marque. Leur couverture dépend du chemin d'exécution et de la configuration. Un arrêt empêche la poursuite des travaux pris en charge à un point de contrôle ; il ne peut pas retirer une requête déjà envoyée."
           },
           "6": {
             "text": "Lire l'état enregistré"
@@ -3865,8 +3865,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Les cinq arrêts de risque et leurs limites",
-        "desc": "Les contrôles hard, loop, cost, spam et brand aident à encadrer les chemins d'exécution pris en charge.",
-        "body": "Braavolabs nomme cinq contrôles de gouvernance : hard, loop, cost, spam et brand. Comprendre leur rôle implique aussi de comprendre quand ils peuvent agir.\n\n## Cinq contrôles\n\nL'arrêt hard vérifie une condition d'arrêt. Le contrôle loop recherche des comportements répétés. Le contrôle cost compare l'utilisation enregistrée aux limites configurées. Les contrôles spam et brand appliquent des règles aux chemins de prise de contact et de contenu pris en charge. Examinez la configuration et le chemin d'exécution plutôt que de supposer que chaque outil bénéficie des mêmes contrôles.\n\n## Les limites comptent\n\nUn contrôle peut empêcher la poursuite des travaux pris en charge lorsque l'exécution l'atteint. Il ne peut pas rappeler une requête déjà envoyée à un fournisseur ni annuler un effet externe. Les données d'utilisation peuvent arriver après une facturation : un budget configuré ne garantit donc pas que la facture du fournisseur ne le dépassera jamais.\n\n## Lire le résultat\n\nLorsqu'un contrôle modifie l'état d'une exécution, examinez la raison enregistrée et l'étape concernée. Des données d'état ou de coût manquantes sont inconnues et ne prouvent pas que l'exécution est sûre ou gratuite. Les notifications dépendent de l'autorisation et de leur livraison ; l'enregistrement actuel de l'exécution permet de confirmer l'état. Avant de reprendre, examinez le résultat local et tout service externe concerné."
+        "desc": "L’arrêt forcé et les contrôles de boucle, de coût, de spam et de marque aident à encadrer les chemins d'exécution pris en charge.",
+        "body": "Braavolabs nomme cinq contrôles de gouvernance : arrêt forcé, boucle, coût, spam et marque. Comprendre leur rôle implique aussi de comprendre quand ils peuvent agir.\n\n## Cinq contrôles\n\nL'arrêt forcé vérifie une condition d'arrêt. Le contrôle de boucle recherche des comportements répétés. Le contrôle de coût compare l'utilisation enregistrée aux limites configurées. Les contrôles de spam et de marque appliquent des règles aux chemins de prise de contact et de contenu pris en charge. Examinez la configuration et le chemin d'exécution plutôt que de supposer que chaque outil bénéficie des mêmes contrôles.\n\n## Les limites comptent\n\nUn contrôle peut empêcher la poursuite des travaux pris en charge lorsque l'exécution l'atteint. Il ne peut pas rappeler une requête déjà envoyée à un fournisseur ni annuler un effet externe. Les données d'utilisation peuvent arriver après une facturation : un budget configuré ne garantit donc pas que la facture du fournisseur ne le dépassera jamais.\n\n## Lire le résultat\n\nLorsqu'un contrôle modifie l'état d'une exécution, examinez la raison enregistrée et l'étape concernée. Des données d'état ou de coût manquantes sont inconnues et ne prouvent pas que l'exécution est sûre ou gratuite. Les notifications dépendent de l'autorisation et de leur livraison ; l'enregistrement actuel de l'exécution permet de confirmer l'état. Avant de reprendre, examinez le résultat local et tout service externe concerné."
       },
       "byok-routing-without-lock-in": {
         "title": "Choisir des voies d'accès aux modèles cloud et locaux",
