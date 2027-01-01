@@ -434,8 +434,8 @@ async function reverifyOne(
         return { providerError: classifyProviderError(err) };
       }
       refunded = await runWithTenant(row.tenantId, () => ownPaidTime(prisma, owner, history)) === "refunded";
-      if (!refunded) return "held"; // whatever the other purchase does is not the end of this one's paid time
     }
+    // Not refunded: an end that is still to come is held below, whatever the other purchase does.
     verified = { ...ownPeriodOnly(verified, row), ...(refunded ? { status: "revoked" } : {}), productId: row.productId };
   }
   if (verified.productId !== undefined && verified.productId !== row.productId) return { providerError: "product_mismatch" };
