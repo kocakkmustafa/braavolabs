@@ -112,7 +112,8 @@ export async function assertPublicUrl(rawUrl: string): Promise<URL> {
   try {
     url = new URL(rawUrl);
   } catch {
-    throw new Error(`Invalid URL: ${rawUrl}`);
+    // No part of the text: without a readable address there is no path to name, and callers may log this.
+    throw new Error("Invalid URL");
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error(`Unsupported protocol: ${url.protocol}`);

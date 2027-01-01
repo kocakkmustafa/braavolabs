@@ -38,6 +38,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
 
+- **One way to write an address.** A header in which a proxy passes the original address on is written to the
+  request log up to the path. The error for an address that cannot be read says `Invalid URL`, without the
+  address. No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a
