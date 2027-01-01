@@ -58,6 +58,18 @@ describe("beside the step", () => {
     for (const other of [{ ...waiting, status: "RUNNING" }, { ...waiting, secondRead: { ...waiting.secondRead, waits: false } }, { status: "PAUSED", secondRead: "x" }]) expect(waitsForCheck(other)).toBe(false);
   });
 
+  it("a run that somebody paused by hand keeps its mark and does not say that it waits for this", async () => {
+    const h = await page("components/runs/RunDetailLegacy.tsx", { status: "PAUSED", secondRead: { ok: 0, risky: 1, notRead: 0, waits: false } });
+    expect(h.text()).toContain(words.run.risky.replace("{count}", "1"));
+    expect(h.text()).not.toContain(words.run.waits);
+    expect(h.all((n) => n.props["data-testid"] === "run-resume")).toHaveLength(0);
+  });
+
+  it("the page of a job has the mark of the run as well", async () => {
+    const h = await page("components/job/JobWorkspace.tsx", { status: "PAUSED", secondRead: { ok: 0, risky: 1, notRead: 0, waits: true } });
+    expect(h.text()).toContain(words.run.waits);
+  });
+
   it("the words of the model stand there as text", () => {
     const html = renderToStaticMarkup(<NextIntlClientProvider locale="en" messages={messagesOf("en")} timeZone="UTC"><SecondReadNote value={{ ...risky, model: "<b>m</b>", reason: "<img src=x onerror=alert(1)> {model}" }} /></NextIntlClientProvider>);
     expect(html).toContain("&lt;img src=x onerror=alert(1)&gt; {model}");
