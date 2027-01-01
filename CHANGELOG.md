@@ -183,6 +183,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
 
+- **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
+  The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
+  agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
+  0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
+  as off. The tool stays closed for every plan. No migration.
+
 - **A second model can read a finished step** (KOD-10). With `SECOND_MODEL_READ` a workflow step or an agent names
   a second model and whether the run waits for a person. When the step is done that model gets the task and the
   result and answers `ok` or `risky` with a reason; the web shows it beside the step as an opinion, never as a proof or
@@ -190,12 +196,6 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answer has another form, the step says "not read" and why. `GET /runs/:id` answers `secondRead` for a step and for the
   run, `GET /companies/:id/second-readers` the models to choose from, and a save refuses the model that does the work
   itself. OFF by default. No migration. See `packages/api/src/modules/pipeline/second-read.md`.
-
-- **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
-  The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
-  agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
-  0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
-  as off. The tool stays closed for every plan. No migration.
 
 - **Speech from long numbers.** `text_to_speech` asks for an MP3 of 32 kbit/s, and waits up to four minutes for it, when a text is
   mostly digits, signs, capitals or Chinese, Japanese or Korean characters, so that the longer sound fits into the media store. Of a
