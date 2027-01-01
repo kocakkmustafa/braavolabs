@@ -164,6 +164,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
   `packages/api/src/modules/marketplace/connector-spend.md`.
 
+- **A noted cost always wins over the mark as free.** When an administrator marks a connector in the same moment in which a
+  cost of it is noted, the cost stays noted and the mark does not stand, whichever comes first. A connector with a noted
+  cost and without a limit of its own is closed for the list of tools, the call and the pinned path. Behind
+  `FREE_CONNECTOR_MARK` (OFF). No migration.
+
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the

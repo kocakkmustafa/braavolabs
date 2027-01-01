@@ -91,7 +91,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
   type Account = Awaited<ReturnType<typeof account>>;
 
   /** A run of that account at work on one step, with a priced connector of its own. */
-  async function work(on: Account, budgetUsd: number | null = 20, capUsd: number | null = CAP, markedFree = false) {
+  async function work(on: Account, budgetUsd: number | null = 20, capUsd: number | null = CAP, markedFree = false, costReported = false) {
     const { tenantId, companyId, pipelineId, accountId } = on;
     const slug = "capconn-" + randomUUID().slice(0, 8);
     slugs.push(slug);
@@ -100,7 +100,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     const connector = await db.connector.create({ data: { slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
       authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/" } });
     const { encrypt } = await import("../../lib/encryption");
-    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: capUsd, markedFree, scopes: ["read"],
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: capUsd, markedFree, costReported, scopes: ["read"],
       encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id),
       audience: "https://api.githubcopilot.com", cachedToolsManifest: [{ name: "read", description: "Read data" }] } });
     const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -201,6 +201,14 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     expect(await again(unmarked, await agentOf(unmarked))).toEqual([]);
     expect(await unmarked.call()).toMatchObject({ status: "FAILED" });
     expect(await unmarked.cards()).toEqual([]);
+    // Nor does a mark open one whose cost was noted. The permission is issued for this very row, so only the note closes it.
+    vi.stubEnv("FREE_CONNECTOR_MARK", "false");
+    const noted = await work(await account(), 20, null, true, true);
+    expect(await again(noted, await agentOf(noted))).toHaveLength(1);
+    vi.stubEnv("FREE_CONNECTOR_MARK", "true");
+    expect(await again(noted, await agentOf(noted))).toEqual([]);
+    expect(await noted.call()).toMatchObject({ status: "FAILED" });
+    expect(await noted.cards()).toEqual([]);
 
     const free = await work(await account(), 20, null, true);
     expect(free.tool?.meta).not.toHaveProperty("estimateCostUsd");
