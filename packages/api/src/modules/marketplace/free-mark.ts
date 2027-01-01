@@ -13,9 +13,9 @@ import { connectorSpentUsd, readConnectorSpend } from "./connector-spend-store";
 /** `limited`: it has a cap of its own. `billed`: no cap (or 0, see closedWithoutMark), and a cost was reported or cannot be read; only a cap opens it. */
 export type FreeMarkState = "limited" | "billed" | "free" | "unmarked";
 
-function stateOf(install: { spendCapUsd: unknown; markedFree: boolean }, spentUsd: number): FreeMarkState {
+function stateOf(install: { spendCapUsd: unknown; markedFree: boolean; costReported: boolean }, spentUsd: number): FreeMarkState {
   if (Number(install.spendCapUsd) > 0) return "limited";
-  return spentUsd > 0 || install.spendCapUsd !== null ? "billed" : install.markedFree ? "free" : "unmarked";
+  return spentUsd > 0 || install.costReported || install.spendCapUsd !== null ? "billed" : install.markedFree ? "free" : "unmarked";
 }
 
 function requireSwitch(): void {
@@ -26,7 +26,7 @@ export async function readFreeMarks(tenantId: string) {
   requireSwitch();
   const installs = await prisma.tenantConnector.findMany({
     where: { tenantId, isEnabled: true },
-    select: { id: true, profile: true, accountRevision: true, spendCapUsd: true, markedFree: true, connector: { select: { name: true } } },
+    select: { id: true, profile: true, accountRevision: true, spendCapUsd: true, markedFree: true, costReported: true, connector: { select: { name: true } } },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
   const spend = await readConnectorSpend(tenantId, installs.map(i => i.id));
@@ -52,18 +52,18 @@ export async function setFreeMark(actor: { tenantId: string; userId: string }, i
   const { tenantId, userId } = actor;
   await tenantTx(async tx => {
     const install = await tx.tenantConnector.findFirst({
-      where: { id, tenantId, isEnabled: true }, select: { accountRevision: true, spendCapUsd: true, markedFree: true, profile: true, connector: { select: { slug: true } } },
+      where: { id, tenantId, isEnabled: true }, select: { accountRevision: true, spendCapUsd: true, markedFree: true, costReported: true, profile: true, connector: { select: { slug: true } } },
     });
     if (!install) throw new AppError(404, "Connector not installed");
     const changed = () => new AppError(409, "This connector was changed; read it again", undefined, "CONNECTOR_CHANGED");
     // The word is about the account the administrator saw, not about one that was connected since.
     if (install.accountRevision !== accountRevision) throw changed();
-    if (markedFree && (install.spendCapUsd !== null || connectorSpentUsd(await readConnectorSpend(tenantId, [id], tx), id) > 0)) {
+    if (markedFree && (install.spendCapUsd !== null || install.costReported || connectorSpentUsd(await readConnectorSpend(tenantId, [id], tx), id) > 0)) {
       throw new AppError(409, "A connector with a spend cap or a reported cost cannot be marked as free", undefined, "CONNECTOR_COSTS_MONEY");
     }
     if (install.markedFree === markedFree) return;
     const { count } = await tx.tenantConnector.updateMany({
-      where: { id, tenantId, accountRevision, isEnabled: true, ...(markedFree ? { spendCapUsd: null } : {}) }, data: { markedFree },
+      where: { id, tenantId, accountRevision, isEnabled: true, ...(markedFree ? { spendCapUsd: null, costReported: false } : {}) }, data: { markedFree },
     });
     if (count === 0) throw changed();
     await tx.activityLog.create({ data: {
@@ -73,13 +73,19 @@ export async function setFreeMark(actor: { tenantId: string; userId: string }, i
   });
 }
 
-/** An install that is marked as free reported a cost: the mark was wrong. The reported cost alone closes it too; best effort, never thrown. */
-export async function endFreeMark(tenantId: string, installId: string, connectorSlug: string, costUsd: number): Promise<void> {
+/**
+ * An install without a cap reported a cost, whatever the amount: it is not free. A mark ends, and the note keeps it from being set again,
+ * also where the total of the install rounds the amount away. Best effort, never thrown: an amount the total can hold closes the install too.
+ */
+export async function noteConnectorCost(tenantId: string, installId: string, connectorSlug: string, costUsd: number): Promise<void> {
   await tenantTx(async tx => {
-    const { count } = await tx.tenantConnector.updateMany({ where: { id: installId, tenantId, markedFree: true }, data: { markedFree: false } });
-    if (count > 0) await tx.activityLog.create({ data: {
+    const where = { id: installId, tenantId };
+    const { count } = await tx.tenantConnector.updateMany({ where: { ...where, markedFree: true }, data: { markedFree: false, costReported: true } });
+    if (count === 0) return void await tx.tenantConnector.updateMany({ where: { ...where, costReported: false }, data: { costReported: true } });
+    await tx.activityLog.create({ data: {
       tenantId, actor: "system", action: "marketplace.free_mark", resource: "tenant_connector", resourceId: installId,
-      details: { slug: connectorSlug, markedFree: false, costUsd },
+      // null: something was reported that no amount can be read from.
+      details: { slug: connectorSlug, markedFree: false, costUsd: costUsd > 0 ? costUsd : null },
     } });
-  }).catch((err: unknown) => logger.error({ slug: connectorSlug, err: err instanceof Error ? err.name : "unknown" }, "The mark as free could not be ended"));
+  }).catch((err: unknown) => logger.error({ slug: connectorSlug, err: err instanceof Error ? err.name : "unknown" }, "The reported cost of a connector could not be noted"));
 }

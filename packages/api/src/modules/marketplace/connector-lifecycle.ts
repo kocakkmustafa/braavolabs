@@ -42,10 +42,10 @@ export function isToolInScope(scopes: string[] | null | undefined, remoteToolNam
 }
 
 /** Strip secret material from an install row before it leaves the API. The mark as free has an answer of its own (free-mark.ts). */
-export function toInstalledView<T extends { encryptedCredentials?: unknown; markedFree?: unknown }>(
+export function toInstalledView<T extends { encryptedCredentials?: unknown; markedFree?: unknown; costReported?: unknown }>(
   install: T,
-): Omit<T, "encryptedCredentials" | "markedFree"> {
-  const { encryptedCredentials: _omit, markedFree: _mark, ...rest } = install;
+): Omit<T, "encryptedCredentials" | "markedFree" | "costReported"> {
+  const { encryptedCredentials: _omit, markedFree: _mark, costReported: _cost, ...rest } = install;
   return rest;
 }
 

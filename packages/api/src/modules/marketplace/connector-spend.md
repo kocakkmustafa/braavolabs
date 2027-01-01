@@ -73,9 +73,12 @@ Nobody knows before its first bill that a connector without a cap costs money. S
 - **With a cap** everything above holds unchanged; the mark is not looked at and cannot be set.
 - **Setting it** names the version of the install that was seen (`accountRevision`, 409 `CONNECTOR_CHANGED` when it is another one) and is written to
   `activity_log` as `marketplace.free_mark`. It is refused with 409 `CONNECTOR_COSTS_MONEY` when there is a cap or a reported cost.
-- **It ends** when the connector is connected again, when a refresh brings other tool names, and with the first cost it reports.
-- **Not covered:** the first bill of a connector marked by mistake. It is recorded (`mcp.cost.unpriced`), the install is closed, and the amount does not
-  count against the limits. The text beside the button says so. A connector that bills without reporting it is never detected.
+- **It ends** when the connector is connected again, when a refresh brings other tool names, and with the first cost it reports. While the switch
+  is on, `_meta.costUsd` and `meta.costUsd` of an install without a cap are both read, whatever `MCP_SPEND_PARITY` says. Any report but zero counts,
+  also a small one that the total rounds away and one that is no amount (a text, a negative number). `tenant_connectors.cost_reported` keeps it:
+  such an install cannot be marked again, also not after it is connected anew; only a cap opens it.
+- **Not covered:** the first bill of a connector marked by mistake. It is recorded (`marketplace.free_mark` with the amount, and with
+  `MCP_SPEND_PARITY` also `mcp.cost.unpriced`), the install is closed, and the amount does not count against the limits. The text beside the button says so. A connector that bills without reporting it is never detected.
 - Setting or ending a mark changes the install row, so MCP bindings of that install must be issued again (fails closed).
 
 Order: switch on with the same value for API, worker and issuer process; mark the free connectors; only then `PROVIDER_SPEND_CAP`. Where the

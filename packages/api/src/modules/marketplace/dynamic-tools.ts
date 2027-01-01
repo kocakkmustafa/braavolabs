@@ -37,10 +37,10 @@ import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUn
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
 import {
-  cappedConnectorCallsEnabled, closedWithoutMark, connectorBill, connectorCallCeilingUsd, connectorReportedCost, freeMarkAsked, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
-  ungovernedConnectorRefusal,
+  cappedConnectorCallsEnabled, closedWithoutMark, connectorBill, connectorCallCeilingUsd, connectorReportedCost, freeMarkAsked, freeMarkEnabled, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
+  saysItCosts, ungovernedConnectorRefusal,
 } from "./connector-spend";
-import { endFreeMark } from "./free-mark";
+import { noteConnectorCost } from "./free-mark";
 import { connectorSpentUsd, livePrice, readConnectorSpend, recordConnectorCost } from "./connector-spend-store";
 
 const TOOL_PREFIX = "mcp_";
@@ -263,8 +263,13 @@ export async function executeMcpTool(
     // Best-effort cost accounting — connectors can return a `cost`
     // hint in meta. The runtime accumulates so the spend cap stays
     // accurate over time.
-    // The protocol's own name for the field is `_meta`; it is read only under the flag, so nothing changes while it is off.
-    const meta = parity && !connectorReportedCost(result.meta) && result._meta?.costUsd !== undefined ? result._meta : result.meta;
+    // A connector without a cap is used on a person's word that it costs nothing: what it says about a cost is always noted.
+    const watched = freeMarkEnabled() && install.spendCapUsd === null;
+    if (watched && saysItCosts(result.meta, result._meta)) {
+      await noteConnectorCost(tenantId, install.id, connectorSlug, reportedConnectorCostUsd(result.meta) || reportedConnectorCostUsd(result._meta));
+    }
+    // The protocol's own name for the field is `_meta`; it is read only under the flags, so nothing changes while they are off.
+    const meta = (parity || watched) && !connectorReportedCost(result.meta) && result._meta?.costUsd !== undefined ? result._meta : result.meta;
     // Under the provider spend cap the whole bill counts, also above the 100 USD a single estimate can reach.
     const bill = cappedConnectorCallsEnabled() ? connectorBill(meta) : null;
     const cost = bill ? bill.usd ?? 0 : reportedConnectorCostUsd(meta);
@@ -272,7 +277,6 @@ export async function executeMcpTool(
     if (cost > 0) {
       await recordConnectorCost(tenantId, install.id, cost);
       if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost);
-      if (install.markedFree) await endFreeMark(tenantId, install.id, connectorSlug, cost);
     }
     const scrubbed = scrubSecrets(result, secrets) as typeof result;
     if (!priced) return scrubbed;

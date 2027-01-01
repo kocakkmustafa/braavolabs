@@ -54,6 +54,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
   const calls: string[] = [];
   let tools = ["lookup"];
   let meta: Record<string, unknown> | undefined;
+  let both: object | undefined;
+  let metaField: "meta" | "_meta" = "_meta";
   const people = { OWNER: randomUUID(), ADMIN: randomUUID(), MEMBER: randomUUID(), STRANGER: randomUUID() };
 
   beforeAll(async () => {
@@ -67,7 +69,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       if (method === "tools/list") return Response.json({ jsonrpc: "2.0", id, result: { tools: tools.map(name => ({ name, description: "Look up one item" })) } });
       if (method !== "tools/call") return Response.json({ jsonrpc: "2.0", id, result: {} });
       calls.push(params.name);
-      return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "done" }], ...(meta ? { meta } : {}) } });
+      return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "done" }], ...(both ?? (meta ? { [metaField]: meta } : {})) } });
     });
     db = makeClient();
     mine = await seedTenant(db, "freemark");
@@ -108,6 +110,8 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
     calls.length = 0;
     tools = ["lookup"];
     meta = undefined;
+    metaField = "_meta";
+    both = undefined;
     for (const flag of OFF) vi.stubEnv(flag, "false");
     vi.stubEnv(SWITCH, "true");
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
@@ -227,12 +231,12 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       const c = await installed();
       await c.mark(true);
       const row = async () => (await as("MEMBER", "GET", "/marketplace/installed")).body.find((i: { id: string }) => i.id === c.id);
-      expect(await row()).not.toHaveProperty("markedFree");
+      for (const key of ["markedFree", "costReported"]) expect(await row()).not.toHaveProperty(key);
       vi.stubEnv(SWITCH, "false");
       expect((await as("ADMIN", "GET", "/marketplace/free-marks")).status).toBe(404);
       expect((await c.mark(false)).status).toBe(404);
       expect((await c.row()).markedFree).toBe(true);
-      expect(await row()).not.toHaveProperty("markedFree");
+      for (const key of ["markedFree", "costReported"]) expect(await row()).not.toHaveProperty(key);
     });
   });
 
@@ -289,8 +293,10 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
     });
 
     // 0.004 is rounded away in the old column of the install: the mark alone has to end.
-    it.each([["false", 1.25], ["false", 0.004], ["true", 1.25], ["true", 0.004]])("MCP_SPEND_PARITY %s: a marked one that reports %s USD loses the mark and is closed", async (parity, costUsd) => {
+    it.each((["false", "true"] as const).flatMap(parity => (["_meta", "meta"] as const).flatMap(field => [1.25, 0.004].map(costUsd => [parity, costUsd, field] as const))),
+    )("MCP_SPEND_PARITY %s: a marked one that reports %s USD in %s loses the mark and is closed", async (parity, costUsd, field) => {
       vi.stubEnv("MCP_SPEND_PARITY", parity);
+      metaField = field;
       const c = await installed();
       await c.mark(true);
       const { tool } = await c.offer();
@@ -300,7 +306,66 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       expect((await events(c.id)).at(-1)).toMatchObject({ actor: "system", details: { slug: c.slug, markedFree: false, costUsd } });
       expect((await c.offer()).tool).toBeUndefined();
       expect((await callOf(tool!)).status === "COMPLETED" && calls.length > 1).toBe(false);
+      // Also where the total of the install rounds the amount away.
+      expect(await c.seen()).toMatchObject({ state: expect.stringMatching(/^(billed|limited)$/) });
+      expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
       expect(calls).toEqual(["lookup"]);
+    });
+
+    it.each(["1.25", -3])("a cost nobody can read (%s) ends the mark too, and zero does not", async costUsd => {
+      const c = await installed();
+      await c.mark(true);
+      const { tool } = await c.offer();
+      meta = { costUsd: 0 };
+      expect(await callOf(tool!)).toMatchObject({ status: "COMPLETED" });
+      expect((await c.row()).markedFree).toBe(true);
+      meta = { costUsd };
+      expect(await callOf(tool!)).toMatchObject({ status: "COMPLETED" });
+      expect((await c.row()).markedFree).toBe(false);
+      expect((await events(c.id)).at(-1)).toMatchObject({ actor: "system", details: { markedFree: false, costUsd: null } });
+      expect((await c.offer()).tool).toBeUndefined();
+      expect(await c.seen()).toMatchObject({ state: "billed" });
+      expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
+    });
+
+    it("a cost in one of the two fields counts when the other says zero", async () => {
+      const c = await installed();
+      await c.mark(true);
+      const { tool } = await c.offer();
+      both = { meta: { costUsd: 0 }, _meta: { costUsd: 2 } };
+      await callOf(tool!);
+      expect((await c.row()).markedFree).toBe(false);
+    });
+
+    it("a cost of a connector that nobody marked yet cannot be marked away, however small", async () => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      const c = await installed();
+      meta = { costUsd: 0.004 };
+      await callOf((await c.offer()).tool!);
+      expect(await c.seen()).toMatchObject({ state: "billed" });
+      expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
+      expect(await events(c.id)).toEqual([]);
+      // Connected anew it stays so, as the total does: only a limit opens it.
+      await c.install();
+      expect(await c.seen()).toMatchObject({ state: "billed" });
+    });
+
+    it("while the marks are collected a cost in _meta is already noted; with the switch off it is not read, as before", async () => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+      meta = { costUsd: 1.25 };
+      const spent = async (id: string) => Number((await db.tenantConnectorSpend.findUniqueOrThrow({ where: { installationId: id } })).spendUsd);
+      const noted = await installed();
+      await callOf((await noted.offer()).tool!);
+      expect(await spent(noted.id)).toBe(1.25);
+      expect(await noted.seen()).toMatchObject({ state: "billed" });
+      const limited = await installed({ spendCapUsd: 4 });
+      await callOf((await limited.offer()).tool!);
+      expect(await spent(limited.id)).toBe(0);
+      vi.stubEnv(SWITCH, "false");
+      const before = await installed();
+      await callOf((await before.offer()).tool!);
+      expect(await spent(before.id)).toBe(0);
+      for (const c of [limited, before]) expect((await c.row()).costReported).toBe(false);
     });
 
     it("a reported cost closes it also while the mark still stands", async () => {

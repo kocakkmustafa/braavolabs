@@ -1,5 +1,5 @@
--- The mark as free of an installed connector (migration 20270101100000_connector_free_mark): no install has it by itself, and the
--- column follows the tenant policy of tenant_connectors. Rolled back.
+-- The mark as free of an installed connector (migration 20270101100000_connector_free_mark): no install has it or the note of a cost by itself, and the
+-- columns follow the tenant policy of tenant_connectors. Rolled back.
 \set ON_ERROR_STOP on
 BEGIN;
 \ir _helpers.sql
@@ -14,6 +14,9 @@ INSERT INTO connectors (id, slug, name, vendor, description, mcp_server_url, upd
 INSERT INTO tenant_connectors (id, tenant_id, connector_id, encrypted_credentials, updated_at) VALUES ('rls-i-a', 'rls-ta', 'rls-k', 'x', now());
 
 SELECT is((SELECT marked_free FROM tenant_connectors WHERE id = 'rls-i-a'), false, 'an install written without it is not marked');
+SELECT is((SELECT cost_reported FROM tenant_connectors WHERE id = 'rls-i-a'), false, 'nor has it reported a cost');
+SELECT is(pg_temp.n('rls-tb', $q$update tenant_connectors set cost_reported = true where id = 'rls-i-a'$q$, m), '0',
+  'another tenant cannot note a cost (' || m || ')') FROM modes ORDER BY m;
 SELECT is(pg_temp.n('rls-tb', $q$update tenant_connectors set marked_free = true where id = 'rls-i-a'$q$, m), '0',
   'another tenant cannot mark it (' || m || ')') FROM modes ORDER BY m;
 SELECT is(pg_temp.n('rls-ta', $q$update tenant_connectors set marked_free = true where id = 'rls-i-a'$q$, m), '1',

@@ -60,6 +60,11 @@ export function closedWithoutMark(install: { spendCapUsd?: unknown; markedFree?:
   return freeMarkAsked(env) && finitePositive(install.spendCapUsd) === null && !(install.markedFree === true && spentUsd === 0);
 }
 
+/** Does an answer say, in either of its two fields, that the call was not free? What nobody can read (a text, a negative) is no proof of free. */
+export function saysItCosts(...metas: (Record<string, unknown> | undefined)[]): boolean {
+  return metas.some(meta => (meta?.costUsd ?? 0) !== 0);
+}
+
 function finitePositive(v: unknown): number | null {
   const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : v && typeof v === "object" ? Number(String(v)) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;
