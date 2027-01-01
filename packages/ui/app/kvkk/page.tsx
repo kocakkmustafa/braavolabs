@@ -168,8 +168,9 @@ export default function KvkkPage() {
       </main>
 
       {/* ── Footer ──────────────────────────────────────────── */}
-      <footer>
-        <div className="bv-divider" />
+      {/* A named part of the page; the divider keeps its place before the columns. */}
+      <section aria-label={t("static.common.legalNavigation.legal")}>
+        <footer className="bv-divider" />
         <div className="max-w-[1100px] mx-auto px-6 md:px-10 py-10 grid grid-cols-2 md:grid-cols-4 gap-8">
           <div className="col-span-2 md:col-span-1">
             <Link href="/" className="flex items-center gap-2.5 mb-3">
@@ -204,7 +205,7 @@ export default function KvkkPage() {
             </div>
           </div>
         </div>
-      </footer>
+      </section>
     </div>
   );
 }
