@@ -441,6 +441,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   }
   const proposals = (runId: string) => db.run.findMany({ where: { tenantId: seed.tenantId, id: { startsWith: "pca_" },
     input: { path: ["computerAction", "parentRunId"], equals: runId } }, include: { steps: { orderBy: { stepIndex: "asc" } } }, orderBy: { createdAt: "asc" } });
+  /** What the page of the run lists for it (computer-steps.ts): kind, length of a text, end. */
+  const listed = async (runId: string) => ((await (await import("../computer-steps")).computerSteps(seed.tenantId, { id: runId, pipelineId: seed.pipelineId })).computerSteps?.steps ?? [])
+    .map(l => [l.kind, ...(l.characters === undefined ? [] : [l.characters]), l.result]);
 
   it("click, text, key and scroll: each is read and signed on its own, done once, and the agent goes on", async () => {
     const did = await computer();
@@ -482,6 +485,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(runs.map(x => [x.status, x.ownerUserId, x.steps.map(s => s.status)])).toEqual([
       ["COMPLETED", account.userId, ["COMPLETED", "COMPLETED"]], ...Array(3).fill(["COMPLETED", account.userId, ["COMPLETED"]])]);
     expect(runs.every(x => x.steps.every(s => s.reasoning))).toBe(true);
+    expect(await listed(runId)).toEqual([["click", "sent"], ["type", [...actions.type.text].length, "sent"], ["key", "sent"], ["scroll", "sent"]]);
     // In front nobody looked at what the app did with it: neither the agent, the step nor the audit says "done".
     expect(results.every(x => /was not checked/.test(x.message) && !/^Done/.test(x.message))).toBe(true);
     expect(runs.map(x => x.steps.at(-1)!)).toMatchObject(Array(4).fill({ reasoning: expect.stringMatching(/^Sent\./), output: { executor: { reaction: "not-checked" } } }));
@@ -507,6 +511,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     await ended;
     // There the computer settles a click, keys and a scroll only after the app showed the change. A text shows none.
     expect(results.map(x => x.status)).toEqual(["done", "sent", "done", "done"]);
+    expect((await listed(runId)).map(l => l.at(-1))).toEqual(["done", "sent", "done", "done"]);
     const runs = await proposals(runId);
     expect(runs.map(x => [x.status, x.steps.at(-1)!.output, x.steps.at(-1)!.reasoning.split(".")[0]])).toEqual(["Done", "Sent", "Done", "Done"].map(word =>
       ["COMPLETED", word === "Sent" ? { executor: { reaction: "not-checked" } } : null, word]));
@@ -603,6 +608,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
     expect(seen).toHaveLength(3);
     expect(did).toMatchObject([{ op: "key" }]);
     expect((await proposals(runId)).map(x => x.status)).toEqual(["CANCELLED", "CANCELLED", "COMPLETED"]);
+    expect((await listed(runId)).map(l => [l[0], l.at(-1)])).toEqual([["type", "declined"], ["click", "declined"], ["key", "sent"]]);
   }, 180_000);
 
   it("Stop in the middle: a yes that comes after it does nothing", async () => {
@@ -683,11 +689,12 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
   it("handed over and never settled: unknown, and nothing more is asked in that run until it is settled", async () => {
     const did = await computer({ settle: false });
     person(() => "APPROVED");
-    const { ended, results } = await agentAsks([actions.key, actions.scroll], async r => {
+    const { runId, ended, results } = await agentAsks([actions.key, actions.scroll], async r => {
       if (r.length === 1) expect(r[0].status).toBe("unknown");
     });
     await ended;
     expect(results.map(x => x.status)).toEqual(["unknown", "unknown"]);
+    expect(await listed(runId)).toEqual([["key", "unknown"]]);
     expect(did).toHaveLength(1);
   }, 180_000);
 
@@ -1220,6 +1227,9 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
       expect(text, to).not.toContain(me!.computerId);
       expect(text, to).not.toContain(typed);
       if (to.endsWith(a.runId)) expect(text).toContain("kept");
+      expect(text, to).not.toContain("Merhaba");
+      if (to.endsWith(a.runId)) expect(JSON.parse(text).computerSteps.steps).toEqual([{ id: p.id, step: "write", kind: "type", app, characters: [...actions.type.text].length,
+        at: p.createdAt.toISOString(), endedAt: null, result: "waiting" }]);
     }
     const { buildPlaintextBundle } = await import("../../license/license.router");
     for (const id of [seed.pipelineId, undefined]) {
@@ -1847,6 +1857,7 @@ describe.skipIf(!ready)("an agent asks for actions on its owner's computer", () 
         [{ app, op: "picture" }, { runId: a.runId, window, number, provider: "ANTHROPIC" }]));
       const rows = await proposals(a.runId);
       expect(rows.map(x => x.status)).toEqual(["COMPLETED", "COMPLETED", "COMPLETED"]);
+      expect((await listed(a.runId)).map(l => [l[0], l.at(-1)])).toEqual([["look", "looked"], ["type", "sent"], ["look", "looked"]]);
       expect(rows.every(x => x.steps.every(s => s.reasoning))).toBe(true);
       const ids = [a.runId, ...rows.map(x => x.id)];
       const written = JSON.stringify([

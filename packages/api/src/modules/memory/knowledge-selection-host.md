@@ -61,7 +61,12 @@ returned: UTF-8 text, `.txt` or `.md`, at most 65536 bytes, no NUL.
    `{ "companyId": "<id>", "query": "<1..256 chars>", "content": text }` →
    `200 { "text": "<one matching line>", "citation": { "documentId", "line" } }`
    or `404` (miss or ended; the desktop cannot tell which and must not retry
-   with other text).
+   with other text). `"uncertain": true` stands beside `text` when the line does
+   not hold every word that matters in the question, or when another line holds
+   them as well. The desktop must say so next to the line, for example "This line
+   may not answer your question". Without the field every such word is on this
+   line and on no other. That is a comparison of words, not a proof: "Who sold
+   the house?" finds "The house was sold in 2014".
 6. To stop: `doc.revoke()` and `DELETE /<documentId>` → `204` or `404`.
    Also on window close, sign-out, company switch and when the OS permission
    query is no longer `granted`.

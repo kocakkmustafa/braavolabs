@@ -2,7 +2,7 @@
  * EKP-08 c end to end: real Postgres, real BullMQ worker, the real runner, executor, step gate and reviewer routes.
  * Only the model loop and push are replaced. Runs as the schema owner and, in CI's second pass, as aicos_app.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { signedApproval } from "@braavo/core";
 import type { PrismaClient } from "@prisma/client";
@@ -150,6 +150,8 @@ d("ordered review in a real sequential run", () => {
     const { status, body: card } = await read(user, runId);
     expect(status).toBe(200);
     const payload = card.sign[decision];
+    // What every card to sign brings, unless its review is from before version 4: the text the signed hash is made of.
+    if (card.signedText) expect("v1:" + textHash(card.signedText.text)).toBe(payload.actionHash);
     const signature = Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.get(user)!.privateKey,
       new TextEncoder().encode(signedApproval.signingInput(payload)!))).toString("base64url");
     const envelope = { protocol: "braavo.signed-approval", version: 1, algorithm: "ES256", payload, signature };
@@ -159,6 +161,7 @@ d("ordered review in a real sequential run", () => {
     const body = await sign(user, runId, decision);
     return { body, res: await http(user, `/${runId}/decide`, body) };
   }
+  const textHash = (text: string) => createHash("sha256").update("ordered-review.v4\n" + text).digest("hex");
   /** What the executor holds when it reaches the second step of the plan. */
   async function held(runId: string) {
     const prior = await db.runStep.findFirstOrThrow({ where: { runId, stepIndex: 0, status: "COMPLETED", run: { tenantId: seed.tenantId } } });
@@ -216,6 +219,48 @@ d("ordered review in a real sequential run", () => {
     await resume(runId);
     expect((await run(runId)).status).toBe("WAITING_APPROVAL");
     expect(ran).toEqual(["draft", "publish", "report"]);
+  }, 90_000);
+
+  it("a review issued before version 4 keeps its hash until it is spent; the next one of the step brings its text", async () => {
+    const { loadReviewContent, reviewHashV3 } = await import("../ordered-review");
+    const { currentReviewScope } = await import("../ordered-review-gate");
+    const { tenantTx } = await import("../../../lib/db");
+    const runId = await start();
+    const issued = (await review(runId))!;
+    expect((await read(first, runId)).body.signedText).toEqual({ version: 4, text: expect.any(String) });
+    // As the release before wrote it.
+    const old = await runWithTenant(seed.tenantId, () => tenantTx(async tx => {
+      const { scope } = await currentReviewScope(tx, seed.tenantId, runId, 1);
+      return reviewHashV3((await loadReviewContent(tx, seed.tenantId, scope)).content);
+    }));
+    expect(old).not.toBe(issued.actionHash);
+    await db.orderedStepReview.updateMany({ where: { tenantId: seed.tenantId, runId }, data: { actionHash: old } });
+
+    const { body: card } = await read(first, runId);
+    expect(card).toMatchObject({ signedText: null, sign: { APPROVED: { actionHash: "v1:" + old } } });
+    expect((await http(first, `/${runId}/view`)).body).toMatchObject({ outdated: false, myTurn: true });
+    // It is held to what it covers as before.
+    const signed = await sign(first, runId);
+    await setWriter({ systemPrompt: "other" });
+    expect((await read(first, runId)).status).toBe(404);
+    expect((await http(first, `/${runId}/decide`, signed)).status).toBe(409);
+    await setWriter({ systemPrompt: "s" });
+    expect((await decide(first, runId)).res.status).toBe(200);
+    let cut = true;
+    during.publish = async () => { if (cut) { cut = false; throw new Error("cut"); } };
+    expect((await decide(second, runId)).res).toMatchObject({ status: 200, body: { closed: true, resumed: true } });
+    await ended(runId, "FAILED");
+    expect(ran).toEqual(["draft", "publish"]);
+    expect(await review(runId)).toMatchObject({ actionHash: old, decisions: [{}, {}, { consumedAt: expect.any(String) }] });
+
+    await setRun(runId, { deadline: new Date(Date.now() + 3600_000), completedAt: null });
+    await resume(runId);
+    const { body: next } = await read(first, runId);
+    expect(next).toMatchObject({ attempt: 2, signedText: { version: 4 } });
+    expect("v1:" + textHash(next.signedText.text)).toBe(next.sign.APPROVED.actionHash);
+    for (const user of [first, second]) expect((await decide(user, runId)).res.status).toBe(200);
+    await ended(runId, "COMPLETED");
+    expect(ran).toEqual(["draft", "publish", "publish", "report"]);
   }, 90_000);
 
   it("a rejection cancels the run and the step never runs", async () => {
@@ -835,6 +880,10 @@ d("ordered review in a real sequential run", () => {
     expect(card.input.text).toHaveLength(20_000);
     expect(card.input.length).toBeGreaterThan(25_000);
     expect(card.memory[0].text).toContain("the facts");
+    // The signed text names the whole of a cut value; only the card to sign has it.
+    expect(JSON.parse(card.signedText.text)).toMatchObject({ runId, stepIndex: 2, attempt: 1, inputFrom: ["draft"], step: card.step, agent: card.agent,
+      input: { sha256: card.input.sha256 }, memory: [{ key: "facts", sha256: card.memory[0].sha256 }] });
+    expect((await http(first, `/${runId}/view`)).body).not.toHaveProperty("signedText");
     const signed = await sign(first, runId);
 
     // The part of a long text that is not shown is covered too.
@@ -878,6 +927,11 @@ d("ordered review in a real sequential run", () => {
       expect(card.connectors).toEqual([{ name, title: "Notes", description: "Sends a note", server: "https://mcp.example.invalid",
         parameters: expect.objectContaining({ text: JSON.stringify(tool.inputSchema, null, 2), cut: false, redacted: false }) }]);
       expect(JSON.stringify(card)).not.toMatch(/pass|hidden/);
+      // What is hidden of an address cannot be tried against the signed text either.
+      const { loadConnectors } = await import("../ordered-review-content");
+      const [whole] = await loadConnectors(db, seed.tenantId, [name]);
+      for (const digest of [whole.digest, createHash("sha256").update("http://ollama.example.invalid:1234/v1").digest("hex")]) expect(card.signedText.text).not.toContain(digest);
+      expect(JSON.parse(card.signedText.text)).toMatchObject({ models: { providers: [{ address: { hmac: expect.any(String) } }] }, connectors: [{ name, source: { hmac: expect.any(String) } }] });
       const signed = await sign(first, runId);
       const changes: Array<[() => Promise<unknown>, () => Promise<unknown>]> = [
         [() => model("LMSTUDIO", { fallbackOrder: 1 }), () => db.userAIConfig.deleteMany({ where: { tenantId: seed.tenantId, provider: "LMSTUDIO" } })],
@@ -1306,6 +1360,7 @@ d("ordered review in a real sequential run", () => {
     const { body: card } = await read(first, created.id);
     expect(card.input).toMatchObject({ redacted: true, sha256: null });
     expect(JSON.stringify(card)).not.toContain(typed);
+    expect(JSON.parse(card.signedText.text).input).toEqual({ hmac: expect.any(String), shown: { sha256: expect.any(String) } });
     await setRun(created.id, { input: effect(other) });
     expect((await read(first, created.id)).status).toBe(404);
     await setRun(created.id, { input: effect(typed) });

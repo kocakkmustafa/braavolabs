@@ -86,6 +86,7 @@ import { errorReasonField, withStepReasons } from "../spend-cap/refusal-reason";
 import { readRefusalMarks } from "../spend-cap/refusal-mark";
 import { runSpendStop } from "../spend-cap/spend-stop";
 import { toPublicRun } from "./public-run";
+import { computerSteps } from "./computer-steps";
 import { targetField } from "./computer-target";
 import { notTheirComputer } from "./computer-task";
 import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
@@ -283,7 +284,9 @@ runRouter.get("/:id", async (req, res, next) => {
     // MAL-02: the cost limit a person approved before the start; null = no recorded consent.
     const consent = runCostConsentEnabled() ? { costConsent: await readRunCostConsent(req.auth!.tenantId, run.id) } : {};
     const waitingFor = await milestoneWaitedFor(run, req.auth!.tenantId); // AJS-09: absent unless the run waits for a milestone's record
-    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error, marks, { paid: Number(run.costUsd ?? 0) > 0 }), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
+    const onComputer = await computerSteps(req.auth!.tenantId, run); // BIL-08: absent unless a step asked for something on a computer
+    if (onComputer.computerSteps) res.set("Cache-Control", "private, no-store");
+    res.json({ ...toPublicRun(publicRun(run)), ...errorReasonField(run.error, marks, { paid: Number(run.costUsd ?? 0) > 0 }), ...(waitingFor ? { waitingFor } : {}), ...target, ...consent, ...session, ...(receipts ? { receiptUsage: receipts } : {}), ...host, ...settlement, ...labels?.(run.id), steps, ...onComputer, approvals: run.approvals.map(runDetailApproval), pipeline: { ...publicPipeline(run.pipeline), company: toPublicCompany(run.pipeline.company) }, companyId, spendStop });
   } catch (err) { next(err); }
 });
 

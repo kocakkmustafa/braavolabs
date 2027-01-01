@@ -60,6 +60,9 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
     await expect(act(owner, await setup([first, first]))).rejects.toThrow();
     await expect(act(owner, await setup([first], first))).rejects.toThrow();
 
+    // The hash is compared with what the step would get now, whoever computed it.
+    await expect(act(owner, { ...await setup(), actionHash: "0".repeat(64) })).rejects.toThrow("Ordered review unavailable");
+
     // Trusted cursor: resume_cursor must agree with recorded execution.
     const later = await setup([first], owner, 2, 1);
     await expect(act(owner, later)).rejects.toThrow();
@@ -164,7 +167,7 @@ it.skipIf(!hasTestDb)("serializes signed named decisions on a trusted cursor and
 
     for (const scenario of ["reject", "cancel", "expire", "remove", "edit", "advance"]) {
       const request = await setup();
-      const raw = { ...unsigned, runId: request.runId, challenge: (await act(owner, request)).challenge, decision: "REJECTED" };
+      const raw = { ...unsigned, runId: request.runId, actionHash: request.actionHash, challenge: (await act(owner, request)).challenge, decision: "REJECTED" };
       const reject = await sign(raw, k(first));
       const where = { id: request.runId, tenantId };
       if (scenario === "reject") {

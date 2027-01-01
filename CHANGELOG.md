@@ -10,10 +10,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
   App Store or Google Play returns with a purchase is compared with the workspace and the person: another
   account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic
-  check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. Ends and
-  refunds are always applied, and a purchase without a token is handled as before. OFF by default; the phone app
-  sends the token behind its own switch. A chain that another workspace holds answers that same 409 under the
-  restricted database role too. No migration.
+  check, the quiet restore and a review by hand extend a plan only for a purchase of that workspace. An App
+  Store chain that goes on for another workspace is read in the App Store's history too: a refund of the first
+  buyer's own paid time ends it, a refund that is taken back gives it back, the end of the other purchase leaves it
+  alone, and once it is over a new plan can be bought at once. A purchase without a token is handled as before. OFF
+  by default; the phone app sends the token behind its own switch. A chain that another workspace holds answers that
+  same 409 under the restricted database role too. No migration.
 
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
@@ -48,6 +50,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
 
+- **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
+  adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
+  holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
+
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
   1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
   are filled by a consolidation. A new agent or provider setting that names no model gets
@@ -78,6 +84,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
+  `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
+  card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
+  `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that
@@ -95,6 +106,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
+  steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
+  length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
+  computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
 
 - **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
   `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the
@@ -102,6 +117,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `GET /api/v1/media/assets/:id`; the agent gets its id. `generate_video` asks Runway for `gen4_turbo`, 2 to 10 seconds, and needs
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
+
+- **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
+  The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
+  agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
+  0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
+  as off. The tool stays closed for every plan. No migration.
 
 ## 2026-07-18
 

@@ -476,7 +476,7 @@ const server = app.listen(env.API_PORT, env.API_HOST, () => {
   initSubscriptionEndSweeper(); // ends web subscriptions of deleted accounts that the provider has not confirmed yet
   initHoldSettlement(); // MAL-01: closes stale open holds at their worst case; with PROVIDER_SPEND_CAP off it only looks while none is open
   initConversationSweep(); // EK1-04: no-op unless the conversation flags are on; closes conversations idle for 7 days
-  initMediaSweep(); // deletes pictures agents made once their 30 days are over
+  initMediaSweep(); // deletes pictures and sounds agents made once their 30 days are over
   initApprovalCleanup(); // ENT-03: no-op unless SKILL_INSTALL_APPROVAL_CLEANUP=true; deletes install approvals 30 days after their expiry
 
   // Initialize the external-automation poller (30s tick) — mirrors connected

@@ -1076,6 +1076,8 @@ html.light .bv-btn-ghost:hover { border-color: rgba(0, 104, 128, 0.30); backgrou
   border: 1px solid rgba(255,77,77, 0.25);
 }
 .bv-btn-danger:hover { background: rgba(255,77,77, 0.18); }
+/* The bright red does not read on a light panel. */
+html.light .bv-btn-danger { color: var(--color-error); }
 .bv-btn-sm   { padding: 6px 12px; min-height: 30px; font-size: 12px; border-radius: 10px; }
 .bv-btn-icon { padding: 8px; min-height: 36px; min-width: 36px; }
 /* A button that does nothing looks like one, in every variant; an inline style of the page still wins.

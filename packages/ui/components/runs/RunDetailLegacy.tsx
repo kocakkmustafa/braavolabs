@@ -40,6 +40,7 @@ import RunPlace from "../RunPlace";
 import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
 import { RefusalText } from "../RefusalText";
+import ComputerSteps from "./ComputerSteps";
 
 interface RunDetail {
   id: string;
@@ -443,6 +444,8 @@ export default function RunDetailPage() {
                     </ol>
                   )}
                 </section>
+
+                <ComputerSteps run={run} />
 
                 {/* Cross-model handoff (E3/T8) — request a handoff or, when an
                     OPEN ledger exists, continue the run on another provider.

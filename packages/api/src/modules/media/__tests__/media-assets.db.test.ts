@@ -12,13 +12,16 @@ bindEnvToTestDb();
 const DAY = 24 * 60 * 60 * 1000;
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("a made-up picture")]);
 
-describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent made (Postgres, Redis)", () => {
+const MP3 = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.from("a made-up sound")]);
+
+describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures and sounds an agent made (Postgres, Redis)", () => {
   let db: PrismaClient;
   let server: Server;
   let base = "";
   let mine: Seed;
   let theirs: Seed;
   let keepPicture: typeof import("../media-assets").keepPicture;
+  let keepSound: typeof import("../media-assets").keepSound;
   let deleteExpiredMedia: typeof import("../media-assets").deleteExpiredMedia;
 
   /** A person of the tenant, in the company when a role there is given. */
@@ -34,7 +37,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent ma
     db = makeClient();
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     vi.stubEnv("JWT_SECRET", randomUUID() + randomUUID());
-    ({ keepPicture, deleteExpiredMedia } = await import("../media-assets"));
+    ({ keepPicture, keepSound, deleteExpiredMedia } = await import("../media-assets"));
     const { mediaRouter } = await import("../media.router");
     const { errorHandler } = await import("../../../middleware/error");
     const app = express();
@@ -89,10 +92,34 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures an agent ma
     expect(await keepPicture(mine, b64(Buffer.concat([JPEG, Buffer.alloc(10 * 1024 * 1024 - JPEG.length)])))).toMatchObject({ sizeBytes: 10 * 1024 * 1024 });
   });
 
+  it("a kept sound is opened by the members of its company, unchanged, for 30 days, and by nobody else", async () => {
+    const kept = (await keepSound(mine, MP3))!;
+    expect(kept).toMatchObject({ mime: "audio/mpeg", sizeBytes: MP3.length });
+    expect(Math.abs(kept.expiresAt.getTime() - Date.now() - 30 * DAY)).toBeLessThan(5 * 60_000);
+    const res = await open(kept.mediaId, await bearer(mine, "MEMBER"));
+    expect([res.status, res.headers.get("content-type"), res.headers.get("x-content-type-options")]).toEqual([200, "audio/mpeg", "nosniff"]);
+    expect(Buffer.from(await res.arrayBuffer()).equals(MP3)).toBe(true);
+    expect((await open(kept.mediaId)).status).toBe(401);
+    expect((await open(kept.mediaId, await bearer(mine))).status).toBe(404);
+    expect((await open(kept.mediaId, await bearer(theirs, "MEMBER"))).status).toBe(404);
+  });
+
+  it("keeps only an MP3 of at most 10 MB, with or without a tag before it, and only for a company of the workspace", async () => {
+    const count = () => db.mediaAsset.count({ where: { tenantId: { in: [mine.tenantId, theirs.tenantId] } } });
+    const before = await count();
+    for (const [what, bytes] of [["nothing", Buffer.alloc(0)], ["a page", Buffer.from("<html><script>alert(1)</script>")], ["an error", Buffer.from('{"detail":"x"}')],
+      ["a picture", JPEG], ["another layer", Buffer.from([0xff, 0xfd, 0x90, 0x00])], ["raw AAC", Buffer.from([0xff, 0xf1, 0x50, 0x80])],
+      ["too large", Buffer.concat([MP3, Buffer.alloc(10 * 1024 * 1024 + 1 - MP3.length)])]] as const) expect(await keepSound(mine, bytes), what).toBeNull();
+    expect(await keepSound({ tenantId: mine.tenantId, companyId: theirs.companyId }, MP3)).toBeNull();
+    expect(await count()).toBe(before);
+    expect(await keepSound(mine, Buffer.concat([Buffer.from("ID3"), MP3]))).toMatchObject({ sizeBytes: MP3.length + 3 });
+    expect(await keepSound(mine, Buffer.concat([MP3, Buffer.alloc(10 * 1024 * 1024 - MP3.length)]))).toMatchObject({ sizeBytes: 10 * 1024 * 1024 });
+  });
+
   it("the hourly pass deletes what is past its day, in every workspace, and nothing else", async () => {
     const ids: string[] = [];
     for (const seed of [mine, theirs]) for (const past of [true, false]) {
-      const { mediaId } = (await keepPicture(seed, JPEG.toString("base64")))!;
+      const { mediaId } = (past ? await keepSound(seed, MP3) : await keepPicture(seed, JPEG.toString("base64")))!;
       if (past) await db.mediaAsset.update({ where: { id: mediaId, tenantId: seed.tenantId }, data: { expiresAt: new Date(Date.now() - 1000) } });
       ids.push(mediaId);
     }
