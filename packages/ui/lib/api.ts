@@ -43,6 +43,8 @@ interface FetchOptions extends RequestInit {
   timeoutMs?: number;
   /** It costs money: the same press is paid once, also when its answer is lost (paid-once.ts). A text stands for the content where the body also carries a yes to a cost limit. */
   paid?: true | string;
+  /** The answer is a file, not JSON. */
+  file?: true;
 }
 
 export class ApiRequestError extends Error {
@@ -207,7 +209,7 @@ export async function apiFetch<T>(path: string, options: FetchOptions = {}): Pro
 export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions = {}): Promise<{ data: T; headers: Headers }> {
   const { paid, ...single } = options;
   if (paid) return payOnce(`${path}\n${paid === true ? options.body ?? "" : paid}`, id => apiFetchWithHeaders<T>(`${path}?once=${id}`, single), options.signal);
-  const { token, headers, signal, timeoutMs = 180_000, ...rest } = single;
+  const { token, headers, signal, timeoutMs = 180_000, file, ...rest } = single;
   const session = captureAuthSession();
   const requestLocale = activeRequestLocale();
   // A 401 under /auth/* is a real credential failure, except on the routes there that take the session.
@@ -272,7 +274,7 @@ export async function apiFetchWithHeaders<T>(path: string, options: FetchOptions
   }
 
   if (res.status === 204) return { data: undefined as T, headers: res.headers };
-  const data = await deadline.wait(res.json());
+  const data = await deadline.wait(file ? res.blob() as Promise<T> : res.json());
   assertSession(session);
   return { data, headers: res.headers };
   } finally { deadline.dispose(); }
@@ -556,6 +558,9 @@ export const api = {
 
   // Runs
   // The place of work on it is valid for seconds: counted from the question, not from the answer.
+  /** The kept picture, sound or video of an agent (`modules/media` on the server), only for the own company. */
+  mediaFile: (token: string, id: string, signal?: AbortSignal) =>
+    apiFetch<Blob>(`/media/assets/${encodeURIComponent(id)}`, { token, signal, file: true }),
   getRun: (token: string, id: string) => {
     const asked = Date.now();
     return apiFetch<any>(`/runs/${id}`, { token }).then((run) => stampRuns(run, asked));

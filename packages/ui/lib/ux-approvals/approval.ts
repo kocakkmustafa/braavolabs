@@ -22,7 +22,7 @@ export interface CenterApproval {
   createdAt?: string;
   metadata?: { toolName?: unknown } | null;
   details?: Partial<CenterDetails> | null;
-  artifact?: { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[] } | null;
+  artifact?: { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[]; mediaId?: string } | null;
   /** `lib/approvalReading.ts`: the agent's words of a sandbox escape; a question that is longer than what was sent. */
   additionalText?: string | null;
   descriptionCut?: boolean;

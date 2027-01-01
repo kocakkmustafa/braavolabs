@@ -56,6 +56,21 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("pictures and sounds 
     await db.$disconnect();
   });
 
+  it("another call of an agent uses a kept file only for the very company it was made for, and only one of the right kind", async () => {
+    const { canBePosted, keptPicture } = await import("../media-assets");
+    const sister = await db.company.create({ data: { id: randomUUID(), tenantId: mine.tenantId, name: "Sister", slug: `sister-${randomUUID()}`, status: "ACTIVE" } });
+    const picture = (await keepPicture(mine, JPEG.toString("base64")))!.mediaId;
+    const sound = (await keepSound(mine, MP3))!.mediaId;
+    expect(await keptPicture(mine, picture)).toBe(JPEG.toString("base64"));
+    expect(await canBePosted(mine, picture)).toBe(true);
+    for (const owner of [{ tenantId: mine.tenantId, companyId: sister.id }, theirs, { tenantId: theirs.tenantId, companyId: mine.companyId }]) {
+      expect(await keptPicture(owner, picture)).toBeNull();
+      expect(await canBePosted(owner, picture)).toBe(false);
+    }
+    expect(await keptPicture(mine, sound)).toBeNull();
+    expect(await canBePosted(mine, sound)).toBe(false);
+  });
+
   it("a kept picture is opened by the members of its company, unchanged, for 30 days, and by nobody else", async () => {
     const kept = (await keepPicture(mine, JPEG.toString("base64")))!;
     expect(kept).toMatchObject({ mime: "image/jpeg", sizeBytes: JPEG.length });

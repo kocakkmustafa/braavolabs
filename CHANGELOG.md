@@ -91,6 +91,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
+  and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
+  with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
+  exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  `blob:` for pictures and media. The tools stay closed for every plan. No migration.
+
 - **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
   `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
   card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
@@ -135,6 +142,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
   0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
   as off. The tool stays closed for every plan. No migration.
+
+- **Speech from long numbers.** `text_to_speech` asks for an MP3 of 32 kbit/s, and waits up to four minutes for it, when a text is
+  mostly digits, signs, capitals or Chinese, Japanese or Korean characters, so that the longer sound fits into the media store. Of a
+  sound that is larger all the same the first 10 MB are kept, and the answer says so (`cut`). Everything else keeps 64 kbit/s; the
+  amount on a card is the same. The tool stays closed for every plan. No migration.
 
 ## 2026-07-18
 

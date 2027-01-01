@@ -1,6 +1,8 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
 import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
 import { contentCut, escapeTexts, externalControl, hiddenFields, outsideAsk, outsideBills, ownContent, yesFell, type ReadableApproval } from "../../lib/approvalReading";
+import { mediaIdOf } from "../../lib/kept-media";
+import { KeptMediaBox } from "../runs/KeptMedia";
 
 type T = (key: string, values?: Record<string, string | number>) => string;
 const text: React.CSSProperties = { margin: 0, fontSize: 13, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--color-on-surface)" };
@@ -18,7 +20,8 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
   const outside = outsideAsk(approval);
   const again = yesFell(approval);
   const bill = outsideBills(approval);
-  if (!again && !bill && !outside && !target && !agentText && !hidden && !cut && !replay) return null;
+  const media = mediaIdOf(ownContent(approval.artifact));
+  if (!media && !again && !bill && !outside && !target && !agentText && !hidden && !cut && !replay) return null;
   const say = (key: string, values?: Record<string, string | number>) => t(`app.approvals.reading.${key}`, values);
   return (
     <div data-testid="approval-reading" style={{ display: "grid", gap: 8, margin: "10px 0" }}>
@@ -32,6 +35,7 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
           <p style={text}>{say("outsideEffect")}</p>
         </div>
       )}
+      {media && <KeptMediaBox key={media} id={media} />}
       {replay && <p role="note" data-testid="approval-make-replay" style={note}>{say("makeReplay")}</p>}
       {target && <div><p style={label}>{say("target")}</p><p style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}><bdi dir="ltr">{target}</bdi></p></div>}
       {agentText && <div><p style={label}>{say("agentText")}</p><p dir="auto" style={text}>{agentText}</p></div>}

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
 const model = vi.hoisted(() => vi.fn());
@@ -79,19 +79,16 @@ describe.skipIf(!hasTestDb)("GUV-03: the owner of a run in the agent loop (real 
     /** The database refuses the n-th write of this column on this step. A sequence is not rolled back, so it counts the tries. */
     const refuseWrite = async (column: "transcript" | "outside_action_at", n: number) => {
       const name = `refuse_${randomUUID().replaceAll("-", "")}`;
-      await db.$executeRawUnsafe(`CREATE SEQUENCE ${name}`);
-      await db.$executeRawUnsafe(`GRANT USAGE ON SEQUENCE ${name} TO PUBLIC`);
-      await db.$executeRawUnsafe(`CREATE FUNCTION ${name}_f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-        IF NEW.${column} IS NOT NULL AND NEW.${column} IS DISTINCT FROM OLD.${column} THEN
-          IF nextval('${name}') = ${n} THEN RAISE EXCEPTION 'refused by the test'; END IF;
-        END IF;
-        RETURN NEW; END $$`);
-      await db.$executeRawUnsafe(`CREATE TRIGGER ${name} BEFORE UPDATE ON run_steps FOR EACH ROW WHEN (NEW.id = '${step.id}') EXECUTE FUNCTION ${name}_f()`);
-      return async () => {
-        await db.$executeRawUnsafe(`DROP TRIGGER ${name} ON run_steps`);
-        await db.$executeRawUnsafe(`DROP FUNCTION ${name}_f()`);
-        await db.$executeRawUnsafe(`DROP SEQUENCE ${name}`);
-      };
+      await changeSchema(db,
+        `CREATE SEQUENCE ${name}`,
+        `GRANT USAGE ON SEQUENCE ${name} TO PUBLIC`,
+        `CREATE FUNCTION ${name}_f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.${column} IS NOT NULL AND NEW.${column} IS DISTINCT FROM OLD.${column} THEN
+            IF nextval('${name}') = ${n} THEN RAISE EXCEPTION 'refused by the test'; END IF;
+          END IF;
+          RETURN NEW; END $$`,
+        `CREATE TRIGGER ${name} BEFORE UPDATE ON run_steps FOR EACH ROW WHEN (NEW.id = '${step.id}') EXECUTE FUNCTION ${name}_f()`);
+      return () => changeSchema(db, `DROP TRIGGER ${name} ON run_steps`, `DROP FUNCTION ${name}_f()`, `DROP SEQUENCE ${name}`);
     };
     model.mockReset();
     return { runId, stepId: step.id, agentId: agent.id, owner: taken.owner, refuseWrite, row, handler, loop, reply, takeOver };

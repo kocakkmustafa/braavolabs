@@ -2,7 +2,7 @@
  * BRA-504 / ONY-09 — one server-owned source for guarded egress rules.
  */
 import { describe, expect, it } from "vitest";
-import { defineEgressRule, egressRuleById, egressRuleFor, egressRules } from "../egress-rules";
+import { defineEgressRule, egressRuleById, egressRuleFor, egressRules, serviceEgressRuleFor } from "../egress-rules";
 import { githubIdentityEndpoint, githubMcpEndpoint } from "../sandbox-egress";
 
 describe("egress rule source", () => {
@@ -60,6 +60,12 @@ describe("egress rule source", () => {
     ] as const) {
       expect(egressRuleFor(purpose as never, target, method)).toBeUndefined();
     }
+  });
+
+  it("lets the state of a started video be read, and nothing else of it be changed", () => {
+    const task = "https://api.dev.runwayml.com/v1/tasks/task-1";
+    expect(serviceEgressRuleFor(task, "GET")?.id).toBe("media.runway-tasks");
+    for (const method of ["POST", "DELETE"]) expect(serviceEgressRuleFor(task, method)).toBeUndefined();
   });
 
   it("refuses a malformed rule at load time", () => {
