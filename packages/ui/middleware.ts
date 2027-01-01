@@ -45,7 +45,9 @@ function authenticatedCsp(nonce: string | null): string {
   `script-src ${scriptSources(nonce)}`,
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self'",
-  "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
+  // blob: a kept picture, sound or video, fetched with the session (KeptMedia.tsx)
+  "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com blob:",
+  "media-src 'self' blob:",
   "connect-src 'self' https://api.braavolabs.com wss://api.braavolabs.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -108,7 +110,9 @@ function selfHostedAuthenticatedCsp(apiSources: readonly string[], nonce: string
     `script-src ${scriptSources(nonce)}`,
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
-    "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com",
+    // blob: a kept picture, sound or video, fetched with the session (KeptMedia.tsx)
+    "img-src 'self' data: https://lh3.googleusercontent.com https://avatars.githubusercontent.com blob:",
+    "media-src 'self' blob:",
     `connect-src ${connectSources}`,
     "frame-ancestors 'none'",
     "base-uri 'self'",

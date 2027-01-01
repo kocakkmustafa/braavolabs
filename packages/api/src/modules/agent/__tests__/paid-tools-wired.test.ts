@@ -43,6 +43,7 @@ vi.mock("../../research/research.service", () => ({
 }));
 
 vi.mock("../../media/media-assets", () => ({ keepPicture: async () => ({ mediaId: "m1", mime: "image/jpeg", sizeBytes: 3, expiresAt: new Date(0) }), MEDIA_MAX_BYTES: 1024, keepSound: async () => ({ mediaId: "s1", mime: "audio/mpeg", sizeBytes: 3, expiresAt: new Date(0) }) }));
+vi.mock("../../media/kept-video", () => ({ awaitVideo: async () => ({ mediaId: "v1" }) }));
 
 import { executeTool } from "../tool-executor";
 import { getTool } from "../registry";
@@ -75,12 +76,12 @@ const runHandler = (name: string, input: unknown) => inCtx(async () => getTool(n
 describe("B1 golden: name, description and input schema of the four tools change only on purpose", () => {
   const GOLDEN: Record<string, { description: string; schema: unknown }> = {
     generate_image: {
-      description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
+      description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its mediaId, which generate_video and social_create_post take, not an address that could be opened or passed on.",
       schema: { type: "object", properties: { prompt: { type: "string", description: "Image generation prompt" }, style: { type: "string", description: "Style hint: realistic, cartoon, abstract, etc." }, size: { type: "string", enum: ["1024x1024", "1536x1024", "1024x1536"], description: "Image dimensions" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "companyId"] },
     },
     generate_video: {
-      description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and the https address of the picture. The answer holds the id of the task, not the video.",
-      schema: { type: "object", properties: { prompt: { type: "string", description: "What happens in the video, up to 1000 characters" }, duration: { type: "number", description: "Duration in seconds (2-10)" }, imageUrl: { type: "string", description: "https address of the picture the video starts with" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "imageUrl", "companyId"] },
+      description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and a picture: the mediaId of one made here, or an https address. The video is finished some minutes later and kept for 30 days; the answer holds its mediaId, which social_create_post takes, not an address that could be opened or passed on.",
+      schema: { type: "object", properties: { prompt: { type: "string", description: "What happens in the video, up to 1000 characters" }, duration: { type: "number", description: "Duration in seconds (2-10)" }, mediaId: { type: "string", description: "The mediaId of the picture the video starts with, when it was made here" }, imageUrl: { type: "string", description: "https address of the picture the video starts with, when it was not" }, companyId: { type: "string", description: "Company ID for integration lookup" } }, required: ["prompt", "companyId"] },
     },
     text_to_speech: {
       description: "Generate voice audio from text using ElevenLabs. Requires ELEVENLABS integration. The sound is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",

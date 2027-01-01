@@ -23,6 +23,7 @@ import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpe
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import ComputerSteps from "../../../../../components/runs/ComputerSteps";
+import KeptMedia from "../../../../../components/runs/KeptMedia";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { shownStepStatus } from "../../../../../lib/step-status";
 import { useTranslations } from "next-intl";
@@ -763,6 +764,9 @@ export default function RunDetailPage() {
           </div>
         </div>
       </div>
+
+      {/* Last on the page, below the rail too: it grows with the run and moves no button. */}
+      <KeptMedia run={run} />
 
       {/* ── Docked steer composer (fixed bottom, live runs only) ── */}
       {isLive && (

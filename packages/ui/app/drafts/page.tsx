@@ -15,6 +15,8 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { sounds } from "../../lib/sounds";
 import { draftActions, previewDraftContent } from "../../lib/draftWorkflow";
 import { readDraft } from "../../lib/draftReading";
+import { mediaIdOf } from "../../lib/kept-media";
+import { KeptMediaBox } from "../../components/runs/KeptMedia";
 
 const STATUS_STYLES: Record<string, { background: string; color: string; border: string }> = {
   PENDING:   { background: "rgba(255,122,26,0.1)",  color: "#FF7A1A", border: "1px solid rgba(255,122,26,0.2)" },
@@ -177,6 +179,7 @@ export default function DraftsPage() {
   const selectedCompanyRecord = companies.find((company) => company.id === selectedCompany);
   const actions = draftActions(activeDraft, selectedCompanyRecord);
   const reading = activeDraft ? readDraft(activeDraft) : null;
+  const media = mediaIdOf(activeDraft?.content);
   const opened = !!reading && (reading.simple || openedVersion === reading.version);
   const preview = !reading ? null : opened ? reading.text : previewDraftContent(activeDraft.content);
 
@@ -414,6 +417,7 @@ export default function DraftsPage() {
                     <pre key={i} dir="ltr" data-testid="draft-data" className="bv-mono" style={{ margin: "10px 0 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{data}</pre>
                   ))}
                 </div>
+                {media && <div style={{ padding: "0 22px 12px" }}><KeptMediaBox key={media} id={media} /></div>}
                 {reading && !opened && (
                   <div style={{ padding: "0 22px 12px" }}>
                     <button type="button" className="bv-btn bv-btn-ghost bv-btn-sm" onClick={() => { setOpenedVersion(reading.version); content.current?.focus({ preventScroll: true }); }}>{t("app.drafts.showAll")}</button>

@@ -18,6 +18,7 @@ import { stateKey } from "../../lib/ux-jobs/rows";
 import type { T } from "../inbox/InboxParts";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import ComputerSteps from "../runs/ComputerSteps";
+import KeptMedia from "../runs/KeptMedia";
 import RunPlace from "../RunPlace";
 import { WaitingForLine } from "../pipelines/StageGates";
 import RunMemoryAsk from "../memory/RunMemoryAsk";
@@ -130,6 +131,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
           <JobModes codeChange={codeChange} codeHeadingLevel={2} run={run} token={token} t={t} locale={locale} rtl={rtl} busy={busy} message={message} onAction={(a) => void act(a)} onSteer={steer}
             extraLinks={<Link href={`/runs/${encodeURIComponent(run.id)}?view=classic`} style={{ ...muted, alignSelf: "center", textDecoration: "underline" }}>{t("app.workspace.classic")}</Link>} />
           {load.status === "ready" && <ComputerSteps run={load.answer} />}
+          {load.status === "ready" && <KeptMedia run={load.answer} />}
         </article>
       )}
     </section>

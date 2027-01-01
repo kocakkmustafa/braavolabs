@@ -149,6 +149,7 @@ const SERVICE_RULES: readonly ServiceEgressRule[] = Object.freeze([
   svc("media.google-tts", "media", "https://texttospeech.googleapis.com", "/v1/text:synthesize", ["POST"]),
   svc("media.elevenlabs", "media", "https://api.elevenlabs.io", "/v1/text-to-speech", ["POST"]),
   svc("media.runway", "media", "https://api.dev.runwayml.com", "/v1/image_to_video", ["POST"]),
+  svc("media.runway-tasks", "media", "https://api.dev.runwayml.com", "/v1/tasks", ["GET"]),
   // Slack app (modules/slack/provider.ts) and memory embeddings (packages/memory).
   svc("messaging.slack", "messaging", "https://slack.com", "/api", ["GET", "POST"]),
   svc("llm.voyage-embeddings", "llm", "https://api.voyageai.com", "/v1/embeddings", ["POST"]),

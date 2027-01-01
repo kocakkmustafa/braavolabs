@@ -978,6 +978,25 @@
       "changed": "Não foi salvo. Seus computadores ou as etapas mudaram. Recarregue a página e tente de novo.",
       "failed": "Não foi salvo. Só um proprietário ou administrador com e-mail confirmado pode permitir isso."
     },
+    "keptMedia": {
+      "title": "Imagens, sons e vídeos",
+      "note": "O que os agentes desta execução criaram. Cada arquivo fica guardado aqui por 30 dias.",
+      "picture": "Imagem",
+      "sound": "Som",
+      "video": "Vídeo",
+      "attached": "Imagem ou vídeo que acompanha isto",
+      "until": "Guardado até {date}",
+      "listen": "Ouvir",
+      "watch": "Assistir",
+      "look": "Verificar de novo",
+      "again": "Tentar novamente",
+      "loading": "Carregando…",
+      "making": "O vídeo ainda está sendo criado.",
+      "failed": "Não foi possível criar ou obter este vídeo.",
+      "gone": "Este arquivo não está mais guardado aqui.",
+      "error": "Não foi possível carregar o arquivo.",
+      "save": "Salvar"
+    },
     "computerSteps": {
       "title": "No computador",
       "note": "O que as etapas desta execução pediram no computador do dono dela e como terminou. O texto digitado nunca é mostrado aqui, só o tamanho.",

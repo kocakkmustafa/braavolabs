@@ -978,6 +978,25 @@
       "changed": "Nie zapisano. Twoje komputery lub kroki się zmieniły. Odśwież stronę i spróbuj ponownie.",
       "failed": "Nie zapisano. Może na to zezwolić tylko właściciel lub administrator z potwierdzonym adresem e-mail."
     },
+    "keptMedia": {
+      "title": "Obrazy, dźwięki i filmy",
+      "note": "Co utworzyli agenci w tym wykonaniu. Każdy plik jest tu przechowywany przez 30 dni.",
+      "picture": "Obraz",
+      "sound": "Dźwięk",
+      "video": "Film",
+      "attached": "Obraz lub film, który do tego należy",
+      "until": "Przechowywany do: {date}",
+      "listen": "Posłuchaj",
+      "watch": "Obejrzyj",
+      "look": "Sprawdź ponownie",
+      "again": "Spróbuj ponownie",
+      "loading": "Wczytywanie…",
+      "making": "Film jest jeszcze tworzony.",
+      "failed": "Nie udało się utworzyć lub pobrać tego filmu.",
+      "gone": "Ten plik nie jest już tu przechowywany.",
+      "error": "Nie udało się wczytać pliku.",
+      "save": "Zapisz"
+    },
     "computerSteps": {
       "title": "Na komputerze",
       "note": "O co kroki tego wykonania prosiły na komputerze jego właściciela i jak się to skończyło. Wpisany tekst nigdy nie jest tu pokazywany, tylko jego długość.",

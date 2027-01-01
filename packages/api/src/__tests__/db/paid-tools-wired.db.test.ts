@@ -262,6 +262,25 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept.id });
   });
 
+  it("E2E speech: 5,000 digits whose sound is larger than the store takes still leave a sound, and the record says that it is cut", async () => {
+    const r = await newRun();
+    const input = { ...withCompany("text_to_speech"), text: "7".repeat(5000) };
+    const first = await executeTool("text_to_speech", input, ctxOf(r));
+    await approve(first.approvalId!, r.runId);
+    const sound = new Uint8Array(11 * 1024 * 1024);
+    sound.set(SOUND);
+    const fetched = vi.fn(async (_url: string) => new Response(sound, { status: 200 }));
+    vi.stubGlobal("fetch", fetched);
+    expect((await replay(r, first.approvalId!, "text_to_speech")).outcomes[0].state).toBe("RAN");
+    expect(fetched).toHaveBeenCalledOnce();
+    expect(fetched.mock.calls[0][0]).toMatch(/output_format=mp3_22050_32$/);
+    const kept = await db.mediaAsset.findMany({ where: { tenantId: seed.tenantId }, select: { id: true, sizeBytes: true, companyId: true } });
+    expect(kept).toEqual([{ id: expect.any(String), sizeBytes: 10 * 1024 * 1024, companyId: seed.companyId }]);
+    const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "text_to_speech", status: "COMPLETED" } });
+    expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept[0].id, cut: true });
+    expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("completed");
+  });
+
   it("E2E video: the provider body carries the clamped duration (the replayed call sends what was priced)", async () => {
     const r = await newRun();
     const first = await executeTool("generate_video", { ...withCompany("generate_video"), duration: 1000 }, ctxOf(r));
@@ -269,6 +288,100 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     await approve(first.approvalId!, r.runId);
     await replay(r, first.approvalId!, "generate_video");
     expect((fetchCalls[0].body as { duration: number }).duration).toBe(10);
+    // the id the agent hears is the one under which the video will be kept
+    const [waiting, ...more] = await db.mediaAsset.findMany({ where: { tenantId: seed.tenantId } });
+    expect(more).toEqual([]);
+    expect(waiting).toMatchObject({ companyId: seed.companyId, mime: expect.stringMatching(/^application\/x-video-waiting;next=\d{13}$/) });
+    expect(Buffer.from(waiting.bytes).toString()).toBe("task-1");
+    const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "generate_video", status: "COMPLETED" } });
+    expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: waiting.id, taskId: "task-1" });
+  });
+
+  describe("a kept picture is used", () => {
+    const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 9]);
+    const keepFor = async (companyId: string) => (await (await import("../../modules/media/media-assets")).keepPicture({ tenantId: seed.tenantId, companyId }, JPEG.toString("base64")))!.mediaId;
+    const sister = async () => (await db.company.create({ data: { id: randomUUID(), tenantId: seed.tenantId, name: "Sister", slug: `sister-${randomUUID()}`, status: "ACTIVE" } })).id;
+    const video = (mediaId: string) => ({ companyId: seed.companyId, prompt: "a cat", duration: 6, mediaId });
+
+    it("starts a video only after the usual card, which names it, at the price of the seconds; the picture itself is sent", async () => {
+      const r = await newRun();
+      const mediaId = await keepFor(seed.companyId);
+      const first = await executeTool("generate_video", video(mediaId), ctxOf(r));
+      expect(first.status, first.error).toBe("PENDING_APPROVAL");
+      expect(fetchCalls).toEqual([]);
+      const card = await db.approval.findUniqueOrThrow({ where: { id: first.approvalId!, tenantId: seed.tenantId } });
+      expect(Number(card.amountUsd)).toBe(0.3);
+      const { extractArtifactFromInput } = await import("../../modules/approval/artifact");
+      expect(extractArtifactFromInput((card.metadata as { input: unknown }).input)).toMatchObject({ body: "a cat", mediaId, shows: ["prompt"] });
+      await approve(first.approvalId!, r.runId);
+      await replay(r, first.approvalId!, "generate_video");
+      await replay(r, first.approvalId!, "generate_video");
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0].body).toMatchObject({ promptImage: `data:image/jpeg;base64,${JPEG.toString("base64")}`, duration: 6 });
+      expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(1);
+    });
+
+    it("counts against the spend ceiling like every video", async () => {
+      const r = await newRun();
+      const out = await executeTool("generate_video", video(await keepFor(seed.companyId)), ctxOf(r, { spend: spendOf(0.1) }));
+      expect(out.status).toBe("FAILED");
+      expect(await cardCount(r.runId)).toBe(0);
+      expect(fetchCalls).toEqual([]);
+    });
+
+    it("the picture of a sister company or an unknown one opens no card and starts nothing, for a video and for a post", async () => {
+      const r = await newRun();
+      for (const mediaId of [await keepFor(await sister()), "cnothing"]) {
+        for (const [tool, input] of [["generate_video", video(mediaId)], ["social_create_post", { companyId: seed.companyId, platform: "linkedin", content: "hi", mediaId }]] as const) {
+          const out = await executeTool(tool, input, ctxOf(r));
+          expect(out.status, tool).toBe("FAILED");
+          expect(out.error, tool).toMatch(/referenced record is n/);
+        }
+      }
+      expect(await cardCount(r.runId)).toBe(0);
+      expect(await db.draft.count({ where: { companyId: seed.companyId } })).toBe(0);
+      expect(fetchCalls).toEqual([]);
+    });
+
+    it("one that went past its day after the yes is refused before anything is sent, and the amount is given back", async () => {
+      const r = await newRun();
+      const mediaId = await keepFor(seed.companyId);
+      const first = await executeTool("generate_video", video(mediaId), ctxOf(r));
+      await approve(first.approvalId!, r.runId);
+      await db.mediaAsset.update({ where: { id: mediaId, tenantId: seed.tenantId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      const out = await replay(r, first.approvalId!, "generate_video");
+      expect(JSON.stringify(out)).toContain("no picture that is kept");
+      expect(fetchCalls).toEqual([]);
+      expect(await rowsOf(r.runId, "tool.spend.adjust")).toHaveLength(1);
+    });
+
+    it("goes into a post as a draft that waits for a person; a sound, a video that will not come and a picture past its day do not", async () => {
+      const r = await newRun();
+      const { keepSound, VIDEO_FAILED } = await import("../../modules/media/media-assets");
+      const { awaitVideo } = await import("../../modules/media/kept-video");
+      const owner = { tenantId: seed.tenantId, companyId: seed.companyId };
+      const picture = await keepFor(seed.companyId);
+      const waiting = (await awaitVideo(owner, "task-9"))!.mediaId;
+      const post = (mediaId: string, over: Record<string, unknown> = {}) => executeTool("social_create_post", { companyId: seed.companyId, platform: "linkedin", content: "hi", mediaId }, ctxOf(r, over));
+      const asked = await post(picture, { autonomy: "SUPERVISED" });
+      expect(asked.status, asked.error).toBe("PENDING_APPROVAL");
+      await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
+      for (const id of [picture, waiting]) {
+        const out = await post(id);
+        expect(out.status, out.error).toBe("COMPLETED");
+        const draft = await db.draft.findUniqueOrThrow({ where: { id: (out.output as { draftId: string }).draftId } });
+        expect(draft).toMatchObject({ status: "PENDING", publishedAt: null, content: { body: "hi", mediaId: id } });
+      }
+      const past = await keepFor(seed.companyId);
+      await db.mediaAsset.update({ where: { id: past, tenantId: seed.tenantId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      const failed = await keepFor(seed.companyId);
+      await db.mediaAsset.update({ where: { id: failed, tenantId: seed.tenantId }, data: { mime: VIDEO_FAILED } });
+      for (const id of [(await keepSound(owner, Buffer.from(SOUND)))!.mediaId, past, failed]) {
+        expect((await post(id)).output).toMatchObject({ status: "FAILED", error: expect.stringContaining("no picture or video") });
+      }
+      expect(await db.draft.count({ where: { companyId: seed.companyId } })).toBe(2);
+      expect(fetchCalls).toEqual([]);
+    });
   });
 
   describe("B2 outcome classes", () => {

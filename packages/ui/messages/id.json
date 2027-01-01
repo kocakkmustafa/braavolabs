@@ -978,6 +978,25 @@
       "changed": "Tidak disimpan. Komputer Anda atau langkahnya telah berubah. Muat ulang halaman dan coba lagi.",
       "failed": "Tidak tersimpan. Hanya pemilik atau admin dengan email terkonfirmasi yang dapat mengizinkan ini."
     },
+    "keptMedia": {
+      "title": "Gambar, suara, dan video",
+      "note": "Yang dibuat agen dalam eksekusi ini. Setiap berkas disimpan di sini selama 30 hari.",
+      "picture": "Gambar",
+      "sound": "Suara",
+      "video": "Video",
+      "attached": "Gambar atau video yang menyertai ini",
+      "until": "Disimpan sampai {date}",
+      "listen": "Dengarkan",
+      "watch": "Tonton",
+      "look": "Lihat lagi",
+      "again": "Coba lagi",
+      "loading": "Memuat…",
+      "making": "Video masih dibuat.",
+      "failed": "Video ini tidak dapat dibuat atau diambil.",
+      "gone": "Berkas ini sudah tidak disimpan di sini.",
+      "error": "Berkas tidak dapat dimuat.",
+      "save": "Simpan"
+    },
     "computerSteps": {
       "title": "Di komputer",
       "note": "Apa yang diminta langkah-langkah eksekusi ini di komputer pemiliknya, dan bagaimana akhirnya. Teks yang diketik tidak pernah ditampilkan di sini, hanya panjangnya.",

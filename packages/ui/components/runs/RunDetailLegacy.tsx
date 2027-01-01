@@ -41,6 +41,7 @@ import { saveRunTrail } from "../../lib/run-trail";
 import { useTranslations } from "next-intl";
 import { RefusalText } from "../RefusalText";
 import ComputerSteps from "./ComputerSteps";
+import KeptMedia from "./KeptMedia";
 
 interface RunDetail {
   id: string;
@@ -548,6 +549,9 @@ export default function RunDetailPage() {
                 </div>
               </div>
             </div>
+
+            {/* Last on the page, below the rail too: it grows with the run and moves no button. */}
+            <KeptMedia run={run} />
 
             {/* ── Docked steer composer (running only) ── */}
             {run.status.toLowerCase() === "running" && (

@@ -978,6 +978,25 @@
       "changed": "Not saved. Your computers or the steps have changed. Reload the page and try again.",
       "failed": "Not saved. Only an owner or admin with a confirmed email can allow this."
     },
+    "keptMedia": {
+      "title": "Pictures, sounds and videos",
+      "note": "What the agents of this run made. A file is kept here for 30 days.",
+      "picture": "Picture",
+      "sound": "Sound",
+      "video": "Video",
+      "attached": "Picture or video that goes with this",
+      "until": "Kept until {date}",
+      "listen": "Listen",
+      "watch": "Watch",
+      "look": "Look again",
+      "again": "Try again",
+      "loading": "Loading…",
+      "making": "The video is still being made.",
+      "failed": "This video could not be made or fetched.",
+      "gone": "This file is not kept here any more.",
+      "error": "The file could not be loaded.",
+      "save": "Save"
+    },
     "computerSteps": {
       "title": "On the computer",
       "note": "What the steps of this run asked for on its owner's computer, and how it ended. A typed text is never shown here, only its length.",
