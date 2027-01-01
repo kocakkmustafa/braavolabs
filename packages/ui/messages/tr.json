@@ -1267,6 +1267,7 @@
       "rolesSave": "Bu seçimi kaydet",
       "rolesSaved": "Kaydedildi. Bundan sonra geçerli; kaydı zaten almış olan adımda kayıt kalır.",
       "rolesFirst": "Yukarıdaki ajan rolü seçimi henüz bitmedi. Önce onu tamamlayın; ardından yanıtlarda kullanımına izin verebilirsiniz.",
+      "rolesOpen": "Ajan rolü seçimi henüz bitmedi. Önce onu kaydedin ya da vazgeçin.",
       "write": "Bir şey not edin",
       "writeHelp": "Metniniz kayıtlı sayılmadan önce incelenmeyi bekler. Parola veya anahtar yazmayın.",
       "type": "Tür",
@@ -1285,6 +1286,7 @@
       "askUntil": "{time} saatine kadar izinli",
       "askUsed": "Kullanıldı. Bir kayıt saklandı.",
       "askExpired": "Süre doldu. Hiçbir şey saklanmadı.",
+      "askOver": "Bu çalıştırma için sorulacak bir şey kalmadı.",
       "askFailed": "İşlem tamamlanmadı. Duruma bakıp yeniden seçin.",
       "asks": {
         "store_memory_SEMANTIC": "Bir bilgi",
