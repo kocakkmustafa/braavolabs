@@ -201,6 +201,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
     const third = (await preview(owner, second)).body;
     expect((await confirm(owner, third)).body.skill).toMatchObject({ version: 3, author: "Oya" });
     expect((await log()).map((l) => l.action)).toEqual(["team_skill.shared", "team_skill.replaced", "team_skill.replaced"]);
+    // a change whose entry is older than the preview, as one that was under way then
+    const fourth = (await preview(admin, text("weekly-note", "Fourth."))).body;
+    await db.teamSkill.updateMany({ where: { tenantId: mine.tenantId }, data: { sha256: sha("x") } });
+    expect((await confirm(admin, fourth)).body.code).toBe("TEAM_SKILL_CHANGED");
     expect(await rows()).toHaveLength(1);
   });
 
@@ -213,6 +217,27 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
       expect((await rows()).map((r) => r.version), round).toEqual([before + 1]);
     }
     expect(await log()).toHaveLength(2);
+  });
+
+  it("a confirmation counts once: sent again it brings nothing back, whoever took the text away", async () => {
+    const first = (await preview(admin, text())).body;
+    expect((await confirm(admin, first)).status).toBe(201);
+    await remove(owner, "weekly-note", first.sha256);
+    const again = async (seen: any) => { const r = await confirm(admin, seen); return [r.status, r.body.code]; };
+    expect(await again(first)).toEqual([409, "TEAM_SKILL_CHANGED"]);
+    expect(await rows()).toEqual([]);
+    // the earlier text stands there again: the same predecessor, and yet another decision
+    await share(owner, text());
+    const newer = (await preview(admin, text("weekly-note", "Newer."))).body;
+    expect((await confirm(admin, newer)).status).toBe(201);
+    await share(owner, text());
+    expect(await again(newer)).toEqual([409, "TEAM_SKILL_CHANGED"]);
+    // another name and another company are no reason to refuse
+    const other = (await preview(admin, text("other"))).body;
+    const same = (await preview(owner, text(), sister)).body;
+    await share(admin, text("third"));
+    await share(admin, text("weekly-note", "Once more."));
+    expect([(await confirm(admin, other)).status, (await confirm(owner, same)).status]).toEqual([201, 201]);
   });
 
   it("is taken away by an administrator who saw the present text, and only with a yes", async () => {
@@ -247,7 +272,19 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
     expect(seen.findings.filter((f: any) => f.level === "review").map((f: any) => f.code).sort()).toEqual(["hidden-unicode", "instruction-override", "secret-text"]);
     await confirm(admin, seen);
     expect((await open(reader, "odd")).body.skill.findings).toEqual(seen.findings);
+    for (const path of ["/?companyId=%00", "/odd?companyId=a%00b"]) expect((await call(reader, "GET", path)).status, path).toBe(400);
     for (const name of ["%00", "..%2Fx", "ODD", "nothing"]) expect((await open(reader, name)).status, name).toBe(404);
+  });
+
+  it("a description on the lines below its key is shown as one line", async () => {
+    const head = (description: string) => `---\nname: folded\n${description}\nlicense: MIT\n---\ndescription: no\n`;
+    for (const [what, given, shows] of [["folded", "description: >\n  How we\n  write it\n\n  well", "How we write it well"], ["kept lines", "description: |-\r\n  One\r\n  two: three", "One two: three"],
+      ["in one line", "description: 'a > b'", "a > b"], ["only a sign in quotes", 'description: "a>"', "a>"]] as const) {
+      const out = await preview(admin, head(given));
+      expect([out.status, out.body.description], what).toEqual([200, shows]);
+    }
+    for (const nothing of ["description: >", "description: >\n  "]) expect((await preview(admin, head(nothing))).body.details.findings[0]).toMatchObject({ level: "block", code: "frontmatter.description" });
+    expect((await share(admin, "---\nname: last\ndescription: >\n  At the end\n---\nx")).description).toBe("At the end");
   });
 
   it("one person shares and previews sixty times a minute at most; the others and reading go on", async () => {
@@ -266,6 +303,10 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
     const [last, late] = [(await preview(admin, text("last"))).body, (await preview(admin, text("late"))).body];
     expect((await confirm(admin, last)).status).toBe(201);
     expect((await confirm(admin, late)).body.code).toBe("TEAM_SKILLS_FULL");
+    await remove(admin, "last", last.sha256);
+    const rush = await Promise.all(Array.from({ length: 8 }, async (_, i) => (await preview(i % 2 ? admin : owner, text(`rush-${i}`))).body));
+    const out = await Promise.all(rush.map((seen, i) => confirm(i % 2 ? admin : owner, seen)));
+    expect(out.map((o) => o.status).sort(), "many at the same moment").toEqual([201, ...Array(7).fill(409)]);
     expect((await preview(admin, text("late"))).body.code).toBe("TEAM_SKILLS_FULL");
     await share(admin, text("weekly-note", "Newer."));
     expect((await list(reader)).body.skills).toHaveLength(MOST_PER_COMPANY);

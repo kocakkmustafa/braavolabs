@@ -23,7 +23,7 @@ const CONFIRM_MS = 10 * 60_000;
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
-const companyId = z.string().min(1).max(200);
+const companyId = z.string().min(1).max(200).refine((id) => !id.includes("\0"), "Must be a company id");
 const scope = z.strictObject({ companyId });
 /** As sent: never trimmed or cut. What PostgreSQL or UTF-8 cannot hold would come back as another text. */
 const content = z.string().min(1).refine((text) => !text.includes("\0") && Buffer.from(text).toString() === text, "Must be plain text")
@@ -59,11 +59,22 @@ async function sharer(tx: Tx, actor: Actor, company: string) {
   return who;
 }
 
+/** A description written as a block (`>` or `|` with the text on the indented lines below) as one line; else as the registry reads it. */
+function inOneLine(text: string, description: string) {
+  if (!/^[|>][-+\d]{0,2}$/.test(description)) return description;
+  const head = text.split(/\r?\n---/, 1)[0].split(/\r?\n/);
+  const below = head.slice(head.reduce((at, line, i) => (line.startsWith("description:") ? i : at), 0) + 1);
+  const next = below.findIndex((line) => /^\S/.test(line));
+  return (next < 0 ? below : below.slice(0, next)).map((line) => line.trim()).filter(Boolean).join(" ");
+}
+
 /** What the automatic look finds, as for the public registry. `block` is refused; the rest is for the person who reads it. */
 function read(text: string): { name: string; description: string; findings: Finding[] } {
-  const { name = "", description = "" } = frontmatter(text);
+  const { name = "", description: written = "" } = frontmatter(text);
+  const description = inOneLine(text, written);
   const findings = scanBundle({ format: 1, files: [{ path: "SKILL.md", content: text }] }, name);
   if (name && !NAME_RE.test(name)) findings.push({ level: "block", code: "frontmatter.name", path: "SKILL.md", detail: "`name` has lower case letters, digits and hyphens only, 64 at most" });
+  if (written && !description) findings.push({ level: "block", code: "frontmatter.description", path: "SKILL.md", detail: "SKILL.md frontmatter needs `description`" });
   if (maskText(text) !== text) findings.push({ level: "review", code: "secret-text", path: "SKILL.md", detail: "something in it looks like a key or a password" });
   return { name, description: [...description].slice(0, 500).join(""), findings };
 }
@@ -90,8 +101,19 @@ async function roomFor(tx: Tx, tenantId: string, company: string, before: Listed
   }
 }
 
-const audit = (tx: Tx, actor: Actor, action: "shared" | "replaced" | "removed", id: string, details: { companyId: string; name: string; version: number; sha256: string }) =>
-  tx.activityLog.create({ data: { tenantId: actor.tenantId, actor: actor.userId, resource: "team_skill", resourceId: id, action: `team_skill.${action}`, details } });
+/** One change of a company's texts after the other: what is counted and looked up below holds until the transaction ends. */
+const oneByOne = (tx: Tx, tenantId: string, company: string) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`team-skills:${tenantId}:${company}`}, 0))`;
+
+/** Was this name shared, replaced or removed after the preview? Then its confirmation is used up, also when the same text stands there again. */
+const touchedSince = (tx: Tx, tenantId: string, company: string, name: string, preview: Date) =>
+  tx.activityLog.findFirst({
+    where: { tenantId, createdAt: { gt: preview }, resource: "team_skill", AND: [{ details: { path: ["companyId"], equals: company } }, { details: { path: ["name"], equals: name } }] },
+    select: { id: true },
+  });
+
+/** `at` is the clock of the database, the one a confirmation is dated with. */
+const audit = (tx: Tx, actor: Actor, at: number, action: "shared" | "replaced" | "removed", id: string, details: { companyId: string; name: string; version: number; sha256: string }) =>
+  tx.activityLog.create({ data: { createdAt: new Date(at), tenantId: actor.tenantId, actor: actor.userId, resource: "team_skill", resourceId: id, action: `team_skill.${action}`, details } });
 
 export async function listSkills(actor: Actor, query: unknown) {
   const { companyId } = scope.parse(query);
@@ -132,6 +154,7 @@ export async function shareSkill(actor: Actor, body: unknown) {
   const { companyId, content: text, confirmation, replaces } = yes.parse(body);
   const { tenantId, userId } = actor;
   return tenantTx(async (tx) => {
+    await oneByOne(tx, tenantId, companyId);
     const { membershipId, now } = await sharer(tx, actor, companyId);
     const until = Number(confirmation.split(".")[0]);
     const expected = sign(membershipId, text, replaces, until);
@@ -140,16 +163,13 @@ export async function shareSkill(actor: Actor, body: unknown) {
     }
     const { name, description } = accept(text);
     const before = await present(tx, tenantId, companyId, name);
-    if ((before?.sha256 ?? null) !== replaces) throw changed();
+    if ((before?.sha256 ?? null) !== replaces || await touchedSince(tx, tenantId, companyId, name, new Date(until - CONFIRM_MS))) throw changed();
     await roomFor(tx, tenantId, companyId, before, text);
     const data = { description, content: text, sha256: sha256(text), authorId: userId, sharedAt: new Date(now) };
-    // Two people at the same moment: the condition and the unique name let one of them through.
-    const { count } = before
-      ? await tx.teamSkill.updateMany({ where: { tenantId, companyId, name, sha256: before.sha256, version: before.version }, data: { ...data, version: { increment: 1 } } })
-      : await tx.teamSkill.createMany({ data: [{ tenantId, companyId, name, ...data }], skipDuplicates: true });
-    if (count !== 1) throw changed();
-    const { id, ...row } = await tx.teamSkill.findFirstOrThrow({ where: { tenantId, companyId, name }, select: { id: true, ...listed } });
-    await audit(tx, actor, before ? "replaced" : "shared", id, { companyId, name, version: row.version, sha256: row.sha256 });
+    const { id, ...row } = before
+      ? await tx.teamSkill.update({ where: { companyId_name: { companyId, name }, tenantId }, data: { ...data, version: { increment: 1 } }, select: { id: true, ...listed } })
+      : await tx.teamSkill.create({ data: { tenantId, companyId, name, ...data }, select: { id: true, ...listed } });
+    await audit(tx, actor, now, before ? "replaced" : "shared", id, { companyId, name, version: row.version, sha256: row.sha256 });
     return { version, companyId, skill: shown(row) };
   });
 }
@@ -158,11 +178,12 @@ export async function removeSkill(actor: Actor, name: string, body: unknown) {
   const { companyId, sha256: seen } = removal.parse(body);
   const { tenantId } = actor;
   return tenantTx(async (tx) => {
-    await sharer(tx, actor, companyId);
+    await oneByOne(tx, tenantId, companyId);
+    const { now } = await sharer(tx, actor, companyId);
     const row = await tx.teamSkill.findFirst({ where: { tenantId, companyId, name: named(name) }, select: { id: true, version: true, sha256: true } });
     if (!row) throw notFound();
     if ((await tx.teamSkill.deleteMany({ where: { id: row.id, tenantId, companyId, sha256: seen } })).count !== 1) throw changed();
-    await audit(tx, actor, "removed", row.id, { companyId, name, version: row.version, sha256: seen });
+    await audit(tx, actor, now, "removed", row.id, { companyId, name, version: row.version, sha256: seen });
     return { version, companyId, name, removed: true as const };
   });
 }
