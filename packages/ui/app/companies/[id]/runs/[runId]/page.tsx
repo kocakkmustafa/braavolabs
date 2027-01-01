@@ -22,6 +22,7 @@ import { runMotion } from "../../../../../lib/brandMotion";
 import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpen";
 import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
+import ComputerSteps from "../../../../../components/runs/ComputerSteps";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { shownStepStatus } from "../../../../../lib/step-status";
 import { useTranslations } from "next-intl";
@@ -711,6 +712,8 @@ export default function RunDetailPage() {
             })}
             <div ref={timelineEndRef} />
           </div>
+
+          <ComputerSteps run={run} />
         </div>
 
         {/* ── RIGHT rail: run meta + cost gauge + actions ────── */}

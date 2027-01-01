@@ -133,3 +133,14 @@ Offers: only for a client that asks with `GET /offers?looks=1`, because an older
 signed as op `seen` over assignmentId and all fields but the bytes. `outcome`: `picture`, `opened`, `declined`, `not_shown`, `no_picture`; only `picture` has sizes, hash and bytes, else 0 and "".
 Accepted once: the live claimed step of this computer and connection goes from running to completed in the same transaction. The hash must fit the bytes.
 The agent hears the size in points, which is what a click counts in, and the size of the picture.
+
+## 11. On the page of a run
+`GET /runs/:id` answers `computerSteps: {steps, cut?}` for a run whose steps asked for something on the owner's computer, looks and actions alike
+(`run/computer-steps.ts`). Without any, and with `COMPUTER_ACTIONS` off, the field is absent.
+- A line: `id` (its `pca_` run), `step` (name of the step that asked), `kind` (`click`, `type`, `key`, `scroll`, `look`, `open`), `app`, `characters` (only for a
+  text: its length), `at`, `endedAt` and `result`. Never the text, the keys, the point, the window, the computer or a picture.
+- `result`: `waiting`, `done`, `sent`, `failed`, `declined`, `expired`, `not_started`, `stopped` (over before anything was done), `unknown`, and for a look or an opening also `looked`,
+  `opened`, `not_shown`, `no_picture`. It is what the step was told at its end (`answers`, `run/proposal-end.ts`). A settlement that the computer sent later
+  replaces `stopped`, `not_started`, `expired` and `unknown`. A step without an end whose time is over is `unknown` once its action came as far as an input
+  (text, keys, scroll, an approved click); a look, an opening and a click that was not approved yet are `stopped`.
+- Everybody who may read the run reads the lines. The newest 200 are sent, the oldest first; `cut: true` says that there are more.

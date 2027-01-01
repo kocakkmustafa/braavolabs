@@ -106,6 +106,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
+  steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
+  length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
+  computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
 
 - **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
   `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the
