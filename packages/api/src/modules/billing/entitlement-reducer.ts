@@ -108,8 +108,8 @@ function compareEvents(a: EntitlementEvent, b: EntitlementEvent): number {
  * hold.
  *
  * `noGrace` (payment-grace.ts): a failed payment leaves the stream with the time that is paid and nothing more, so the
- * ordinary check of `expiresAt` ends it. What is paid stands in the last paid event, not in the "grace" one: the stores
- * name the end of their extension there. Stripe has moved the whole subscription into the unpaid period by then, so there
+ * ordinary check of `expiresAt` ends it. What is paid stands in the last paid event, not in the "grace" one: there the
+ * stores name the end of their extension. Stripe has moved the whole subscription into the unpaid period by then, so there
  * the paid time is over when the payment fails.
  */
 export function foldStream(events: EntitlementEvent[], noGrace = false): StreamState | null {
@@ -150,8 +150,7 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
         break;
       case "grace":
         if (noGrace) {
-          status = "active";
-          if (e.planTier !== null) planTier = normalizePlanForEntitlement(e.planTier);
+          status = "active"; // the plan stays the one that is paid, whatever plan the failed payment was for
           if (!expiresAt || (e.source === "stripe" && expiresAt > e.sourceTimestamp)) expiresAt = e.sourceTimestamp;
           autoRenew = e.autoRenew;
           break;

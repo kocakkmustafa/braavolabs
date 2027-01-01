@@ -111,6 +111,13 @@ describe("foldStream — single-stream lifecycle", () => {
       expect(foldStream(events)).toMatchObject({ status: "in_grace_period", expiresAt: T3 });
     });
 
+    it.each(["apple", "google"] as const)("%s: paid time and the paid plan stay when the failed payment is told early or was for another plan", (source) => {
+      const state = foldStream([paid(source, T2), late(source, T1, { planTier: "INDIVIDUAL", autoRenew: false })], true)!;
+      expect(state).toMatchObject({ status: "active", planTier: "TEAM", expiresAt: T2, autoRenew: false });
+      expect(resolveEntitlement(state, T1)).toBe("TEAM");
+      expect(resolveEntitlement(state, T2)).toBe("MANUAL_REVIEW");
+    });
+
     it("stripe: the period on record is the unpaid one, so the plan ends with the failed payment", () => {
       const state = foldStream([paid("stripe", T3), late("stripe", T1)], true)!;
       expect(state).toMatchObject({ planTier: "TEAM", expiresAt: T1 });
