@@ -1,11 +1,12 @@
 /** EK4-04: seats bought through Stripe are the quantity of the Team price item, nothing else (never a price or amount). */
 import type { InvoiceChange } from "@ai-company-os/integrations";
 import { env } from "../../config/env";
+import { owesStripe } from "../billing/payment-grace";
 import { recordCapacity } from "./store";
 
 export interface StripeSeatItem { id: string; quantity: number }
 
-type Subscription = { id: string; items?: { data?: { id: string; quantity?: number; price?: { id?: string }; current_period_start?: unknown }[] } };
+type Subscription = { id: string; status?: unknown; items?: { data?: { id: string; quantity?: number; price?: { id?: string }; current_period_start?: unknown }[] } };
 
 const teamPrices = () => [env.STRIPE_PRO_PRICE_ID, env.STRIPE_PRO_YEARLY_PRICE_ID].filter(Boolean);
 
@@ -48,6 +49,6 @@ export function stripeSeatItem(subscription: Subscription): StripeSeatItem | nul
 export async function recordStripeSeats(tenantId: string, subscription: Subscription, at: Date, eventId: string): Promise<boolean> {
   const item = stripeSeatItem(subscription);
   if (!item) return false;
-  await recordCapacity({ tenantId, source: "stripe", streamId: subscription.id, quantity: item.quantity, at, eventId });
+  await recordCapacity({ tenantId, source: "stripe", streamId: subscription.id, quantity: item.quantity, at, eventId, unpaid: owesStripe(subscription) });
   return true;
 }

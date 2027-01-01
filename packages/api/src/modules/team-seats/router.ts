@@ -29,6 +29,7 @@ import { maySit } from "./gate";
 import { teamSeatsEnabled } from "./settings";
 import { changeSeats, readSeats, type ChangeResult, type SeatState } from "./store";
 import { recordStripeSeats, stripeSeatItem } from "./stripe-seats";
+import { noPaymentGrace, owesStripe } from "../billing/payment-grace";
 
 export const seatsRouter = Router();
 
@@ -150,20 +151,28 @@ async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: 
   const config = stripeConfig();
   const state = await readSeats(tenantId);
   const streams = state.streams.filter(s => s.source === "stripe");
+  // An unpaid web plan grants no seats, so it is not among the streams.
+  if (state.streams.length === 0 && state.unnamedWeb && noPaymentGrace()) {
+    const [status, message, code] = REFUSED.term;
+    throw new AppError(status, message, undefined, code);
+  }
   if (streams.length !== 1) throw new AppError(409, "This Team plan was not bought on the web. Change the seats in the store.", undefined, "SEATS_NOT_STRIPE");
-  const { streamId } = streams[0]!;
+  const { streamId, quantity: known } = streams[0]!;
   const subscription = await getSubscription(config, streamId);
   const item = subscription && stripeSeatItem(subscription);
   if (!item) throw new AppError(502, "The subscription could not be read.", undefined, "SEATS_UNAVAILABLE");
-  if (item.quantity !== expectedQuantity) {
+  // More seats than are paid do not count (recordStripeSeats): the manager sees, and changes, the number that is paid.
+  const owes = owesStripe(subscription!);
+  const paid = owes ? Math.min(item.quantity, known ?? item.quantity) : item.quantity;
+  if (expectedQuantity !== item.quantity && expectedQuantity !== paid) {
     throw new AppError(409, "The number of bought seats changed in the meantime. Load it again.", { quantity: item.quantity }, "SEATS_STALE");
   }
   // Fewer seats than people sitting on them would switch somebody off silently: free the seats first.
-  const after = (state.capacity ?? item.quantity) - item.quantity + quantity;
-  if (quantity < item.quantity && after < state.assigned.length) {
+  const after = (state.capacity ?? paid) - paid + quantity;
+  if (quantity < paid && after < state.assigned.length) {
     throw new AppError(409, "More members have a seat than would be left. Take seats away first.", { assigned: state.assigned.length }, "SEATS_IN_USE");
   }
-  if (quantity > item.quantity && state.match.state !== "team-active" && state.match.state !== "team-ending") {
+  if (quantity > paid && (owes || (state.match.state !== "team-active" && state.match.state !== "team-ending"))) {
     const [status, message, code] = REFUSED.term;
     throw new AppError(status, message, undefined, code);
   }

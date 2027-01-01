@@ -65,6 +65,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   uncertain counts as unanswered. Behind switches that are OFF, except the two ways to unsubscribe, which are always
   open and now put every address of the contact on the list. No migration.
 
+- **A plan can run exactly as long as it is paid.** With `NO_PAYMENT_GRACE` a workspace has no plan while the
+  App Store, Google Play or Stripe tries a failed renewal again, and has it back with the payment; paid time is never
+  cut, and an unpaid change within a period leaves the plan as it was paid: more seats count once they are paid, and
+  only whether the plan renews is taken over. `/billing/iap/entitlement` then says `paymentRetry`, no second plan is
+  sold meanwhile, and the seats of a team are kept for the return. OFF by default; then nothing changes. No migration.
+
 - **The local assistant program gets the variables it needs, chosen by name.** With `LLM_PROVIDER=local` the `claude`
   program is started with its system, proxy, sign-in and own settings; cloud credentials go along only while that cloud is
   chosen. Another variable it should have belongs into `env` in `~/.claude/settings.json`. It runs without its built-in tools

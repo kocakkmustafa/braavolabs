@@ -1,6 +1,7 @@
 import { normalizePlanForEntitlement } from "@ai-company-os/core";
 import { tenantTx } from "../../lib/db";
 import { currentTenantContext } from "../../lib/tenant-context";
+import { noPaymentGrace } from "../billing/payment-grace";
 import { countedRows } from "../billing/test-purchases";
 import {
   combineStreams,
@@ -24,7 +25,7 @@ import {
 export type SeatTermState =
   | "team-active" // paid Team term, renews
   | "team-ending" // paid Team term, auto-renew off: seats work until endsAt
-  | "team-grace" // provider retrying payment: existing seats kept, no new ones
+  | "team-grace" // provider retrying payment: existing seats kept, no new ones (never with NO_PAYMENT_GRACE)
   | "team-legacy" // no ledger history, historical plan maps to Team: no verified term
   | "not-team"; // no Team entitlement now: every seat suspended (never deleted)
 
@@ -107,7 +108,7 @@ function foldRows(tenantId: string, rows: readonly LedgerRow[]): StreamState[] {
     else byStream.set(key, [event]);
   }
   return [...byStream.values()]
-    .map(events => foldStream(events))
+    .map(events => foldStream(events, noPaymentGrace()))
     .filter((s): s is StreamState => s !== null);
 }
 

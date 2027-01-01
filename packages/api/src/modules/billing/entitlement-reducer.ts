@@ -47,7 +47,12 @@ export type EntitlementEventType =
   | "purchase"
   | "renewal"
   | "cancel"
+  /** Only whether it renews. Plan and paid time stay as they are. */
+  | "auto_renew"
   | "grace"
+  /** Stripe: the payment that failed is the one for the period that ends at `expiresAt`. Read with `noGrace` only; anything else
+   * that folds a stream passes over it. */
+  | "period_unpaid"
   | "refund"
   | "revoke"
   | "restore";
@@ -106,8 +111,15 @@ function compareEvents(a: EntitlementEvent, b: EntitlementEvent): number {
  * state as applying it once — the sort is what makes ordering-independence
  * hold, the set-not-increment shape is what makes duplication-independence
  * hold.
+ *
+ * `noGrace` (payment-grace.ts): a failed payment leaves the stream with the time that is paid and nothing more, so the
+ * ordinary check of `expiresAt` ends it. What is paid stands in the last paid event, not in the "grace" one: there the
+ * stores name the end of their extension. Stripe has moved the whole subscription into the unpaid period by then, so there
+ * the paid time is over when the payment fails, but only if the payment was for that period. A "grace" event does not say so:
+ * it looks the same when more seats or another plan were not paid, and then the period itself is. So a Stripe plan ends early
+ * only with a "period_unpaid" event for the same end beside it; without one the time on record counts as paid.
  */
-export function foldStream(events: EntitlementEvent[]): StreamState | null {
+export function foldStream(events: EntitlementEvent[], noGrace = false): StreamState | null {
   if (events.length === 0) return null;
 
   const streamId = events[0]!.streamId;
@@ -127,6 +139,12 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
   let planTier: string | null = null;
   let expiresAt: Date | null = null;
   let autoRenew = true;
+  // Ends of the Stripe periods that owe something, and that are not paid themselves. Both only since the last payment.
+  let owing = new Set<number | null>();
+  let unpaid = new Set<number | null>();
+  const endUnpaidPeriod = (at: Date) => {
+    if (isCurrentlyGranting(status) && expiresAt && expiresAt > at && [...owing].some(end => unpaid.has(end))) expiresAt = at;
+  };
 
   for (const e of sorted) {
     switch (e.type) {
@@ -137,13 +155,28 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
         planTier = normalizePlanForEntitlement(e.planTier);
         expiresAt = e.expiresAt;
         autoRenew = e.autoRenew;
+        owing = new Set();
+        unpaid = new Set();
         break;
       case "cancel":
         // Auto-renew turns off but the tenant keeps what they paid for
         // until expiresAt — cancelling is not an immediate downgrade.
         autoRenew = false;
         break;
+      case "auto_renew":
+        if (isCurrentlyGranting(status)) autoRenew = e.autoRenew;
+        break;
       case "grace":
+        if (noGrace) {
+          status = "active"; // the plan stays the one that is paid, whatever plan the failed payment was for
+          if (!expiresAt) expiresAt = e.sourceTimestamp;
+          autoRenew = e.autoRenew;
+          if (e.source === "stripe") {
+            owing.add(e.expiresAt?.getTime() ?? null);
+            endUnpaidPeriod(e.sourceTimestamp);
+          }
+          break;
+        }
         status = "in_grace_period";
         // A restore can discover a subscription for the first time while the
         // provider already has it in grace. Carry verified tier/expiry when
@@ -151,6 +184,11 @@ export function foldStream(events: EntitlementEvent[]): StreamState | null {
         if (e.planTier !== null) planTier = normalizePlanForEntitlement(e.planTier);
         if (e.expiresAt !== null) expiresAt = e.expiresAt;
         autoRenew = e.autoRenew;
+        break;
+      case "period_unpaid":
+        if (!noGrace) break;
+        unpaid.add(e.expiresAt?.getTime() ?? null);
+        endUnpaidPeriod(e.sourceTimestamp);
         break;
       case "refund":
         status = "refunded";
@@ -203,7 +241,8 @@ function isCurrentlyGranting(status: StreamStatus): boolean {
  * failed to renew, not a retry deadline). Grace is trusted until the
  * SOURCE sends an explicit follow-up event — back to active, or revoked
  * — which all 3 sources reliably eventually do; this is event-driven
- * trust, not time-driven, by design.
+ * trust, not time-driven, by design. With NO_PAYMENT_GRACE no stream is in
+ * grace: foldStream leaves it with its paid time.
  *
  * R2 finding (2026-08-19): the previous split — combineStreams ranking
  * purely by status+tier with no time check, resolveEntitlement checking

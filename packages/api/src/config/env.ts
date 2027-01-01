@@ -377,6 +377,9 @@ const envShape = z.object({
   // A store purchase is compared with the account whose token it carries (modules/billing/iap/purchase-account.ts). Default OFF;
   // read from process.env per request, declared here so a mistyped value stops the boot.
   IAP_ACCOUNT_TOKEN_CHECK: z.enum(["true", "false", ""]).optional(),
+  // No access while a store or Stripe tries a failed renewal again (modules/billing/payment-grace.ts). Default OFF; read from
+  // process.env per request, declared here so a mistyped value stops the boot. Same value on api and worker.
+  NO_PAYMENT_GRACE: z.enum(["true", "false", ""]).optional(),
   // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
   // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
   // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,

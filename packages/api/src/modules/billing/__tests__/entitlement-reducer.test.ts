@@ -94,6 +94,79 @@ describe("foldStream — single-stream lifecycle", () => {
     expect(state).toMatchObject({ status: "active", planTier: "INDIVIDUAL", expiresAt: T3 });
   });
 
+  it("auto_renew changes only whether it renews, and nothing on a stream that is over", () => {
+    const bought = ev({ id: "e1", type: "purchase", sourceTimestamp: T0, planTier: "TEAM", expiresAt: T3 });
+    const word = (autoRenew: boolean, at: Date) => ev({ id: `w${at.getTime()}`, type: "auto_renew", sourceTimestamp: at, autoRenew });
+    const paid = { status: "active", planTier: "TEAM", expiresAt: T3 };
+    expect(foldStream([word(false, T1), bought])).toMatchObject({ ...paid, autoRenew: false });
+    expect(foldStream([bought, word(true, T2), word(false, T1)])).toMatchObject({ ...paid, autoRenew: true });
+    expect(foldStream([bought, ev({ id: "e2", type: "revoke", sourceTimestamp: T1 }), word(true, T2)])).toMatchObject({ status: "revoked", autoRenew: false });
+  });
+
+  describe("without a grace period (noGrace)", () => {
+    const paid = (source: EntitlementEvent["source"], expiresAt: Date | null) => ev({ id: "e1", type: "purchase", source, sourceTimestamp: T0, planTier: "TEAM", expiresAt });
+    const late = (source: EntitlementEvent["source"], sourceTimestamp: Date, more: Partial<EntitlementEvent> = {}) =>
+      ev({ id: "e2", type: "grace", source, sourceTimestamp, expiresAt: T3, ...more });
+
+    const unpaid = (sourceTimestamp: Date, more: Partial<EntitlementEvent> = {}) => ev({ id: "e2p", type: "period_unpaid", sourceTimestamp, expiresAt: T3, ...more });
+
+    it.each(["apple", "google"] as const)("%s: the plan ends with the paid time, not with the extension the store names", (source) => {
+      const events = [paid(source, T1), late(source, T1, { planTier: "TEAM" })];
+      for (const order of [events, [...events].reverse(), [...events, events[1]!]]) {
+        const state = foldStream(order, true)!;
+        expect(state).toMatchObject({ status: "active", planTier: "TEAM", expiresAt: T1 });
+        expect(resolveEntitlement(state, new Date(T1.getTime() - 1))).toBe("TEAM");
+        expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+        expect(combineStreams([state], T1)).toBeNull();
+      }
+      expect(foldStream(events)).toMatchObject({ status: "in_grace_period", expiresAt: T3 });
+    });
+
+    it.each(["apple", "google"] as const)("%s: paid time and the paid plan stay when the failed payment is told early or was for another plan", (source) => {
+      const state = foldStream([paid(source, T2), late(source, T1, { planTier: "INDIVIDUAL", autoRenew: false })], true)!;
+      expect(state).toMatchObject({ status: "active", planTier: "TEAM", expiresAt: T2, autoRenew: false });
+      expect(resolveEntitlement(state, T1)).toBe("TEAM");
+      expect(resolveEntitlement(state, T2)).toBe("MANUAL_REVIEW");
+    });
+
+    it("stripe: the period on record is the unpaid one, so the plan ends with the failed payment", () => {
+      const events = [paid("stripe", T3), late("stripe", T1), unpaid(T1)];
+      for (const order of [events, [...events].reverse(), [...events, ...events]]) {
+        const state = foldStream(order, true)!;
+        expect(state).toMatchObject({ planTier: "TEAM", expiresAt: T1 });
+        expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+      }
+      // With the grace the row about the period is passed over.
+      expect(foldStream(events)).toEqual(foldStream(events.slice(0, 2)));
+      // Time that was over before is not made longer by a later attempt.
+      expect(foldStream([paid("stripe", T1), late("stripe", T2)], true)!.expiresAt).toEqual(T1);
+    });
+
+    it("stripe: the paid time stays unless the payment that failed is known to be the one for this period", () => {
+      const stays = { status: "active", planTier: "TEAM", expiresAt: T3 };
+      expect(foldStream([paid("stripe", T3), late("stripe", T1)], true)).toMatchObject(stays);
+      // Another period, or a payment that is not owed (any more).
+      expect(foldStream([paid("stripe", T3), late("stripe", T1), unpaid(T1, { expiresAt: T0 })], true)).toMatchObject(stays);
+      expect(foldStream([paid("stripe", T3), unpaid(T1)], true)).toMatchObject(stays);
+      const again = ev({ id: "e3", type: "renewal", sourceTimestamp: T1, planTier: "TEAM", expiresAt: T3 });
+      expect(foldStream([unpaid(T0, { id: "e2" }), paid("stripe", T3), again, late("stripe", T2, { id: "e4" })], true)).toMatchObject(stays);
+    });
+
+    it.each(["apple", "google", "stripe"] as const)("%s: seen first while unpaid, or without a known end, nothing counts as paid", (source) => {
+      for (const before of [[], [paid(source, null)], [paid(source, T3), ev({ id: "e1b", type: "revoke", source, sourceTimestamp: T0 })]]) {
+        const state = foldStream([...before, late(source, T1, { planTier: "TEAM" })], true)!;
+        expect(state.expiresAt).toEqual(T1);
+        expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+      }
+    });
+
+    it("the payment gives the plan back, and a later end is an end", () => {
+      const events = [paid("stripe", T3), late("stripe", T1), unpaid(T1), ev({ id: "e3", type: "renewal", sourceTimestamp: T2, planTier: "TEAM", expiresAt: T3 })];
+      expect(resolveEntitlement(foldStream(events, true), T2)).toBe("TEAM");
+      expect(foldStream([...events, ev({ id: "e4", type: "revoke", sourceTimestamp: T2 })], true)).toMatchObject({ status: "revoked", planTier: null });
+    });
+  });
+
   it("refund revokes entitlement IMMEDIATELY — planTier cleared, not just autoRenew", () => {
     const state = foldStream([
       ev({ id: "e1", type: "purchase", sourceTimestamp: T0, planTier: "INDIVIDUAL", expiresAt: T3 }),
