@@ -20,6 +20,8 @@ const ended = (error: string) => ({ status: "FAILED" as const, reasoning: `Step 
 export interface StepClient {
   runStep?: {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    count?(args: any): PromiseLike<number>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     findMany?(args: any): PromiseLike<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     updateMany?(args: any): PromiseLike<{ count: number }>;
@@ -28,6 +30,8 @@ export interface StepClient {
 
 /** The waiting attempts of this run with an earlier one of the same step. A step that was parked in its first attempt is not among them. */
 async function waitingRepeats(db: StepClient, tenantId: string, runId: string) {
+  // Nearly every run ends with nothing waiting: its rows are only read when one does.
+  if (!await db.runStep?.count?.({ where: { runId, status: "PENDING", ...ownRunStep(tenantId) } })) return [];
   const rows = ((await db.runStep?.findMany?.({
     where: { runId, ...ownRunStep(tenantId) }, select: { id: true, status: true, stepIndex: true, name: true, createdAt: true },
   })) ?? []) as Array<{ id: string; status: string; stepIndex: number; name: string; createdAt: Date }>;
