@@ -53,5 +53,8 @@ export async function endRepeatOfStoppedRun(
   return error;
 }
 
-/** Has the model answered at least once in these saved turns? Without that there is nothing to go on from. */
+/**
+ * Has the model answered at least once in these saved turns? Without that there is nothing to go on from. The messages themselves say
+ * it: a leg can begin with the turns of an earlier one and a counter of zero.
+ */
 export const hasAnswer = (transcript: unknown): boolean => readCheckpointMessages(transcript)?.some((m) => m.role === "assistant") ?? false;
