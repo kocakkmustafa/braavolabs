@@ -1,0 +1,89 @@
+name: Device test
+
+# The main journeys in Firefox, in Safari's engine and at phone width. By hand, and on a pull request that changes the
+# check itself. Starts nothing outside this runner.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/device.yml
+      - playwright.devices.config.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: device-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24.22.0"
+
+jobs:
+  browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, safari, phone-android, phone-iphone]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: aicos_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      E2E_DATABASE_URL: postgresql://test:test@localhost:5432/aicos_e2e
+      DATABASE_URL: postgresql://test:test@localhost:5432/aicos_e2e
+      REDIS_URL: redis://localhost:6379
+      SELF_HOSTED_SURFACE_HOSTS: operator.example
+      NEXT_PUBLIC_API_URL: https://api.operator.example/api/v1
+      E2E_UI_STANDALONE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Enable pgvector extension
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vector;'
+      - run: pnpm --filter @ai-company-os/db exec prisma db push --skip-generate --accept-data-loss
+      - name: Generate Prisma Client
+        run: pnpm --filter @ai-company-os/db exec prisma generate
+      - name: Build shared packages
+        run: |
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
+          pnpm --filter @ai-company-os/memory build
+          pnpm --filter @ai-company-os/integrations build
+          pnpm --filter @ai-company-os/connector-sdk build
+      - run: pnpm build
+      - name: Link standalone assets
+        run: |
+          SA=packages/ui/.next/standalone/packages/ui
+          mkdir -p "$SA/.next"
+          cp -R packages/ui/.next/static "$SA/.next/static"
+          if [ -d packages/ui/public ]; then cp -R packages/ui/public "$SA/public"; fi
+      - run: echo "127.0.0.1 operator.example" | sudo tee -a /etc/hosts
+      - run: pnpm exec playwright install --with-deps chromium firefox webkit
+      - run: pnpm exec playwright test -c playwright.devices.config.ts --project=${{ matrix.browser }}
