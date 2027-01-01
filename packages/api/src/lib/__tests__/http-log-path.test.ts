@@ -80,6 +80,15 @@ describe("the request log writes the path", () => {
     expect(listed.text).not.toMatch(/sample-|shade/);
   });
 
+  it.each([
+    "x-original-url", "x-original-uri", "x-rewrite-url", "x-forwarded-url", "x-forwarded-uri", "x-forwarded-path",
+    "x-envoy-original-path", "x-original-request-uri", "x-request-uri", "X-Original-URL",
+  ])("of the original address that a proxy passes on (%s)", async (name) => {
+    const { text, last } = await ask("/health", { [name]: "/start/page?colour=sample-ten#sample-eleven" });
+    expect(last.req.headers[name.toLowerCase()]).toBe("/start/page");
+    expect(text).not.toMatch(/sample-|colour/);
+  });
+
   it("when the whole address stands in the request line", async () => {
     const { text, last } = await ask("http://app.example.invalid/health?colour=sample-nine");
     expect(last.req.url).toBe("http://app.example.invalid/health");

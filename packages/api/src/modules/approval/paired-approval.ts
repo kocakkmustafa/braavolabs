@@ -15,6 +15,7 @@ import { createRedisRegistryStore, type RegistryRedis } from "../relay/registry-
 import { ACTION_HASH_VERSION, computeActionHash, isExactActionApprovalEnabled, type ExactAction } from "./exact-action";
 import { grantClockIn } from "./grant-clock";
 import { needsReadableScreen, screenShows } from "../run/effect-review";
+import { wakeAfterClose } from "../../lib/lock-wake";
 
 const id = scopeSchema.shape.sessionId;
 const bindingSchema = z.strictObject({
@@ -206,6 +207,7 @@ export async function phoneDecision(req: Request, operation: "review" | "decide"
     await settlePhoneControl({ tenantId: actor.tenantId, userId: actor.userId }, decided.control, choice.decision)
       .catch((err: Error) => logger.error({ approvalId, err: err?.name }, "phone control not carried out"));
   }
+  if (outcome && "decision" in outcome) wakeAfterClose(actor.tenantId);
   // BIL-05: decided, so the picture is of no more use. The answer does not wait for it: without this it
   // ends by its own time (60 s at most), and after a decision nobody can read it.
   if (outcome && "decision" in outcome && clicked) {
