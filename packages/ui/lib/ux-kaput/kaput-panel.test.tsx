@@ -185,6 +185,11 @@ describe("BRA-P1-01-N1 — model ve log alanları", () => {
     expect(k.tokens).toEqual({ input: 120, output: 30 });
     expect(k.log).toEqual([{ kind: "started", at: "2026-11-16T10:00:00.000Z" }, { kind: "ended", at: "2026-11-16T10:00:02.000Z" }]);
   });
+  it("models that were exchanged during a pause stand beside the others, one without a name does not", () => {
+    const k = one({ output: { model: "m-big" }, modelMode: "DIRECT", modeDetail: { attempts: [{ role: "direct", model: "m-big" }], otherModels: [{ model: "m-small", costUsd: 0.1 }, { model: null, costUsd: 0.1 }] } });
+    expect(k.steps[0].modelInfo?.tried).toEqual(["m-big", "m-small"]);
+    expect(render(k, true)).toContain("m-big, m-small");
+  });
   it("a chosen model the provider does not know is named beside the one that worked, and only then", () => {
     const k = one({ output: { provider: "GROQ", model: "m-worked", unknownModel: "m-chosen" } });
     expect(k.steps[0].modelInfo).toEqual({ provider: "GROQ", model: "m-worked", mode: null, tried: [], unknown: "m-chosen" });

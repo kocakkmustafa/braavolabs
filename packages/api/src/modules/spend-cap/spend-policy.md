@@ -229,9 +229,12 @@ is closed in code, B is a second net only.
 - **Paused between or in its models** the step goes on with the model it was at. The checkpoint of a further model carries the
   answers before it (`transcript.earlierModels`, `../pipeline/earlier-models.ts`), with the limits off too, so no finished model is
   asked and paid again. An answer without a list price is accounted for there: it does not stop the resume, any other such call does.
-  The record of the step (`modeDetail`) gives each model all its legs, so its costs add up to the cost of the step. When the agent's own
+  Every checkpoint also says what the step has spent with which model (`transcript.spentBy`), in every mode. The record of a finished step
+  (`modeDetail`) is written from it: each model has all its legs, and a model that the agent does not use any more, because its models or
+  its mode were changed during the pause, stands in `otherModels`. So the costs add up to the cost of the step. When the agent's own
   limit is used up by then, a kept answer is the result (the record still names a further model that had begun); without an answer that
-  can be chosen the step fails with `STEP_LIMIT_USED` (CALL_NOT_SENT) and keeps the one it has.
+  can be chosen the step fails with `STEP_LIMIT_USED` (CALL_NOT_SENT; after an approved action RUN_BUDGET_EXHAUSTED_AFTER_ACTION), says
+  what was done before, and keeps the answer it has.
   The kept answers belong to one mode; when the agent's mode was changed meanwhile, the step follows the new one.
 - **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
   the cap flag off it looks every hour and sweeps only while a hold is open) settles an open tenant-key hold older than 24 h at its

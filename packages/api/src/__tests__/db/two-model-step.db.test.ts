@@ -9,6 +9,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { PrismaClient } from "@prisma/client";
 import { bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
+import { refusalReason } from "../../modules/spend-cap/refusal-reason";
+
 bindEnvToTestDb();
 type Body = { model: string; messages: { role: string; content: string }[] };
 type Reply = { text?: string; tool?: string; status?: number; tokens?: number };
@@ -298,6 +300,93 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
         expect(step.output).toEqual(kept(CHEAP));
         expect(Number(step.costUsd)).toBeGreaterThan(0);
       }, LONG);
+
+    /** Every model that was paid, with what it cost; together it is the cost of the step. */
+    const record = (step: { modeDetail: unknown; costUsd: unknown }) => {
+      const d = step.modeDetail as Record<"attempts" | "candidates" | "otherModels", { model: string | null; costUsd: number; skipped?: string }[] | undefined>;
+      const rows = [...d.attempts ?? [], ...d.candidates ?? [], ...d.otherModels ?? []].filter(r => !r.skipped);
+      expect(rows.reduce((sum, r) => sum + r.costUsd, 0), JSON.stringify(rows)).toBeCloseTo(Number(step.costUsd), 6);
+      return rows.map(r => r.model);
+    };
+    const NEWER = "deepseek-chat", BOTH = { cheapModel: CHEAP, compareModels: [CHEAP, STRONG] };
+    const change = (data: object) => db.agent.update({ where: { id: agentId }, data });
+    describe.each([["on", "true"], ["off", "false"]])("the agent is changed during the pause, spend limits %s: the record names every model that was paid", (_a, cap) => {
+      beforeEach(() => { vi.stubEnv("PROVIDER_SPEND_CAP", cap); });
+      it.each([
+        ["one compared model is exchanged", "COMPARE", { modelModeConfig: { compareModels: [NEWER, STRONG] } }, [NEWER, STRONG, CHEAP]],
+        ["the list is shorter by the one that answered", "COMPARE", { modelModeConfig: { compareModels: [STRONG, NEWER] } }, [STRONG, NEWER, CHEAP]],
+        ["from a comparison to a cascade", "COMPARE", { modelMode: "CASCADE", modelModeConfig: { ...BOTH, cheapModel: NEWER } }, [NEWER, STRONG, CHEAP]],
+        ["from a cascade to a comparison", "CASCADE", { modelMode: "COMPARE", modelModeConfig: { compareModels: [NEWER, STRONG] } }, [NEWER, STRONG, CHEAP]],
+        ["from a comparison to one model", "COMPARE", { modelMode: "DIRECT" }, [STRONG, CHEAP]],
+        ["from a cascade to one model", "CASCADE", { modelMode: "DIRECT" }, [STRONG, CHEAP]],
+        ["the same model in another mode", "COMPARE", { modelMode: "CASCADE" }, [CHEAP, STRONG]],
+      ] as const)("%s", async (_what, modelMode, data, names) => {
+        const runId = await pausedAt([1], { model: STRONG, modelMode, modelModeConfig: BOTH }, () => undefined);
+        await change(data);
+        const { step } = await goOn(runId);
+        expect(step.status, String(step.error)).toBe("COMPLETED");
+        expect(record(step)).toEqual(names);
+      }, LONG);
+
+      it("in every leg of several pauses, in the middle of a model's work too", async () => {
+        // One model with a tool, then a cascade whose first model works with the tool, then another further model.
+        const runId = await pausedAt([1, 2, 3, 4], { model: STRONG, modelMode: "DIRECT", modelModeConfig: BOTH, tools: [TOOL] },
+          nth => nth === 3 ? undefined : nth === 5 ? { text: GOOD } : { tool: TOOL });
+        await change({ modelMode: "CASCADE" });
+        await goOn(runId);
+        await change({ modelModeConfig: { cheapModel: NEWER } });
+        await goOn(runId);
+        await goOn(runId);
+        await change({ model: NEWER });
+        const { step, run } = await goOn(runId);
+        expect([asked(), step.status], String(step.error)).toEqual([[STRONG, CHEAP, NEWER, STRONG, NEWER], "COMPLETED"]);
+        expect(new Set(record(step))).toEqual(new Set([STRONG, CHEAP, NEWER]));
+        expect(Number(run.costUsd)).toBeCloseTo(Number(step.costUsd), 6);
+      }, LONG);
+
+      it("a pause again before the next model is asked: the answer that was paid stays with the step", async () => {
+        const runId = await pausedAt([1, 2], { model: STRONG, modelMode: "COMPARE", modelModeConfig: BOTH, tools: [] }, () => undefined);
+        await change({ modelMode: "CASCADE", modelModeConfig: { cheapModel: NEWER } });
+        await goOn(runId);
+        await change({ modelMode: "DIRECT" });
+        const { step, run } = await goOn(runId);
+        expect([asked(), step.status, run.steps.length], String(step.error)).toEqual([[CHEAP, NEWER, STRONG], "COMPLETED", 1]);
+        expect(record(step)).toEqual([STRONG, CHEAP, NEWER]);
+      }, LONG);
+    });
+
+    it("an answer without a list price stays accounted for when the mode is changed and the run is paused again", async () => {
+      const runId = await pausedAt([1, 2], { model: STRONG, modelMode: "COMPARE", modelModeConfig: { compareModels: [UNLISTED, STRONG] }, tools: [] },
+        nth => nth === 2 ? { tool: TOOL } : undefined, null);
+      await change({ modelMode: "DIRECT", tools: [TOOL] });
+      await goOn(runId);
+      const { step } = await goOn(runId);
+      expect([asked(), step.status], String(step.error)).toEqual([[UNLISTED, STRONG, STRONG], "COMPLETED"]);
+      expect(record(step)).toEqual([STRONG, UNLISTED]);
+    }, LONG);
+
+    it.each([["on", "true"], ["off", "false"]])("the first model's approved action was sent and the agent's own cap is used up by then, spend limits %s: the step says both", async (_a, cap) => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      sent = 0;
+      const runId = await begin({ ...CASCADE, tools: [ASKS] }, null);
+      wire.answer = (_body, nth) => nth === 1 ? { tool: ASKS } : undefined;
+      await pass(runId);
+      await db.approval.updateMany({ where: { runId, status: "PENDING" }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
+      await capAt(Number((await look(runId)).step.costUsd));
+      const { step } = await goOn(runId);
+      expect([asked(), sent, step.status, step.error]).toEqual([[CHEAP], 1, "FAILED",
+        "The spending limit of this step is used up. An approved action was already sent; the next model was not asked."]);
+      expect(refusalReason(step.error)?.code).toBe("RUN_BUDGET_EXHAUSTED_AFTER_ACTION");
+    }, LONG);
+
+    it("the first model had used a tool and the agent's own cap is used up by then: the step says that what was done stays done", async () => {
+      vi.stubEnv("RUN_TOOL_LOOP", "true");
+      const runId = await pausedAt([1], { ...CASCADE, tools: [TOOL] }, () => ({ tool: TOOL }), null);
+      await capAt(0.00001);
+      const { step } = await goOn(runId);
+      expect([asked(), step.status, step.error]).toEqual([[CHEAP], "FAILED", "The spending limit of this step is used up. The next model was not asked. What was already done stays done."]);
+    }, LONG);
 
     it("the compared models were all exchanged and the new one fails: the answer from before the pause stays with the failed step", async () => {
       const runId = await pausedAt([1], { model: STRONG, modelMode: "COMPARE", modelModeConfig: { compareModels: [CHEAP, STRONG] } }, nth => nth > 1 ? { status: 500 } : undefined);

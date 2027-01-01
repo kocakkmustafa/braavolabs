@@ -2,9 +2,9 @@
  * BRA-P0-06a-2 dilim 3 — runStepWithModelMode: DIRECT/CASCADE/COMPARE (sahte runLoop; ağ/LLM yok).
  */
 import { describe, it, expect, vi } from "vitest";
-import { runStepWithModelMode, deriveCheapModel, STEP_LIMIT_USED, type RunLoopFn } from "../model-mode-runner";
+import { runStepWithModelMode, deriveCheapModel, STEP_LIMIT_USED, STEP_LIMIT_USED_AFTER_ACTION, STEP_LIMIT_USED_AFTER_WORK, type RunLoopFn } from "../model-mode-runner";
 import { keptAnswer, stoppedAnswerField } from "../stopped-answer";
-import { readEarlierModels, unpricedEarlier, type EarlierModels } from "../earlier-models";
+import { readEarlierModels, readSpentBy, unpricedEarlier, withSpent, type EarlierModels, type Spent } from "../earlier-models";
 
 const GOOD = "Bu yanıt yeterince uzun, tamamlanmış ve güvenli görünen bir cevaptır; ayrıntılı açıklama içerir ve reddetme belirtisi taşımaz.";
 const BAD = "I cannot answer that, insufficient information.";
@@ -364,13 +364,14 @@ describe("a further model of the same step", () => {
 describe("a step that goes on after a pause", () => {
   const HAIKU = "claude-haiku-5-5";
   const first = (over: object = {}) => ({ asked: HAIKU, model: HAIKU, provider: "ANTHROPIC" as const, text: BAD, stopReason: "end_turn", costUsd: 0.2, inputTokens: 10, outputTokens: 5, ...over });
-  // The step had spent this much when the further model began: the first answer.
-  const begun = { stepUsd: 0.2 }, both = expect.closeTo(0.21, 9);
-  type Given = { earlier: EarlierModels | null; messages?: object[]; config?: object; prior?: number; budget?: number; mode?: string; run?: ReturnType<typeof mk> };
-  const goOn = async ({ earlier, messages = [{ role: "user", content: "go" }], config = { cheapModel: HAIKU }, prior = 0.2, budget = 1, mode = "CASCADE", run = mk((p) => res({ model: p.model, finalContent: "second" })) }: Given) => ({
+  const begun = true as const, both = expect.closeTo(0.21, 9);
+  /** What the step has spent with the first model, and with a further one. */
+  const by = (further?: number): Spent[] => [{ model: HAIKU, costUsd: 0.2 }, ...(further === undefined ? [] : [{ model: STRONG, costUsd: further }])];
+  type Given = { earlier: EarlierModels | null; spentBy?: Spent[] | null; actionSent?: boolean; messages?: object[]; config?: object; prior?: number; budget?: number; mode?: string; run?: ReturnType<typeof mk> };
+  const goOn = async ({ earlier, spentBy = by(), actionSent, messages = [{ role: "user", content: "go" }], config = { cheapModel: HAIKU }, prior = 0.2, budget = 1, mode = "CASCADE", run = mk((p) => res({ model: p.model, finalContent: "second" })) }: Given) => ({
     run, asked: () => run.mock.calls.map(([p]: any[]) => p.model),
     ...await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: mode, modelModeConfig: config }, companyConfig: {}, runLoop: run, runBudgetUsd: budget, priorSpentUsd: prior,
-      loopParams: { ...params, toolNames: [], budgetUsd: budget - prior, resumeMessages: messages as any, govContext: { runId: "r" } }, earlier }) });
+      loopParams: { ...params, toolNames: [], budgetUsd: budget - prior, resumeMessages: messages as any, govContext: { runId: "r" } }, earlier, spentBy, actionSent }) });
 
   it("CASCADE: the kept answer stands for the first model, whichever cheap model is set by now", async () => {
     for (const config of [{ cheapModel: HAIKU }, { cheapModel: "claude-haiku-4-5" }, {}]) {
@@ -391,7 +392,7 @@ describe("a step that goes on after a pause", () => {
   });
   it("CASCADE: a further model that had begun goes on with what is left, and its own legs are added up", async () => {
     const earlier: EarlierModels = { mode: "CASCADE", answers: [first()], begun };
-    const { asked, run, modeDetail } = await goOn({ earlier, prior: 0.98, config: { confidenceThreshold: 0 } });
+    const { asked, run, modeDetail } = await goOn({ earlier, prior: 0.98, spentBy: by(0.3), config: { confidenceThreshold: 0 } });
     expect(asked()).toEqual([STRONG]);
     expect(run.mock.calls[0]![0].budgetUsd).toBeCloseTo(0.02);
     expect(modeDetail).toMatchObject({ escalated: true, cheapCostUsd: 0.2 });
@@ -401,13 +402,14 @@ describe("a step that goes on after a pause", () => {
   it("CASCADE: a further model that had begun, and nothing is left: the first answer stands, and the record names both models", async () => {
     const earlier: EarlierModels = { mode: "CASCADE", answers: [first()], begun };
     for (const [given, escalation] of [[{ prior: 0.5, config: { budgetUsdCap: 0.5 } }, "skipped_budget_cap"], [{ prior: 1 }, "skipped_budget"]] as const) {
-      const none = await goOn({ earlier, ...given });
+      const none = await goOn({ earlier, spentBy: by(0.1), ...given });
       expect(none.asked()).toEqual([]);
       expect(none.result).toMatchObject({ finalContent: BAD, model: HAIKU, totalCostUsd: 0 });
-      const cost = given.prior - 0.2;
+      const cost = expect.closeTo(given.prior - 0.2, 9);
       expect(none.modeDetail).toMatchObject({ escalated: true, escalation, cheapCostUsd: 0.2, strongCostUsd: cost,
         attempts: [{ role: "cheap", model: HAIKU, costUsd: 0.2 }, { role: "strong", model: STRONG, actualModel: null, costUsd: cost, confidence: null }] });
       expect(none.note).toContain("stays done");
+      expect(none.modeDetail).not.toHaveProperty("otherModels");
     }
     const unasked = await goOn({ earlier: { mode: "CASCADE", answers: [first()] }, prior: 0.5, config: { budgetUsdCap: 0.5 } });
     expect([unasked.modeDetail.escalated, unasked.note]).toEqual([false, undefined]);
@@ -420,7 +422,8 @@ describe("a step that goes on after a pause", () => {
     expect(result.totalCostUsd).toBeCloseTo(0.02);
     expect(modeDetail).toMatchObject({ cheapCostUsd: both, strongCostUsd: 0.01, attempts: [{ costUsd: both }, { costUsd: 0.01 }] });
     const checkpoint = { messages: [{ role: "assistant", content: "x" }], turn: 1, costSoFarUsd: 0.01 };
-    expect(readEarlierModels((run.mock.calls[1]![0] as any).govContext.onCheckpoint(checkpoint))).toMatchObject({ answers: [{ costUsd: both }], begun: { stepUsd: both } });
+    expect(readEarlierModels((run.mock.calls[1]![0] as any).govContext.onCheckpoint(checkpoint))).toMatchObject({ answers: [{ costUsd: both }], begun: true });
+    expect(readSpentBy((run.mock.calls[1]![0] as any).govContext.onCheckpoint(checkpoint))).toEqual([{ model: HAIKU, costUsd: both }, { model: STRONG, costUsd: 0.01 }]);
   });
   it("nothing is left and there is no answer to choose: no model is asked with an empty budget, the step says so", async () => {
     const run = mk((p) => res({ model: p.model }));
@@ -435,6 +438,9 @@ describe("a step that goes on after a pause", () => {
       const begins = await refused({ ...compared, mode, earlier: null, budget: Infinity });
       expect([begins.message, keptAnswer(begins)]).toEqual([STEP_LIMIT_USED, undefined]);
     }
+    const messages = [{ role: "user", content: "go" }, { role: "tool", content: "{}" }];
+    const said = async (given: object) => (await refused({ ...compared, mode: "CASCADE", earlier: null, budget: Infinity, messages, ...given })).message;
+    expect([await said({}), await said({ actionSent: true })]).toEqual([STEP_LIMIT_USED_AFTER_WORK, STEP_LIMIT_USED_AFTER_ACTION]);
     expect(run).not.toHaveBeenCalled();
   });
   it("CASCADE: the answer is no longer weak for a lower threshold: nothing more is asked", async () => {
@@ -449,11 +455,42 @@ describe("a step that goes on after a pause", () => {
     expect(result).toMatchObject({ finalContent: GOOD, model: "m-b", totalCostUsd: 0.02, totalInputTokens: 30 });
     expect((modeDetail.candidates as any[]).map((c) => [c.model, c.costUsd, c.selected])).toEqual([["m-a", 0.01, false], ["m-b", 0.2, true], ["m-c", 0.01, false]]);
   });
+  it("CASCADE: both models go by one name: the further one's cost is what the first answer did not take", async () => {
+    const earlier: EarlierModels = { mode: "CASCADE", answers: [first({ asked: STRONG, model: STRONG })], begun };
+    const { modeDetail } = await goOn({ earlier, prior: 0.5, spentBy: [{ model: STRONG, costUsd: 0.5 }] });
+    expect(modeDetail).toMatchObject({ cheapCostUsd: 0.2, strongCostUsd: expect.closeTo(0.31, 9) });
+    expect(modeDetail).not.toHaveProperty("otherModels");
+  });
+  it("CASCADE: the further model was exchanged during the pause: each one has its own cost", async () => {
+    const earlier: EarlierModels = { mode: "CASCADE", answers: [first()], begun }, spentBy = [...by(), { model: "m-old", costUsd: 0.3 }];
+    const on = await goOn({ earlier, prior: 0.5, spentBy });
+    expect(on.modeDetail).toMatchObject({ strongCostUsd: 0.01, attempts: [{ model: HAIKU }, { model: STRONG }], otherModels: [{ model: "m-old", costUsd: expect.closeTo(0.3, 9) }] });
+    const none = await goOn({ earlier, prior: 1, spentBy });
+    expect(none.modeDetail).toMatchObject({ attempts: [{ model: HAIKU, costUsd: 0.2 }, { model: "m-old", costUsd: expect.closeTo(0.8, 9) }] });
+  });
+  it("a cost that no model is on record for is named as such, and the rounding of the step's row is not", async () => {
+    const config = { cheapModel: HAIKU, confidenceThreshold: 0 };
+    expect((await goOn({ earlier: null, spentBy: null, config })).modeDetail).toMatchObject({ cheapCostUsd: 0.01, otherModels: [{ model: null, costUsd: 0.2 }] });
+    const kept = await goOn({ earlier: { mode: "CASCADE", answers: [first()] }, prior: 0.2000004, config });
+    expect(kept.modeDetail).not.toHaveProperty("otherModels");
+  });
+  it("one model only: the record is as it was, and names the ones before a change of the mode", async () => {
+    const same = await goOn({ mode: "DIRECT", earlier: null, spentBy: [{ model: STRONG, costUsd: 0.2 }] });
+    expect(same.modeDetail).toEqual({ requested: "DIRECT", source: "agent", effective: "DIRECT" });
+    const changed = await goOn({ mode: "DIRECT", earlier: null, spentBy: [{ model: HAIKU, costUsd: 0 }, { model: STRONG, costUsd: 0.2 }] });
+    expect(changed.modeDetail).toMatchObject({ attempts: [{ role: "direct", model: STRONG, costUsd: both }], otherModels: [{ model: HAIKU, costUsd: 0 }] });
+  });
+  it("COMPARE: a model that is skipped by now keeps the line of what it was paid before", async () => {
+    const { modeDetail } = await goOn({ mode: "COMPARE", config: { compareModels: [HAIKU, "m-b"] }, prior: 0.98,
+      earlier: { mode: "COMPARE", answers: [first()] }, spentBy: [...by(), { model: "m-b", costUsd: 0.78 }] });
+    expect(modeDetail).toMatchObject({ candidates: [{ model: HAIKU, costUsd: 0.2 }, { model: "m-b", skipped: "budget" }], otherModels: [{ model: "m-b", costUsd: expect.closeTo(0.78, 9) }] });
+  });
   it("answers of another mode are not taken for its own", async () => {
     const other = await goOn({ earlier: { mode: "COMPARE", answers: [first()] }, run: mk((p) => res({ model: p.model, finalContent: BAD })) });
     expect(other.asked()).toEqual([HAIKU, STRONG]);
-    // Nor is what they cost.
-    expect(other.modeDetail.cheapCostUsd).toBe(0.01);
+    // The model is asked anew, and both of its calls are its cost.
+    expect(other.modeDetail).toMatchObject({ cheapCostUsd: both, strongCostUsd: 0.01 });
+    expect(other.modeDetail).not.toHaveProperty("otherModels");
     const direct = await goOn({ mode: "DIRECT", earlier: { mode: "CASCADE", answers: [first()] } });
     expect(direct.asked()).toEqual([STRONG]);
   });
@@ -472,9 +509,12 @@ describe("a step that goes on after a pause", () => {
 
     it("CASCADE: the first answer, and from its first turn on that the further model has begun", async () => {
       const { calls, kept } = await saved(null, [cp([go]), cp([go, answer], 0.1), cp([go], 0.1)]);
-      const expected = { mode: "CASCADE", answers: [{ ...first({ costUsd: 0.01, unpriced: 1 }) }] };
-      expect(kept).toEqual([expected, { ...expected, begun: { stepUsd: 0.01 } }, { ...expected, begun: { stepUsd: 0.01 } }]);
-      expect(calls[0]!.govContext).not.toHaveProperty("onCheckpoint");
+      const expected = { mode: "CASCADE", answers: [{ ...first({ costUsd: 0.01 }) }] };
+      expect(kept).toEqual([expected, { ...expected, begun }, expected]);
+      const spent = calls.map((c) => [cp([go]), cp([go, answer], 0.1)].map((c2) => readSpentBy(c.govContext.onCheckpoint(c2))));
+      const one = { model: HAIKU, costUsd: 0.01, unpriced: 1 };
+      expect(spent).toEqual([[null, [{ model: HAIKU, costUsd: 0.1 }]], [[one], [one, { model: STRONG, costUsd: 0.1 }]]]);
+      expect(calls[0]!.govContext.onCheckpoint(cp([go, answer]))).not.toHaveProperty("earlierModels");
     });
     it("CASCADE after a pause: the same answer again, and when the further model began", async () => {
       const earlier: EarlierModels = { mode: "CASCADE", answers: [first()], begun };
@@ -483,7 +523,7 @@ describe("a step that goes on after a pause", () => {
     it("CASCADE: turns of the first model that stand in the messages do not count as the further model's", async () => {
       const messages = [go, answer, { role: "tool", content: "{}" }, go];
       const { kept } = await saved({ earlier: null, messages }, [cp(messages), cp([...messages, { ...answer }])]);
-      expect(kept.map((k) => k!.begun)).toEqual([undefined, { stepUsd: both }]);
+      expect(kept.map((k) => k!.begun)).toEqual([undefined, true]);
     });
     it("COMPARE after a pause: the answers from before it and the ones since", async () => {
       const earlier: EarlierModels = { mode: "COMPARE", answers: [first()] };
@@ -492,7 +532,7 @@ describe("a step that goes on after a pause", () => {
       expect(kept[0]!.answers.map((a) => [a.asked, a.costUsd])).toEqual([[HAIKU, 0.2], ["m-b", 0.01]]);
     });
     it("COMPARE with other models by now: what was answered goes along, and the first new one is asked with a small rest too", async () => {
-      const earlier: EarlierModels = { mode: "COMPARE", answers: [first(), first({ asked: "m-b", unpriced: 1 })] };
+      const earlier: EarlierModels = { mode: "COMPARE", answers: [first(), first({ asked: "m-b" })] };
       const given = { earlier, mode: "COMPARE", config: { compareModels: ["m-new", "m-b"] } };
       const { calls, kept } = await saved(given, [cp([go])]);
       expect(calls.map((c) => c.model)).toEqual(["m-new"]);
@@ -512,12 +552,18 @@ describe("a step that goes on after a pause", () => {
       const good = { mode: "CASCADE", answers: [first()] };
       expect(readEarlierModels({ earlierModels: good })).toEqual(good);
       for (const bad of [null, undefined, "x", {}, { ...good, mode: "DIRECT" }, { ...good, answers: [] }, { ...good, answers: [null] }, { ...good, answers: [first({ text: 1 })] },
-        { ...good, answers: [first(), first({ costUsd: -1 })] }, { ...good, answers: [first({ unpriced: 0.5 })] }, { ...good, begun: null }, { ...good, begun: { stepUsd: "1" } }]) {
+        { ...good, answers: [first(), first({ costUsd: -1 })] }, { ...good, begun: null }, { ...good, begun: 1 }]) {
         expect(readEarlierModels({ earlierModels: bad })).toBeNull();
-        expect(unpricedEarlier({ earlierModels: bad })).toBe(0);
+      }
+      const one = { model: HAIKU, costUsd: 0.1 };
+      expect(readSpentBy({ spentBy: [one, { model: null, costUsd: 0 }] })).toHaveLength(2);
+      for (const bad of [null, undefined, "x", [], [null], [{ costUsd: 1 }], [one, { ...one, costUsd: -1 }], [{ ...one, unpriced: 0.5 }]]) {
+        expect(readSpentBy({ spentBy: bad })).toBeNull();
+        expect(unpricedEarlier({ spentBy: bad })).toBe(0);
       }
       expect([null, undefined, "x", []].map(readEarlierModels)).toEqual([null, null, null, null]);
-      expect(unpricedEarlier({ earlierModels: { ...good, answers: [first({ unpriced: 2 }), first(), first({ unpriced: 1 })] } })).toBe(3);
+      expect(unpricedEarlier({ spentBy: [{ ...one, unpriced: 2 }, one, { ...one, unpriced: 1 }] })).toBe(3);
+      expect(withSpent([{ ...one, unpriced: 2 }, { model: "m-b", costUsd: 1 }], { ...one, unpriced: 1 })).toEqual([{ model: "m-b", costUsd: 1 }, { model: HAIKU, costUsd: 0.2, unpriced: 3 }]);
     });
   });
 });

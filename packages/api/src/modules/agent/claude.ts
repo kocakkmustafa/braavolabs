@@ -3,7 +3,7 @@ import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy"
 import { refuseStoppedWork } from "../governance/stopped-work";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { standsFor } from "../pipeline/stopped-answer";
-import type { EarlierModels } from "../pipeline/earlier-models";
+import type { EarlierModels, Spent } from "../pipeline/earlier-models";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { requireSignedModels, type SignedModels } from "../pipeline/ordered-review-content";
@@ -684,6 +684,8 @@ export interface TranscriptCheckpoint {
   truncated: boolean;
   /** A step that asks several models: the answers before the model these messages belong to (pipeline/earlier-models.ts). */
   earlierModels?: EarlierModels;
+  /** What the step has spent with which model up to here, for the record of a step whose models change during a pause. */
+  spentBy?: Spent[];
 }
 
 /** Cut the transcript down to the first user message + the last `keepTurns`

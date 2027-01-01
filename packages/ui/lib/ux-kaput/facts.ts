@@ -38,10 +38,10 @@ const isoTime = (v: unknown): string | null => {
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
-/** `modeDetail` içindeki denenen model adları (CASCADE attempts / COMPARE candidates); yinelenenler elenir, en çok 5. */
+/** `modeDetail` içindeki denenen model adları (CASCADE attempts / COMPARE candidates, and models that were exchanged during a pause); yinelenenler elenir, en çok 5. */
 function triedModels(detail: unknown): string[] {
   if (!isObj(detail)) return [];
-  const rows = [detail.attempts, detail.candidates].flatMap((x) => (Array.isArray(x) ? x : [])).filter(isObj);
+  const rows = [detail.attempts, detail.candidates, detail.otherModels].flatMap((x) => (Array.isArray(x) ? x : [])).filter(isObj);
   const out: string[] = [];
   for (const r of rows) {
     if (r.skipped) continue;
