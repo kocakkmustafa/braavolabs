@@ -682,8 +682,18 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
 
   let globalStepIndex = 0;
 
+  // KOD-10: the owner is to look at the result of an earlier step first.
+  const heldForReader = async (before?: number): Promise<boolean> => {
+    const status = await holdForReader(runId, tenantId, before);
+    if (!status) return false;
+    logger.info({ runId, status }, "Run held after a second reading — exiting without finalize");
+    await publishRunEvent(runId, { type: "RUN_STATUS", status, reason: "a second model called the result of a step risky" });
+    return true;
+  };
+
   for (const orderIndex of sortedOrders) {
     const stepsAtOrder = stepGroups.get(orderIndex)!;
+    if (await heldForReader(globalStepIndex)) return;
 
     // Check if run was cancelled/paused externally
     const currentRun = await prisma.run.findUnique({
@@ -1044,15 +1054,8 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
         },
       });
     }
-
-    // KOD-10: also after the last group: the run ends only once its owner continued it. One that was continued meanwhile goes on.
-    const held = await holdForReader(runId, tenantId);
-    if (held) {
-      logger.info({ runId, order: orderIndex, status: held }, "Run held after a second reading — exiting without finalize");
-      await publishRunEvent(runId, { type: "RUN_STATUS", status: held, reason: "a second model called the result of a step risky" });
-      return;
-    }
   }
+  if (!failed && await heldForReader()) return; // the run ends only once its owner continued it
 
   // BRA-155: the budget gate above runs BEFORE each order group, so the last group's spend was never
   // checked: a run whose final step overshot the job budget ended COMPLETED. Re-check the FINAL total

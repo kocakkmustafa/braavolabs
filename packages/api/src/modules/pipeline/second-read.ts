@@ -24,7 +24,7 @@ import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { fenceForeignData } from "./foreign-data";
 import { linkFor, sameModel, secondReadEnabled, type ReaderChoice } from "./second-read-choice";
-import { PARKED, storedIn, waits, WISHED, type NotReadCode, type SecondRead, type Stored } from "./second-read-view";
+import { heldSteps, storedIn, type NotReadCode, type SecondRead, type Stored } from "./second-read-view";
 
 export interface ReadOutcome { stored: Stored; costUsd: number; inputTokens: number; outputTokens: number }
 
@@ -170,32 +170,29 @@ async function beginReading({ choice, tenantId, step }: ReadInput, of: string): 
   return true;
 }
 
-/**
- * "Wait for me": the run is paused in the transaction that closes the step, so no later step starts on a result that was called
- * risky. A run that does not work at this moment (it waits for an answer, or a person paused it) keeps its status and the wish is
- * noted: holdForReader pauses it before the next stage, unless a person continued the paused run after the note.
- */
-export async function parkForReader(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, step: { id: string; index: number; name: string }): Promise<void> {
-  const parked = await writeLifecycle(run.id, run.tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx });
-  if (!parked && await tx.run.count({ where: { id: run.id, status: "CANCELLED", pipeline: { company: { tenantId: run.tenantId } } } })) return;
-  await tx.activityLog.create({ data: { tenantId: run.tenantId, actor: "system", action: parked ? PARKED : WISHED, resource: "run", resourceId: run.id,
-    details: { runStepId: step.id, stepIndex: step.index, stepName: step.name.slice(0, 200) } } });
-}
+class NothingHeld extends Error {}
 
 /**
- * Asked after every stage, the last one too: the status of a run that has to stay where it is because of a reading, or null
- * when it goes on. Only what stands in the database counts: another worker may have closed the step, or the owner gone on. A run
- * that works again without a person having continued it is paused anew.
+ * "Wait for me", asked before every stage and before the end of the run: the status of a run that stays where it is because its owner
+ * is to look at a result first, or null when it goes on. `before`: the first step of the stage; the steps that are left of the stage
+ * of that result finish. Only what stands in the database counts, however the run came to work again.
  */
-export async function holdForReader(runId: string, tenantId: string): Promise<string | null> {
+export async function holdForReader(runId: string, tenantId: string, before = Infinity): Promise<string | null> {
   if (!secondReadEnabled()) return null;
-  const wait = (await waits(tenantId, [runId]))[0];
-  if (!wait) return null;
-  if (await tenantTx(async (tx) => {
-    if (!await writeLifecycle(runId, tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx })) return false;
-    await tx.activityLog.create({ data: { tenantId, actor: "system", action: PARKED, resource: "run", resourceId: runId, details: wait.details } });
-    return true;
-  })) return "PAUSED";
-  const now = await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
-  return now && (now.status === "PAUSED" || now.status === "WAITING_APPROVAL") ? now.status : null;
+  const held = async (db?: Prisma.TransactionClient) => (await heldSteps(tenantId, [runId], db)).find((step) => step.stepIndex < before);
+  if (!await held()) return null;
+  try {
+    if (await tenantTx(async (tx) => {
+      if (!await writeLifecycle(runId, tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx })) return false;
+      const step = await held(tx); // the run is locked now: its owner may have paused and continued it since
+      if (!step) throw new NothingHeld();
+      await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.second_read_wait", resource: "run", resourceId: runId,
+        details: { runStepId: step.id, stepIndex: step.stepIndex, stepName: step.name.slice(0, 200) } } });
+      return true;
+    })) return "PAUSED";
+  } catch (err) {
+    if (err instanceof NothingHeld) return null;
+    throw err;
+  }
+  return (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }))?.status ?? "CANCELLED";
 }

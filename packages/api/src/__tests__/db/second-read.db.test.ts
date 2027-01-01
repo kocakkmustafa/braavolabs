@@ -129,6 +129,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
   const asked = () => wire.asked.map(b => b.model);
   const readerSays = (reply: Reply) => { wire.answer = (body: Body) => body.model === WRITER ? undefined : reply; };
   const detail = async (runId: string) => (await call("GET", `/runs/${runId}`)).body;
+  const queueAway = async () => vi.mocked((await import("../../lib/queue")).runQueue.add).mockRejectedValueOnce(new Error("the queue is away"));
 
   it.each([["on", "true"], ["off", "false"]])("spend limits %s: the verdict stands beside the step, paid once and counted in the step and the run", async (_what, cap) => {
     vi.stubEnv("PROVIDER_SPEND_CAP", cap);
@@ -274,7 +275,13 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       await pass(runId);
       const held = await look(runId);
       expect([held.run.status, held.run.steps.map(s => s.status), asked()]).toEqual(["PAUSED", ["COMPLETED"], [WRITER, READER]]);
-      expect((await detail(runId)).secondRead).toEqual({ ok: 0, risky: 1, notRead: 0, waits: true });
+      const shown = await detail(runId);
+      expect(shown.secondRead).toEqual({ ok: 0, risky: 1, notRead: 0, waits: true });
+      expect(Object.keys(shown.steps[0].secondRead).sort()).toEqual(["costUsd", "model", "reason", "state"]);
+      const { heldSteps } = await import("../../modules/pipeline/second-read-view");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      const heldFor = (tenantId: string) => runWithoutTenant("test:second-read", async () => (await heldSteps(tenantId, [runId])).map(s => s.name));
+      expect([await heldFor(seed.tenantId), await heldFor(randomUUID())]).toEqual([["one"], []]);
       // Another pass without a person changes nothing.
       await pass(runId);
       expect([(await look(runId)).run.status, asked().length]).toEqual(["PAUSED", 2]);
@@ -389,15 +396,29 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         expect([await statusOf(runId), [...new Set(await names(runId, "COMPLETED"))]]).toEqual(["COMPLETED", ["a", "b", "c", "d"]]);
       }, LONG);
 
+      it("still works: it goes on with all its turns, and then the run waits", async () => {
+        vi.stubEnv("RUN_TOOL_LOOP", "true");
+        let runId = "", turns = 0;
+        wire.answer = async (b: Body) => {
+          if (from(b) !== "asker") return from(b) === "reader" ? RISKY : undefined;
+          await until("a is read", async () => (await names(runId, "COMPLETED")).includes("a"));
+          return turns++ < 2 ? { tool: "no_such_tool" } : { text: "B is done." };
+        };
+        runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+        await pass(runId);
+        expect([turns, await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual([3, "PAUSED", ["a", "b"], true]);
+      }, LONG);
+
       it.each([["the tool loop", { RUN_TOOL_LOOP: "true" }], ["a single owner", { RUN_SINGLE_OWNER: "true" }], ["a single owner and both states", { RUN_SINGLE_OWNER: "true", JOB_STATE_DUAL_WRITE: "true" }]])(
-        "%s: resumed while it still works, the run goes on to its end", async (_what, flags) => {
+        "%s: a person paused the run and continued it while that step still works: it goes on to its end", async (_what, flags) => {
           for (const [name, value] of Object.entries(flags)) vi.stubEnv(name, value);
-          let free!: () => void;
+          let free!: () => void, runId = "";
           const gate = new Promise<void>(r => { free = r; });
-          wire.answer = async (b: Body) => from(b) === "reader" ? RISKY : from(b) === "asker" ? (await gate, { text: "B is done." }) : undefined;
-          const runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+          wire.answer = async (b: Body) => from(b) === "reader" ? (await call("POST", `/runs/${runId}/pause`, {}), RISKY) : from(b) === "asker" ? (await gate, { text: "B is done." }) : undefined;
+          runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
           const first = pass(runId);
-          await until("paused", async () => await statusOf(runId) === "PAUSED");
+          await until("a is read", async () => (await names(runId, "COMPLETED")).includes("a"));
+          expect((await detail(runId)).secondRead.waits).toBe(true);
           expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
           const next = pass(runId); // finds b in the hands of the first worker
           await new Promise(r => setTimeout(r, 500));
@@ -413,16 +434,40 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         let runId = "", fails = true;
         wire.answer = async (b: Body) => {
           if (from(b) !== "asker") return from(b) === "reader" ? RISKY : undefined;
-          if (fails) { await until("paused", async () => await statusOf(runId) === "PAUSED"); return { status: 400 }; }
-          return { text: "B is done." };
+          if (!fails) return { text: "B is done." };
+          await until("a is read", async () => (await names(runId, "COMPLETED")).includes("a"));
+          return { status: 400 };
         };
         runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
         await pass(runId);
+        expect(await statusOf(runId)).toBe("FAILED");
         fails = false;
-        // The failure meets a paused run; its end is written as it is without the switch of both states.
-        await db.run.update({ where: { id: runId }, data: { status: "FAILED", state: "FAILED", completedAt: new Date() } });
         const again = await call("POST", `/runs/${runId}/retry`, {});
         expect(again.status, JSON.stringify(again.body)).toBeLessThan(300);
+        await pass(runId);
+        expect([await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", ["a", "b"], true]);
+        expect((await call("POST", `/runs/${runId}/retry`, {})).status).toBe(200); // the retry of the paused run is its owner's answer
+        await pass(runId);
+        expect([await statusOf(runId), await names(runId, "COMPLETED")]).toEqual(["COMPLETED", ["a", "b", "c"]]);
+      }, LONG);
+
+      it("asked a person, and the queue was away at the answer: a resume from there is no answer to the reading", async () => {
+        let runId = "", asks = 0, reads!: () => void;
+        const reading = new Promise<void>(r => { reads = r; });
+        wire.answer = async (b: Body) => {
+          if (from(b) === "reader") { reads(); await until("the run waits", async () => await statusOf(runId) === "WAITING_APPROVAL"); return RISKY; }
+          if (from(b) !== "asker") return undefined;
+          if (asks++) return { text: "Blue it is." };
+          await reading;
+          return { tool: "ask_user", args: { question: "Which colour?" } };
+        };
+        runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+        await pass(runId);
+        const card = await db.approval.findFirstOrThrow({ where: { runId, status: "PENDING" } });
+        await queueAway();
+        await call("POST", `/approvals/${card.id}/decide`, { approved: true, decision: "APPROVED", note: "blue" });
+        expect([await statusOf(runId), (await detail(runId)).secondRead.waits]).toEqual(["WAITING_APPROVAL", false]);
+        expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
         await pass(runId);
         expect([await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", ["a", "b"], true]);
       }, LONG);
@@ -442,6 +487,54 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       await call("POST", `/runs/${runId}/resume`, {});
       await pass(runId);
       expect((await look(runId)).run.status).toBe("COMPLETED");
+    }, LONG);
+
+    it.each(["resume", "retry"])("the queue is away when its owner presses %s: the run still waits, says so, and the next press goes on", async (press) => {
+      vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+      readerSays(RISKY);
+      const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+      await pass(runId);
+      const { waitingForReader } = await import("../../modules/pipeline/second-read-view");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      const stored = (await look(runId)).step.modeDetail;
+      await queueAway();
+      expect((await call("POST", `/runs/${runId}/${press}`, {})).status).toBeGreaterThanOrEqual(500);
+      expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", true]);
+      expect((await look(runId)).step.modeDetail).toEqual(stored);
+      expect(await runWithoutTenant("test:second-read", () => waitingForReader(seed.tenantId, seed.pipelineId))).not.toBeNull();
+      expect((await call("POST", `/runs/${runId}/${press}`, {})).status).toBe(200);
+      await pass(runId);
+      expect((await look(runId)).run.status).toBe("COMPLETED");
+    }, LONG);
+
+    it("a result that was rolled back holds nothing any more: the step is done anew", async () => {
+      readerSays(RISKY);
+      const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+      await pass(runId);
+      readerSays({});
+      expect((await call("POST", `/runs/steps/${(await look(runId)).step.id}/rollback`, {})).status).toBe(200);
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      await pass(runId);
+      expect([(await look(runId)).run.status, asked()]).toEqual(["COMPLETED", [WRITER, READER, WRITER, READER, WRITER]]);
+    }, LONG);
+
+    it("its owner paused and continued the run just before it is paused for the reading: it goes on", async () => {
+      readerSays(RISKY);
+      const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+      await pass(runId);
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      const { holdForReader } = await import("../../modules/pipeline/second-read");
+      const { letGo } = await import("../../modules/pipeline/second-read-view");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      let asks!: Promise<string | null>;
+      await db.$transaction(async (tx) => {
+        await tx.run.update({ where: { id: runId }, data: { heartbeatAt: new Date() } });
+        asks = runWithoutTenant("worker:pipeline-runs", () => holdForReader(runId, seed.tenantId, 1)); // sees the hold, then waits for the run
+        await new Promise(r => setTimeout(r, 400));
+        await letGo(tx, seed.tenantId, runId, "PAUSED");
+      });
+      expect([await asks, (await look(runId)).run.status]).toEqual([null, "RUNNING"]);
+      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
     }, LONG);
 
     it("whatever else makes the paused run work again, it is paused anew before the next stage", async () => {
@@ -470,13 +563,16 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         expect([r.status, r.body.claimFailed], JSON.stringify(r.body)).toEqual([200, undefined]);
       };
 
-      it.each([["by continuing it", go, "false"], ["by continuing it, both states", go, "true"], ["by saying yes to the offer", offered, "false"]])("that waits for the reading, %s: it goes on", async (_what, start, dual) => {
+      it.each([["by continuing it", go, "false"], ["by continuing it, both states", go, "true"], ["by saying yes to the offer", offered, "false"]])("that waits for the reading, %s: it still waits, and the ordinary resume goes on", async (_what, start, dual) => {
         vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
         readerSays(RISKY);
         const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
         await pass(runId);
         await hand(runId);
         await start(runId);
+        await pass(runId);
+        expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits, asked()]).toEqual(["PAUSED", true, [WRITER, READER]]);
+        expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
         await pass(runId);
         expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual(["COMPLETED", false]);
       }, LONG);
@@ -498,6 +594,103 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         }
       }, LONG);
     });
+
+    /**
+     * Random walks: three stages of one to three steps (read or not, asking a person, failing), the jobs of the queue at work beside
+     * pauses, resumes, retries, answers, takeovers, repeats, a job delivered twice and a queue that refuses. WALK_SEED, WALKS.
+     */
+    const seeds = Array.from({ length: Number(process.env.WALKS ?? 12) }, (_, n) => Number(process.env.WALK_SEED ?? 1) + n);
+    it.each(seeds)("random walk %i: no stage starts on a risky result that its owner has not seen, and the run comes to its end", async (walk) => {
+      let state = walk * 2654435761 >>> 0;
+      const random = () => { state = (state + 0x6d2b79f5) >>> 0; let t = Math.imul(state ^ state >>> 15, 1 | state); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 2 ** 32; };
+      const chance = (p: number) => random() < p, pick = <T,>(of: T[]) => of[Math.floor(random() * of.length)]!;
+      const flags = Object.fromEntries(["EXACT_ACTION_APPROVAL", "RUN_TOOL_LOOP", "RUN_SINGLE_OWNER", "APPROVALS_WAIT"].map(name => [name, String(chance(0.5))]));
+      const dual = chance(0.6);
+      for (const [name, value] of Object.entries({ ...flags, JOB_STATE_DUAL_WRITE: String(dual), PROVIDER_SPEND_CAP: "false" })) vi.stubEnv(name, value);
+      if (!await db.agent.count({ where: { companyId: seed.companyId, role: "asker" } }))
+        await db.agent.create({ data: { companyId: seed.companyId, name: "Asker", role: "asker", systemPrompt: "ASKER", tools: ["ask_user"], autonomy: "AUTONOMOUS", model: WRITER } });
+      const log: string[] = [], bad: string[] = [];
+      let over = false, runId = "", pressing = false, meanwhile: string[] = [];
+      const steps = [0, 1, 2].flatMap(order => "abc".slice(0, 1 + Math.floor(random() * 3)).split("").map(x =>
+        ({ name: `s${order}${x}`, agentRole: chance(0.3) ? "asker" : "writer", order, ...(chance(0.6) ? { config: WAIT } : {}) })));
+      const nap = (ms: number) => new Promise(r => setTimeout(r, ms));
+      /** What nobody saw: the finished results with a risky verdict, by their own rows; `seen` holds those shown at a press that went through. */
+      const seen = new Set<string>();
+      const unread = async () => (await db.runStep.findMany({ where: { runId, status: "COMPLETED" } })).filter(s => reading(s)?.state === "risky" && !seen.has(s.id));
+      wire.answer = async (b: Body) => {
+        if (b.model === READER) { await nap(random() * 40); return !over && chance(0.5) ? RISKY : undefined; }
+        const order = Number(/executing step \\*"s(\d)/.exec(JSON.stringify(b.messages))?.[1]);
+        if (Number.isNaN(order)) bad.push("a call of no step");
+        for (const s of await unread()) if (Number(s.name[1]) < order) (pressing ? meanwhile : bad).push(`stage ${order} started after ${s.name}`);
+        await nap(random() * 60);
+        if (!over && chance(0.12)) return { status: 400 };
+        return JSON.stringify(b.messages).includes("ASKER") && !over && chance(0.4) ? { tool: "ask_user", args: { question: `Which? ${Math.floor(random() * 1e6)}` } } : undefined;
+      };
+      runId = await begin(steps);
+      h.queued = [runId];
+      const jobs = new Set<Promise<void>>();
+      const work = () => { for (const id of h.queued.splice(0)) { const job = pass(id).finally(() => jobs.delete(job)); jobs.add(job); } };
+      const status = async () => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status;
+      const press = async (path: string, body: object = {}) => {
+        const shown = await detail(runId);
+        pressing = true;
+        const { status: code } = await call("POST", `/runs/${runId}/${path}`, body);
+        const retried = path === "retry" && await db.activityLog.findFirst({ where: { tenantId: seed.tenantId, resourceId: runId, action: "run.retry" }, orderBy: { createdAt: "desc" } });
+        // The run may have been paused between the look and the press: a run at work cannot be resumed.
+        if (code < 300 && (retried ? (retried.details as { from?: string }).from === "PAUSED" : path === "resume" && shown.status !== "WAITING_APPROVAL")) {
+          for (const s of await unread()) seen.add(s.id);
+        } else bad.push(...meanwhile);
+        [pressing, meanwhile] = [false, []];
+        log.push(`${path} ${shown.status}${shown.secondRead?.waits ? "*" : ""} ${code}`);
+      };
+      const answer = async () => {
+        const card = await db.approval.findFirst({ where: { runId, status: "PENDING" } });
+        if (card) log.push(`answer ${await status()} ${(await call("POST", `/approvals/${card.id}/decide`, { approved: true, decision: "APPROVED", note: "blue" })).status}`);
+      };
+      const takeOver = async () => { await press("handoff"); await press("continue", { provider: "DEEPSEEK", model: "deepseek-flash" }); };
+      const repeat = async () => {
+        const row = await db.runStep.findFirst({ where: { runId, status: { in: ["FAILED", "ROLLED_BACK"] } } });
+        if (row) log.push(`repeat ${row.name} ${(await call("POST", `/runs/steps/${row.id}/rerun`, {})).status}`);
+      };
+      const rollBack = async () => {
+        const rows = await db.runStep.findMany({ where: { runId, status: { in: ["COMPLETED", "FAILED"] } } });
+        if (rows.length > 0) log.push(`roll back ${(await call("POST", `/runs/steps/${pick(rows).id}/rollback`, {})).status}`);
+      };
+      const told = async () => { // a run that stands still because of a reading says so
+        const now = await detail(runId);
+        if (now.status === "PAUSED" && jobs.size === 0 && (await unread()).length > 0 && !now.secondRead?.waits) bad.push("it waits and does not say so");
+      };
+      for (let n = 0; n < 14; n++) {
+        work();
+        await nap(random() * 120);
+        if (chance(0.15)) { await queueAway(); log.push("queue away"); }
+        await pick([() => press("pause"), () => press("resume"), () => press("resume"), () => press("retry"), answer, answer, answer, takeOver, repeat, rollBack, async () => { h.queued.push(runId); }])();
+        await told();
+      }
+      vi.mocked((await import("../../lib/queue")).runQueue.add).mockReset().mockImplementation(async (_name, data) => { h.queued.push((data as { runId: string }).runId); return { id: randomUUID() } as never; });
+      over = true; // nothing fails or asks any more: whatever state the walk left, its owner brings the run to its end
+      // An open change of the model keeps every step from its work, with or without a reader.
+      await db.handoffLedger.updateMany({ where: { runId, status: "OPEN" }, data: { status: "CANCELLED" } });
+      let end = await status();
+      for (let n = 0; n < 25 && end !== "COMPLETED"; n++) {
+        work();
+        await Promise.all([...jobs]);
+        await told();
+        end = await status();
+        if (end === "WAITING_APPROVAL" || end === "PAUSED") { await answer(); if (["WAITING_APPROVAL", "PAUSED"].includes(await status())) await press("resume"); }
+        else { // what the sweeper does, or a retry without its count
+          if (end === "FAILED") {
+            await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "user", action: "run.retry", resource: "run", resourceId: runId, details: { from: "FAILED" } } });
+            await db.run.update({ where: { id: runId }, data: { status: "RUNNING", state: null, completedAt: null } });
+          }
+          h.queued.push(runId);
+        }
+      }
+      await Promise.all([...jobs]);
+      if ((await unread()).length > 0) bad.push("it ended, and nobody saw a risky result");
+      if (process.env.WALK_LOG && (bad.length || end !== "COMPLETED")) console.log("OWN", walk, bad, end, JSON.stringify(await db.run.findUnique({ where: { id: runId }, select: { status: true, state: true, error: true, steps: { select: { name: true, status: true, error: true, startedAt: true, completedAt: true } } } })), JSON.stringify(await db.approval.findMany({ where: { runId }, select: { type: true, status: true } })), JSON.stringify(await db.handoffLedger.findMany({ where: { runId }, select: { stepIndex: true, status: true } })), JSON.stringify({ dual, ...flags }), log.join(", ").slice(0, 1200));
+      expect({ bad, end }, JSON.stringify({ walk, dual, flags, steps, log })).toEqual({ bad: [], end: "COMPLETED" });
+    }, LONG);
 
     it("the run waits for something else when its last step is closed: it does not end", async () => {
       let runId = "";
@@ -710,17 +903,20 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     expect(run.status).toBe("COMPLETED");
   }, LONG);
 
-  it("a repeated step holds no run that is at work again", async () => {
-    readerSays({ status: 500 });
-    const runId = await begin([write("only", 0, WAIT)]);
+  it("a repeated step is not paused for, and what comes after it still waits", async () => {
+    wire.answer = (b: Body, nth: number) => b.model === READER ? RISKY : nth === 3 ? { status: 400 } : undefined;
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    const runId = await begin([write("one", 0, READ), write("two", 1)]);
     await pass(runId);
     const first = (await look(runId)).step;
+    expect((await look(runId)).run.status).toBe("FAILED");
     await db.runStep.update({ where: { id: first.id }, data: { status: "ROLLED_BACK" } });
+    await db.pipeline.update({ where: { id: seed.pipelineId }, data: { steps: [write("one", 0, WAIT), write("two", 1)] as never } });
     await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
-    readerSays(RISKY);
-    await call("POST", `/runs/steps/${first.id}/rerun`, {});
-    const { run } = await look(runId);
-    expect([reading(run.steps.at(-1)!), run.status]).toMatchObject([{ state: "risky" }, "RUNNING"]);
+    const r = await call("POST", `/runs/steps/${first.id}/rerun`, {});
+    expect([r.status, (await look(runId)).run.status], JSON.stringify(r.body)).toEqual([200, "RUNNING"]);
+    await pass(runId);
+    expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits, asked().length]).toEqual(["PAUSED", true, 5]);
   }, LONG);
 
   it("work of a model on the customer's own machine is not shown to a cloud model", async () => {

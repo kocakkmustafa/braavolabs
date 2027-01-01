@@ -13,55 +13,53 @@ export type SecondRead =
   | { state: "ok" | "risky"; model: string; reason: string; costUsd: number }
   | { state: "not_read"; model: string; code: NotReadCode; costUsd?: number };
 
-/** As it is stored in `mode_detail.secondRead`. `of`: the result it is about. */
-export type Stored = SecondRead & { of?: string };
-
-/** The run was paused because of a reading. */
-export const PARKED = "run.second_read_wait";
-/** It has to be, before its next stage: it waited for something else when the step was closed. */
-export const WISHED = "run.second_read_wish";
-
-/** A person handed the run that waited to another model: the one way to continue it that leaves no `run.resume`. */
-export const HANDED_ON = "run.second_read_handed_on";
-
-/** `parked`: the run was paused for it already. `details`: the step. */
-export interface Wait { runId: string; parked: boolean; details: Prisma.JsonObject }
-
 /**
- * Those of these runs whose owner was to look at a result first and has not continued them since. Only a person who continues
- * the paused run ends that. Whatever else makes it work again does not: an answer to another question, a sweeper, or a retry or
- * another model after a failure.
+ * As it is stored in `mode_detail.secondRead`. `of`: the result it is about. `hold`: "wait for me". It is written together with the
+ * verdict, and only a person who continues the paused run takes it away: nothing else says whether a run has to wait.
  */
-export async function waits(tenantId: string, runIds: string[], db: Prisma.TransactionClient | typeof prisma = prisma): Promise<Wait[]> {
-  if (runIds.length === 0) return [];
-  const rows = await db.activityLog.findMany({
-    where: { tenantId, resource: "run", resourceId: { in: runIds }, action: { in: [PARKED, WISHED, HANDED_ON, "run.resume", "run.retry"] } },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { resourceId: true, action: true, details: true },
-  });
-  return runIds.flatMap((runId): Wait[] => {
-    const last = rows.find((row) => row.resourceId === runId &&
-      (row.action !== "run.retry" || (row.details as { from?: unknown } | null)?.from === "PAUSED"));
-    return last?.action === PARKED || last?.action === WISHED
-      ? [{ runId, parked: last.action === PARKED, details: (last.details ?? {}) as Prisma.JsonObject }] : [];
+export type Stored = SecondRead & { of?: string; hold?: true };
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+/** The finished steps of these runs whose result their owner was to look at first and has not yet. */
+export function heldSteps(tenantId: string, runIds: string[], db: Db = prisma) {
+  return db.runStep.findMany({
+    where: { runId: { in: runIds }, status: "COMPLETED", modeDetail: { path: ["secondRead", "hold"], equals: true }, run: { pipeline: { company: { tenantId } } } },
+    select: { id: true, runId: true, stepIndex: true, name: true, modeDetail: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
 }
 
+const setHold = async (tx: Prisma.TransactionClient, tenantId: string, step: { id: string; modeDetail: unknown }, hold: boolean) => {
+  const { hold: _hold, ...reading } = storedIn(step.modeDetail)!;
+  await tx.runStep.updateMany({
+    where: { id: step.id, run: { pipeline: { company: { tenantId } } } },
+    data: { modeDetail: { ...step.modeDetail as object, secondRead: { ...reading, ...(hold ? { hold } : {}) } } as unknown as Prisma.InputJsonValue },
+  });
+};
+
 /**
- * In the transaction in which a person starts the run with another model; `from`: where that found it. It ends the wait of a run
- * that was paused for the reading. One that was paused for the change of the model itself is still to be looked at.
+ * A person continues the run, in the transaction that starts it. `from`: where that found the run. Only a paused run shows that it
+ * waits for them, so only that press is their answer. Returns the steps it let go, for `holdAgain`.
  */
-export async function handedOn(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, userId: string, from: string): Promise<void> {
-  if (!secondReadEnabled() || from !== "PAUSED") return;
-  const wait = (await waits(run.tenantId, [run.id], tx))[0];
-  if (!wait?.parked) return;
-  await tx.activityLog.create({ data: { tenantId: run.tenantId, actor: userId, action: HANDED_ON, resource: "run", resourceId: run.id, details: wait.details } });
+export async function letGo(tx: Prisma.TransactionClient, tenantId: string, runId: string, from: string): Promise<string[]> {
+  if (!secondReadEnabled() || from !== "PAUSED") return [];
+  const held = await heldSteps(tenantId, [runId], tx);
+  for (const step of held) await setHold(tx, tenantId, step, false);
+  return held.map((step) => step.id);
+}
+
+/** The queue refused the run that was to go on: nobody continued it. */
+export async function holdAgain(tx: Prisma.TransactionClient, tenantId: string, stepIds: string[]): Promise<void> {
+  if (stepIds.length === 0) return;
+  const steps = await tx.runStep.findMany({ where: { id: { in: stepIds }, run: { pipeline: { company: { tenantId } } } }, select: { id: true, modeDetail: true } });
+  for (const step of steps) if (storedIn(step.modeDetail)) await setHold(tx, tenantId, step, true);
 }
 
 /** The paused run of this pipeline that waits for a person because of a reading. A schedule starts no second one beside it. */
 export async function waitingForReader(tenantId: string, pipelineId: string): Promise<string | null> {
   if (!secondReadEnabled()) return null;
   const paused = await prisma.run.findMany({ where: { pipelineId, tenantId, status: "PAUSED" }, select: { id: true } });
-  return (await waits(tenantId, paused.map((run) => run.id)))[0]?.runId ?? null;
+  return (await heldSteps(tenantId, paused.map((run) => run.id)))[0]?.runId ?? null;
 }
 
 /** A delegated task of a manager is not read yet (second-read.md). Where its agent names a reader, the step says so. */
@@ -83,7 +81,7 @@ export function stepWithReading<S extends { status: string; modeDetail: unknown 
   const { secondRead: _stored, ...rest } = step.modeDetail as Record<string, unknown>;
   const clean = { ...step, modeDetail: Object.keys(rest).length ? rest : null };
   if (!secondReadEnabled() || step.status !== "COMPLETED") return clean;
-  const { of: _of, ...shown } = stored;
+  const { of: _of, hold: _hold, ...shown } = stored;
   return { ...clean, secondRead: shown };
 }
 
@@ -95,5 +93,5 @@ export async function runReadings(run: { id: string; status: string }, tenantId:
   const count = (state: SecondRead["state"]) => steps.filter((s) => s.secondRead?.state === state).length;
   const found = { ok: count("ok"), risky: count("risky"), notRead: count("not_read") };
   if (found.ok + found.risky + found.notRead === 0) return null;
-  return { ...found, waits: run.status === "PAUSED" && (await waits(tenantId, [run.id])).length > 0 };
+  return { ...found, waits: run.status === "PAUSED" && (await heldSteps(tenantId, [run.id])).length > 0 };
 }

@@ -53,28 +53,20 @@ Files that the step made with its tools are not opened: the reader sees the text
 
 ## "Wait for me"
 
-With `reviewWait` a `risky` pauses the run in the transaction that closes the step, so no later step starts on that result.
-A step of the same stage that is in its last turn finishes; one with more turns to do stops at the end of its turn, like at
-every pause, and goes on after the resume.
+With `reviewWait` a `risky` is stored with a mark, `hold`, in the same write that closes the step. That mark is the only thing that
+says whether the run has to wait; no status, log entry or memory of a worker does.
 
-A run that does not work when the step is closed keeps its status: it waits for an answer, or a person paused it. The wish is
-noted (`run.second_read_wish`), and after the stage the run is paused for it, also when it was the last stage. Resumed while a
-step beside it still works, the run goes on once that step is done.
+- **Asked** at one place, before every stage and before the end of the run (`holdForReader`): while a finished step of an earlier
+  stage has the mark, the run is paused (`run.second_read_wait`) and nothing of the next stage starts. It makes no difference how
+  the run came to work again: an answer, a permission or a signature that another step asked for, one that runs out, another
+  model (`/continue`, or yes to the offer), a sweeper, a job that is delivered twice, a retry after a failure.
+- **Ended** by one thing only: a person presses resume or retry on the paused run. The mark goes in the transaction that starts the
+  run, and comes back if the queue does not take it. A resume from another status (a run that waits for an answer) ends nothing,
+  because such a run does not yet say that it waits for this.
 
-| What starts the run again | Ends the wait |
-| --- | --- |
-| resume of the paused run | yes |
-| retry of the paused run | yes |
-| another model for a run that was paused for the reading (`/continue`, or yes to the offer) | yes (`run.second_read_handed_on`) |
-| another model for a run that was paused only for that change | no |
-| retry of, or another model for, a run that failed | no |
-| an answer, a permission or a signature that another step asked for, also one that runs out | no |
-| a sweeper, a job that is delivered again | no |
-
-Where it does not end, the steps that are left of the stage finish and the run is paused again before the next one.
-
-The ordinary resume goes on and the ordinary stop ends it. A schedule starts no second run beside one that waits
-(`waiting_second_read`). A repeat of one step does not pause.
+The steps beside the one that was read finish all their turns first, as they do not build on its result. The ordinary stop ends the
+run. A schedule starts no second run beside one that waits (`waiting_second_read`). A repeat of one step does not pause the run by
+itself; what comes after that step waits. A result that was rolled back holds nothing.
 
 ## What the clients get
 

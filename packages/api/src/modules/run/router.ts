@@ -48,7 +48,7 @@ import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval 
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
-import { handedOn, runReadings, stepWithReading } from "../pipeline/second-read-view";
+import { holdAgain, letGo, runReadings, stepWithReading } from "../pipeline/second-read-view";
 import { onlyReader } from "../pipeline/second-read-choice";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";
@@ -602,9 +602,11 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
     let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
+    let read: string[] = []; // KOD-10: the results its owner was to look at first
     try {
       await tenantTx(async (tx) => {
         started = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true });
+        read = await letGo(tx, req.auth!.tenantId, run.id, started.from);
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
@@ -632,7 +634,10 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       await enqueueRun(run.id);
       await closeRunResumes(run.id, req.auth!.tenantId);
     } catch (err) {
-      await tenantTx((tx) => revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared, started.pause)).catch(() => undefined);
+      await tenantTx(async (tx) => {
+        await revertRunAfterEnqueueFailure(tx, run.id, req.auth!.tenantId, started.from, started.cleared, started.pause);
+        await holdAgain(tx, req.auth!.tenantId, read);
+      }).catch(() => undefined);
       throw err;
     }
 
@@ -730,7 +735,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     const tenantScope = { pipeline: { company: { tenantId } } };
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
     // What the undo puts back: as this transaction found the run, not as it was read above.
-    const found: { from: JobState; completedAt: Date | null; pause?: string[] } = { from: cur, completedAt: run.completedAt };
+    const found: { from: JobState; completedAt: Date | null; pause?: string[]; read?: string[] } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
         await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
@@ -740,6 +745,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           throw new RetryConflict(first); // fresh read no longer FAILED/PAUSED, stopped hard, or lost race
         }
         await askForBudget(tx, { tenantId, runId: run.id }, first.from);
+        found.read = await letGo(tx, tenantId, run.id, first.from); // KOD-10
         // As in /resume: beside a paused step another one may still be at work.
         found.pause = await leaveToolPause(tx, run.id, tenantId, async (db) => first.from !== "PAUSED" || noStepAtWork(db, run.id, tenantId));
         assertTransitioned(await transitionRun(tx, run.id, "RUNNING", { tenantId, dualWrite: true }), {
@@ -796,6 +802,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
         const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt }, found.pause);
+        await holdAgain(tx, tenantId, found.read ?? []);
         if (!reverted) return;
         await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);
@@ -1002,7 +1009,6 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     try {
       started = await tenantTx(async (tx) => {
         const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
-        await handedOn(tx, { id: run.id, tenantId: req.auth!.tenantId }, req.auth!.userId, resumed.from); // KOD-10
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         return resumed;

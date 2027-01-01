@@ -41,7 +41,7 @@ import { runStepWithModelMode } from "./model-mode-runner";
 import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
-import { parkForReader, readResult } from "./second-read";
+import { readResult } from "./second-read";
 import { readerOf, secondReadEnabled, stepCapUsd, withoutReader } from "./second-read-choice";
 import { localFallbackNote } from "../spend-cap/local-fallback";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -790,12 +790,9 @@ export async function executeStep(
   let stopParked = false;
   /** Turns its checkpoint covers. Without one there is nothing to continue: the step starts fresh and repeats nothing. */
   let parkedTurns = 0;
-  /** `first`: what has to happen together with this end of the step. It runs before it, as every writer locks the run before its steps. */
-  const finishOwned = async (data: Prisma.RunStepUpdateInput, first?: (tx: Prisma.TransactionClient) => Promise<unknown>): Promise<boolean> => {
-    const write = { where: owned, data: rerunClaim ? { ...data, rerunClaim: null } : data };
+  const finishOwned = async (data: Prisma.RunStepUpdateInput): Promise<boolean> => {
     try {
-      if (first) await tenantTx(async (tx) => { await first(tx); await tx.runStep.update(write); });
-      else await prisma.runStep.update(write);
+      await prisma.runStep.update({ where: owned, data: rerunClaim ? { ...data, rerunClaim: null } : data });
       return true;
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") return false;
@@ -1236,7 +1233,7 @@ export async function executeStep(
       costUsd: priorCostUsd + replayUsd() + legUsd,
       // BRA-P0-06a-2: fiilen uygulanan model kipi + gerekçe (JSON-güvenli, sır yok).
       modelMode: modeRun.modelMode,
-      modeDetail: (read ? { ...modeRun.modeDetail, secondRead: read.stored } : modeRun.modeDetail) as any,
+      modeDetail: (read ? { ...modeRun.modeDetail, secondRead: { ...read.stored, ...(reader?.wait && read.stored.state === "risky" ? { hold: true } : {}) } } : modeRun.modeDetail) as any,
       // Forge P1: real per-call token counts alongside the cost they
       // produced — same call site, so cost_usd and the token split can
       // never drift apart. AgentLoopResult always reports these (0 for a
@@ -1249,9 +1246,7 @@ export async function executeStep(
       // for handoffs, in the frozen ledger checkpoint). Nulling keeps
       // run_steps lean.
       transcript: Prisma.DbNull,
-    // A repeated step belongs to a run that is over or goes on beside it: nothing to hold there.
-    }, reader?.wait && read?.stored.state === "risky" && delivery.rerunOf === undefined ? (tx) =>
-      parkForReader(tx, { id: runId, tenantId: run.pipeline.company.tenantId }, { id: runStep.id, index: stepIndex, name: stepDef.name }) : undefined)) return lostClaim(legUsd);
+    })) return lostClaim(legUsd);
 
     // E3/T6 (§2.5): the takeover step COMPLETED → close its ledger COMPLETED.
     // Error-swallowed — the step is authoritative; a ledger bookkeeping miss must
