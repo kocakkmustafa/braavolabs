@@ -56,6 +56,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   uncertain counts as unanswered. Behind switches that are OFF, except the two ways to unsubscribe, which are always
   open and now put every address of the contact on the list. No migration.
 
+- **The local assistant program gets the variables it needs, chosen by name.** With `LLM_PROVIDER=local` the `claude`
+  program is started with its system, proxy, sign-in and own settings; cloud credentials go along only while that cloud is
+  chosen. Another variable it should have belongs into `env` in `~/.claude/settings.json`. It runs without its built-in tools
+  (Claude Code 2.1 or later), so an agent acts through the tools of the platform; `@name` in a text stays text. In what the program answers, `[REDACTED]`
+  stands for a value it signs in with. See `docs/local-claude-environment.md`. No migration.
+
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The
   deletion does not wait for a provider that is away: the order is stored with it and tried again until
