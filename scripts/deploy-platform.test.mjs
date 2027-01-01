@@ -3734,6 +3734,18 @@ for (const pack of [AFTER_V0211, AFTER_V0213]) {
       writeFileSync(join(input, "migration-delta.name-status"), `A\t${paths[3]}\n`);
       seal(input);
     }],
+    ["a package path only in the hash list", (input) => {
+      writeExtra(input);
+      writeFileSync(join(input, paths[3]), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+      writeDelta(input, [paths[3]]);
+      writeFileSync(join(input, "migration-delta.name-status"), `A\t${TENANTS_POLICY_EXTRA}\n`);
+      seal(input);
+    }],
+    ["a hash list that names other bytes", (input) => {
+      const file = join(input, "migration-delta.sha256"), list = readFileSync(file, "utf8");
+      writeFileSync(file, `${"0".repeat(64)}${list.slice(64)}`);
+      seal(input);
+    }],
     ["files arriving as modifications", (input) => {
       writeFileSync(join(input, "migration-delta.name-status"), paths.map((path) => `M\t${path}\n`).join(""));
       seal(input);
@@ -3742,6 +3754,7 @@ for (const pack of [AFTER_V0211, AFTER_V0213]) {
     ["a symlinked SQL", (input) => {
       rmSync(join(input, paths[3])); symlinkSync(join(ROOT, paths[3]), join(input, paths[3]));
     }],
+    ["a symlinked extra folder", (input) => symlinkSync(tmpdir(), dirname(join(input, TENANTS_POLICY_EXTRA)))],
     ["a stale seal", (input) => {
       const file = join(input, "migration-delta.meta");
       writeFileSync(file, readFileSync(file, "utf8").replace("deltaSha256=", "deltaSha256=0"));
