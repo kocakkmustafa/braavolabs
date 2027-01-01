@@ -151,11 +151,12 @@ const RULES: readonly Rule[] = [
   [/^Rate limit for "[^"]*" could not be checked; the action was not run and its approval is unspent$/, "ACTION_NOT_RUN"],
   [/^The approval time could not be checked\. The action was not run\.$/, "ACTION_NOT_RUN"],
   [/^Approval is no longer valid for "[^"]*" \(expired, already used or changed\); the action was not run$/, "ACTION_NOT_RUN"],
-  [/^(?:Run stopped before dispatch|The run could not be read|Task dispatch unavailable); the action was not started$/, "ACTION_NOT_RUN"],
+  [/^(?:Run stopped before dispatch|Task dispatch unavailable); the action was not started$/, "ACTION_NOT_RUN"],
   [/^Connector "[^"]*" has spent money without a spend cap\. Set a cap on Settings → Marketplace\.$/, "ACTION_NOT_RUN"],
   [/^is a paid tool and does not run on this path \(it needs a governed pipeline run with an approval and a budget share\)$/, "ACTION_NOT_RUN"],
   [/^requires spend approval and cannot run outside a governed pipeline run$/, "ACTION_NOT_RUN"],
   [/^Deferred: .+; "[^"]*" was not started$/, "ACTION_NOT_RUN"],
+  [/^The run could not be read; the action was not started$/, "ACTION_NOT_RUN"],
   // Phone calls: all of these are thrown before the provider is dialled (voice.service.ts)
   [/^Voice agent calls are temporarily unavailable\.$/, "VOICE_AGENT_DISABLED"],
   [/^Voice agent is disabled$/, "VOICE_AGENT_INACTIVE"],

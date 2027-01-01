@@ -70,7 +70,7 @@ import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { inTurns, steerText } from "./steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { mayWork, type RerunStand } from "../run/rerun-stand";
-import { isFinalStop, runStop, type RunStop } from "../run/stopped-run";
+import { isFinalStop, runStop } from "../run/stopped-run";
 import { ActionRefusedError, actionNotDone, type Refusal } from "./action-refused";
 import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
@@ -432,7 +432,7 @@ interface TurnProgress {
   begun: Set<number>;
   done: Map<number, AgentTurnResult["toolCalls"][number]>;
   /** A call was not started because the run was stopped (run/stopped-run.ts): the loop ends with this turn. */
-  stop?: RunStop;
+  stopped?: true;
 }
 
 const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
@@ -537,7 +537,7 @@ async function executeToolCalls(
         ...(govContext.toolGuard ? {toolOrdinal:JSON.stringify(["turn",turnOrdinal,index])} : {}),
         ...(extraTools ? { extraTools } : {}),
       });
-      if (progress && result.runStop && !isFinalStop(progress.stop)) progress.stop = result.runStop;
+      if (progress && result.runStop) progress.stopped = true;
       if (result.status === "PENDING_APPROVAL" && govContext.toolGuard) govContext.toolGuard.waiting = true;
       if (result.status === "PENDING_APPROVAL" && govContext.hierarchical && govContext.approvalStop) {
         govContext.approvalStop.status ??= "WAITING_APPROVAL";
@@ -1957,7 +1957,7 @@ async function runProviderAgentLoopInner(
     // the next turn projects from; a final-turn append would change its
     // observable shape).
     const refusedNow = toolCallResults.some((tc) => tc.refused);
-    const continuing = (totalCost < budgetUsd || refusedNow || !!progress.stop) && requestedCalls.length > 0;
+    const continuing = (totalCost < budgetUsd || refusedNow || !!progress.stopped) && requestedCalls.length > 0;
     const toolMessages = toToolMessages(toolCallResults);
     if (continuing) {
       messages.push({ role: "assistant", content: result.content, toolCalls: requestedCalls });
@@ -1992,7 +1992,7 @@ async function runProviderAgentLoopInner(
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
-        !govContext.toolGuard?.paused && !progress.stop && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
+        !govContext.toolGuard?.paused && !progress.stopped && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
         taken,
       );
       saved = await save();
@@ -2050,15 +2050,13 @@ async function runProviderAgentLoopInner(
     }
 
     // A run that waits takes the step up again. A call that only came at the wrong moment may be asked for again, while turns are left.
-    if (govContext && (refusedNow || progress.stop)) {
-      await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, isFinalStop(progress.stop) ? { status: progress.stop } : {});
-    }
+    if (govContext && (refusedNow || progress.stopped)) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, {});
     if (govContext && notDone &&
         (notDone.by === "refused" || requestedCalls.length === 0 || totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
       throw new ActionRefusedError(notDone.error);
     }
     // The run is at work again, but this loop has no turn left to ask for the action once more: the step is not done.
-    if (progress.stop && (totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
+    if (progress.stopped && (totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
       throw new ActionRefusedError("The run was stopped before an action of this step, and the action was not started");
     }
 

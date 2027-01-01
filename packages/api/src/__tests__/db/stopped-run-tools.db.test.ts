@@ -333,6 +333,22 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
   });
 
   describe("what is not a stop", () => {
+    it("a step that a person repeats on a run that a hard stop ended", async () => {
+      const s = await setup();
+      wire.turns = [[["halt_plain", { q: "a" }]]];
+      wire.during = async () => { wire.during = undefined; await s.hardStop(); };
+      await s.work();
+      await nothingStarted(s, "FAILED");
+      const { executeTool } = await import("../../modules/agent/tool-executor");
+      const { rerunStand } = await import("../../modules/run/rerun-stand");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      const at = { runId: s.runId, runStepId: (await s.steps())[0].id, companyId: s.companyId, tenantId: s.tenantId };
+      const call = (more: object) => runWithoutTenant("test:rerun", () => executeTool("halt_plain", { q: "a" }, { ...at, ...more }));
+      expect(await call({})).toMatchObject({ status: "FAILED", runStop: "FAILED" });
+      expect(await call({ rerun: rerunStand(await db.run.findUniqueOrThrow({ where: { id: s.runId } })) })).toMatchObject({ status: "COMPLETED" });
+      expect(act).toHaveBeenCalledTimes(1);
+    }, 30_000);
+
     it("a run that waits for the approval of a parallel step: this step's tool runs", async () => {
       const s = await setup();
       wire.turns = [[["halt_plain", { q: "a" }]]];
@@ -349,6 +365,54 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
       expect(act).toHaveBeenCalledTimes(1);
     }, 30_000);
   });
+
+  it("a pause in the last turn of a step: the step waits with what it has, and does not end as done without its action", async () => {
+    const s = await setup({ budgetUsd: 0.000001 }); // the first answer uses it up
+    wire.turns = [[["halt_plain", { q: "a" }]]];
+    wire.during = async () => { wire.during = undefined; await s.set("PAUSED"); };
+    await s.work();
+    await nothingStarted(s, "PAUSED");
+    const [step] = await s.steps();
+    expect(step.status).not.toBe("FAILED");
+    expect(JSON.stringify(step.transcript)).toContain("not started");
+    await s.set("RUNNING");
+    await s.work();
+    // The money of the run is used up, so it ends here, and not as done.
+    const run = await db.run.findUniqueOrThrow({ where: { id: s.runId } });
+    expect(run, String(run.error)).toMatchObject({ status: "FAILED", error: expect.stringContaining("budget") });
+    expect((await s.steps()).map(each => each.status)).not.toContain("COMPLETED");
+    expect(act).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("a pause in the tenth and last turn: the step goes on with new turns and its action runs once", async () => {
+    const s = await setup();
+    wire.turns = Array.from({ length: 10 }, (_, n): Call[] => [["halt_plain", { n }]]);
+    wire.during = async () => { if (wire.sent.length === 10) { wire.during = undefined; await s.set("PAUSED"); } };
+    await s.work();
+    expect(act).toHaveBeenCalledTimes(9);
+    expect((await s.steps()).map(each => each.status)).toEqual(["PENDING"]);
+    wire.turns = [[["halt_plain", { n: 9 }]]];
+    await s.set("RUNNING");
+    await s.work();
+    expect(act.mock.calls.map(([input]) => (input as { n: number }).n)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await s.status()).toBe("COMPLETED");
+  }, 30_000);
+
+  it("a stop in the last moment of a manager's last turn: the kept turn is no answer of the manager", async () => {
+    const s = await setup({ manager: true });
+    const step = await db.runStep.create({ data: { runId: s.runId, agentId: s.operator.id, stepIndex: 0, name: "head", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
+    wire.turns = [[["halt_plain", { q: "a" }]]];
+    last.moment = () => s.set("PAUSED");
+    const { runAgentLoop } = await import("../../modules/agent/claude");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const onCheckpoint = vi.fn((checkpoint: object, _answer?: string) => checkpoint);
+    await expect(runWithoutTenant("worker:pipeline-runs", () => runAgentLoop({ systemPrompt: "s", userMessage: "go", toolNames: ["halt_plain"], maxTurns: 1, tenantId: s.tenantId,
+      govContext: { tenantId: s.tenantId, companyId: s.companyId, runId: s.runId, runStepId: step.id, hierarchical: "manager", onCheckpoint: onCheckpoint as never } })))
+      .rejects.toMatchObject({ runStatus: "PAUSED" });
+    expect(act).not.toHaveBeenCalled();
+    expect(onCheckpoint.mock.calls.length).toBeGreaterThan(0);
+    for (const [, answer] of onCheckpoint.mock.calls) expect(answer).toBeUndefined();
+  }, 30_000);
 
   it("a step without a turn left does not end as done when its tool was not started", async () => {
     const s = await setup({ budgetUsd: 0.000001 }); // the first answer uses it up
