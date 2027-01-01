@@ -1,14 +1,14 @@
 name: CI
 
 on:
-  # Nightly test round by the clock; it touches nothing live.
-  schedule:
-    - cron: "7 23 * * *"
-  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  # Nightly test round by the clock; it touches nothing live.
+  schedule:
+    - cron: "7 23 * * *"
+  workflow_dispatch:
 
 env:
   # Required proof uploads remain bounded; this optional Docker Desktop record is not.
