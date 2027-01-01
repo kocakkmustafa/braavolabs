@@ -956,6 +956,25 @@
       "changed": "Non salvato. I tuoi computer o i passaggi sono cambiati. Ricarica la pagina e riprova.",
       "failed": "Non salvato. Può consentirlo solo un proprietario o un amministratore con l’e-mail confermata."
     },
+    "keptMedia": {
+      "title": "Immagini, suoni e video",
+      "note": "Che cosa hanno creato gli agenti di questa esecuzione. Ogni file resta qui per 30 giorni.",
+      "picture": "Immagine",
+      "sound": "Suono",
+      "video": "Video",
+      "attached": "Immagine o video che lo accompagna",
+      "until": "Conservato fino al {date}",
+      "listen": "Ascolta",
+      "watch": "Guarda",
+      "look": "Controlla di nuovo",
+      "again": "Riprova",
+      "loading": "Caricamento…",
+      "making": "Il video è ancora in preparazione.",
+      "failed": "Non è stato possibile creare o recuperare questo video.",
+      "gone": "Questo file non è più conservato qui.",
+      "error": "Non è stato possibile caricare il file.",
+      "save": "Salva"
+    },
     "computerSteps": {
       "title": "Sul computer",
       "note": "Che cosa i passaggi di questa esecuzione hanno chiesto sul computer del suo proprietario e com’è finita. Un testo digitato non viene mai mostrato qui, solo la sua lunghezza.",

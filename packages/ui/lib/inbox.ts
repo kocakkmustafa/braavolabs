@@ -53,7 +53,7 @@ export interface InboxApproval {
   shown?: string;
   onlyNo?: string;
 }
-export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source?: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[] }
+export interface InboxArtifact { kind: "email" | "social_post" | "message" | "content"; title?: string; body: string; source?: "draft" | "action"; guessed?: boolean; cut?: boolean; shows?: string[]; mediaId?: string }
 export interface InboxApprovalGroup { runId: string; runTitle: string | null; approvals: InboxApproval[] }
 export interface InboxApprovalGroupsPage { groups: InboxApprovalGroup[]; nextCursor: string | null }
 

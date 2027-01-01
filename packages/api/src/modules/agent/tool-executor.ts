@@ -212,6 +212,9 @@ const SECONDARY_ID_VALIDATORS: Record<
   // A run calls only with the voice agent, number and key of its own company.
   voiceAgentId: async (id, tenantId, companyId) =>
     !!(await prisma.voiceAgent.findFirst({ where: { id, company: { ...(companyId !== undefined ? { id: companyId } : {}), tenantId } }, select: { id: true } })),
+  // A picture, sound or video an agent made: only of the very company that works here, never of a sister company.
+  mediaId: async (id, tenantId, companyId) =>
+    !!companyId && !!(await prisma.mediaAsset.findFirst({ where: { id, tenantId, companyId }, select: { id: true } })),
   // external_control acts on a tenant's connected automation — the connection
   // must belong to the acting tenant (ExternalConnection is tenant-scoped
   // directly, not via company).
