@@ -21,6 +21,7 @@ import { assertAgentBatchCapacity } from "./agent-capacity";
 import { seedCreatorAsOwner } from "./owner-seed";
 import { companyCreateConfig } from "./create-config";
 import { filterAgentTools } from "../agent/tool-policy";
+import { localClaudeEnv, withoutSignIn } from "../agent/local-claude-env";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
 import { chatCompletion, type ChatMessage } from "../../services/ai-client";
 // D-013: resolveTenantCompletionLink (not the raw getTenantAIConfig) — this
@@ -53,8 +54,9 @@ async function callAI(
     const text = modelText(systemPrompt, [{ role: "user", content: prompt }]);
     const fullPrompt = `<system>\n${text.system}\n</system>\n\n${text.messages[0]!.content}`;
     const result = await new Promise<string>((resolve, reject) => {
+      const childEnv = localClaudeEnv();
       const child = spawn("claude", ["-p", "-", "--output-format", "json"], {
-        env: { ...process.env },
+        env: childEnv,
         stdio: ["pipe", "pipe", "pipe"],
       });
       let stdout = "";
@@ -67,6 +69,8 @@ async function callAI(
       child.stderr.on("data", (d: Buffer) => { stderr += d.toString(); });
       child.on("close", (code) => {
         clearTimeout(timer);
+        stdout = withoutSignIn(stdout, childEnv);
+        stderr = withoutSignIn(stderr, childEnv);
         if (code !== 0) {
           reject(new Error(`Claude CLI error (exit ${code}): ${(stderr || "").slice(0, 500)}`));
           return;

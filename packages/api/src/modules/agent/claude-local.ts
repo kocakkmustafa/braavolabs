@@ -22,6 +22,7 @@ import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope } from "./tool-executor";
 import { auditToolInput } from "../memory/capture-log";
 import { noteOutsideAction } from "../run/run-owner";
+import { localClaudeEnv, withoutSignIn } from "./local-claude-env";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface LocalCallbacks {
@@ -247,8 +248,9 @@ async function callClaudeCLI(
     : prompt;
 
   return new Promise((resolve, reject) => {
+    const childEnv = localClaudeEnv();
     const child = spawn("claude", args, {
-      env: { ...process.env },
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -264,6 +266,8 @@ async function callClaudeCLI(
 
     child.on("close", (code) => {
       clearTimeout(timeout);
+      stdout = withoutSignIn(stdout, childEnv);
+      stderr = withoutSignIn(stderr, childEnv);
 
       if (code !== 0) {
         const errMsg = stderr.trim() || `Process exited with code ${code}`;
