@@ -1267,6 +1267,7 @@
       "rolesSave": "Guardar esta elección",
       "rolesSaved": "Guardado. Se aplica desde ahora; un paso que ya tiene la entrada la conserva.",
       "rolesFirst": "La elección de roles de los agentes de arriba sigue abierta. Termínala primero; después podrás permitir su uso en respuestas.",
+      "rolesOpen": "La elección de roles de los agentes sigue abierta. Primero guárdala o cancélala.",
       "write": "Anotar algo",
       "writeHelp": "Tu texto espera una revisión antes de contar como guardado. No escribas contraseñas ni claves.",
       "type": "Tipo",
@@ -1285,6 +1286,7 @@
       "askUntil": "Permitido hasta las {time}",
       "askUsed": "Usado. Se conservó una entrada.",
       "askExpired": "El tiempo terminó. No se conservó nada.",
+      "askOver": "Ya no hay nada que preguntar sobre esta ejecución.",
       "askFailed": "No se completó. Mira el estado y elige de nuevo.",
       "asks": {
         "store_memory_SEMANTIC": "Un dato",

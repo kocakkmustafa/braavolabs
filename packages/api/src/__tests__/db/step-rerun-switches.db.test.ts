@@ -507,6 +507,64 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(body).toMatchObject({ status: "FAILED", reasoning: `Step failed: ${end[1]}` });
     }, 30_000);
 
+    const waiting = async (s: Setup) => (await s.steps()).filter(r => r.status === "PENDING" || r.status === "RUNNING");
+    it.each(switches.flatMap(([what, names]) => [[what, "stop", names], [what, "hard stop", names]] as [string, string, string[]][]))(
+      "resumed, and the run is stopped while the worker goes on with the attempt: it does not wait (%s, %s)", async (_what, how, names) => {
+      on(...names);
+      const s = await parked();
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      wire.turns = [['{"to":"c"}'], ['{"to":"d"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        expect((await s.post(how === "stop" ? `${s.runId}/stop` : `governance/hard-stop/${s.runId}`)).status).toBe(200);
+      };
+      expect((await s.work()).status).not.toBe("COMPLETED");
+      expect(wire.during).toBeUndefined();
+      expect(await waiting(s)).toEqual([]);
+      const rows = await s.steps();
+      expect([rows.length, rows[0].status, rows[0].completedAt !== null]).toEqual([1, "FAILED", true]);
+    }, 30_000);
+
+    it("the same while the worker waits to park it for an approval", async () => {
+      on(EXACT);
+      const s = await parked();
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      wire.turns = [['!{"to":"b"}']];
+      at.exit = async () => expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
+      expect((await s.work()).status).toBe("INTERRUPTED");
+      expect(at.exit).toBeUndefined();
+      expect(await states(s)).toEqual([CANCELLED]);
+    }, 30_000);
+
+    it.each(switches)("the run ends as done while the step is repeated: the attempt does not wait (%s)", async (_what, names) => {
+      on(...names);
+      const s = await atWork();
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; await s.set({ status: "COMPLETED", state: null, completedAt: new Date() }); };
+      expect(["COMPLETED", "FAILED"]).toContain((await s.rerun()).body.status);
+      expect(await waiting(s)).toEqual([]);
+      expect((await s.steps()).map(r => r.completedAt !== null)).toEqual([true]);
+    }, 30_000);
+
+    it("resumed, and a worker begins the step anew before the attempt is parked: only the worker's row counts", async () => {
+      const s = await atWork();
+      const { AsyncResource } = await import("node:async_hooks");
+      const work = AsyncResource.bind(() => s.work());
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        await s.post(`${s.runId}/pause`);
+        at.exit = async () => {
+          expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+          expect((await work()).status).toBe("COMPLETED");
+        };
+      };
+      expect((await s.rerun()).body).toMatchObject({ status: "FAILED", reasoning: "Step failed: The run changed while this step was being repeated." });
+      expect(at.exit).toBeUndefined();
+      expect((await s.steps()).map(r => r.status)).toEqual(["FAILED", "COMPLETED"]);
+      expect((await s.run()).status).toBe("RUNNING");
+    }, 30_000);
+
     it("only the waiting attempt of a repeated step of this account's run is ended", async () => {
       const s = await atWork(), other = await atWork();
       const row = (runId: string, stepIndex: number, name: string, status: "PENDING" | "COMPLETED", createdAt = new Date()) =>
@@ -579,6 +637,12 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(before.map(r => r.status)).toEqual(["PENDING"]);
       expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
       expect(await s.steps()).toEqual(before);
+      // also when the stop comes while the worker is at it
+      const early = await setup("RUNNING");
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; expect((await early.post(`${early.runId}/stop`)).status).toBe(200); };
+      expect(await early.work()).toMatchObject({ status: "INTERRUPTED" });
+      expect((await early.steps()).map(r => r.status)).toEqual(["PENDING"]);
       // nor does a second attempt that waits beside it count as a repeated one
       const two = await setup("RUNNING");
       for (const at of ["2026-12-01T10:00:00Z", "2026-12-01T10:01:00Z"]) await db.runStep.create({ data: { runId: two.runId, stepIndex: 0, name: "s",

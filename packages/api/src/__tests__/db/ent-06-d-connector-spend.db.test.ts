@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, waitOutMonthEnd } from "./db-harness";
 
 bindEnvToTestDb();
 const wire = vi.hoisted(() => vi.fn());
@@ -26,6 +26,7 @@ const sql = (path: string) => readFileSync(new URL("../../../../db/" + path, imp
 const SERVER = "https://mcp.ent06d.example.test";
 
 describe.skipIf(!hasTestDb)("ENT-06 d connector spend table", () => {
+  waitOutMonthEnd();
   let db: PrismaClient;
   let tenantId: string;
   let connectorId: string;

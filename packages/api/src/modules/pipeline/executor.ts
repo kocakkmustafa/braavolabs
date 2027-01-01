@@ -63,7 +63,7 @@ import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
 import { runWithTenant } from "../../lib/tenant-context";
 import type { RerunStand } from "../run/rerun-stand";
-import { endRepeatOfStoppedRun, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_STOPPED } from "../run/waiting-repeat";
+import { endRepeatNobodyTakes, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_CHANGED, RUN_STOPPED } from "../run/waiting-repeat";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -798,17 +798,16 @@ export async function executeStep(
       throw err;
     }
   };
-  /** After a repeated step was parked: what its result says instead when the run was stopped for good meanwhile. */
+  /** After the step was parked: a repeated attempt that nobody goes on with ends (waiting-repeat.ts). A rerun's answer says so; a worker's job is over either way. */
   const endedAfterPark = async (): Promise<Partial<StepExecutionResult>> => {
-    if (!delivery.rerunOf) return {};
     const tenantId = run.pipeline.company.tenantId;
     try {
-      const error = await runWithTenant(tenantId, () => tenantTx((tx) => endRepeatOfStoppedRun(tx, { tenantId, runId, stepId: runStep.id })));
+      const error = await runWithTenant(tenantId, () => tenantTx((tx) => endRepeatNobodyTakes(tx, { tenantId, runId, stepId: runStep.id })));
       if (!error) return {};
       await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error });
-      return { status: "FAILED", reasoning: `Step failed: ${error}` };
+      return delivery.rerunOf ? { status: "FAILED", reasoning: `Step failed: ${error}` } : {};
     } catch (endErr) {
-      logger.warn({ runId, runStepId: runStep.id, err: endErr }, "step rerun: the run could not be read after the park (non-fatal)");
+      logger.warn({ runId, runStepId: runStep.id, err: endErr }, "the run could not be read after the park (non-fatal)");
       return {};
     }
   };
@@ -1163,8 +1162,9 @@ export async function executeStep(
             parkedTurns = turns;
             return stopParked = await scopeStop.covers();
           } } : {}),
-          ...(delivery?.rerunOf === undefined ? { hardStopped: async () =>
-            (await import("../governance/engine")).hardStopped(run.pipeline.company.tenantId, runId) } : {}),
+          // The same answer as before each tool, for a repeated step too.
+          hardStopped: async () => await (await import("../run/stopped-run")).runStop({ tenantId: run.pipeline.company.tenantId, runId,
+            ...(delivery.rerunStand ? { rerun: delivery.rerunStand } : {}) }) === "FAILED",
           onPaid,
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
@@ -1376,16 +1376,17 @@ export async function executeStep(
       };
     }
 
-    // Cut because its run was stopped hard: nobody goes on with it, so it ends as a failed step (a person can repeat it).
-    const cutByStop = err instanceof HandoffInterrupt && err.runStatus === "FAILED" && !err.handoffLedgerId && !toolGuard;
     // The run a person repeated this step on was started again or ended anew: that run does the step itself, nobody goes on with this one.
     const cutByChange = !!delivery.rerunStand && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
       ["RUNNING", "FAILED", "COMPLETED"].includes(err.runStatus);
-    // A repeated step of a run that was cancelled meanwhile: nobody goes on with it, so its attempt does not wait.
+    // A repeated step of a run that was cancelled or ended meanwhile: nobody goes on with it, so its attempt does not wait.
     // The run is read anew: the tool journal reports its own stop as a pause.
-    const cutByCancel = !!delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
+    const endedAs = delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId ?
       (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
-        .catch(() => null))?.status === "CANCELLED";
+        .catch(() => null))?.status : undefined;
+    const cutByCancel = endedAs === "CANCELLED";
+    // Cut because its run was stopped hard: nobody goes on with it, so it ends as a failed step (a person can repeat it).
+    const cutByStop = endedAs === "FAILED" || (err instanceof HandoffInterrupt && err.runStatus === "FAILED" && !err.handoffLedgerId && !toolGuard);
     // Cut before the model answered once: a run that goes on does the step on a new row, so this one is put aside and does not wait.
     const notBegun = !!delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId && !cutByStop && !cutByChange &&
       !cutByCancel && await prisma.runStep.findFirst({ where: owned, select: { transcript: true } }).then((row) => !!row && !hasAnswer(row.transcript), () => false);
@@ -1459,7 +1460,7 @@ export async function executeStep(
       };
     }
 
-    const errorMsg = notBegun ? NOT_BEGUN : cutByCancel ? RUN_CANCELLED : cutByChange ? "The run changed while this step was being repeated."
+    const errorMsg = notBegun ? NOT_BEGUN : cutByCancel ? RUN_CANCELLED : cutByChange ? RUN_CHANGED
       : cutByStop ? RUN_STOPPED : err instanceof Error ? err.message : String(err);
 
     // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A

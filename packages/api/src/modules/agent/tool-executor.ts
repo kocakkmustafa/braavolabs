@@ -70,6 +70,7 @@ import { grantClock, grantClockIn } from "../approval/grant-clock";
 import { currentRunOwner } from "../run/owner-context";
 import { openCard, waitIn } from "../run/open-card";
 import { lostRunRefusal, noteOutsideAction, ownedWrite } from "../run/run-owner";
+import { runStop, type RunStop } from "../run/stopped-run";
 
 export interface ToolExecResult {
   output: unknown;
@@ -106,6 +107,8 @@ export interface ToolExecResult {
   notSent?: true;
   /** The run was not at work in the moment before the call: nothing was sent, whatever the switches say. */
   notStarted?: true;
+  /** With `notStarted`: the run was stopped or waits, or could not be read (run/stopped-run.ts). The loop ends its turn with it. */
+  runStop?: RunStop;
   /** RUN_TASK_EFFECTS only: the platform did not start the action. The step it belongs to must not end as COMPLETED. */
   refused?: Refusal;
   /**
@@ -355,6 +358,14 @@ async function gateTransitionFailed(start: number, context: { tenantId: string; 
   };
 }
 
+/** A stopped run starts no action, whatever the switches say. Null: this one may start. */
+async function refuseStopped(context: { tenantId: string; runId?: string; rerun?: RerunStand }): Promise<ToolExecResult | null> {
+  const { tenantId, runId, rerun } = context;
+  const stop = runId ? await runStop({ tenantId, runId, ...(rerun ? { rerun } : {}) }) : null;
+  if (!stop) return null;
+  const error = stop === "UNREADABLE" ? "The run could not be read; the action was not started" : "Run stopped before dispatch; the action was not started";
+  return { status: "FAILED", output: null, error, durationMs: 0, notStarted: true, runStop: stop, ...await runNotAtWork(context) };
+}
 
 /**
  * BRA-111 P3 (flag-off behaviour of a hierarchical loop). An approval-needing call from a
@@ -486,9 +497,9 @@ async function settlePaidSpend(
     if (over) await reservation.billedOver?.(billedMicros - reservation.estimateMicros).catch((err: unknown) =>
       logger.error({ errInfo: errorForLog(err), runId: context.runId }, "The budget warning for a bill above its estimate could not be written"));
     // A missing status cannot rule out a cancellation. Keep the reservation in that case.
-    // Under the cap a call that never left is given back whatever became of the run.
+    // Under the cap a call that never left is given back whatever became of the run; without it, also when the run was cancelled before it left.
     const actual = notSent && reservation.chargeLater ? 0 : status !== null && outcome === "completed" ? reportedCostUsd(output)
-      : status !== null && outcome === "failed" && notSent ? 0 : null;
+      : status !== null && outcome !== "completed" && notSent ? 0 : null;
     if (actual !== null) {
       const lowered = await recordSpendAdjust(deps.db, { tenantId: context.tenantId, runId: context.runId, spendId: reservation.spendId, estimateMicros: reservation.estimateMicros, actualUsd: actual });
       if (lowered && !over) counts = Math.min(counts, usdToMicros(actual) ?? counts);
@@ -758,6 +769,9 @@ async function runTool(
         status: "FAILED",
         durationMs: Date.now() - start,
         error: `Deferred: ${reason}; "${toolName}" was not started`,
+        notStarted: true,
+        // The loop must not end as done with this turn, also when it was its last one.
+        runStop: !run?.status ? "UNREADABLE" : run.status === "CANCELLED" || run.status === "FAILED" ? run.status : "PAUSED",
         ...(process.env.RUN_TASK_EFFECTS === "true" ? { refused: "later" as const } : {}),
       };
     }
@@ -881,6 +895,14 @@ async function runTool(
       durationMs: Date.now() - start,
       error: "Access denied: referenced record is not in your workspace",
     };
+  }
+
+  // Before any card is opened and any approval or money is used. The tool journal has asked already; the loop of a manager or a
+  // worker needed a RUNNING run above.
+  if (!guard && !context.hierarchical) {
+    const stopped = await refuseStopped(context);
+    // A paid call says that its approval is intact, as at its own gates below.
+    if (stopped) return { ...stopped, ...(typeof meta?.estimateCostUsd === "function" && isExactActionApprovalEnabled() ? { paidRefused: true as const } : {}) };
   }
 
   // --- Human-in-the-loop interrupt gate (ask_user) ---
@@ -1599,6 +1621,13 @@ async function runTool(
       await giveBack();
       guard.paused = true;
       return {status:"FAILED",output:null,error:"Run stopped before dispatch; the action was not started",durationMs:0,notStarted:true,...await runNotAtWork(context)};
+    }
+  } else {
+    // Once more in the last moment: the checks above take time, and a stop may have come meanwhile.
+    const stopped = await refuseStopped(context);
+    if (stopped) {
+      await giveBack();
+      return stopped;
     }
   }
   // --- Execute with tenant-scoped input ---

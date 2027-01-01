@@ -20,7 +20,7 @@ import { placeOutboundCall } from "../voice.service";
 beforeEach(() => {
   vi.stubEnv("VOICE_AGENT_ENABLED", "true");
   vi.stubEnv("VOICE_AI_DISCLOSURE_TEXT", "This is an automated AI assistant calling.");
-  vi.stubEnv("VOICE_CALL_WINDOW", "00:00-23:59");
+  vi.stubEnv("VOICE_CALL_WINDOW", "00:00-24:00"); // every minute of the day: "23:59" as the end leaves the last one out
   slots.clear();
 });
 

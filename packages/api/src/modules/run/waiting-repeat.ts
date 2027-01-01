@@ -9,6 +9,7 @@ import { ownRunStep } from "./own-run-step";
  */
 export const RUN_CANCELLED = "The run was cancelled.";
 export const RUN_STOPPED = "The run was stopped.";
+export const RUN_CHANGED = "The run changed while this step was being repeated.";
 export const NOT_BEGUN = "The run was not at work when this step was to begin, so nothing was done.";
 
 const ended = (error: string) => ({ status: "FAILED" as const, reasoning: `Step failed: ${error}`, error, completedAt: new Date() });
@@ -23,33 +24,41 @@ export interface StepClient {
   };
 }
 
-/**
- * For whoever just stopped the run, in the same transaction. Only an attempt with an earlier one of the same step: a step that was
- * parked in its first attempt stays as it is. Writes nothing when no such attempt waits.
- */
-export async function endWaitingRepeats(db: StepClient, tenantId: string, runId: string, error: string): Promise<void> {
-  if (!db.runStep?.findMany || !db.runStep.updateMany) return;
-  const rows = ((await db.runStep.findMany({
+/** The waiting attempts of this run with an earlier one of the same step. A step that was parked in its first attempt is not among them. */
+async function waitingRepeats(db: StepClient, tenantId: string, runId: string) {
+  const rows = ((await db.runStep?.findMany?.({
     where: { runId, ...ownRunStep(tenantId) }, select: { id: true, status: true, stepIndex: true, name: true, createdAt: true },
   })) ?? []) as Array<{ id: string; status: string; stepIndex: number; name: string; createdAt: Date }>;
+  const same = (a: typeof rows[number], b: typeof rows[number]) => a.stepIndex === b.stepIndex && a.name === b.name;
   // The earlier row is RUNNING as long as the request that repeats it works (run/router.ts).
-  const ids = rows.filter((row) => row.status === "PENDING" && rows.some((old) => old.status !== "PENDING" &&
-    old.stepIndex === row.stepIndex && old.name === row.name && old.createdAt < row.createdAt)).map((row) => row.id);
-  if (ids.length > 0) await db.runStep.updateMany({ where: { id: { in: ids }, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
+  return rows.filter((row) => row.status === "PENDING" && rows.some((old) => old.status !== "PENDING" && same(old, row) && old.createdAt < row.createdAt))
+    .map((row) => ({ id: row.id, replaced: rows.some((next) => same(next, row) && next.createdAt > row.createdAt) }));
+}
+
+const end = async (db: StepClient, tenantId: string, ids: string[], error: string): Promise<void> => {
+  if (ids.length > 0) await db.runStep?.updateMany?.({ where: { id: { in: ids }, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
+};
+
+/** For whoever just stopped the run, in the same transaction. Writes nothing when no repeated attempt waits. */
+export async function endWaitingRepeats(db: StepClient, tenantId: string, runId: string, error: string): Promise<void> {
+  await end(db, tenantId, (await waitingRepeats(db, tenantId, runId)).map((row) => row.id), error);
 }
 
 /**
- * Right after a repeated step was parked: a stop that came between its last look at the run and the park did not see it waiting. The
- * lock waits for such a stop to commit. Returns the reason when the attempt is over.
+ * Right after a step was parked, by a person's rerun or by a worker that went on with one: between its last look at the run and the
+ * park the run may have been stopped or finished, or another worker may have begun the step on a newer row. None of them saw this
+ * attempt waiting, and nobody goes on with it. The lock waits for a stop that is being written. Returns the reason when it is over.
  */
-export async function endRepeatOfStoppedRun(
+export async function endRepeatNobodyTakes(
   tx: Prisma.TransactionClient, { tenantId, runId, stepId }: { tenantId: string; runId: string; stepId: string },
 ): Promise<string | null> {
+  if (!(await waitingRepeats(tx, tenantId, runId)).some((row) => row.id === stepId)) return null;
   await lockRun(tx, runId, tenantId);
   const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
   const error = run?.status === "CANCELLED" ? RUN_CANCELLED
-    : run?.status === "FAILED" && await tx.activityLog.count({ where: { tenantId, resourceId: runId, action: "governance.hard_stop" } }) > 0 ? RUN_STOPPED : null;
-  if (error) await tx.runStep.updateMany({ where: { id: stepId, runId, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
+    : run?.status === "FAILED" && await tx.activityLog.count({ where: { tenantId, resourceId: runId, action: "governance.hard_stop" } }) > 0 ? RUN_STOPPED
+    : run?.status === "COMPLETED" || (await waitingRepeats(tx, tenantId, runId)).some((row) => row.id === stepId && row.replaced) ? RUN_CHANGED : null;
+  if (error) await end(tx, tenantId, [stepId], error);
   return error;
 }
 

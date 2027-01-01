@@ -81,6 +81,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
+  roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
+  to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
+
 - **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
   `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
   share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
@@ -127,8 +131,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **Paused runs and a repeated step.** `POST /runs/steps/:id/rerun` on a step of a paused run answers `409
   step_rerun_run_paused`: no model is asked and no step record is added. A run that is paused while a step is being
   repeated goes on with that attempt after the resume; before the first answer of the model the attempt is set to
-  `ROLLED_BACK` and the resumed run begins the step. A stop, a refused approval or a hard stop of the run also ends the
-  waiting attempt of a repeated step, as `FAILED`. No migration.
+  `ROLLED_BACK` and the resumed run begins the step. A stop, a refused approval, a hard stop or the end of the run
+  also ends the waiting attempt of a repeated step, as `FAILED`, whoever works on it. No migration.
 
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
@@ -151,6 +155,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
   computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
+
+- **A stopped run starts no further tool.** Before each tool the server reads from the database whether the run was
+  paused, cancelled or ended by a hard stop, whichever process wrote it: for free and paid tools, for tools with an
+  approval, for the steps of a manager and for a repeated step, whatever the switches say. A call that is not started
+  costs nothing and opens no card, and a step or a manager whose action was not started does not end as done. After a
+  pause the model may ask for the call again; was its approval already used in the last moment, a person is asked anew. With
+  the local program a step that has begun to act finishes before a pause takes effect. No migration.
 
 - **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
   `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the

@@ -1267,6 +1267,7 @@
       "rolesSave": "Save this choice",
       "rolesSaved": "Saved. It holds from now on; a step that already has the entry keeps it.",
       "rolesFirst": "The choice of agent roles above is still open. Finish it first; then you can allow use in replies.",
+      "rolesOpen": "The choice of agent roles is still open. Save it or cancel it first.",
       "write": "Write something down",
       "writeHelp": "Your text waits for a review before it counts as saved. Do not enter passwords or keys.",
       "type": "Kind",
@@ -1285,6 +1286,7 @@
       "askUntil": "Allowed until {time}",
       "askUsed": "Used. One entry was kept.",
       "askExpired": "The time is over. Nothing was kept.",
+      "askOver": "There is nothing left to ask about this run.",
       "askFailed": "This did not go through. Look at the state, then choose again.",
       "asks": {
         "store_memory_SEMANTIC": "A fact",
