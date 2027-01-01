@@ -299,7 +299,7 @@ test("a look that failed is over with the next good one", async ({ page }) => {
   server.consents.get("store_memory,SEMANTIC,r1")!.state = "USED";
   // It looks again by itself.
   await page.clock.fastForward(302_000);
-  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask).toContainText("Used. One entry was saved.");
   await expect(ask.getByRole("alert")).toBeHidden();
 });
 
@@ -322,7 +322,7 @@ test("an answer that was lost on its way is told as it stands", async ({ page })
   server.state.refuse = { status: 409 };
   server.consents.set(key, { state: "USED", revision: uuid(91), expiresAtMs: 0 });
   await ask.getByRole("button", { name: "Take back A fact" }).click();
-  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask).toContainText("Used. One entry was saved.");
   await expect(ask.getByRole("alert")).toContainText("This did not go through.");
 });
 
@@ -844,7 +844,7 @@ for (const [name, site, path, own] of [["run", UI, "/runs/r1", "Export trail"], 
       await page.waitForTimeout(300);
       const last = await places(page);
       release();
-      await expect(ask.getByRole("status")).toHaveText("There is nothing left to ask about this run.");
+      await expect(ask.getByRole("status")).toHaveText("There's nothing else to decide for this run.");
       await expect(ask.getByRole("button")).toHaveCount(0);
       await expect(sign).toHaveCount(0);
       expect(await places(page)).toEqual(last);
@@ -895,7 +895,7 @@ test("a look at the questions that fails ends none, and is made again", async ({
   await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
   down = false;
   await page.clock.fastForward(16_000);
-  await expect(ask).toContainText("There is nothing left to ask about this run.");
+  await expect(ask).toContainText("There's nothing else to decide for this run.");
 });
 
 for (const theme of ["dark", "light"]) {

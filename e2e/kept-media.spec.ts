@@ -110,7 +110,7 @@ for (const { name, url } of PAGES) {
         await open(page, url, { theme, step: "Step".repeat(60), calls: [...CALLS, call("generate_video", "vid2"), call("generate_image", "pic2")], files: { vid2: { status: 409, code: "MEDIA_NOT_READY" } } });
         await file(page, 3).getByRole("button").click();
         await expect(file(page, 3)).toContainText("still being made");
-        await expect(file(page, 3).getByRole("button", { name: "Look again" })).toBeVisible();
+        await expect(file(page, 3).getByRole("button", { name: "Check again" })).toBeVisible();
         await expect(file(page, 4)).toContainText("not kept here any more");
         const over = await list(page).evaluate((box) => {
           const edge = box.getBoundingClientRect();
@@ -176,7 +176,7 @@ for (const { name, url, start } of CARDS) for (const end of ["comes", "does not 
     if (end === "comes") await drawn(file(page).getByRole("img", { name: "Picture" }));
     else await expect(file(page).getByRole("button", { name: "Try again" })).toBeVisible();
     expect(await place()).toEqual(before);
-    await expect(file(page).locator("figcaption")).toHaveText("Picture or video that goes with this"); // the same line, so the same height
+    await expect(file(page).locator("figcaption")).toHaveText("Attached picture or video"); // the same line, so the same height
     if (name !== "draft") await expect(page.getByTestId("approval-hidden")).not.toContainText("mediaId");
     if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}-${end}.png`), fullPage: true }); }
   });
