@@ -24,6 +24,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   by default; the phone app sends the token behind its own switch. A chain that another workspace holds answers that
   same 409 under the restricted database role too. No migration.
 
+- **The deploy script knows the migrations after v0.2.13.** They go in as one reviewed package: exactly the listed
+  files, against that release, and only into a database that stands at it or at the beginning of the package. A
+  refusal changes nothing and says its reason in fixed words; `docs/runbooks/deploy-rollback.md` (5a) has the way
+  back and how the list is computed anew. No migration.
+
 - **What is said matches what happens.** A computer step counts as done only where the computer saw the app
   take it: a click, keys and a scroll in the background. A text, and everything in front, now reads "Sent": the agent
   hears `sent`, the step and the audit say that the effect was not checked, its output has

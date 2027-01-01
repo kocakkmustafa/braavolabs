@@ -87,7 +87,7 @@ new code is *not* revoked for the old code (section 4, `connector_scope_audience
 | 65 | host | Static check of the provided `known_hosts` file against `LIGHTSAIL_HOST_KEY_SHA256` failed (`validate_host_identity`, script 1000-1033: format, key type, fingerprint set). It does **not** detect a changed live host key | Stop. Do not bypass; fix the secrets after verifying the key out of band. |
 | 66 | remote | SSH/remote failure, local cleanup failure, a **changed live host key** (strict host key checking makes ssh return 255, reported as `remote preflight failed`), **or the remote compose-identity check failed** (e.g. after a manual rollback, section 3c). The `--resolve-previous` step also exits 66 on SSH preflight, a failed read of the server record, or an unreadable record (`previous-good read failed`, `invalid previous-good release`, `invalid previous-good previousRelease`; script 1144-1154) before anything else runs; so does the main local step (1119-1124) | Read the local log; for the remote cause read the journal and `docker inspect` labels. The remote 66 is silent and does **not** roll the app back. |
 | 67 | image | Image pull/identity verification failed (this includes the pre-cutover pull of any missing stack image, e.g. a new side-service image: `prepull_missing_images`, BRA-178; nothing was migrated or cut over), or this exact release is already recorded as `COMMIT_RELEASE success` | Check GHCR digest; use a new commit/tag for a re-release. A pre-#282 workflow re-run of an older release also ends here when the staged inputs hash differs from the existing release directory (script 858-859). |
-| 68 | migration | Drift (including the four `--resolve-previous` messages: `server commit unknown`, `variable is not an ancestor of server release`, `server release is not an ancestor of candidate`, `server release has no v[0-9]* tag`; script 1160-1163), delta not additive / not reviewed, commit unavailable, **or** `prisma migrate deploy` failed | Section 6. |
+| 68 | migration | Drift (including the four `--resolve-previous` messages: `server commit unknown`, `variable is not an ancestor of server release`, `server release is not an ancestor of candidate`, `server release has no v[0-9]* tag`; script 1160-1163), delta not additive / not reviewed, commit unavailable, the database is not the one a reviewed package expects (`reviewed package: refused reason=...`), **or** `prisma migrate deploy` failed | Sections 5a and 6. |
 | 69 | cutover | `compose up` failed; app rolled back | Read journal; fix cause. |
 | 70 | health rolled back | Candidate unhealthy; app rolled back | Read candidate container logs; fix forward. |
 | 71 | rollback | Automatic rollback FAILED **or a pre-cutover safety check failed**: last-good record unreadable/invalid (`load_previous_good` needs `result: success`, 40-hex release, digest refs, images present locally), restore of the record failed, running digest not a valid digest ref (`load_previous_good` 739-754, restore 786-788, call sites 844-852, 875) | Page the founder; manual rollback (section 3b). Not always an outage: it can fire before anything was changed. |
@@ -374,6 +374,41 @@ for 55 files. At `ec4482e` the folder had **56** `migration.sql` files (66 today
 the job migrations are still undeployed, the pair is rejected too (the connector
 file also breaks the exact two-file delta). If production already runs the two job
 migrations, only the connector delta remains and it is rejected as above.
+
+### 5a. A reviewed package (the migrations after v0.2.13)
+
+`scripts/deploy-platform.sh` admits them as one package (`REVIEWED_AFTER_V0213_*`): exactly the listed files
+with their hashes, all added, against release v0.2.13, inside the exact migration tree. **Every migration
+merged later makes the entry stale**, and the deploy stops with 68 before anything is sent. Then compute it
+anew at the commit to be released, have it reviewed, and raise the three numbers in the package test:
+
+```bash
+V=ad1952cbcf43c782402ed5fa9409a2fb3406cf8f; D=packages/db/prisma/migrations
+git diff --name-status $V HEAD -- $D | grep -v '^A'        # prints nothing: no old file was changed
+git diff --name-only $V HEAD -- $D | LC_ALL=C sort | xargs sha256sum                       # the list
+find $D -type f -name migration.sql -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum   # the tree
+```
+
+On the server, before the dump and before any change, the script also reads which migrations the database has
+(`reviewed_package_database`). It goes on when all older ones are in, then none or the first ones of the
+package, nothing else, and no index is invalid. Otherwise: exit 68, journal `MIGRATE_CANDIDATE rejected` with
+`migration: database-not-expected`, and one line `reviewed package: refused reason=...`:
+
+| Reason | Meaning | Action |
+|---|---|---|
+| `database-read` | the database did not answer within 30 s, or has no record of migrations | look at the postgres container; rerun |
+| `database-state` | an older migration is missing, an unknown one is there, or the package has a gap | compare the record with the release (probe mode `rls-readout`); change nothing by hand before the cause is known |
+| `invalid-index` | an index build was stopped; a second try would pass over the broken index | `DROP INDEX CONCURRENTLY <name>` as the owner, then rerun |
+
+**Take a quiet hour.** A migration waits about 3 s for a lock. A transaction that stays open longer on a table it
+needs (a dump, a long job, a forgotten session) stops the run there, also in the middle of the package. Before the
+start, look twice, half a minute apart, that `pg_stat_activity` shows no transaction open for more than 3 s.
+
+**Way back.** Before the cutover nothing has to be undone: the old images run on, also on a schema that holds
+some or all of the new migrations. After it: section 3 (images back, schema stays). One migration stopped
+(lock not given, for example): those before it stay in; drop an invalid index first, then `prisma migrate
+resolve --rolled-back <name>` (a founder decision), then rerun the job: it goes on from that file. Restoring
+the dump loses data and is the last resort.
 
 ## 6. Drift (exit 68) and other migration-stage failures
 
