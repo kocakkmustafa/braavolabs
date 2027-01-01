@@ -11,6 +11,11 @@ env:
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   NODE_VERSION: "24.22.0"
 
+# A newer push to a pull request replaces its unfinished run. Runs on main and scheduled runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
