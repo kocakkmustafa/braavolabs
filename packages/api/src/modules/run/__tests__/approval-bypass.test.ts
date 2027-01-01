@@ -40,6 +40,7 @@ vi.mock("../../../lib/db", () => ({
     fn({
       run: { findFirst: async () => ({ status: txRunStatus.v }), updateMany: (...a: unknown[]) => runUpdateMany(...a) },
       activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
+      handoffLedger: { updateMany: async () => ({ count: 0 }) }, // no open offer
       approval: { findMany: async () => [] }, // ENT-10: no decision whose job is still missing
     }),
 }));

@@ -103,7 +103,7 @@ vi.mock("../../../lib/db", () => {
       store.undo.length = 0;
       const pendingLogs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, activityLog: { findMany: async () => [], create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, handoffLedger: { updateMany: async () => ({ count: 0 }) }, activityLog: { findMany: async () => [], create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
         for (const a of pendingLogs) await activityLogCreate(...a);
         return out;
       } catch (err) {
@@ -394,7 +394,8 @@ describe("POST /runs/:id/resume", () => {
     expect(store.writes[0].data).toEqual({ status: "RUNNING" });
     expect(wroteState()).toBe(false);
     expect(enqueueRunMock).toHaveBeenCalledTimes(1);
-    expect(activityLogCreate).toHaveBeenCalledTimes(1);
+    // the offer to go on with another provider that was open ends first, with a row of its own
+    expect(activityLogCreate.mock.calls.map(([a]) => (a as { data: { action: string } }).data.action)).toEqual(["approval.closed_by_resume", "run.resume"]);
   });
 
   it.each([false, true])("flag %s: enqueue fails AFTER the commit → run put back to PAUSED (retry-able), error surfaced", async (on) => {

@@ -1,7 +1,11 @@
+const ENDED = ["CANCELLED", "FAILED", "COMPLETED"];
+
 /**
- * A cancelled run has no step at work: a step row that still says RUNNING (the answer of its model may still be on its way)
- * shows as cancelled. A failed or completed run keeps the truth of the row: a step of it can be run again, and then it works.
+ * A run that has ended has no step that waits: a step row that still says PENDING shows as cancelled. A cancelled run has no step at
+ * work either: one that still says RUNNING (the answer of its model may still be on its way) shows as cancelled too. In a failed or
+ * completed run a step can be run again, and then it works: there RUNNING keeps the truth of the row.
  */
 export function shownStepStatus(step: string, run: string | undefined): string {
-  return step.toUpperCase() === "RUNNING" && String(run).toUpperCase() === "CANCELLED" ? "CANCELLED" : step;
+  const of = step.toUpperCase(), ended = String(run).toUpperCase();
+  return (of === "PENDING" && ENDED.includes(ended)) || (of === "RUNNING" && ended === "CANCELLED") ? "CANCELLED" : step;
 }

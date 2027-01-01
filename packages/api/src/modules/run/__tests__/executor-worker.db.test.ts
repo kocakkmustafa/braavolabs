@@ -265,17 +265,25 @@ describe.skipIf(!hasTestDb)("executor worker integration", { timeout: 30_000 }, 
     expect(loopMock).not.toHaveBeenCalled();
   });
 
-  it("pause or cancel while waiting parks the step PENDING; a finished run fails at once; a replaced attempt is lost", async () => {
+  it("a pause while waiting parks the step PENDING, a cancel ends it; a finished run fails at once; a replaced attempt is lost", async () => {
     const runId = await newRun();
     const running = step(runId, {});
     const { assignmentId, offer } = await claim(runId);
     await until(() => x.readAssignedWork(actor, assignmentId, me.computerId));
-    await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
+    await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
     const r = await running;
     expect(r.status).toBe("INTERRUPTED");
     const row = (await db.runStep.findFirst({ where: { id: offer.stepId } }))!;
     expect(row.status).toBe("PENDING");
     expect(row.reasoning).toMatch(/left RUNNING/);
+
+    const cancelled = await newRun();
+    const cut = step(cancelled, {});
+    const { assignmentId: third, offer: o3 } = await claim(cancelled);
+    await until(() => x.readAssignedWork(actor, third, me.computerId));
+    await db.run.update({ where: { id: cancelled }, data: { status: "CANCELLED" } });
+    expect((await cut).status).toBe("INTERRUPTED");
+    expect(await db.runStep.findFirst({ where: { id: o3.stepId } })).toMatchObject({ status: "FAILED", error: "The run was cancelled." });
 
     const finished = await newRun();
     await db.run.update({ where: { id: finished }, data: { status: "FAILED" } });

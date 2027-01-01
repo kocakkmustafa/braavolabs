@@ -600,8 +600,10 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     await assertCostLimitEnforced(req.auth!.tenantId, run.id); // MAL-02: the worker would refuse it
 
     let started: Awaited<ReturnType<typeof resumeToRunning>> = { from: "PAUSED" };
+    let oldOffers = 0;
     try {
       await tenantTx(async (tx) => {
+        oldOffers = await endOldOffers(tx, req.auth!.tenantId, run.id, "resume");
         started = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true });
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
@@ -621,6 +623,7 @@ runRouter.post("/:id/resume", async (req, res, next) => {
       if (err instanceof AlreadyRunningError) throw new AppError(400, "Run is not paused or waiting on approval");
       throw err;
     }
+    if (oldOffers) wakeAfterClose(req.auth!.tenantId);
 
     // Only after the CAS won (a lost race threw above): exactly one enqueue. If
     // it fails the run is already committed RUNNING with no job (and /resume would
@@ -656,23 +659,23 @@ class RetryConflict extends Error {
 class RetryBudgetRace extends Error {}
 
 /**
- * OTO-02 (APPROVALS_WAIT): the offer to go on with another provider belongs to the try that failed. A new try ends it: a card that
- * waits without an end would otherwise bring back, on a later yes, where the first try stood.
+ * The offer to go on with another provider belongs to where the run stood. Started again without it, by a retry or a resume, the run ends
+ * it: while it is open every step stops at its next turn, and a later yes to its card would bring back where the run stood before.
+ * Call it before the run is locked: approvals first, then the run, as on every decision path. Returns how many cards it closed.
  */
-async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<number> {
+async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string, by: "retry" | "resume"): Promise<number> {
   let ended = 0;
-  if (!approvalsWait()) return ended;
   const mine = { runId, type: "HANDOFF" as const, status: "PENDING" as const, run: { pipeline: { company: { tenantId } } } };
-  for (const { id, metadata } of await tx.approval.findMany({ where: mine, select: { id: true, metadata: true }, orderBy: { id: "asc" } })) {
+  for (const { id } of await tx.approval.findMany({ where: mine, select: { id: true }, orderBy: { id: "asc" } })) {
     const { count } = await tx.approval.updateMany({
       where: { ...mine, id }, data: { status: "REJECTED", decidedAt: new Date() },
     });
-    const handoffId = (metadata as { handoffId?: unknown } | null)?.handoffId;
     if (count !== 1) continue;
     ended++;
-    if (typeof handoffId === "string") await tx.handoffLedger.updateMany({ where: { id: handoffId, tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });
-    await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.closed_by_retry", resource: "approval", resourceId: id, details: { runId } } });
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: `approval.closed_by_${by}`, resource: "approval", resourceId: id, details: { runId } } });
   }
+  const { count } = await tx.handoffLedger.updateMany({ where: { tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });
+  if (count > 0) await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.handoff_cancelled", resource: "run", resourceId: runId, details: { reason: by } } });
   return ended;
 }
 
@@ -735,7 +738,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     let oldOffers = 0;
     try {
       await tenantTx(async (tx) => {
-        oldOffers = await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
+        oldOffers = await endOldOffers(tx, tenantId, run.id, "retry");
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
         if (!first.ok) {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");

@@ -63,7 +63,7 @@ import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
 import { runWithTenant } from "../../lib/tenant-context";
 import type { RerunStand } from "../run/rerun-stand";
-import { endRepeatNobodyTakes, endReplacedRepeats, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_CHANGED, RUN_STOPPED } from "../run/waiting-repeat";
+import { beginInPlaceOf, endReplacedRepeats, endStepNobodyTakes, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_CHANGED, RUN_STOPPED } from "../run/waiting-repeat";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -704,11 +704,13 @@ export async function executeStep(
     return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
   }
   // On a run that is over nobody goes on with an attempt that waited there: whoever starts it again goes on with this newer one.
-  if (delivery.rerunStand) {
-    const tenantId = run.pipeline.company.tenantId;
-    await runWithTenant(tenantId, () => tenantTx((tx) => endReplacedRepeats(tx, tenantId, runId)))
-      .catch((err) => logger.warn({ runId, runStepId: runStep.id, err }, "an older waiting attempt could not be ended (non-fatal)"));
-  }
+  const tenantOfRun = run.pipeline.company.tenantId;
+  const endOlder = async () => {
+    if (delivery.rerunStand) await runWithTenant(tenantOfRun, () => tenantTx((tx) => endReplacedRepeats(tx, tenantOfRun, runId)));
+    // Nor once a worker of the run has begun the step anew. A person's rerun on a run that is going leaves that to the run's own worker.
+    else if (!resumed && !delivery.rerunOf) await ownedWrite(runId, (db) => beginInPlaceOf(db, tenantOfRun, runStep));
+  };
+  await endOlder().catch((err) => logger.warn({ runId, runStepId: runStep.id, err }, "an older waiting attempt could not be ended (non-fatal)"));
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far
   // r3 W1: the ownership key is what THIS worker's claim wrote (`resumed.claimedAt`), never a re-read of the row: a hand-over between the
@@ -804,11 +806,11 @@ export async function executeStep(
       throw err;
     }
   };
-  /** After the step was parked: a repeated attempt that nobody goes on with ends (waiting-repeat.ts). A rerun's answer says so; a worker's job is over either way. */
+  /** After the step was parked: an attempt that nobody goes on with ends (waiting-repeat.ts). A rerun's answer says so; a worker's job is over either way. */
   const endedAfterPark = async (): Promise<Partial<StepExecutionResult>> => {
     const tenantId = run.pipeline.company.tenantId;
     try {
-      const error = await runWithTenant(tenantId, () => tenantTx((tx) => endRepeatNobodyTakes(tx, { tenantId, runId, stepId: runStep.id })));
+      const error = await runWithTenant(tenantId, () => tenantTx((tx) => endStepNobodyTakes(tx, { tenantId, runId, stepId: runStep.id })));
       if (!error) return {};
       await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error });
       return delivery.rerunOf ? { status: "FAILED", reasoning: `Step failed: ${error}` } : {};
@@ -871,11 +873,12 @@ export async function executeStep(
         const note = "Run left RUNNING while the step waited for its computer.";
         if (!await finishOwned({ status: "PENDING", reasoning: note, error: null, startedAt: null, completedAt: null,
           costUsd: priorCostUsd + replayUsd() })) return lostClaim();
+        const over = await endedAfterPark();
         await prisma.activityLog.create({ data: { tenantId: run.pipeline.company.tenantId, actor: "system",
           action: "executor.step_interrupted", resource: "run_step", resourceId: runStep.id,
           details: { runId, effectId: outcome.effectId ?? null } } }).catch(() => undefined);
         return { stepId: runStep.id, status: "INTERRUPTED", reasoning: note, output: null,
-          costUsd: replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [] };
+          costUsd: replayUsd() + carriedCostUsd, priorPortionUsd: carriedCostUsd, toolCallIds: [], ...over };
       }
       if (outcome.status !== "succeeded") throw new Error(computerFailure(outcome));
       const executed = { effectId: outcome.effectId, effectHash: outcome.effectHash, resultHash: outcome.resultHash,

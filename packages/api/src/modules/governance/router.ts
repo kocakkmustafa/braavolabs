@@ -10,7 +10,7 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
-import { endWaitingRepeats, RUN_STOPPED } from "../run/waiting-repeat";
+import { endWaitingSteps, RUN_STOPPED } from "../run/waiting-repeat";
 import { transitionRun } from "../run/transition";
 import { AppError } from "../../middleware/error";
 import { withRiskReason } from "../spend-cap/refusal-reason";
@@ -90,7 +90,7 @@ governanceRouter.post("/hard-stop/:runId", requirePermission("governance:hard-st
         if (o.reason === "illegal_transition") throw new AppError(400, "Run is not in a stoppable state");
         throw new AppError(409, "Run state changed concurrently; retry");
       }
-      await endWaitingRepeats(tx, req.auth!.tenantId, run.id, RUN_STOPPED);
+      await endWaitingSteps(tx, req.auth!.tenantId, run.id, RUN_STOPPED);
       await tx.activityLog.create({
         data: {
           tenantId: req.auth!.tenantId,

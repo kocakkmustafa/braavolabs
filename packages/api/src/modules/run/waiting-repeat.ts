@@ -4,9 +4,10 @@ import { lockRun } from "./lock";
 import { ownRunStep } from "./own-run-step";
 
 /**
- * A step a person asked to repeat (`POST /runs/steps/:id/rerun`) works on a row of its own. Paused, or waiting for an approval, that
- * attempt is PENDING until the run goes on. A run that is over for good never goes on, so its attempt ends with it. A run that FAILED
- * without a hard stop can be started again (retry, another provider) and then goes on with the attempt: there it is kept.
+ * A step that was paused, handed over or waits for an approval is PENDING until the run goes on. A run that was cancelled or stopped
+ * hard never goes on, so every such step ends with it. Nor does one that is done: there an attempt a person asked to repeat
+ * (`POST /runs/steps/:id/rerun`, a row of its own) ends. A run that FAILED without a hard stop can be started again (retry, another
+ * provider) and then goes on with the attempt: there it is kept.
  */
 export const RUN_CANCELLED = "The run was cancelled.";
 export const RUN_STOPPED = "The run was stopped.";
@@ -28,6 +29,25 @@ export interface StepClient {
   };
 }
 
+/** For whoever just cancelled the run or stopped it hard, in the same transaction: no step of it waits any more, its first attempt included. */
+export async function endWaitingSteps(db: StepClient, tenantId: string, runId: string, error: string): Promise<void> {
+  await db.runStep?.updateMany?.({ where: { runId, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
+}
+
+/**
+ * A worker began the step on a new row (after a handoff, or because the older attempt had no answer to go on from): the older attempts
+ * that waited are put aside. Not FAILED: the run goes on, and the loop stop counts failed steps. Like the worker (pipeline/goes-on.ts)
+ * it asks for the place of the step, not for its name. What they cost and their turns stay.
+ */
+export async function beginInPlaceOf(
+  db: StepClient, tenantId: string, begun: { runId: string; stepIndex: number; id: string; createdAt: Date },
+): Promise<void> {
+  await db.runStep?.updateMany?.({
+    where: { runId: begun.runId, stepIndex: begun.stepIndex, id: { not: begun.id }, createdAt: { lte: begun.createdAt }, status: "PENDING", ...ownRunStep(tenantId) },
+    data: { ...ended(REPLACED), status: "ROLLED_BACK" },
+  });
+}
+
 /** The waiting attempts of this run with an earlier one of the same step. A step that was parked in its first attempt is not among them. */
 async function waitingRepeats(db: StepClient, tenantId: string, runId: string) {
   // Nearly every run ends with nothing waiting: its rows are only read when one does.
@@ -45,7 +65,7 @@ const end = async (db: StepClient, tenantId: string, ids: string[], error: strin
   if (ids.length > 0) await db.runStep?.updateMany?.({ where: { id: { in: ids }, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
 };
 
-/** For whoever just ended the run, in the same transaction. Writes nothing when no repeated attempt waits. */
+/** For whoever just ended the run as done, in the same transaction. Writes nothing when no repeated attempt waits. */
 export async function endWaitingRepeats(db: StepClient, tenantId: string, runId: string, error: string): Promise<void> {
   await end(db, tenantId, (await waitingRepeats(db, tenantId, runId)).map((row) => row.id), error);
 }
@@ -55,22 +75,34 @@ export async function endReplacedRepeats(db: StepClient, tenantId: string, runId
   await end(db, tenantId, (await waitingRepeats(db, tenantId, runId)).filter((row) => row.replaced).map((row) => row.id), REPLACED);
 }
 
+/** Why nobody goes on with this run: it was cancelled or stopped hard. The lock waits for a stop that is being written. */
+async function stoppedForGood(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<{ status?: string; error: string | null }> {
+  await lockRun(tx, runId, tenantId);
+  const status = (await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } }))?.status;
+  const error = status === "CANCELLED" ? RUN_CANCELLED
+    : status === "FAILED" && await tx.activityLog.count({ where: { tenantId, resourceId: runId, action: "governance.hard_stop" } }) > 0 ? RUN_STOPPED : null;
+  return { status, error };
+}
+
 /**
- * Right after a step was parked, by a person's rerun or by a worker that went on with one: between its last look at the run and the
- * park the run may have been stopped or finished, or another worker may have begun the step on a newer row. None of them saw this
- * attempt waiting, and nobody goes on with it. The lock waits for a stop that is being written. Returns the reason when it is over.
+ * Right after a step was parked, by a person's rerun or by a worker: between its last look at the run and the park the run may have been
+ * stopped; that ends it. A repeated attempt also ends when the run was finished, or when another worker has begun the step on a newer
+ * row. None of them saw this attempt waiting, and nobody goes on with it. Returns the reason when it is over.
  */
-export async function endRepeatNobodyTakes(
+export async function endStepNobodyTakes(
   tx: Prisma.TransactionClient, { tenantId, runId, stepId }: { tenantId: string; runId: string; stepId: string },
 ): Promise<string | null> {
-  if (!(await waitingRepeats(tx, tenantId, runId)).some((row) => row.id === stepId)) return null;
-  await lockRun(tx, runId, tenantId);
-  const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
-  const error = run?.status === "CANCELLED" ? RUN_CANCELLED
-    : run?.status === "FAILED" && await tx.activityLog.count({ where: { tenantId, resourceId: runId, action: "governance.hard_stop" } }) > 0 ? RUN_STOPPED
-    : run?.status === "COMPLETED" || (await waitingRepeats(tx, tenantId, runId)).some((row) => row.id === stepId && row.replaced) ? RUN_CHANGED : null;
+  const run = await stoppedForGood(tx, tenantId, runId);
+  const repeat = run.error ? undefined : (await waitingRepeats(tx, tenantId, runId)).find((row) => row.id === stepId);
+  const error = run.error ?? (repeat && (run.status === "COMPLETED" || repeat.replaced) ? RUN_CHANGED : null);
   if (error) await end(tx, tenantId, [stepId], error);
   return error;
+}
+
+/** The same for a manager and its delegations, after the manager's row was parked. */
+export async function endStepsOfStoppedRun(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<void> {
+  const { error } = await stoppedForGood(tx, tenantId, runId);
+  if (error) await endWaitingSteps(tx, tenantId, runId, error);
 }
 
 /**

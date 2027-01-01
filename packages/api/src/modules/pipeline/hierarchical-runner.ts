@@ -15,7 +15,7 @@
 
 import { agentEffort } from "../../services/reasoning-effort";
 import { Prisma, type Pipeline } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
@@ -51,6 +51,7 @@ import { ownRunStep } from "../run/own-run-step";
 import { createResumeGuard, ResumeClaimError } from "../agent/resume-claim";
 import { createScopeStopGuard, ScopeStopError, type ScopeStopGuard } from "./scope-stop-guard";
 import { stopGateEnabled } from "../governance/scope-stop";
+import { endStepsOfStoppedRun } from "../run/waiting-repeat";
 import { closeManagerDispatch, type ManagerOutcome } from "./manager-close";
 import { PARK_WAIT } from "./approval-resume";
 import { env } from "../../config/env";
@@ -757,10 +758,16 @@ export async function processHierarchicalRun(opts: {
     priorUsd: Math.max(0, startingCost(resume) - resume.delegationCost) });
   const settle = async (outcome: ManagerOutcome, observedStop = false) => {
     await Promise.all([managerModels.finish(), runCost.finish()]);
-    return closeManagerDispatch({
+    const landed = await closeManagerDispatch({
       runId, tenantId, managerId: manager.id, id: managerStepId, startedAt: claimedAt,
       costUsd: ctx.totalCost.value, ...managerSpend.tokens(), outcome, observedStop,
     });
+    // Parked beside a stop that had already ended what waited: nobody goes on with this row, nor with a delegation that was cut by it.
+    if (!landed) {
+      await tenantTx((tx) => endStepsOfStoppedRun(tx, tenantId, runId))
+        .catch((err) => logger.warn({ runId, err: (err as Error).message }, "the run could not be read after the park (non-fatal)"));
+    }
+    return landed;
   };
   const park = (beforeLocalStart = false) => settle({
     kind: "park",

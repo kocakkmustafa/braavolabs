@@ -192,6 +192,8 @@ describe("the answer a Stop left behind", () => {
   it("only where the step has no result: not while the run goes on, nor of a step that ended well", () => {
     expect(show({ status: "FAILED", output }, true)).toContain("42");
     expect(show({ status: "PENDING", output }, true)).toBe("");
+    // a step that waited in a run that is over (lib/step-status.ts)
+    expect(show({ status: "CANCELLED", output })).toContain("42");
     for (const status of ["COMPLETED", "RUNNING", "ROLLED_BACK"]) expect(show({ status, output })).toBe("");
   });
   it("an older server and odd data show nothing", () => {

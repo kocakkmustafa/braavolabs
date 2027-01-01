@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A step ends with its run.** A step that was paused or waits for an approval in its first attempt ends when the run is
+  cancelled or stopped hard, as a repeated one already did; the same holds for a manager and the tasks it gave away. An
+  attempt whose place another one takes, after a handoff or when the step begins anew, is put aside when that one
+  begins. Starting a run again, by a retry or a resume, ends the open offer to go on with another provider and its card,
+  whatever `APPROVALS_WAIT` says. The run page shows no step as waiting once its run has ended. What a step cost and its
+  turns stay. No migration.
+
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer

@@ -119,9 +119,9 @@ export function refusalSentence(reason: ErrorReason, t: Say, locale: string): st
 export type StoppedAnswer = { text: string; model: string | null; failed: boolean };
 
 /** The answer of an earlier model that a Stop or a failed further model left behind (api `modules/pipeline/stopped-answer.ts`). Only of a step without a result:
- * a step that waits in a running run is asked again, and a finished one has its own result. */
+ * a step that waits in a running run is asked again, and a finished one has its own result. CANCELLED: one that waited in a run that is over (step-status.ts). */
 export function readStoppedAnswer(step: { status: string; output?: unknown }, live: boolean): StoppedAnswer | null {
-  if (step.status !== "FAILED" && (step.status !== "PENDING" || live)) return null;
+  if (step.status !== "FAILED" && ((step.status !== "PENDING" && step.status !== "CANCELLED") || live)) return null;
   const kept = (step.output as { stoppedAnswer?: { text?: unknown; model?: unknown; failed?: unknown } | null } | null | undefined)?.stoppedAnswer;
   if (typeof kept?.text !== "string" || !kept.text.trim()) return null;
   return { text: kept.text, model: typeof kept.model === "string" && kept.model ? kept.model : null, failed: kept.failed === true };

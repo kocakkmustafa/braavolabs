@@ -85,7 +85,7 @@ vi.mock("../../../lib/db", () => {
       store.undo.length = 0;
       const logs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, runStep, approval: { findMany: async () => [] }, activityLog: { create: async (...a: unknown[]) => { logs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, runStep, approval: { findMany: async () => [] }, handoffLedger: { updateMany: async () => ({ count: 0 }) }, activityLog: { create: async (...a: unknown[]) => { logs.push(a); return {}; } } });
         for (const a of logs) await activityLogCreate(...a);
         return out;
       } catch (err) {
