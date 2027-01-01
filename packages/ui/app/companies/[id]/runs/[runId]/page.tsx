@@ -24,6 +24,7 @@ import { wholeQuestion } from "../../../../../lib/approvalReading";
 import RunPlace from "../../../../../components/RunPlace";
 import ComputerSteps from "../../../../../components/runs/ComputerSteps";
 import KeptMedia from "../../../../../components/runs/KeptMedia";
+import StopRun from "../../../../../components/runs/StopRun";
 import { saveRunTrail } from "../../../../../lib/run-trail";
 import { shownStepStatus } from "../../../../../lib/step-status";
 import { useTranslations } from "next-intl";
@@ -329,22 +330,13 @@ export default function RunDetailPage() {
           )}
 
           {run.status === "RUNNING" && (
-            <>
-              <button
-                onClick={() => handleAction("pause")}
-                disabled={!!actionLoading}
-                className="bv-btn bv-btn-ghost bv-btn-sm disabled:opacity-50"
-              >
-                {t("app.runDetail.pause")}
-              </button>
-              <button
-                onClick={() => handleAction("stop")}
-                disabled={!!actionLoading}
-                className="bv-btn bv-btn-danger bv-btn-sm disabled:opacity-50"
-              >
-                {t("app.runDetail.hardStop")}
-              </button>
-            </>
+            <button
+              onClick={() => handleAction("pause")}
+              disabled={!!actionLoading}
+              className="bv-btn bv-btn-ghost bv-btn-sm disabled:opacity-50"
+            >
+              {t("app.runDetail.pause")}
+            </button>
           )}
           {run.status === "PAUSED" && (
             <button
@@ -355,6 +347,14 @@ export default function RunDetailPage() {
               {t("app.runDetail.resume")}
             </button>
           )}
+          <StopRun
+            key={run.id}
+            runId={run.id}
+            status={run.status}
+            token={token}
+            reload={async () => setRun(await api.getRun(token, run.id))}
+            focusAfter={title}
+          />
         </div>
       </div>
 

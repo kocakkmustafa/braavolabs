@@ -33,6 +33,7 @@ import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
 import RunMemoryAsk, { RunMemorySign } from "../memory/RunMemoryAsk";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
+import StopRun from "./StopRun";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
 import { askTakenBack, lineInWords, wholeQuestion } from "../../lib/approvalReading";
@@ -262,6 +263,16 @@ export default function RunDetailPage() {
                     }}
                   />
                 )}
+                <div style={{ marginTop: 10 }}>
+                  <StopRun
+                    key={run.id}
+                    runId={run.id}
+                    status={run.status}
+                    token={token}
+                    reload={async () => setRun(await api.getRun(token, run.id))}
+                    focusAfter={titleRef}
+                  />
+                </div>
               </div>
             </div>
 
