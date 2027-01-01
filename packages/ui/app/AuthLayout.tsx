@@ -18,6 +18,7 @@ import WaitingCountProvider from "../components/inbox/WaitingCountProvider";
 // prototype on 2026-07-26, along with the retired `/forge`); it must not be
 // squeezed by the dashboard sidebar/breadcrumb chrome.
 import { ownsMain } from "../lib/mainContent";
+import { PAGE_MAIN_PATHS } from "../lib/mainContent";
 export { ownsMain };
 
 const FULL_WIDTH_PATHS = ["/", "/login", "/register", "/reset-password", "/features", "/pricing", "/terms", "/privacy", "/auth/callback"];
@@ -55,8 +56,10 @@ export default function AuthLayout({
     };
   }, [mobileOpen]);
 
+  const Shell = PAGE_MAIN_PATHS.includes(pathname) ? "div" : "main";
+
   if (!hydrated) {
-    return <div className="min-h-screen" style={{ background: "var(--color-background)" }}><main id={ownsMain(pathname) ? undefined : "main-content"} tabIndex={-1}><PageSlot>{children}</PageSlot></main></div>;
+    return <div className="min-h-screen" style={{ background: "var(--color-background)" }}><Shell id={ownsMain(pathname) ? undefined : "main-content"} tabIndex={-1}><PageSlot>{children}</PageSlot></Shell></div>;
   }
 
   const isFullWidth = FULL_WIDTH_PATHS.includes(pathname);
@@ -111,7 +114,7 @@ export default function AuthLayout({
       {!isFullWidth && <OnboardingChecklist />}
 
       {/* Main content */}
-      <main
+      <Shell
         id={ownsMain(pathname) ? undefined : "main-content"}
         tabIndex={-1}
         className={`min-h-screen ${!isFullWidth ? "lg:ms-14" : ""}`}
@@ -143,7 +146,7 @@ export default function AuthLayout({
           {!isFullWidth && <Breadcrumb />}
           <PageSlot>{children}</PageSlot>
         </div>
-      </main>
+      </Shell>
     </div>
     </WaitingCountProvider>
   );

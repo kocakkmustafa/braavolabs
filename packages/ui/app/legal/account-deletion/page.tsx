@@ -235,7 +235,7 @@ export default function AccountDeletionPage() {
       </header>
 
       {/* ── Article grid (TOC + prose) ── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[1040px] mx-auto px-6 md:px-8 mt-10 mb-24 grid grid-cols-1 md:grid-cols-[230px_1fr] gap-12">
+      <main id="main-content" tabIndex={-1} className="max-w-[1040px] mx-auto px-6 md:px-8 mt-10 mb-24 grid grid-cols-1 md:grid-cols-[230px_1fr] gap-12">
 
         {/* Sticky TOC (desktop) */}
         <nav className="hidden md:block sticky self-start" style={{ top: "var(--bv-legal-offset)" }} aria-label={legal("onThisPage")}>
@@ -298,7 +298,7 @@ export default function AccountDeletionPage() {
             </div>
           </div>
         </article>
-      </div>
+      </main>
 
       {/* ── Footer ── */}
       <footer className="border-t border-outline-variant">
@@ -316,7 +316,7 @@ export default function AccountDeletionPage() {
               </p>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{page("product")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{page("product")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/features" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{t("nav.features")}</a>
                 <a href="/pricing" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{t("nav.pricing")}</a>
@@ -324,7 +324,7 @@ export default function AccountDeletionPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{page("company")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{page("company")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/about" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{page("about")}</a>
                 <a href="/blog" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{page("blog")}</a>
@@ -332,7 +332,7 @@ export default function AccountDeletionPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{legal("legal")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{legal("legal")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/privacy" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{legal("privacy")}</a>
                 <a href="/terms" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors">{legal("terms")}</a>

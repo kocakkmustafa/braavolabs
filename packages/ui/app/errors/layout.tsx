@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 
-export const metadata: Metadata = {
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("app.errors");
+  return { title: t("title"), robots: { index: false, follow: false } };
+}
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   return <>{children}</>;

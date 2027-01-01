@@ -242,6 +242,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const messages = await getMessages();
   const publicCopy = await getTranslations("publicPreview");
   const seoCopy = await getTranslations("seo");
+  const language = await getTranslations("language");
+  const appearance = await getTranslations("static.appearance");
+  const appearanceName = `${language("label")} · ${appearance("title")}`;
   // English keeps the frozen machine-readable contract verbatim; other locales
   // localize the same entries, including the subscription-channel line.
   const localizedFeatures = locale === "en" ? undefined : [seoCopy("m907e61f93ecc"), publicCopy("privateMode"), publicCopy("privateModeCopy"), publicCopy("cloudMode"), publicCopy("cloudModeCopy"), publicCopy("holding"), publicCopy("signedEvidence")];
@@ -290,7 +293,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               <OptionalAnalytics domain={analyticsDomain} />
             )}
           </ToastProvider>
-          <footer className="bv-appearance-bar"><LanguageSwitcher /><ThemeSelector /></footer>
+          {/* Inside a named aside the footer is not a second page footer. */}
+          <aside aria-label={appearanceName}><footer className="bv-appearance-bar"><LanguageSwitcher /><ThemeSelector /></footer></aside>
           </ThemeProvider>
         </NextIntlClientProvider>
       </body>
