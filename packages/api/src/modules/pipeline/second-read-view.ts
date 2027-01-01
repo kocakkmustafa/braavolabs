@@ -21,27 +21,40 @@ export const PARKED = "run.second_read_wait";
 /** It has to be, before its next stage: it waited for something else when the step was closed. */
 export const WISHED = "run.second_read_wish";
 
-/** `parked`: this pause is the last thing that happened to the run. Else it still has to be paused for the step in `details`. */
+/** A person handed the run that waited to another model: the one way to continue it that leaves no `run.resume`. */
+export const HANDED_ON = "run.second_read_handed_on";
+
+/** `parked`: the run was paused for it already. `details`: the step. */
 export interface Wait { runId: string; parked: boolean; details: Prisma.JsonObject }
 
 /**
  * Those of these runs whose owner was to look at a result first and has not continued them since. Only a person who continues
- * the paused run ends that; an answer to something else, or a retry after another step failed, does not.
+ * the paused run ends that. Whatever else makes it work again does not: an answer to another question, a sweeper, or a retry or
+ * another model after a failure.
  */
-export async function waits(tenantId: string, runIds: string[]): Promise<Wait[]> {
+export async function waits(tenantId: string, runIds: string[], db: Prisma.TransactionClient | typeof prisma = prisma): Promise<Wait[]> {
   if (runIds.length === 0) return [];
-  const rows = await prisma.activityLog.findMany({
-    where: { tenantId, resource: "run", resourceId: { in: runIds },
-      action: { in: [PARKED, WISHED, "run.milestone_evidence_missing", "run.pause", "run.resume", "run.retry"] } },
+  const rows = await db.activityLog.findMany({
+    where: { tenantId, resource: "run", resourceId: { in: runIds }, action: { in: [PARKED, WISHED, HANDED_ON, "run.resume", "run.retry"] } },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { resourceId: true, action: true, details: true },
   });
   return runIds.flatMap((runId): Wait[] => {
-    const own = rows.filter((row) => row.resourceId === runId);
-    const last = own.find((row) => [PARKED, WISHED, "run.resume"].includes(row.action) ||
-      (row.action === "run.retry" && (row.details as { from?: unknown } | null)?.from === "PAUSED"));
+    const last = rows.find((row) => row.resourceId === runId &&
+      (row.action !== "run.retry" || (row.details as { from?: unknown } | null)?.from === "PAUSED"));
     return last?.action === PARKED || last?.action === WISHED
-      ? [{ runId, parked: own[0] === last && last.action === PARKED, details: (last.details ?? {}) as Prisma.JsonObject }] : [];
+      ? [{ runId, parked: last.action === PARKED, details: (last.details ?? {}) as Prisma.JsonObject }] : [];
   });
+}
+
+/**
+ * In the transaction in which a person starts the run with another model; `from`: where that found it. It ends the wait of a run
+ * that was paused for the reading. One that was paused for the change of the model itself is still to be looked at.
+ */
+export async function handedOn(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, userId: string, from: string): Promise<void> {
+  if (!secondReadEnabled() || from !== "PAUSED") return;
+  const wait = (await waits(run.tenantId, [run.id], tx))[0];
+  if (!wait?.parked) return;
+  await tx.activityLog.create({ data: { tenantId: run.tenantId, actor: userId, action: HANDED_ON, resource: "run", resourceId: run.id, details: wait.details } });
 }
 
 /** The paused run of this pipeline that waits for a person because of a reading. A schedule starts no second one beside it. */

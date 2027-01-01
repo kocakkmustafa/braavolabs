@@ -15,6 +15,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { LIST_TAKE, capRows } from "../../lib/list-cap";
 import { AppError } from "../../middleware/error";
 import { enqueueRun } from "../pipeline/runner";
+import { handedOn } from "../pipeline/second-read-view";
 import { boundTarget } from "../external/webhook";
 import { isExactActionApprovalEnabled } from "./exact-action";
 import { readPendingAdvice } from "./pending-advisory";
@@ -704,6 +705,7 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         try {
           started = await tenantTx(async (tx) => {
             const resumed = await resumeToRunning(tx, approval.runId, tenantId, { rejectIfAlreadyRunning: isJobStateDualWriteEnabled() });
+            await handedOn(tx, { id: approval.runId, tenantId }, req.auth!.userId, resumed.from); // KOD-10
             await holdRunResumes(tx, approval.runId, tenantId);
             // ENT-10 d: same mark as an approval that restarts the run (read by n8n-approval.ts).
             if (!isActiveRun(resumed.from)) {

@@ -173,7 +173,7 @@ async function beginReading({ choice, tenantId, step }: ReadInput, of: string): 
 /**
  * "Wait for me": the run is paused in the transaction that closes the step, so no later step starts on a result that was called
  * risky. A run that does not work at this moment (it waits for an answer, or a person paused it) keeps its status and the wish is
- * noted: holdForReader pauses it before the next stage, unless its owner continued it after the note.
+ * noted: holdForReader pauses it before the next stage, unless a person continued the paused run after the note.
  */
 export async function parkForReader(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, step: { id: string; index: number; name: string }): Promise<void> {
   const parked = await writeLifecycle(run.id, run.tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx });
@@ -184,15 +184,16 @@ export async function parkForReader(tx: Prisma.TransactionClient, run: { id: str
 
 /**
  * Asked after every stage, the last one too: the status of a run that has to stay where it is because of a reading, or null
- * when it goes on. Only what stands in the database counts: another worker may have closed the step, or the owner gone on.
+ * when it goes on. Only what stands in the database counts: another worker may have closed the step, or the owner gone on. A run
+ * that works again without a person having continued it is paused anew.
  */
 export async function holdForReader(runId: string, tenantId: string): Promise<string | null> {
   if (!secondReadEnabled()) return null;
-  const wish = (await waits(tenantId, [runId]))[0];
-  if (!wish) return null;
-  if (!wish.parked && await tenantTx(async (tx) => {
+  const wait = (await waits(tenantId, [runId]))[0];
+  if (!wait) return null;
+  if (await tenantTx(async (tx) => {
     if (!await writeLifecycle(runId, tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx })) return false;
-    await tx.activityLog.create({ data: { tenantId, actor: "system", action: PARKED, resource: "run", resourceId: runId, details: wish.details } });
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: PARKED, resource: "run", resourceId: runId, details: wait.details } });
     return true;
   })) return "PAUSED";
   const now = await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });

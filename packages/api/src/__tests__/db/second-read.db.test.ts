@@ -357,6 +357,38 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         expect([await statusOf(runId), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", true]);
       }, LONG);
 
+      it.each([["false", "false"], ["true", "false"], ["false", "true"], ["true", "true"]])("two others ask a person, and one answer comes after the pause (exact approvals %s, both states %s): only a resume ends the wait", async (exact, dual) => {
+        vi.stubEnv("EXACT_ACTION_APPROVAL", exact);
+        vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+        let runId = "", asks = 0, reads!: () => void, free!: () => void;
+        const reading = new Promise<void>(r => { reads = r; }), gate = new Promise<void>(r => { free = r; });
+        wire.answer = async (b: Body) => {
+          if (from(b) === "reader") { reads(); await gate; return RISKY; }
+          if (from(b) !== "asker") return undefined;
+          const nth = ++asks;
+          if (nth > 2) return { text: "Blue it is." };
+          await reading;
+          return { tool: "ask_user", args: { question: `Which colour? ${nth}` } };
+        };
+        runId = await begin([write("a", 0, WAIT), beside("b", 0), beside("d", 0), write("c", 1)]);
+        const first = pass(runId);
+        const open = () => db.approval.findMany({ where: { runId, status: "PENDING" } });
+        await until("two cards", async () => (await open()).length === 2 && await statusOf(runId) === "WAITING_APPROVAL");
+        const [one, two] = await open();
+        const yes = async (id: string) => expect((await call("POST", `/approvals/${id}/decide`, { approved: true, decision: "APPROVED", note: "blue" })).status).toBe(200);
+        await yes(one!.id);
+        free();
+        await first;
+        await pass(runId);
+        await yes(two!.id);
+        await pass(runId);
+        // With both states an answer does not start a paused run; then the other step still has its turn to come.
+        expect([await statusOf(runId), (await names(runId, "COMPLETED")).includes("c"), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", false, true]);
+        expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
+        await pass(runId);
+        expect([await statusOf(runId), [...new Set(await names(runId, "COMPLETED"))]]).toEqual(["COMPLETED", ["a", "b", "c", "d"]]);
+      }, LONG);
+
       it.each([["the tool loop", { RUN_TOOL_LOOP: "true" }], ["a single owner", { RUN_SINGLE_OWNER: "true" }], ["a single owner and both states", { RUN_SINGLE_OWNER: "true", JOB_STATE_DUAL_WRITE: "true" }]])(
         "%s: resumed while it still works, the run goes on to its end", async (_what, flags) => {
           for (const [name, value] of Object.entries(flags)) vi.stubEnv(name, value);
@@ -412,15 +444,60 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       expect((await look(runId)).run.status).toBe("COMPLETED");
     }, LONG);
 
-    it("continued in another way than by a resume, as a run that is handed to another model is: it is not paused for the same result again", async () => {
+    it("whatever else makes the paused run work again, it is paused anew before the next stage", async () => {
       readerSays(RISKY);
       const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
       await pass(runId);
-      expect((await look(runId)).run.status).toBe("PAUSED");
-      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      for (let again = 0; again < 2; again++) {
+        await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+        await pass(runId);
+        expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits, asked()]).toEqual(["PAUSED", true, [WRITER, READER]]);
+      }
+      await call("POST", `/runs/${runId}/resume`, {});
       await pass(runId);
       expect((await look(runId)).run.status).toBe("COMPLETED");
     }, LONG);
+
+    describe("a person hands the run to another model", () => {
+      const target = { provider: "DEEPSEEK", model: "deepseek-flash" };
+      const hand = async (runId: string) => expect((await call("POST", `/runs/${runId}/handoff`, {})).status).toBe(201);
+      const go = async (runId: string) => { const r = await call("POST", `/runs/${runId}/continue`, target); expect(r.status, JSON.stringify(r.body)).toBe(200); };
+      const offered = async (runId: string) => {
+        const { id: handoffId } = await db.handoffLedger.findFirstOrThrow({ where: { runId, status: "OPEN" } });
+        const card = await db.approval.create({ data: { tenantId: seed.tenantId, runId, type: "HANDOFF", status: "PENDING", description: "d", expiresAt: new Date(Date.now() + 600_000),
+          metadata: { handoffId, suggestedProvider: target.provider, suggestedModel: target.model } } as never });
+        const r = await call("POST", `/approvals/${card.id}/decide`, { approved: true, decision: "APPROVED" });
+        expect([r.status, r.body.claimFailed], JSON.stringify(r.body)).toEqual([200, undefined]);
+      };
+
+      it.each([["by continuing it", go, "false"], ["by continuing it, both states", go, "true"], ["by saying yes to the offer", offered, "false"]])("that waits for the reading, %s: it goes on", async (_what, start, dual) => {
+        vi.stubEnv("JOB_STATE_DUAL_WRITE", dual);
+        readerSays(RISKY);
+        const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+        await pass(runId);
+        await hand(runId);
+        await start(runId);
+        await pass(runId);
+        expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual(["COMPLETED", false]);
+      }, LONG);
+
+      it("that failed after the reading, or that was taken from its model while it was read: it waits before the next stage", async () => {
+        for (const meanwhile of ["failed", "taken"]) {
+          let runId = "";
+          wire.answer = async (b: Body) => {
+            if (b.model !== READER) return undefined;
+            if (meanwhile === "taken") await hand(runId);
+            return RISKY;
+          };
+          runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+          await pass(runId);
+          if (meanwhile === "failed") { await db.run.update({ where: { id: runId }, data: { status: "FAILED" } }); await hand(runId); }
+          await go(runId);
+          await pass(runId);
+          expect([meanwhile, (await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual([meanwhile, "PAUSED", true]);
+        }
+      }, LONG);
+    });
 
     it("the run waits for something else when its last step is closed: it does not end", async () => {
       let runId = "";
@@ -432,7 +509,12 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       runId = await begin([write("only", 0, WAIT)]);
       await pass(runId);
       expect((await look(runId)).run).toMatchObject({ status: "WAITING_APPROVAL", completedAt: null });
-      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
+      // A pause by a person on top of that does not hide why it waits, and their resume ends it.
+      expect((await call("POST", `/runs/${runId}/pause`, {})).status).toBe(200);
+      expect((await detail(runId)).secondRead.waits).toBe(true);
+      expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
+      await pass(runId);
+      expect((await look(runId)).run.status).toBe("COMPLETED");
     }, LONG);
 
     it("the run was stopped while the reader read: it stays stopped", async () => {

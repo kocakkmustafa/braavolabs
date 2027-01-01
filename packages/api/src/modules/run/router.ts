@@ -48,7 +48,7 @@ import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval 
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
-import { runReadings, stepWithReading } from "../pipeline/second-read-view";
+import { handedOn, runReadings, stepWithReading } from "../pipeline/second-read-view";
 import { onlyReader } from "../pipeline/second-read-choice";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";
@@ -1002,6 +1002,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     try {
       started = await tenantTx(async (tx) => {
         const resumed = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: dual });
+        await handedOn(tx, { id: run.id, tenantId: req.auth!.tenantId }, req.auth!.userId, resumed.from); // KOD-10
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         return resumed;
