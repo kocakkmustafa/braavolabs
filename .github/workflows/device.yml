@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/device.yml
       - playwright.devices.config.ts
+      - e2e/webkit-scrollbars.ts
 
 permissions:
   contents: read
@@ -87,3 +88,17 @@ jobs:
       - run: echo "127.0.0.1 operator.example" | sudo tee -a /etc/hosts
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - run: pnpm exec playwright test -c playwright.devices.config.ts --project=${{ matrix.browser }}
+      # A test that passed only on its second try leaves its trace here too.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: device-${{ matrix.browser }}
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Temporary, the password journey ten times in a row
+        if: always() && matrix.browser == 'safari'
+        run: |
+          pnpm exec playwright test -c playwright.devices.config.ts --project=safari e2e/journey-password-reset.spec.ts --repeat-each=10 --retries=0 || true
+          for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "== $f"; head -c 3000 "$f"; }; done
+          true
