@@ -16,14 +16,15 @@ import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenan
 bindEnvToTestDb();
 type Body = { model: string; max_tokens?: number; messages: { role: string; content: string }[]; tools?: unknown };
 type Reply = { text?: string; tool?: string; args?: object; status?: number; model?: string; tokens?: number };
-const wire = vi.hoisted(() => ({ asked: [] as { model: string; messages: { role: string; content: string }[]; tools?: unknown }[],
+const wire = vi.hoisted(() => ({ hosts: [] as string[], asked: [] as { model: string; messages: { role: string; content: string }[]; tools?: unknown }[],
   answer: undefined as undefined | ((body: never, nth: number) => object | undefined | Promise<object | undefined>) }));
 const h = vi.hoisted(() => ({ processor: null as null | ((job: unknown, lock?: string) => Promise<void>), queued: [] as string[] }));
 vi.mock("../../lib/ssrf", async original => ({
   ...await original<typeof import("../../lib/ssrf")>(),
-  safeExternalFetch: async (_url: string, init?: { body?: unknown }) => {
+  safeExternalFetch: async (url: string, init?: { body?: unknown }) => {
     const body = JSON.parse(String(init?.body)) as Body;
     wire.asked.push(body);
+    wire.hosts.push(new URL(url).host);
     const { text = body.model === "gpt-oss-120b" ? '{"verdict":"ok","reason":"Complete."}' : "The report is done.", tool, args = {}, status = 200, model = body.model, tokens = 50 } =
       (await wire.answer?.(body as never, wire.asked.length) ?? {}) as Reply;
     if (status !== 200) return new Response("synthetic failure", { status });
@@ -81,6 +82,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     const app = express();
     app.use(express.json());
     app.use("/runs", runRouter);
+    app.use("/approvals", (await import("../../modules/approval/router")).approvalRouter);
     app.use(errorHandler);
     server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -91,6 +93,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     vi.stubEnv("SECOND_MODEL_READ", "true");
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     wire.asked = [];
+    wire.hosts = [];
     wire.answer = undefined;
     between.hook = undefined;
     h.queued = [];
@@ -312,6 +315,126 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       expect((await done([write("one", 0, READ), write("two", 1)])).run.status).toBe("COMPLETED");
     }, LONG);
 
+    describe("a step beside it", () => {
+      const beside = (name: string, order: number) => ({ name, agentRole: "asker", order });
+      const from = (b: Body) => b.model === READER ? "reader" : JSON.stringify(b.messages).includes("ASKER") ? "asker" : "writer";
+      const until = (what: string, f: () => Promise<boolean>) => vi.waitFor(async () => { if (!await f()) throw new Error("never: " + what); }, { timeout: 15_000, interval: 50 });
+      const statusOf = async (runId: string) => (await db.run.findUniqueOrThrow({ where: { id: runId } })).status;
+      const names = async (runId: string, status: string) => (await db.runStep.findMany({ where: { runId, status: status as never } })).map(s => s.name).sort();
+      beforeAll(async () => { await db.agent.create({ data: { companyId: seed.companyId, name: "Asker", role: "asker", systemPrompt: "ASKER", tools: ["ask_user"], autonomy: "AUTONOMOUS", model: WRITER } }); });
+
+      /** a is being read while b asks a person; the reader answers "risky" once the run waits for that answer. */
+      const askedMeanwhile = async (steps: object[]) => {
+        let runId = "", asks = 0, reads!: () => void;
+        const reading = new Promise<void>(r => { reads = r; });
+        wire.answer = async (b: Body) => {
+          if (from(b) === "reader") { reads(); await until("the run waits", async () => await statusOf(runId) === "WAITING_APPROVAL"); return RISKY; }
+          if (from(b) !== "asker") return undefined;
+          if (asks++) return { text: "Blue it is." };
+          await reading;
+          return { tool: "ask_user", args: { question: "Which colour?" } };
+        };
+        runId = await begin(steps);
+        await pass(runId);
+        expect([await statusOf(runId), await names(runId, "COMPLETED")]).toEqual(["WAITING_APPROVAL", ["a"]]);
+        const card = await db.approval.findFirstOrThrow({ where: { runId, status: "PENDING" } });
+        expect((await call("POST", `/approvals/${card.id}/decide`, { approved: true, decision: "APPROVED", note: "blue" })).status).toBe(200);
+        await pass(runId);
+        return runId;
+      };
+
+      it.each([["off", "false"], ["on", "true"]])("asks a person meanwhile (exact approvals %s): after the answer the run still waits before the next stage", async (_what, exact) => {
+        vi.stubEnv("EXACT_ACTION_APPROVAL", exact);
+        const runId = await askedMeanwhile([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+        expect([await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", ["a", "b"], true]);
+        expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
+        await pass(runId);
+        expect([await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual(["COMPLETED", ["a", "b", "c"], false]);
+      }, LONG);
+
+      it("asks a person meanwhile in the last stage: the run does not end before its owner looked", async () => {
+        const runId = await askedMeanwhile([write("a", 0, WAIT), beside("b", 0)]);
+        expect([await statusOf(runId), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", true]);
+      }, LONG);
+
+      it.each([["the tool loop", { RUN_TOOL_LOOP: "true" }], ["a single owner", { RUN_SINGLE_OWNER: "true" }], ["a single owner and both states", { RUN_SINGLE_OWNER: "true", JOB_STATE_DUAL_WRITE: "true" }]])(
+        "%s: resumed while it still works, the run goes on to its end", async (_what, flags) => {
+          for (const [name, value] of Object.entries(flags)) vi.stubEnv(name, value);
+          let free!: () => void;
+          const gate = new Promise<void>(r => { free = r; });
+          wire.answer = async (b: Body) => from(b) === "reader" ? RISKY : from(b) === "asker" ? (await gate, { text: "B is done." }) : undefined;
+          const runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+          const first = pass(runId);
+          await until("paused", async () => await statusOf(runId) === "PAUSED");
+          expect((await call("POST", `/runs/${runId}/resume`, {})).status).toBe(200);
+          const next = pass(runId); // finds b in the hands of the first worker
+          await new Promise(r => setTimeout(r, 500));
+          expect(await names(runId, "COMPLETED")).toEqual(["a"]);
+          free();
+          await Promise.all([first, next]);
+          expect([await statusOf(runId), await names(runId, "COMPLETED")]).toEqual(["COMPLETED", ["a", "b", "c"]]);
+        }, LONG);
+
+      it("fails after it, and the run is tried again: it still waits before the next stage", async () => {
+        vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+        vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+        let runId = "", fails = true;
+        wire.answer = async (b: Body) => {
+          if (from(b) !== "asker") return from(b) === "reader" ? RISKY : undefined;
+          if (fails) { await until("paused", async () => await statusOf(runId) === "PAUSED"); return { status: 400 }; }
+          return { text: "B is done." };
+        };
+        runId = await begin([write("a", 0, WAIT), beside("b", 0), write("c", 1)]);
+        await pass(runId);
+        fails = false;
+        // The failure meets a paused run; its end is written as it is without the switch of both states.
+        await db.run.update({ where: { id: runId }, data: { status: "FAILED", state: "FAILED", completedAt: new Date() } });
+        const again = await call("POST", `/runs/${runId}/retry`, {});
+        expect(again.status, JSON.stringify(again.body)).toBeLessThan(300);
+        await pass(runId);
+        expect([await statusOf(runId), await names(runId, "COMPLETED"), (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", ["a", "b"], true]);
+      }, LONG);
+    });
+
+    it("a person paused the run while the reader read: it says that it waits, and one resume is enough", async () => {
+      let runId = "";
+      wire.answer = async (body: Body) => {
+        if (body.model !== READER) return undefined;
+        expect((await call("POST", `/runs/${runId}/pause`, {})).status).toBe(200);
+        return RISKY;
+      };
+      runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+      await pass(runId);
+      expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual(["PAUSED", true]);
+      wire.answer = undefined;
+      await call("POST", `/runs/${runId}/resume`, {});
+      await pass(runId);
+      expect((await look(runId)).run.status).toBe("COMPLETED");
+    }, LONG);
+
+    it("continued in another way than by a resume, as a run that is handed to another model is: it is not paused for the same result again", async () => {
+      readerSays(RISKY);
+      const runId = await begin([write("one", 0, WAIT), write("two", 1)]);
+      await pass(runId);
+      expect((await look(runId)).run.status).toBe("PAUSED");
+      await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+      await pass(runId);
+      expect((await look(runId)).run.status).toBe("COMPLETED");
+    }, LONG);
+
+    it("the run waits for something else when its last step is closed: it does not end", async () => {
+      let runId = "";
+      wire.answer = async (body: Body) => {
+        if (body.model !== READER) return undefined;
+        await db.run.update({ where: { id: runId }, data: { status: "WAITING_APPROVAL" } });
+        return RISKY;
+      };
+      runId = await begin([write("only", 0, WAIT)]);
+      await pass(runId);
+      expect((await look(runId)).run).toMatchObject({ status: "WAITING_APPROVAL", completedAt: null });
+      await db.run.update({ where: { id: runId }, data: { status: "CANCELLED" } });
+    }, LONG);
+
     it("the run was stopped while the reader read: it stays stopped", async () => {
       let runId = "";
       wire.answer = async (body: Body) => {
@@ -322,6 +445,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       runId = await begin([write("only", 0, WAIT)]);
       await pass(runId);
       expect((await look(runId)).run.status).toBe("CANCELLED");
+      expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action: { startsWith: "run.second_read" } } })).toBe(0);
     }, LONG);
 
     it("a schedule starts no second run beside it, and starts one again once it went on", async () => {
@@ -470,6 +594,23 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     const worker = run.steps.find(s => s.agentId === agentId)!;
     expect(reading(worker)).toEqual({ state: "not_read", model: READER, code: "delegated" });
     expect((await detail(runId)).secondRead).toEqual({ ok: 0, risky: 0, notRead: 1, waits: false });
+  }, LONG);
+
+  it("the customer's own server is connected too: the reading goes to the provider whose model was chosen, or nowhere", async () => {
+    const { encryptForTenant } = await import("../../lib/encryption");
+    const link = (provider: "CUSTOM" | "MISTRAL", model: string, more: object = {}) => db.userAIConfig.create({ data: { tenantId: seed.tenantId, provider, model, isDefault: false,
+      encryptedApiKey: encryptForTenant(randomUUID(), seed.tenantId), ...more } });
+    const own = await link("CUSTOM", "house-model", { baseUrl: "https://own.example.com/v1" });
+    const cloud = await link("MISTRAL", "mistral-small-latest");
+    const chosen = [write("only", 0, { reviewModel: "mistral-large-4-0" })];
+    try {
+      await done(chosen);
+      expect(wire.hosts).toEqual(["api.deepseek.com", "api.mistral.ai"]);
+      await db.userAIConfig.delete({ where: { id: cloud.id } });
+      wire.hosts = [];
+      expect(reading((await done(chosen)).step)).toMatchObject({ state: "not_read", code: "no_model" });
+      expect(wire.hosts).toEqual(["api.deepseek.com"]);
+    } finally { await db.userAIConfig.deleteMany({ where: { id: { in: [own.id, cloud.id] } } }); }
   }, LONG);
 
   it("a repeated step is a new result: it is read again, and holds no run that is over", async () => {

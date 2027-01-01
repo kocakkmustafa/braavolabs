@@ -136,6 +136,44 @@ describe.skipIf(!hasTestDb)("who may read the results, chosen on a step or an ag
     await saveSteps([step({ reviewModel: READER })]);
     await db.userAIConfig.deleteMany({ where: { tenantId: seed.tenantId, provider: "CEREBRAS" } });
     expect((await saveSteps([step({ reviewModel: READER, topic: "new" })])).status).toBe(200);
+    expect((await saveSteps([step({ reviewModel: READER }, { agentRole: "other" })])).status).toBe(200);
+  });
+
+  describe("the workspace's first provider became the one of the reader", () => {
+    const turn = async () => {
+      await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId, provider: "ANTHROPIC" }, data: { isDefault: false } });
+      await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId, provider: "CEREBRAS" }, data: { isDefault: true } });
+    };
+    it("an agent can still be renamed, restricted and saved with the same models; only a change of them is judged", async () => {
+      expect((await saveAgent({ modelModeConfig: { reviewModel: READER } })).status).toBe(200);
+      await turn();
+      for (const edit of [{ name: "Another name" }, { autonomy: "SUPERVISED" }, { tools: [] }, { model: WRITER }, { modelModeConfig: { budgetUsdCap: 1 } }, { modelModeConfig: { reviewModel: READER, reviewWait: true } }]) {
+        expect((await saveAgent(edit)).status, JSON.stringify(edit)).toBe(200);
+      }
+      expect(await storedAgent()).toEqual({ reviewModel: READER, reviewWait: true });
+      expect((await saveAgent({ model: OTHER })).body.code).toBe("review_model_same");
+      expect((await saveAgent({ modelModeConfig: { compareModels: [OTHER, WRITER] } })).body.code).toBe("review_model_same");
+    });
+    it("a step that already names it stays editable, a new one is judged", async () => {
+      expect((await saveSteps([step({ reviewModel: READER })])).status).toBe(200);
+      await turn();
+      expect((await saveSteps([step({ reviewModel: READER, topic: "new" })])).status).toBe(200);
+      expect((await saveSteps([step({ reviewModel: READER }), step({ reviewModel: READER }, { agentRole: "other", order: 1 })])).status).toBe(200);
+      await db.agent.create({ data: { companyId: seed.companyId, name: "third", role: "third", systemPrompt: "", model: WRITER } });
+      expect((await saveSteps([step({ reviewModel: READER }, { agentRole: "third" })])).body.code).toBe("review_model_same");
+      expect((await saveSteps([step({ reviewModel: READER, executionHost: "computer" })])).body.code).toBe("review_model_step");
+    });
+  });
+
+  it("the customer's own server beside a cloud provider: each model is offered by the one that has it", async () => {
+    await db.userAIConfig.create({ data: { tenantId: seed.tenantId, provider: "CUSTOM", model: "house-model", isDefault: false, baseUrl: "https://own.example.com/v1", encryptedApiKey: "synthetic-not-a-key" } });
+    const cloud = await db.userAIConfig.create({ data: { tenantId: seed.tenantId, provider: "MISTRAL", model: "mistral-small-latest", isDefault: false, encryptedApiKey: "synthetic-not-a-key" } });
+    const { models } = (await call("GET", `/companies/${seed.companyId}/second-readers`)).body;
+    expect(models).toContainEqual({ model: "mistral-large-4-0", provider: "MISTRAL", priced: true });
+    expect(models).toContainEqual({ model: "house-model", provider: "CUSTOM", priced: true });
+    await db.userAIConfig.delete({ where: { id: cloud.id } });
+    expect((await saveSteps([step({ reviewModel: "mistral-large-4-0" })])).body.code).toBe("review_model_not_served");
+    expect((await saveSteps([step({ reviewModel: "another-house-model" })])).status).toBe(200);
   });
 
   it("an agent keeps its reader through an edit of a client that does not know it, and loses it only when asked", async () => {
@@ -143,10 +181,15 @@ describe.skipIf(!hasTestDb)("who may read the results, chosen on a step or an ag
     expect(await storedAgent()).toEqual({ reviewModel: READER, reviewWait: true });
     await saveAgent({ modelModeConfig: { budgetUsdCap: 2 } });
     expect(await storedAgent()).toEqual({ budgetUsdCap: 2, reviewModel: READER, reviewWait: true });
+    await saveAgent({ modelModeConfig: null });
+    expect(await storedAgent()).toEqual({ reviewModel: READER, reviewWait: true });
+    await saveAgent({ modelModeConfig: { budgetUsdCap: 2 } });
     await saveAgent({ systemPrompt: "new words" });
     expect(await storedAgent()).toMatchObject({ reviewModel: READER });
     await saveAgent({ modelModeConfig: { budgetUsdCap: 2, reviewModel: null } });
     expect(await storedAgent()).toEqual({ budgetUsdCap: 2 });
+    await saveAgent({ modelModeConfig: null });
+    expect(await storedAgent()).toBeNull();
     for (const bad of [{ reviewWait: true }, { reviewModel: READER, reviewWait: "yes" }, { reviewModel: 5 }]) expect((await saveAgent({ modelModeConfig: bad })).status).toBe(400);
   });
 

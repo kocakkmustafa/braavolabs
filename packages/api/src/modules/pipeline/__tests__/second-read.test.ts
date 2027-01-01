@@ -143,6 +143,10 @@ describe("who reads", () => {
     expect(linkFor(links, "house")).toMatchObject({ provider: "LMSTUDIO", config: { model: "house" } });
     expect(linkFor(links, "third")).toMatchObject({ provider: "CUSTOM", config: { model: "third" } });
     expect(linkFor([link("ANTHROPIC", "claude-x")] as never, "gpt-5.5")).toBeUndefined();
+    const beside = [link("CUSTOM", "other"), link("MISTRAL", "mistral-small-latest")] as never;
+    expect(linkFor(beside, "mistral-large-4-0")).toMatchObject({ provider: "MISTRAL" });
+    expect(linkFor([link("CUSTOM", "other")] as never, "mistral-large-4-0")).toBeUndefined();
+    expect(linkFor([link("CUSTOM", "mistral-large-4-0")] as never, "mistral-large-4-0")).toMatchObject({ provider: "CUSTOM" });
   });
   it("switch off: nothing is kept, and a delegated task says nothing", () => {
     const stored = { reviewModel: "r" };

@@ -12,7 +12,12 @@ nothing, and no gate, approval, memory or milestone reads it.
   `review_model_not_served` (no link of the tenant serves it), `review_model_invalid`, `review_model_step` (a step with
   reviewers, on a computer, or of a manager) and `review_model_not_allowed` (the team's rules). With `AGENT_MODEL_AUTHORITY`
   a new choice needs the role of every model choice (403 `MODEL_CHANGE_FORBIDDEN`).
-- A client that does not know the two agent fields leaves them as they are; `reviewModel: null` takes them away.
+- Only a change is judged: an agent whose models stay as they are, and a step that names the same model for the same agent, can
+  be edited whatever became of the providers since then. The reading itself never lets an author read (`same_model`).
+- A client that does not know the two agent fields leaves them as they are, also when it clears all settings with `null`;
+  `reviewModel: null` takes them away.
+- The provider: a link that is set to exactly this model, else the cloud provider that has it. The customer's own server gets a
+  name it is not set to only when no cloud provider has that model.
 - `GET /companies/:id/second-readers` lists the models that can be chosen: `{ models: [{ model, provider, priced }] }`.
 - The model that does the work is told nothing about a reader.
 
@@ -49,8 +54,16 @@ Files that the step made with its tools are not opened: the reader sees the text
 ## "Wait for me"
 
 With `reviewWait` a `risky` pauses the run in the transaction that closes the step, so no later step starts on that result.
-Steps of the same stage that are already at work finish. The ordinary resume goes on and the ordinary stop ends it. A
-schedule starts no second run beside one that waits (`waiting_second_read`). A repeat of one step does not pause.
+A step of the same stage that is in its last turn finishes; one with more turns to do stops at the end of its turn, like at
+every pause, and goes on after the resume.
+
+A run that does not work when the step is closed keeps its status: it waits for an answer, or a person paused it. The wish is
+noted (`run.second_read_wish`), and after the stage the run is paused for it, also when it was the last stage. Only a person who
+continues the paused run ends the wait; an answer to something else, or a retry after another step failed, does not. Resumed
+while a step beside it still works, the run goes on once that step is done.
+
+The ordinary resume goes on and the ordinary stop ends it. A schedule starts no second run beside one that waits
+(`waiting_second_read`). A repeat of one step does not pause.
 
 ## What the clients get
 

@@ -33,7 +33,7 @@ export async function updateAgentWithHistory(input: {
   const authority = touchesModel(input.data)
     ? await loadModelAuthority({ tenantId: input.tenantId, companyId: input.companyId, role: input.toolActor.role }).catch(() => undefined)
     : undefined;
-  const readers = secondReadEnabled()
+  const readers = secondReadEnabled() && (input.data.model !== undefined || input.data.modelModeConfig !== undefined)
     ? await loadReaderScope({ tenantId: input.tenantId, companyId: input.companyId, role: input.toolActor.role }).catch(() => undefined) : undefined;
   return tenantTx(async (tx) => {
     const company = await tx.company.findFirst({

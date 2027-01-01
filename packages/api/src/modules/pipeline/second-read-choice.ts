@@ -6,6 +6,7 @@
  * asked or shown, and a stored name does nothing.
  */
 import { normalizeModelModeConfig } from "@ai-company-os/core";
+import { Prisma } from "@prisma/client";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { prisma } from "../../lib/db";
 import { AppError } from "../../middleware/error";
@@ -42,7 +43,10 @@ export function readerOf(step: { config?: unknown }, agent: { modelModeConfig?: 
 /** The agent's own ceiling for one step, its reading included; Infinity without one. */
 export const stepCapUsd = (agent: { modelModeConfig?: unknown }): number => normalizeModelModeConfig(agent.modelModeConfig).budgetUsdCap ?? Infinity;
 
-/** The step config as the working model sees it: who reads its result is not its business. Nothing else in it: no config. */
+/**
+ * The step config as the working model sees it: who reads its result is not its business. Nothing else in it: no config. Also
+ * with the switch off: a stored name does nothing then.
+ */
 export function withoutReader(config: unknown): unknown {
   if (!record(config) || !("reviewModel" in config || "reviewWait" in config)) return config;
   const { reviewModel: _model, reviewWait: _wait, ...rest } = config;
@@ -60,10 +64,17 @@ const family = (model: string): string => model.trim().toLowerCase().replace(/^.
   .replace(/:[a-z]+$/, "").replace(/-(\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, "");
 export const sameModel = (a: string, b: string): boolean => family(a) === family(b);
 
-/** The tenant's own link that serves this model. A link set to exactly this model comes first. */
+const cloudCatalogue = (model: string): boolean => (Object.keys(PROVIDER_MODELS) as AIProviderType[])
+  .some((provider) => !LOCAL_PROVIDERS.has(provider) && PROVIDER_MODELS[provider].includes(model));
+
+/**
+ * The tenant's own link that serves this model: one that is set to exactly this model, then the cloud provider whose model it
+ * is. The customer's own server takes nearly every name, so it gets one it is not set to only when no cloud provider has it.
+ */
 export function linkFor(links: readonly ProviderChainLink[], model: string): ProviderChainLink | undefined {
   const able = links.filter((link) => isModelCompatibleWithProvider(link.provider, model));
-  const link = able.find((one) => one.config.model === model) ?? able[0];
+  const link = able.find((one) => one.config.model === model) ?? able.find((one) => !LOCAL_PROVIDERS.has(one.provider))
+    ?? (cloudCatalogue(model) ? undefined : able[0]);
   return link && { ...link, config: { ...link.config, model } };
 }
 
@@ -83,6 +94,12 @@ export async function loadReaderScope(input: { tenantId: string; companyId: stri
   const [links, chain] = await Promise.all([listTenantProviderLinks(input.tenantId), buildTenantProviderChain(input.tenantId)]);
   const head = chain[0];
   return { ...input, links, runsOn: (model) => head ? resolveModelForProvider(head.provider, model, head.config.model) : model };
+}
+
+/** Every model an agent names, to see whether an edit changes one. */
+function models(agent: { model?: unknown; modelModeConfig?: unknown }): string {
+  const { cheapModel, compareModels, reviewModel } = normalizeModelModeConfig(agent.modelModeConfig);
+  return JSON.stringify([agent.model ?? null, cheapModel ?? null, compareModels ?? [], reviewModel ?? null]);
 }
 
 /** Every model that could write this agent's result. */
@@ -116,15 +133,18 @@ const stepsOf = (steps: unknown): Array<Record<string, unknown>> => (Array.isArr
 const named = (step: Record<string, unknown>): boolean => record(step.config) && step.config.reviewModel !== undefined && step.config.reviewModel !== null;
 
 /**
- * The check when a workflow is saved. `before`: the saved steps. A name that already stands there is not looked up again, so
- * that one removed provider does not block every other edit.
+ * The check when a workflow is saved. `before`: the saved steps. A name that already stands there is not looked up again, and
+ * one that already stands on a step of the same agent is not judged again: a provider that was removed or became the first one
+ * does not block every other edit. The reading itself looks at who wrote the result.
  */
 export async function assertReaders(input: { tenantId: string; companyId: string; role: string; steps: unknown; before?: unknown; pipelineType?: string }): Promise<void> {
   if (!secondReadEnabled()) return;
   const steps = stepsOf(input.steps).filter(named);
   if (steps.length === 0) return;
-  const kept = new Set(stepsOf(input.before).filter(named).map((step) => (step.config as Record<string, unknown>).reviewModel));
-  const [scope, agents] = await Promise.all([
+  const before = stepsOf(input.before).filter(named).map((step) => [step.agentRole, (step.config as Record<string, unknown>).reviewModel] as const);
+  const stands = (step: Record<string, unknown>): boolean => before.some(([role, model]) => role === step.agentRole && model === (step.config as Record<string, unknown>).reviewModel);
+  const kept = new Set(before.map(([, model]) => model));
+  const [scope, agents] = steps.every(stands) ? [undefined, []] : await Promise.all([
     loadReaderScope(input),
     prisma.agent.findMany({ where: { companyId: input.companyId, company: { tenantId: input.tenantId } }, orderBy: { id: "asc" },
       select: { id: true, name: true, role: true, model: true, modelModeConfig: true } }),
@@ -136,6 +156,7 @@ export async function assertReaders(input: { tenantId: string; companyId: string
     if (input.pipelineType === "HIERARCHICAL" || config.executionHost === "computer" || "orderedApprovers" in config) {
       refuse(where, "a second model cannot read the result of such a step.", "review_model_step");
     }
+    if (!scope || stands(step)) continue;
     const agent = typeof step.agentRole === "string" && step.agentRole ? stepAgent(agents, step.agentRole) : undefined;
     assertReader(where, config.reviewModel, agent ? authorsOf(agent, scope) : [], scope, !kept.has(config.reviewModel));
   }
@@ -143,21 +164,26 @@ export async function assertReaders(input: { tenantId: string; companyId: string
 
 /**
  * The modelModeConfig to store. A client that does not know the field leaves the stored reading model as it is; `null` takes
- * it away. Anything that is no plain object (also Prisma's null) passes as it is.
+ * it away. Prisma's null (the client cleared every setting it knows) keeps it too.
  */
 export function keepReader<T>(next: T, stored: unknown): T {
-  if (!secondReadEnabled() || !record(next) || Object.getPrototypeOf(next) !== Object.prototype) return next;
-  const { reviewModel, reviewWait, ...rest } = next as Record<string, unknown>;
+  const cleared = (next as unknown) === Prisma.DbNull;
+  if (!secondReadEnabled() || (!cleared && (!record(next) || Object.getPrototypeOf(next) !== Object.prototype))) return next;
+  const { reviewModel, reviewWait, ...rest } = (cleared ? {} : next) as Record<string, unknown>;
   if (reviewModel === null) return rest as T;
   if (reviewModel !== undefined) return { ...rest, reviewModel, ...(reviewWait === true ? { reviewWait } : {}) } as T;
   const old = normalizeModelModeConfig(stored);
+  if (cleared && !old.reviewModel) return next;
   return (old.reviewModel ? { ...rest, reviewModel: old.reviewModel, ...(old.reviewWait ? { reviewWait: true } : {}) } : rest) as T;
 }
 
-/** The check when an agent is saved: `after` as it will be stored. Needs a scope only when a reading model stands in it. */
-export function assertAgentReader(after: { model?: unknown; modelModeConfig?: unknown }, before: { modelModeConfig?: unknown } | null, scope: ReaderScope | undefined): void {
+/**
+ * The check when an agent is saved: `after` as it will be stored. An edit that changes none of its models is not judged: what
+ * the workspace's providers became since then must not keep anybody from renaming an agent or taking tools away from it.
+ */
+export function assertAgentReader(after: { model?: unknown; modelModeConfig?: unknown }, before: { model?: unknown; modelModeConfig?: unknown } | null, scope: ReaderScope | undefined): void {
   const model = secondReadEnabled() ? normalizeModelModeConfig(after.modelModeConfig).reviewModel : undefined;
-  if (!model) return;
+  if (!model || (before && models(before) === models(after))) return;
   if (!scope) throw new AppError(503, "The model choices could not be read. Try again.");
   assertReader("Agent", model, authorsOf(after, scope), scope, normalizeModelModeConfig(before?.modelModeConfig).reviewModel !== model);
 }

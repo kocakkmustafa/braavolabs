@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { SpendBlocked, SpendWaits } from "../../lib/provider-reservation";
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
@@ -23,8 +23,8 @@ import { measureCall, worstCaseMicros } from "../spend-cap/route-policy";
 import { costConsentRefusal } from "../spend-cap/run-cost-consent";
 import { runCostConsentEnabled } from "../spend-cap/run-cost-quote";
 import { fenceForeignData } from "./foreign-data";
-import { linkFor, sameModel, type ReaderChoice } from "./second-read-choice";
-import { PARKED, storedIn, type NotReadCode, type SecondRead, type Stored } from "./second-read-view";
+import { linkFor, sameModel, secondReadEnabled, type ReaderChoice } from "./second-read-choice";
+import { PARKED, storedIn, waits, WISHED, type NotReadCode, type SecondRead, type Stored } from "./second-read-view";
 
 export interface ReadOutcome { stored: Stored; costUsd: number; inputTokens: number; outputTokens: number }
 
@@ -172,11 +172,29 @@ async function beginReading({ choice, tenantId, step }: ReadInput, of: string): 
 
 /**
  * "Wait for me": the run is paused in the transaction that closes the step, so no later step starts on a result that was called
- * risky. Only a run at work is paused; one that waits, was paused or stopped meanwhile stays as it is. True: this call paused it.
+ * risky. A run that does not work at this moment (it waits for an answer, or a person paused it) keeps its status and the wish is
+ * noted: holdForReader pauses it before the next stage, unless its owner continued it after the note.
  */
-export async function parkForReader(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, step: { id: string; index: number; name: string }): Promise<boolean> {
-  if (!await writeLifecycle(run.id, run.tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx })) return false;
-  await tx.activityLog.create({ data: { tenantId: run.tenantId, actor: "system", action: PARKED, resource: "run", resourceId: run.id,
+export async function parkForReader(tx: Prisma.TransactionClient, run: { id: string; tenantId: string }, step: { id: string; index: number; name: string }): Promise<void> {
+  const parked = await writeLifecycle(run.id, run.tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx });
+  if (!parked && await tx.run.count({ where: { id: run.id, status: "CANCELLED", pipeline: { company: { tenantId: run.tenantId } } } })) return;
+  await tx.activityLog.create({ data: { tenantId: run.tenantId, actor: "system", action: parked ? PARKED : WISHED, resource: "run", resourceId: run.id,
     details: { runStepId: step.id, stepIndex: step.index, stepName: step.name.slice(0, 200) } } });
-  return true;
+}
+
+/**
+ * Asked after every stage, the last one too: the status of a run that has to stay where it is because of a reading, or null
+ * when it goes on. Only what stands in the database counts: another worker may have closed the step, or the owner gone on.
+ */
+export async function holdForReader(runId: string, tenantId: string): Promise<string | null> {
+  if (!secondReadEnabled()) return null;
+  const wish = (await waits(tenantId, [runId]))[0];
+  if (!wish) return null;
+  if (!wish.parked && await tenantTx(async (tx) => {
+    if (!await writeLifecycle(runId, tenantId, "PAUSED", {}, { onlyIfStatus: ["RUNNING"], tx })) return false;
+    await tx.activityLog.create({ data: { tenantId, actor: "system", action: PARKED, resource: "run", resourceId: runId, details: wish.details } });
+    return true;
+  })) return "PAUSED";
+  const now = await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
+  return now && (now.status === "PAUSED" || now.status === "WAITING_APPROVAL") ? now.status : null;
 }

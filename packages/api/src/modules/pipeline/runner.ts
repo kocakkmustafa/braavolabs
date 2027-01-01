@@ -43,6 +43,7 @@ import { isHierarchicalPipeline } from "../run/retry";
 import { recoverOrEnd, refuseWithCards, tellHeld } from "../run/ended-cards";
 import { holdForMilestone, waitingForMilestone } from "./milestone-park";
 import { waitingForReader } from "./second-read-view";
+import { holdForReader } from "./second-read";
 import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";
@@ -680,8 +681,6 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
     (!stopGateEnabled() && !isJobStateDualWriteEnabled() && !(await (await import("../governance/engine")).hardStopped(tenantId, runId)) && await writeLifecycle(runId, tenantId, to, extra, { onlyIfStatus: ["FAILED"] }));
 
   let globalStepIndex = 0;
-  /** KOD-10: a finished step of this group paused the run for its owner. Whoever continues it starts a new pass. */
-  let heldRun = false;
 
   for (const orderIndex of sortedOrders) {
     const stepsAtOrder = stepGroups.get(orderIndex)!;
@@ -902,8 +901,6 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
           }
         }
 
-        heldRun ||= result.heldRun === true;
-
         // Track tool calls
         if (result.toolCallIds.length > 0) {
           await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -1026,7 +1023,6 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       }
 
       previousOutput = result.output;
-      heldRun ||= result.heldRun === true;
 
       if (result.toolCallIds.length > 0) {
         await incrementMeter(tenantId, "tool_calls", result.toolCallIds.length);
@@ -1049,10 +1045,11 @@ async function executeRun(job: Job<RunJobData>, token?: string, refuseOnly = fal
       });
     }
 
-    // Also after the last group: the run ends only once its owner continued it.
-    if (heldRun) {
-      logger.info({ runId, order: orderIndex }, "Run paused after a second reading — exiting without finalize");
-      await publishRunEvent(runId, { type: "RUN_STATUS", status: "PAUSED", reason: "a second model called the result of a step risky" });
+    // KOD-10: also after the last group: the run ends only once its owner continued it. One that was continued meanwhile goes on.
+    const held = await holdForReader(runId, tenantId);
+    if (held) {
+      logger.info({ runId, order: orderIndex, status: held }, "Run held after a second reading — exiting without finalize");
+      await publishRunEvent(runId, { type: "RUN_STATUS", status: held, reason: "a second model called the result of a step risky" });
       return;
     }
   }

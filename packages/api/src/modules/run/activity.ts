@@ -38,6 +38,7 @@ export const ACTION_LABELS: Readonly<Record<string, string>> = {
   "run.resume": "Run resumed",
   "run.retry": "Run retried",
   "run.second_read_wait": "Run waits for a person after a second reading",
+  "run.second_read_wish": "Run will wait for a person after a second reading",
   "run.connector_withheld": "Step ran without connector tools",
   "run.steer": "Steering message sent",
   "run.chat.send": "Chat message sent",

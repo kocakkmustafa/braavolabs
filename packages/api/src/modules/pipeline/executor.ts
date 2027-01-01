@@ -401,8 +401,6 @@ export interface StepExecutionResult {
   reasoning: string;
   /** AJS-09: INTERRUPTED because the run waits for this; said to whoever follows the run live. */
   waitReason?: string;
-  /** KOD-10: this finished step paused the run, because its result was called risky and the owner wants to look first. */
-  heldRun?: true;
   output: unknown;
   costUsd: number;
   toolCallIds: string[];
@@ -1216,7 +1214,6 @@ export async function executeStep(
     if (reader) await costTail?.finish();
     /** What this leg paid for: the step's own calls and the reading of their result. */
     const legUsd = result.totalCostUsd + (read?.costUsd ?? 0);
-    let heldRun = false;
 
     // Update run step. B6.5: on a takeover leg the new row records the ledger id
     // in its output meta so the K1 evidence query and the UI timeline can tie
@@ -1253,9 +1250,8 @@ export async function executeStep(
       // run_steps lean.
       transcript: Prisma.DbNull,
     // A repeated step belongs to a run that is over or goes on beside it: nothing to hold there.
-    }, reader?.wait && read?.stored.state === "risky" && delivery.rerunOf === undefined ? async (tx) => {
-      heldRun = await parkForReader(tx, { id: runId, tenantId: run.pipeline.company.tenantId }, { id: runStep.id, index: stepIndex, name: stepDef.name });
-    } : undefined)) return lostClaim(legUsd);
+    }, reader?.wait && read?.stored.state === "risky" && delivery.rerunOf === undefined ? (tx) =>
+      parkForReader(tx, { id: runId, tenantId: run.pipeline.company.tenantId }, { id: runStep.id, index: stepIndex, name: stepDef.name }) : undefined)) return lostClaim(legUsd);
 
     // E3/T6 (§2.5): the takeover step COMPLETED → close its ledger COMPLETED.
     // Error-swallowed — the step is authoritative; a ledger bookkeeping miss must
@@ -1319,7 +1315,6 @@ export async function executeStep(
       priorPortionUsd: carriedCostUsd,
       toolCallIds,
       memoryKey: stepDef.writeMemoryKey,
-      ...(heldRun ? { heldRun } : {}),
     };
   } catch (err) {
     await costTail?.finish(); // BRA-335 PR-2: drain first on every exit below (park, re-park, cut, failure); never throws
