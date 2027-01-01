@@ -107,7 +107,7 @@ it("shows what was put off again when the list is begun anew", async () => {
   expect(h.at("review").item.id).toBe("a");
 });
 
-it("goes on with the same entry after an error, not from the start", async () => {
+it("goes on with the same entry after an error, not from the start, and says again what happened", async () => {
   const h = await setup();
   h.at("review").skip();
   await tick();
@@ -116,30 +116,66 @@ it("goes on with the same entry after an error, not from the start", async () =>
   h.at("review").choose("REJECT");
   h.at("confirm").confirm();
   await tick();
-  expect(h.view()).toEqual({ state: "error" });
+  expect(h.view()).toEqual({ state: "error", outcome: { failure: "failed" } });
+  expect(h.waiting.waits("b")).toBe(true);
   await h.waiting.again();
-  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" } });
-  expect(h.view().outcome).toBeUndefined();
+  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" }, outcome: { failure: "failed" } });
   expect(h.page).toHaveBeenCalledOnce();
 });
 
-it("tells that the entry on the screen was decided elsewhere, also after an error", async () => {
+it.each(["REJECT", "APPROVE", "later"] as const)("knows at once that an entry does not wait any more (%s), also when the next one cannot be read", async way => {
   const h = await setup();
-  h.decide.mockRejectedValueOnce({ status: 500 });
-  h.preview.mockRejectedValueOnce({ status: 500 }).mockRejectedValueOnce({ status: 404 });
+  let finish!: (error: unknown) => void;
+  h.preview.mockReturnValueOnce(new Promise((_, reject) => { finish = reject; }));
+  expect(h.waiting.waits("a")).toBe(true);
+  if (way === "later") h.at("review").skip(); else { h.at("review").choose(way); h.at("confirm").confirm(); }
+  const sent = h.view();
+  if (way !== "later") expect(h.waiting.waits("a")).toBe(true);
+  await tick();
+  expect(h.view()).toEqual({ state: "loading" });
+  // Shown anew, so that it goes from the screen before the next answer.
+  if (way !== "later") expect(h.view()).not.toBe(sent);
+  expect(h.waiting.waits("a")).toBe(false);
+  finish({ status: 500 });
+  await tick();
+  const outcome = way === "later" ? {} : { outcome: { done: way } };
+  expect(h.view()).toEqual({ state: "error", ...outcome });
+  expect(h.waiting.waits("a")).toBe(false);
+  await h.waiting.again();
+  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" }, ...outcome });
+});
+
+it.each(["sign-in", "leave"])("shows nothing of a decision that is answered after %s", async cause => {
+  const h = await setup();
+  let finish!: (value: unknown) => void;
+  h.decide.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   h.at("review").choose("REJECT");
   h.at("confirm").confirm();
+  const sent = h.view();
+  if (cause === "leave") h.waiting.dispose(); else h.here.now = false;
+  finish({ version: "memory-consent.v1", id: "a", status: "DEPRECATED" });
   await tick();
-  expect(h.view()).toEqual({ state: "error" });
-  await h.waiting.again();
+  expect(h.view()).toBe(sent);
+});
+
+it("tells that the entry on the screen was decided elsewhere", async () => {
+  const h = await setup();
+  h.preview.mockRejectedValueOnce({ status: 404 });
+  vi.advanceTimersByTime(300_000);
+  h.at("review").choose("REJECT");
+  await tick();
   expect(h.view()).toMatchObject({ state: "review", item: { id: "b" }, outcome: { failure: "changed" } });
-  // One that nobody saw is passed over without a word.
-  const other = await setup(["a", "b", "c"]);
-  other.preview.mockRejectedValueOnce({ status: 404 });
-  other.at("review").skip();
-  await tick();
-  expect(other.at("review").item.id).toBe("c");
-  expect(other.view().outcome).toBeUndefined();
+});
+
+it("shows the answer to the newest look only", async () => {
+  const h = await setup();
+  let finish!: (value: unknown) => void;
+  h.page.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockReturnValueOnce(new Promise(() => {}));
+  const old = h.waiting.load();
+  void h.waiting.load();
+  finish({ version, items: [{ id: "a" }], nextCursor: null });
+  await old;
+  expect(h.view()).toEqual({ state: "loading" });
 });
 
 it("passes over an entry somebody else has decided", async () => {

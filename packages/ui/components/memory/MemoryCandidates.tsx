@@ -33,7 +33,7 @@ export function MemoryCandidates({ connection, companyId, roles, stamp, onAllowe
   // An entry that is read again, because its time ran out or an answer was refused, keeps the choice that was open beside it.
   const stays = useRef<Entry | null>(null);
   if (view.state !== "loading" && view.state !== "error") stays.current = shown && choosing === shown.id ? shown : null;
-  const item = shown ?? stays.current;
+  const item = shown ?? (stays.current && review.current?.waits(stays.current.id) ? stays.current : null);
   const wait = roles && !!shown && choosing === shown.id;
   return (
     <Section title={t("waiting")} help={t("waitingHelp")} testId="memory-candidates" view={view}>
@@ -48,9 +48,10 @@ export function MemoryCandidates({ connection, companyId, roles, stamp, onAllowe
       {item && <>
         <About entry={item} />
         <Exact text={item.content} />
-        {/* Before the yes, so that an entry never goes to a role it is not meant for. */}
-        {roles && <EntryRoles key={item.id} connection={connection} companyId={companyId} id={item.id}
-          onUndecided={open => setChoosing(open ? item.id : null)} />}
+        {/* Before the yes, so that an entry never goes to a role it is not meant for. Out of reach while an answer about the entry is on its way. */}
+        {roles && <div key={item.id} className="min-w-0" inert={view.state === "loading"}>
+          <EntryRoles connection={connection} companyId={companyId} id={item.id} onUndecided={open => setChoosing(open ? item.id : null)} />
+        </div>}
         {wait && <p role="status" className="bv-caption" data-testid="roles-first">{t("rolesFirst")}</p>}
       </>}
       {view.state === "review" && <Row>

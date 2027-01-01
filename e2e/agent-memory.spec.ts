@@ -584,6 +584,25 @@ test("without an open choice of roles a refused proposal leads back to the list"
   }
 });
 
+test("a choice that was left open on one entry does not hold the next one", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("m2", "Other"), entry("e2", "Corrected", { status: "CANDIDATE", parentId: "m2" })]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory");
+  await box.getByRole("button", { name: /Saved/ }).click();
+  await pickWriter(box);
+  await press(page, "saved-memory", "Back to the list");
+  await press(page, "saved-memory", "My pending proposals");
+  // Refused before anything of the entry is drawn.
+  await page.evaluate(() => {
+    const ask = window.fetch;
+    window.fetch = (input, init) => String(input instanceof Request ? input.url : input).endsWith("/consent") ? Promise.reject(new TypeError("away")) : ask(input, init);
+  });
+  await press(page, "saved-memory", "Proposal 1");
+  await expect(box.getByRole("alert").first()).toContainText("It is not certain");
+  await expect(box.getByRole("button", { name: /Other/ })).toBeVisible();
+  await expect(box.getByTestId("entry-roles")).toHaveCount(0);
+});
+
 test("a waiting entry that is read again keeps the open choice of its roles", async ({ page }) => {
   const server = memoryServer({ read: true, review: true, roles: true }, ["Put off", "Waiting", "Next"].map((text, n) => entry(`w${n}`, text, { status: "CANDIDATE" })));
   server.state.reviewMs = 1_500;
@@ -627,6 +646,48 @@ test("a waiting entry that is read again keeps the open choice of its roles", as
   await expect(box).toContainText("This could not be loaded.");
   await expect(box.getByTestId("memory-text")).toHaveCount(0);
 });
+
+for (const way of ["Do not allow use", "Decide later"]) {
+  test(`an entry that does not wait any more goes with its open choice, also when the next cannot be read (${way})`, async ({ page }) => {
+    const server = memoryServer({ read: true, review: true, roles: true }, ["First", "Second"].map((text, n) => entry(`w${n}`, text, { status: "CANDIDATE" })));
+    await openMemory(page, server);
+    const box = page.getByTestId("memory-candidates");
+    await expect(box.getByTestId("memory-text")).toHaveText("First");
+    await pickWriter(box);
+    let fail = () => {}, away = true;
+    const held = new Promise<void>(resolve => { fail = resolve; });
+    await page.route(url => url.pathname.endsWith("/memory/w1/consent"), async route => { if (!away) return route.fallback(); await held; await route.abort(); });
+    const said = way === "Decide later" ? "" : "Not allowed.";
+    await press(page, "memory-candidates", way);
+    if (said) {
+      let go = () => {};
+      const answer = new Promise<void>(resolve => { go = resolve; });
+      await page.route(url => url.pathname.endsWith("/memory/w0/consent"), async route => { await answer; await route.fallback(); });
+      await press(page, "memory-candidates", way);
+      // The answer is on its way: the choice still stands there, out of reach.
+      await expect(box).toContainText("Loading");
+      const save = box.getByText("Save this choice");
+      await expect(save).toBeVisible();
+      await save.click({ force: true });
+      await save.evaluate(button => button.focus());
+      await expect(save).not.toBeFocused();
+      go();
+    }
+    const gone = async () => { for (const part of ["memory-text", "entry-roles"]) await expect(box.getByTestId(part)).toHaveCount(0); };
+    await expect(box).toContainText("Loading");
+    await gone();
+    fail();
+    await expect(box).toContainText("This could not be loaded.");
+    await expect(box).toContainText(said);
+    await gone();
+    away = false;
+    await press(page, "memory-candidates", "Try again");
+    await expect(box.getByTestId("memory-text")).toHaveText("Second");
+    await expect(box).toContainText(said);
+    await expect(box.getByTestId("entry-roles-now")).toHaveText("Every agent role");
+    expect(server.writes.filter(write => String(write.path).endsWith("/roles"))).toEqual([]);
+  });
+}
 
 test("no choice of roles is opened while a decision about the entry is on its way", async ({ page }) => {
   const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);

@@ -38,8 +38,10 @@ export function candidateReview({ companyId, port, valid, publish }: {
   let more = true;
   /** Nothing was written or decided since the list was last begun from its start. */
   let fresh = false;
-  /** The entry that stood on the screen last. */
-  let seen: string | undefined;
+  /** What the work that runs now will say at its end; an error says it too. */
+  let told: CandidateOutcome | undefined;
+  /** The work that runs now; an older one shows nothing any more. */
+  let turn: object | undefined;
   const decided = new Set<string>();
   const later = new Set<string>();
   const show = (next: CandidateView) => { view = next; publish(next); };
@@ -47,15 +49,18 @@ export function candidateReview({ companyId, port, valid, publish }: {
 
   async function run(from: CandidateView | null, work: (going: () => boolean) => Promise<void>) {
     if (signal.aborted || !valid() || (from && from !== view)) return;
-    const busy: CandidateView = { state: "loading" };
-    show(busy);
+    const mine = turn = {};
     fresh = false;
-    const going = () => usable(busy);
-    try { await work(going); } catch { if (going()) show({ state: "error" }); }
+    told = undefined;
+    show({ state: "loading" });
+    const going = () => !signal.aborted && mine === turn && valid();
+    try { await work(going); } catch { if (going()) show({ state: "error", ...(told ? { outcome: told } : {}) }); }
   }
-  const pass = (to: Set<string>) => { to.add(queue.shift()!); };
+  /** The first entry is over here; who still shows it is told at once. */
+  const pass = (to: Set<string>) => { to.add(queue.shift()!); if (view.state === "loading" && usable(view)) show({ state: "loading" }); };
   /** The next entry that still waits; one that somebody else has decided meanwhile is passed over. */
   async function next(going: () => boolean, outcome?: CandidateOutcome) {
+    told = outcome;
     for (;;) {
       const id = queue[0];
       if (id === undefined) {
@@ -76,13 +81,10 @@ export function candidateReview({ companyId, port, valid, publish }: {
       } catch (error) {
         if (!going()) return;
         if ((error as { status?: unknown } | null)?.status !== 404) throw error;
-        // Somebody was reading it: its end is told.
-        if (id === seen) outcome ??= { failure: "changed" };
         pass(decided);
         continue;
       }
       if (!going()) return;
-      seen = id;
       show(reviewing(review, sent + review.leftMs, outcome));
       return;
     }
@@ -116,7 +118,9 @@ export function candidateReview({ companyId, port, valid, publish }: {
     /** From the first entry on. */
     load: () => run(null, going => { queue = []; cursor = null; more = true; decided.clear(); later.clear(); return next(going); }),
     /** After an error: on from where it stood, with the same entry first. */
-    again: () => run(view, going => next(going)),
+    again() { const { outcome } = view; return run(view, going => next(going, outcome)); },
+    /** An entry that was on the screen is still the first: it is read again, and is neither known to be decided nor put off. */
+    waits: (id: string) => id === queue[0],
     /** A new entry was written. An entry on the screen stays; the new one comes before the end. */
     added() {
       fresh = false;
