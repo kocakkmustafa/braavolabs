@@ -57,6 +57,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
 
+- **Translations say what the English says.** In the web app and site, many sentences in thirteen languages are
+  reworded to match the English: which approval switch is off, Pause and Stop in Hindi, the names of the five
+  checks, one form of address on more screens in French, Spanish and Indonesian. No new text keys, no migration.
+
 - **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.

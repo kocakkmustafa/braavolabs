@@ -14,7 +14,7 @@ const COPY: Record<NotificationLocale, string> = {
   ar: "أُغلق هذا الحساب لأن Braavolabs مخصص لمن بلغوا 18 عامًا فأكثر. لا يزال بإمكانك تنزيل بياناتك وحذف حسابك.",
   it: "Questo account è chiuso perché Braavolabs è riservato a chi ha almeno 18 anni. Puoi ancora scaricare i tuoi dati ed eliminare il tuo account.",
   ko: "Braavolabs는 만 18세 이상만 사용할 수 있어 이 계정이 폐쇄되었습니다. 데이터를 다운로드하고 계정을 삭제하는 것은 계속 가능합니다.",
-  id: "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu.",
+  id: "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Anda masih dapat mengunduh data Anda dan menghapus akun Anda.",
   pl: "To konto jest zamknięte, ponieważ Braavolabs jest tylko dla osób, które ukończyły 18 lat. Nadal możesz pobrać swoje dane i usunąć konto.",
   hi: "यह खाता बंद है क्योंकि Braavolabs केवल 18 वर्ष और उससे अधिक उम्र के लोगों के लिए है। आप अब भी अपना डेटा डाउनलोड कर सकते हैं और अपना खाता हटा सकते हैं।",
   "zh-Hans": "此账户已关闭，因为 Braavolabs 仅面向年满 18 周岁的用户。你仍可以下载自己的数据并删除账户。",

@@ -740,7 +740,7 @@
         "set_budget": "Tetapkan anggaran",
         "spent_so_far": "Pengeluaran selama {days} hari bulan ini",
         "projected_to_eom": "Proyeksi akhir bulan: {amount} (rata-rata {daily}/hari)",
-        "of_budget": "anggaran yang diproyeksikan",
+        "of_budget": "dari anggaran (proyeksi)",
         "over_budget_warning": "Melebihi anggaran. Persetujuan pengeluaran otomatis diblokir sampai batas dinaikkan atau bulan baru dimulai.",
         "monthly_budget_usd": "Anggaran bulanan (USD)",
         "save": "Simpan",
@@ -748,7 +748,7 @@
         "cancel": "Batal",
         "invalid": "Masukkan angka positif",
         "top_cost_tools": "Pendorong biaya terbesar",
-        "budget_bar_label": "{pct}% dari anggaran bulanan yang diproyeksikan"
+        "budget_bar_label": "{pct}% dari anggaran bulanan (proyeksi)"
       },
       "statusQuiet": "Tenang — tidak ada eksekusi aktif",
       "statusStreaming": "{count, plural, other {# eksekusi dalam streaming}}",
@@ -845,7 +845,7 @@
         "ask": "Ubah dari {from} menjadi {to} kursi? Ini mengubah tagihan Anda.",
         "askYes": "Ya, ubah",
         "cancel": "Batal",
-        "inUse": "Lebih banyak orang yang punya kursi. Ambil kembali kursi dulu.",
+        "inUse": "Jumlah orang yang punya kursi lebih dari itu. Ambil kembali kursi dulu.",
         "stale": "Kursi sudah berubah sementara itu. Periksa lalu coba lagi."
       }
     },
@@ -1728,7 +1728,7 @@
         "FAILED": "Gagal",
         "CANCELLED": "Dibatalkan"
       },
-      "artifactLabel": "Konten yang disetujui",
+      "artifactLabel": "Konten untuk disetujui",
       "expires": "Kedaluwarsa {value}",
       "answerLabel": "Jawaban Anda untuk agen (wajib)",
       "claimFailed": "Persetujuan Anda untuk {run} tersimpan, tetapi pekerjaan tidak dapat dilanjutkan dan mungkin tetap gagal. Periksa di tab Tersendat lalu coba lagi.",
@@ -1792,7 +1792,7 @@
         "unknown": "tidak tersedia",
         "later": "Detail perutean dan izin hadir di rilis berikutnya.",
         "runErrorTitle": "Pekerjaan ini berhenti karena kesalahan",
-        "runErrorPlain": "Kamu bisa mencoba lagi dengan tombol Coba lagi di bawah pekerjaan.",
+        "runErrorPlain": "Anda bisa mencoba lagi dengan tombol Coba lagi di bawah pekerjaan.",
         "budget": "Anggaran terpakai: {cost} / {budget} ({percent})",
         "agent": "Peran agen",
         "duration": "Durasi",
@@ -1913,11 +1913,11 @@
         "phraseLabel": "Ketik “{phrase}” untuk mengaktifkan Setujui",
         "phrase": "Saya menyetujui pengiriman",
         "phraseAction": "Saya menyetujui tindakan ini",
-        "reasonLabel": "Alasan (disimpan bersama keputusanmu)"
+        "reasonLabel": "Alasan (disimpan bersama keputusan Anda)"
       },
       "oneByOne": "Setiap persetujuan diputuskan satu per satu.",
       "alreadyDecided": "Persetujuan ini sudah diputuskan. Daftar telah dimuat ulang.",
-      "forbidden": "Kamu tidak punya izin untuk memutuskan persetujuan ini. Daftar telah dimuat ulang."
+      "forbidden": "Anda tidak punya izin untuk memutuskan persetujuan ini. Daftar telah dimuat ulang."
     },
     "plan": {
       "title": "Jelaskan pekerjaan",
@@ -1943,7 +1943,7 @@
       "run": "Jalankan",
       "cancel": "Batal",
       "starting": "Memulai…",
-      "approvalGate": "Pekerjaan ini memerlukan persetujuan; saat ini dinonaktifkan.",
+      "approvalGate": "Pekerjaan ini memerlukan persetujuan; gerbang persetujuan langkah saat ini nonaktif.",
       "planChanged": "Rencana berubah. Usulkan rencana lagi.",
       "workspaceRequired": "Pilih ruang kerja terlebih dahulu.",
       "replan": "Sarankan rencana lagi",
@@ -1956,7 +1956,7 @@
     },
     "intent": {
       "title": "Mulai",
-      "label": "Apa yang ingin kamu lakukan?",
+      "label": "Apa yang ingin Anda lakukan?",
       "placeholder": "Jelaskan pekerjaan, ajukan pertanyaan, atau minta agen…",
       "barLabel": "Bilah niat",
       "understood": "Yang saya pahami:",
@@ -1973,7 +1973,7 @@
       "lowConfidence": "Saya kurang yakin: ini diperlakukan sebagai obrolan; pilih “Pekerjaan” untuk merencanakannya sebagai pekerjaan.",
       "previewNote": "“Yang saya pahami” hanyalah petunjuk lokal; pada langkah rencana, server menentukan sendiri.",
       "chat": {
-        "unavailable": "Obrolan belum tersedia: versi ini hanya merencanakan pekerjaan dan membuat agen. Pesanmu tidak membuat catatan pekerjaan; tidak ada biaya.",
+        "unavailable": "Obrolan belum tersedia: versi ini hanya merencanakan pekerjaan dan membuat agen. Pesan Anda tidak membuat catatan pekerjaan; tidak ada biaya.",
         "asJob": "Rencanakan sebagai pekerjaan"
       },
       "plan": {
@@ -2080,8 +2080,8 @@
       "pickerCurrent": "Saat ini: {model}",
       "pickerCurrentUnknown": "Saat ini: Tidak diketahui",
       "pickerLocalHint": "Penyedia lokal dan kustom hanya bisa diatur di Pengaturan.",
-      "pickerForbidden": "Kamu tidak punya izin untuk mengubah ini.",
-      "pickerPlan": "Paketmu tidak mengizinkan ini."
+      "pickerForbidden": "Anda tidak punya izin untuk mengubah ini.",
+      "pickerPlan": "Paket Anda tidak mengizinkan ini."
     },
     "companyStatus": {
       "title": "Status perusahaan",
@@ -2223,13 +2223,13 @@
       "companiesError": "Ruang kerja tidak dapat dimuat.",
       "retry": "Coba lagi",
       "composerTitle": "Agen baru",
-      "describe": "Rekan kerja seperti apa yang kamu inginkan?",
+      "describe": "Rekan kerja seperti apa yang Anda inginkan?",
       "placeholder": "mis. Ringkas email penjualan setiap pagi",
       "tooShort": "Jelaskan agen dengan minimal 10 karakter.",
       "tooLong": "Deskripsi terlalu panjang (maksimal 4000 karakter).",
       "draftButton": "Draf",
       "drafting": "Menyiapkan draf…",
-      "draftNote": "Draf tidak menyimpan apa pun. Agen baru dibuat saat kamu menekan Buat.",
+      "draftNote": "Draf tidak menyimpan apa pun. Agen baru dibuat saat Anda menekan Buat.",
       "previewTitle": "Pratinjau draf",
       "notSaved": "belum disimpan",
       "name": "Nama",
@@ -2253,9 +2253,9 @@
       "pairSep": "·",
       "listSep": ", ",
       "error": {
-        "session": "Login kamu tidak dapat diverifikasi. Masuk lagi.",
+        "session": "Login Anda tidak dapat diverifikasi. Masuk lagi.",
         "payment": "Batas paket atau anggaran tercapai (402). Periksa batasnya lalu coba lagi.",
-        "forbidden": "Kamu tidak punya izin untuk ini.",
+        "forbidden": "Anda tidak punya izin untuk ini.",
         "notFound": "Ruang kerja tidak ditemukan.",
         "rateLimit": "Terlalu banyak permintaan (429). Tunggu sebentar lalu coba lagi.",
         "timeout": "Permintaan melewati batas waktu.",
@@ -2811,17 +2811,17 @@
       "apple": "Koneksi Masuk dengan Apple Anda belum dihapus secara otomatis. Ikuti petunjuk Apple untuk berhenti menggunakan Masuk dengan Apple untuk Braavolabs. Penghapusan akun Braavolabs Anda sudah selesai. Langganan toko harus dibatalkan secara terpisah.",
       "appleLink": "Hapus akses Apple",
       "title": "Akun ditutup",
-      "body": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Kamu masih dapat mengunduh datamu dan menghapus akunmu.",
-      "signInFirst": "Masuk untuk mengunduh datamu atau menghapus akunmu.",
+      "body": "Akun ini ditutup karena Braavolabs hanya untuk orang berusia 18 tahun ke atas. Anda masih dapat mengunduh data Anda dan menghapus akun Anda.",
+      "signInFirst": "Masuk untuk mengunduh data Anda atau menghapus akun Anda.",
       "download": "Unduh data saya",
-      "downloading": "Menyiapkan datamu…",
-      "downloaded": "Datamu sudah diunduh.",
+      "downloading": "Menyiapkan data Anda…",
+      "downloaded": "Data Anda sudah diunduh.",
       "delete": "Hapus akun saya",
-      "deleteConfirm": "Hapus akun dan datamu untuk selamanya? Tindakan ini tidak dapat dibatalkan.",
+      "deleteConfirm": "Hapus akun dan data Anda untuk selamanya? Tindakan ini tidak dapat dibatalkan.",
       "deleteYes": "Ya, hapus",
       "cancel": "Batal",
       "deleting": "Menghapus…",
-      "deleted": "Akunmu sudah dihapus.",
+      "deleted": "Akun Anda sudah dihapus.",
       "failed": "Tidak berhasil. Silakan coba lagi.",
       "expired": "Waktu untuk langkah ini sudah habis. Masuk lagi untuk melanjutkan.",
       "back": "Kembali ke halaman masuk"
@@ -3329,7 +3329,7 @@
     "mf28e1b2646a8": "Kirim tautan pengaturan ulang",
     "m05680974f084": "Tetapkan kata sandi baru",
     "ma6ae80e38b9d": "Konfirmasi kata sandi",
-    "m39a7ff600af8": "Kata sandi ditempa",
+    "m39a7ff600af8": "Kata sandi dibuat",
     "mf83f38e42411": "Masuk",
     "m94c28a73da37": "TATA KELOLA",
     "mb9b248228c25": "Peta panas biaya",
@@ -3643,7 +3643,7 @@
             "text": "Tindakan yang didukung dapat menghasilkan persetujuan tertunda. Keputusan ask_user meminta informasi, bukan izin membelanjakan uang. Baca pertanyaan dan cakupannya sebelum mengizinkan, menolak, atau menjawab. Inferensi penyedia ditagih terpisah dan tidak selalu menunggu entri persetujuan."
           },
           "5": {
-            "text": "Pemeriksaan tata kelola mencakup penghentian hard, loop, cost, spam, dan brand. Cakupannya bergantung pada jalur eksekusi dan konfigurasi. Penghentian mencegah pekerjaan lanjutan yang didukung pada batas pemeriksaan; tidak dapat menarik kembali permintaan yang sudah dikirim."
+            "text": "Pemeriksaan tata kelola mencakup penghentian paksa serta penghentian karena perulangan, biaya, spam, dan merek. Cakupannya bergantung pada jalur eksekusi dan konfigurasi. Penghentian mencegah pekerjaan lanjutan yang didukung pada batas pemeriksaan; tidak dapat menarik kembali permintaan yang sudah dikirim."
           },
           "6": {
             "text": "Baca status yang tercatat"
@@ -3867,8 +3867,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Lima penghentian risiko dan batasannya",
-        "desc": "Pemeriksaan hard, loop, cost, spam, dan brand membantu mengelola jalur eksekusi yang didukung.",
-        "body": "Braavolabs menamai lima pemeriksaan tata kelola: hard, loop, cost, spam, dan brand. Memahami tujuannya juga berarti memahami kapan pemeriksaan itu dapat bekerja.\n\n## Lima pemeriksaan\n\nPenghentian hard memeriksa kondisi berhenti. Pemeriksaan loop mencari perilaku berulang. Pemeriksaan cost membandingkan penggunaan tercatat dengan batas yang dikonfigurasi. Pemeriksaan spam dan brand menerapkan kebijakan pada jalur penjangkauan dan konten yang didukung. Tinjau konfigurasi dan jalur eksekusi, bukan berasumsi setiap alat mendapat pemeriksaan yang sama.\n\n## Batas itu penting\n\nPemeriksaan dapat mencegah pekerjaan lanjutan yang didukung ketika eksekusi mencapainya. Pemeriksaan tidak dapat menarik kembali permintaan yang sudah dikirim ke penyedia atau membalikkan efek eksternal. Catatan penggunaan dapat tiba setelah biaya dikenakan, sehingga anggaran yang dikonfigurasi bukan jaminan tagihan penyedia tidak pernah melampauinya.\n\n## Baca hasilnya\n\nSaat pemeriksaan mengubah status eksekusi, periksa alasan tercatat dan langkah terkait. Data status atau biaya yang hilang tidak diketahui, bukan bukti bahwa eksekusi aman atau gratis. Notifikasi bergantung pada izin dan pengiriman; catatan eksekusi saat ini adalah tempat untuk mengonfirmasi status. Sebelum melanjutkan, tinjau hasil lokal dan layanan eksternal yang terlibat."
+        "desc": "Penghentian paksa serta pemeriksaan perulangan, biaya, spam, dan merek membantu mengelola jalur eksekusi yang didukung.",
+        "body": "Braavolabs menamai lima pemeriksaan tata kelola: penghentian paksa, perulangan, biaya, spam, dan merek. Memahami tujuannya juga berarti memahami kapan pemeriksaan itu dapat bekerja.\n\n## Lima pemeriksaan\n\nPenghentian paksa memeriksa kondisi berhenti. Pemeriksaan perulangan mencari perilaku berulang. Pemeriksaan biaya membandingkan penggunaan tercatat dengan batas yang dikonfigurasi. Pemeriksaan spam dan merek menerapkan kebijakan pada jalur penjangkauan dan konten yang didukung. Tinjau konfigurasi dan jalur eksekusi, bukan berasumsi setiap alat mendapat pemeriksaan yang sama.\n\n## Batas itu penting\n\nPemeriksaan dapat mencegah pekerjaan lanjutan yang didukung ketika eksekusi mencapainya. Pemeriksaan tidak dapat menarik kembali permintaan yang sudah dikirim ke penyedia atau membalikkan efek eksternal. Catatan penggunaan dapat tiba setelah biaya dikenakan, sehingga anggaran yang dikonfigurasi bukan jaminan tagihan penyedia tidak pernah melampauinya.\n\n## Baca hasilnya\n\nSaat pemeriksaan mengubah status eksekusi, periksa alasan tercatat dan langkah terkait. Data status atau biaya yang hilang tidak diketahui, bukan bukti bahwa eksekusi aman atau gratis. Notifikasi bergantung pada izin dan pengiriman; catatan eksekusi saat ini adalah tempat untuk mengonfirmasi status. Sebelum melanjutkan, tinjau hasil lokal dan layanan eksternal yang terlibat."
       },
       "byok-routing-without-lock-in": {
         "title": "Memilih rute model cloud dan lokal",

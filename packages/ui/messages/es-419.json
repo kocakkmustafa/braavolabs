@@ -741,7 +741,7 @@
         "spent_so_far": "Gastado en {days} días este mes",
         "projected_to_eom": "Proyección fin de mes: {amount} ({daily}/día prom.)",
         "of_budget": "del presupuesto proyectado",
-        "over_budget_warning": "Sobre presupuesto. Las aprobaciones automáticas de gasto están bloqueadas hasta que aumentes el límite o comience un nuevo mes.",
+        "over_budget_warning": "Presupuesto superado. Las aprobaciones automáticas de gasto están bloqueadas hasta que aumentes el límite o comience un nuevo mes.",
         "monthly_budget_usd": "Presupuesto mensual (USD)",
         "save": "Guardar",
         "clear": "Borrar",
@@ -845,7 +845,7 @@
         "ask": "¿Cambiar de {from} a {to} lugares? Esto cambia tu factura.",
         "askYes": "Sí, cambiar",
         "cancel": "Cancelar",
-        "inUse": "Hay más personas con lugar. Quita lugares primero.",
+        "inUse": "Hay más personas con lugar que esa cantidad. Quita lugares primero.",
         "stale": "Los lugares cambiaron mientras tanto. Revísalos e inténtalo de nuevo."
       }
     },
@@ -911,8 +911,8 @@
       "steerHelp": "Envía un mensaje para redirigir al agente en mitad de la ejecución — se inyecta como guía del operador en su próximo turno.",
       "steerPlaceholder": "p. ej. Céntrate solo en clientes empresariales — omite el segmento pyme.",
       "steerSent": "Solicitud para redirigir la ejecución enviada. Revisa el estado y los resultados posteriores de la ejecución.",
-      "steerFailed": "No se pudo enviar la dirección",
-      "sendSteer": "Enviar dirección",
+      "steerFailed": "No se pudo enviar la orientación",
+      "sendSteer": "Enviar orientación",
       "timeline": "Cronología de pasos",
       "toolCallCount": "{n, plural, one {# llamada a herramientas} other {# llamadas a herramientas}}",
       "reasoning": "RAZONAMIENTO",
@@ -974,7 +974,7 @@
       "removed": "Quitado. Este paso ya no puede pedir nada.",
       "invalid": "Ingresa de 1 a 20 identificadores de paquete, por ejemplo com.apple.Notes.",
       "pick": "Elige la computadora que puede usar este paso.",
-      "stepChanged": "Detenido: este paso, su agente o la configuración del agente cambiaron desde que lo permitió. Lea el paso y su agente y vuelva a guardar para permitirlo.",
+      "stepChanged": "Detenido: este paso, su agente o la configuración del agente cambiaron desde que lo permitiste. Lee el paso y su agente y vuelve a guardar para permitirlo.",
       "changed": "No se guardó. Tus computadoras o los pasos cambiaron. Recarga la página e inténtalo de nuevo.",
       "failed": "No se guardó. Solo puede permitirlo un propietario o administrador con el correo confirmado."
     },
@@ -1088,14 +1088,14 @@
         "none": "Sin revisores: el paso empieza sin firmas.",
         "add": "Agregar un revisor",
         "nobody": "Todavía no se puede elegir a nadie. Un revisor pertenece a esta empresa, puede aprobar y tiene un correo electrónico confirmado.",
-        "lost": "Ya no puede aprobar. Reemplace a esta persona o el paso no se ejecutará.",
-        "unreadable": "No se pueden leer los revisores guardados. El paso no se ejecutará hasta que los quite o los elija de nuevo.",
-        "loadFailed": "No se pudo cargar la lista de personas. Cierre el editor y vuelva a abrirlo.",
+        "lost": "Ya no puede aprobar. Reemplaza a esta persona o el paso no se ejecutará.",
+        "unreadable": "No se pueden leer los revisores guardados. El paso no se ejecutará hasta que los quites o los elijas de nuevo.",
+        "loadFailed": "No se pudo cargar la lista de personas. Cierra el editor y vuelve a abrirlo.",
         "pill": "Revisores: {count}",
-        "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edite los pasos y reemplácelo.",
-        "errorRequester": "Usted responde por las ejecuciones de este flujo, así que no puede revisarlas. Elija a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
-        "errorUnconfirmed": "Confirme primero su propia dirección de correo. Sin eso no puede iniciar un flujo con revisores.",
-        "errorChanged": "No se guardó. Los pasos cambiaron mientras tanto. Vuelva a cargar la página y repita su cambio."
+        "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edita los pasos y reemplázalo.",
+        "errorRequester": "Tú respondes por las ejecuciones de este flujo, así que no puede revisarlas. Elige a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
+        "errorUnconfirmed": "Confirma primero tu propia dirección de correo. Sin eso no puedes iniciar un flujo con revisores.",
+        "errorChanged": "No se guardó. Los pasos cambiaron mientras tanto. Vuelve a cargar la página y repite tu cambio."
       }
     },
     "connections": {
@@ -1572,7 +1572,7 @@
       "desc": {
         "SUPERVISED": "Se detiene para pedir tu aprobación en los gastos y en las acciones marcadas como de riesgo medio o alto. Los cambios de bajo riesgo, como los registros de contactos, se hacen sin preguntar.",
         "BALANCED": "Se detiene en gastos y acciones arriesgadas; el trabajo rutinario corre solo.",
-        "AUTONOMOUS": "Funciona por su cuenta. Las acciones de dinero, despliegue, fusión y secuencias de correo y los frenos de riesgo pueden detenerlo."
+        "AUTONOMOUS": "Funciona por su cuenta. Las acciones de dinero, despliegue, fusión y secuencias de correo y los frenos de riesgo pueden pausarlo."
       }
     },
     "revisions": {
@@ -1943,7 +1943,7 @@
       "run": "Ejecutar",
       "cancel": "Cancelar",
       "starting": "Iniciando…",
-      "approvalGate": "Este trabajo requiere aprobación; ahora está desactivada.",
+      "approvalGate": "Este trabajo requiere aprobación; el control de aprobación por paso está desactivado por ahora.",
       "planChanged": "El plan cambió. Propón un plan de nuevo.",
       "workspaceRequired": "Elige primero un espacio de trabajo.",
       "replan": "Volver a sugerir el plan",
@@ -2285,21 +2285,21 @@
       "waitingCount": "Esperan firmas: {count}",
       "empty": "No hay revisiones en espera.",
       "more": "Solo se muestran las primeras {count}.",
-      "unavailable": "Esta revisión no está disponible. Ya terminó o usted no figura en ella.",
-      "loadError": "No se pudo cargar. Inténtelo de nuevo.",
-      "yourTurn": "Es su turno de firmar.",
-      "youAnswer": "Usted responde por esta ejecución.",
+      "unavailable": "Esta revisión no está disponible. Ya terminó o no figuras en ella.",
+      "loadError": "No se pudo cargar. Inténtalo de nuevo.",
+      "yourTurn": "Es tu turno de firmar.",
+      "youAnswer": "Tú respondes por esta ejecución.",
       "paused": "La ejecución está en pausa.",
       "progress": "{done} de {total} firmas",
       "openUntil": "Abierta hasta {time}",
-      "outdated": "Algo cambió después de emitirse esta revisión. Ya no se puede firmar; inicie una nueva ejecución.",
+      "outdated": "Algo cambió después de emitirse esta revisión. Ya no se puede firmar; inicia una nueva ejecución.",
       "changed": "Lo que se muestra aquí cambió después de terminar esta revisión. No es exactamente lo que se firmó.",
       "stateWaiting": "En espera de firmas",
       "stateApproved": "Aprobada",
       "stateRejected": "Rechazada",
       "stateUsed": "Aprobada, el paso ya empezó",
       "stateExpired": "Terminó sin todas las firmas",
-      "signOnPhone": "Para firmar hace falta la clave de su teléfono. Abra esta revisión en la aplicación del teléfono.",
+      "signOnPhone": "Para firmar hace falta la clave de tu teléfono. Abre esta revisión en la aplicación del teléfono.",
       "attempt": "Intento {count}. El paso se interrumpió antes. Lo que puede haber hecho ya:",
       "attemptNone": "No hay llamadas a herramientas registradas.",
       "step": "Paso",
@@ -2442,7 +2442,7 @@
       "releaseTitle": "v0.1.0 — Vista previa pública",
       "releaseDate": "Mayo 2026",
       "items": [
-        "El enrutamiento BYOK del tenant y las rutas locales configuradas fallan de forma cerrada si no hay una ruta elegible.",
+        "El enrutamiento BYOK del tenant y las rutas locales configuradas bloquean la ejecución si no hay una ruta elegible.",
         "DRM de exportación de pipelines con licencias JWT offline.",
         "Inicio de sesión con Google + GitHub OAuth.",
         "Deploy reforzado: webhooks HMAC, bloqueo de cuenta, CSP, HSTS.",
@@ -3643,7 +3643,7 @@
             "text": "Las acciones compatibles pueden generar aprobaciones pendientes. Una decisión ask_user solicita información, no permiso para gastar. Lee la pregunta y su alcance antes de permitir, rechazar o responder. La inferencia del proveedor se factura por separado y no necesariamente espera una entrada de aprobación."
           },
           "5": {
-            "text": "Los controles de gobernanza incluyen las detenciones hard, loop, cost, spam y brand. Su cobertura depende de la ruta de ejecución y la configuración. Una detención impide que continúe el trabajo compatible en un punto de control; no puede retirar una solicitud que ya se envió."
+            "text": "Los controles de gobernanza incluyen las detenciones obligatoria, por bucle, por costo, por spam y por marca. Su cobertura depende de la ruta de ejecución y la configuración. Una detención impide que continúe el trabajo compatible en un punto de control; no puede retirar una solicitud que ya se envió."
           },
           "6": {
             "text": "Lee el estado registrado"
@@ -3867,8 +3867,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Las cinco detenciones de riesgo y sus límites",
-        "desc": "Los controles hard, loop, cost, spam y brand ayudan a regular las rutas de ejecución compatibles.",
-        "body": "Braavolabs denomina cinco controles de gobernanza: hard, loop, cost, spam y brand. Comprender su propósito también implica entender cuándo pueden actuar.\n\n## Cinco controles\n\nLa detención hard comprueba una condición de parada. El control loop busca comportamientos repetidos. El control cost compara el uso registrado con los límites configurados. Los controles spam y brand aplican políticas a las rutas de contacto y contenido compatibles. Revisa la configuración y la ruta de ejecución en lugar de suponer que todas las herramientas reciben los mismos controles.\n\n## Los límites importan\n\nUn control puede impedir que continúe el trabajo compatible cuando la ejecución llega a él. No puede retirar una solicitud ya enviada a un proveedor ni revertir un efecto externo. Los registros de uso pueden llegar después de un cargo, por lo que un presupuesto configurado no garantiza que la factura del proveedor nunca lo supere.\n\n## Lee el resultado\n\nCuando un control cambie el estado de la ejecución, revisa el motivo registrado y el paso correspondiente. Los datos faltantes de estado o costo son desconocidos, no una prueba de que la ejecución sea segura o gratuita. Las notificaciones dependen del permiso y la entrega; el registro actual de la ejecución es donde debes confirmar el estado. Antes de reanudar, revisa tanto el resultado local como cualquier servicio externo involucrado."
+        "desc": "La detención obligatoria y los controles de bucle, costo, spam y marca ayudan a regular las rutas de ejecución compatibles.",
+        "body": "Braavolabs denomina cinco controles de gobernanza: detención obligatoria, bucle, costo, spam y marca. Comprender su propósito también implica entender cuándo pueden actuar.\n\n## Cinco controles\n\nLa detención obligatoria comprueba una condición de parada. El control de bucle busca comportamientos repetidos. El control de costo compara el uso registrado con los límites configurados. Los controles de spam y marca aplican políticas a las rutas de contacto y contenido compatibles. Revisa la configuración y la ruta de ejecución en lugar de suponer que todas las herramientas reciben los mismos controles.\n\n## Los límites importan\n\nUn control puede impedir que continúe el trabajo compatible cuando la ejecución llega a él. No puede retirar una solicitud ya enviada a un proveedor ni revertir un efecto externo. Los registros de uso pueden llegar después de un cargo, por lo que un presupuesto configurado no garantiza que la factura del proveedor nunca lo supere.\n\n## Lee el resultado\n\nCuando un control cambie el estado de la ejecución, revisa el motivo registrado y el paso correspondiente. Los datos faltantes de estado o costo son desconocidos, no una prueba de que la ejecución sea segura o gratuita. Las notificaciones dependen del permiso y la entrega; el registro actual de la ejecución es donde debes confirmar el estado. Antes de reanudar, revisa tanto el resultado local como cualquier servicio externo involucrado."
       },
       "byok-routing-without-lock-in": {
         "title": "Elegir rutas hacia modelos en la nube y locales",
@@ -4639,7 +4639,7 @@
     "ma571fa84edbc": "Convertido",
     "m48fa986d975f": "Recompensas",
     "maabffdc5b99f": "{count, plural, one {# agente} other {# agentes}}",
-    "m4b89a821f42b": "Cantidad de pipelines: {value0}",
+    "m4b89a821f42b": "{value0} pipelines",
     "madc0d2e17f7e": "Capt.",
     "mb5d24bc5498c": "Ventas",
     "madf7dfd9a03b": "Oper.",

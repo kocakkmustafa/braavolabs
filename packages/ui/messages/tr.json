@@ -42,7 +42,7 @@
       },
       "governance": {
         "title": "Yönetişim Motoru",
-        "desc": "Maliyet anomali tespiti, döngü engelleme, spam koruması, marka güvenliği filtreleri. Bütçe aşımlarında zorunlu durdurma."
+        "desc": "Maliyet anomali tespiti, döngü engelleme, spam koruması, marka güvenliği filtreleri. Bütçe aşımlarında kesin durdurma."
       },
       "analytics": {
         "title": "Analitik ve CRM",
@@ -220,7 +220,7 @@
       "statsFailedRuns": "BAŞARISIZ ÇALIŞTIRMALAR",
       "tabRisks": "Risk Olayları",
       "tabActivity": "Aktivite Kaydı",
-      "labelHardStop": "Sert Durdurma",
+      "labelHardStop": "Kesin Durdurma",
       "labelLoopDetected": "Döngü Tespit Edildi",
       "labelCostAnomaly": "Maliyet Anomalisi",
       "labelSpamProtection": "Spam Koruması",
@@ -396,7 +396,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Client secret'i yenile",
-        "client_secret_hint_new": "Bekleyen veride AES-256-GCM şifreli, tenant'a bağlı AAD ile saklanır.",
+        "client_secret_hint_new": "AES-256-GCM ile şifrelenmiş olarak, tenant'a bağlı AAD ile depolanır.",
         "client_secret_hint_rotate": "Mevcut sırrı korumak için boş bırakın. Yeni bir değer yapıştırarak yenileyebilirsiniz.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Bu URL'yi IdP'ye kaydedin: {url}",
@@ -549,7 +549,7 @@
       "agents": "Ajan",
       "pipeline": "İş Akışı",
       "byokTitle": "Son bir adım — ajanların LLM'e nasıl erişeceğini seç",
-      "byokSubtitle": "İki seçeneğin var. İkisi de verini tenant-isolated tutuyor ve denetim kaydı altında.",
+      "byokSubtitle": "İki seçeneğiniz var. İkisinde de verileriniz diğer müşterilerden ayrı tutulur ve denetim kaydına alınır.",
       "byokCloudTitle": "☁ Bulut BYOK (her planda)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Kullanıcı tarafından barındırılan yerel model — yapılandırma gerekir",
@@ -741,7 +741,7 @@
         "spent_so_far": "Bu ay {days} günde harcanan",
         "projected_to_eom": "Ay sonu projeksiyonu: {amount} (ortalama {daily}/gün)",
         "of_budget": "bütçenin tahmin edilen kısmı",
-        "over_budget_warning": "Bütçe aşıldı. Harcama onayı otomatik verileri, üst limiti yükseltene veya yeni ay başlayana kadar engelli.",
+        "over_budget_warning": "Bütçe aşıldı. Sınırı yükseltene ya da yeni ay başlayana kadar harcamalara otomatik onay verilmez.",
         "monthly_budget_usd": "Aylık bütçe (USD)",
         "save": "Kaydet",
         "clear": "Temizle",
@@ -814,7 +814,7 @@
       "thMetric": "Metrik",
       "thValue": "Değer",
       "planProNote": "/ay",
-      "planEnterpriseName": "Kurumsal",
+      "planEnterpriseName": "Eski plan — elle inceleme",
       "planEnterprisePrice": "Özel",
       "planEnterpriseNote": "bize ulaş",
       "planCreatorName": "Individual",
@@ -890,7 +890,7 @@
       "pauseRefresh": "Otomatik yenilemeyi duraklat",
       "resumeRefresh": "Otomatik yenilemeyi sürdür",
       "pause": "Duraklat",
-      "hardStop": "Zorla Durdur",
+      "hardStop": "Kesin durdur",
       "resume": "Sürdür",
       "stepProgress": "Adım {done}/{total}",
       "status": "DURUM",
@@ -1720,7 +1720,7 @@
         "outcome": "Sonuç: {value}",
         "noEvidence": "Kanıt eklenmemiş.",
         "passed": "geçti",
-        "failed": "kaldı",
+        "failed": "başarısız",
         "hide": "Makbuzu gizle"
       },
       "state": {
@@ -2202,10 +2202,10 @@
       "partialNote": "Bazı dosyalarda satır sayısı yok ya da liste kısaltıldı; toplamlar alt sınırdır.",
       "testsTitle": "Testler",
       "testsPassed": "{count} geçti",
-      "testsFailed": "{count} kaldı",
+      "testsFailed": "{count} başarısız",
       "testsSkipped": "{count} atlandı",
       "testsPassedUnknown": "geçen: Bilinmiyor",
-      "testsFailedUnknown": "kalan: Bilinmiyor",
+      "testsFailedUnknown": "başarısız: Bilinmiyor",
       "testsSkippedUnknown": "atlanan: Bilinmiyor",
       "testsTotal": "toplam {count}",
       "testsVerified": "Doğrulandı",
@@ -2442,7 +2442,7 @@
       "releaseTitle": "v0.1.0 — Açık önizleme",
       "releaseDate": "Mayıs 2026",
       "items": [
-        "Tenant'a ait BYOK ve yapılandırılmış yerel yönlendirme, uygun yol yoksa kapalı başarısız olur.",
+        "Tenant'a ait BYOK ve yapılandırılmış yerel yönlendirme, uygun yol yoksa istek güvenli biçimde reddedilir.",
         "Çevrimdışı JWT lisanslarıyla pipeline dışa aktarma DRM.",
         "Google + GitHub OAuth ile giriş.",
         "Sertleştirilmiş deploy: HMAC webhook, hesap kilidi, CSP, HSTS.",
@@ -3628,7 +3628,7 @@
         "desc": "Şirketleri, ajanları, iş hatlarını, çalıştırmaları, kararları ve kayıtlı etkinlikleri anlayın.",
         "blocks": {
           "0": {
-            "text": "Bir şirket, kimlik doğrulamalı çalışma alanınızda hedefi, ajanları ve iş hatlarını gruplar. Ajan bir rolü üstlenir; iş hattı işleri sıralar; çalıştırma bu iş hattının tek bir yürütmesidir. Aynı hesaba veya kiracıya birden fazla şirket bağlı olabilir."
+            "text": "Bir şirket, kimlik doğrulamalı çalışma alanınızda hedefi, ajanları ve iş hatlarını gruplar. Ajan bir rolü üstlenir; iş hattı işleri sıralar; çalıştırma bu iş hattının tek bir yürütmesidir. Aynı hesaba veya kuruluşa birden fazla şirket bağlı olabilir."
           },
           "1": {
             "text": "Dokuz yapı taşı"
@@ -3652,7 +3652,7 @@
             "text": "Etkinlik ve adım kayıtları; durumu, çıktıları, mevcut maliyet verilerini ve karar özetlerini anlamaya yardımcı olur. Eksik veri sıfır değil, bilinmeyendir. Kaydedilmiş bir istek, harici etkisinin tamamlandığını kanıtlamaz. Önemli çıktıları koruyun ve sonucu belirsiz işi yinelemeden önce harici sistemlerle mutabakat yapın."
           },
           "8": {
-            "text": "Bir şirket adı veya tek başına yerel model uç noktası; ayrı kiracı, işletim sistemi korumalı alanı veya tamamen çevrimdışı veri yolu oluşturmaz."
+            "text": "Bir şirket adı veya tek başına yerel model uç noktası; ayrı kuruluş, işletim sistemi korumalı alanı veya tamamen çevrimdışı veri yolu oluşturmaz."
           }
         }
       },

@@ -845,7 +845,7 @@
         "ask": "Mudar de {from} para {to} lugares? Isso muda sua fatura.",
         "askYes": "Sim, mudar",
         "cancel": "Cancelar",
-        "inUse": "Mais pessoas têm um lugar. Retire lugares primeiro.",
+        "inUse": "Há mais pessoas com lugar do que isso. Retire lugares primeiro.",
         "stale": "Os lugares mudaram nesse meio-tempo. Confira e tente de novo."
       }
     },
@@ -1943,7 +1943,7 @@
       "run": "Executar",
       "cancel": "Cancelar",
       "starting": "Iniciando…",
-      "approvalGate": "Este trabalho exige aprovação; no momento está desativada.",
+      "approvalGate": "Este trabalho exige aprovação; a etapa de aprovação está desativada no momento.",
       "planChanged": "O plano mudou. Sugira um plano novamente.",
       "workspaceRequired": "Escolha primeiro um espaço de trabalho.",
       "replan": "Sugerir o plano novamente",
