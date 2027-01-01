@@ -43,6 +43,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `RELAY_QUEUE_FULL` to a new one, and an instruction that expires while no computer is connected is
   reported (behind `RELAY_COMMAND_RECEIPTS`, OFF). No migration.
 
+- **A decision made elsewhere wakes the phone.** With `LOCK_STATUS_WAKE` an approval that is decided or closed (on the
+  web, the command line, another phone or Telegram, by a stop, a new try or the outside program that asked) sends the
+  iPhones of the workspace a background push with no text, data or count, so that the app reads its lock screen numbers
+  again. Only to people who get approval pushes. OFF by default. No migration.
+
 - **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
   yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner
