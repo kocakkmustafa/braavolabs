@@ -1,6 +1,6 @@
 /**
  * What the paid tools of an agent keep for 30 days: pictures, sounds and videos, from the tool answers of GET /runs/:id.
- * The file itself comes from GET /media/assets/:id with the session: 409 still being made, 410 will not come,
+ * The file itself comes from GET /media/assets/:id with the session: 409 still being made, 410 will not come (`details.reason` TOO_LARGE: made, but too large to be kept),
  * 404 not kept (any more) or not of this company.
  */
 export type MediaKind = "picture" | "sound" | "video";
@@ -36,7 +36,7 @@ export function keptMedia(run: unknown): KeptMediaView[] {
 export const fileType = (blob: Blob) => own(TYPES, blob.type.split(";")[0]!.trim().toLowerCase());
 
 /** The words for a file that did not come (`app.keptMedia`). */
-export function whyNot(error: unknown): "making" | "failed" | "gone" | "error" {
-  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
-  return code === "MEDIA_NOT_READY" ? "making" : code === "MEDIA_FAILED" ? "failed" : status === 404 ? "gone" : "error";
+export function whyNot(error: unknown): "making" | "failed" | "tooLarge" | "gone" | "error" {
+  const { status, code, mediaReason } = (error ?? {}) as { status?: unknown; code?: unknown; mediaReason?: unknown };
+  return code === "MEDIA_NOT_READY" ? "making" : code === "MEDIA_FAILED" ? (mediaReason === "TOO_LARGE" ? "tooLarge" : "failed") : status === 404 ? "gone" : "error";
 }

@@ -325,12 +325,34 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(act).not.toHaveBeenCalled();
     }, 30_000);
 
-    it.each(["PAUSED", "CANCELLED"])("on a run that is %s: no turn", async (status) => {
+    it("on a run that is PAUSED: no turn", async () => {
       on(EFFECTS, LOOP);
       const s = await setup();
-      await s.set({ status, state: null });
+      await s.set({ status: "PAUSED", state: null });
       expect((await s.rerun()).body.status).toBe("INTERRUPTED");
       expect(wire.sent).toHaveLength(0);
+    }, 30_000);
+
+    it("on a run that is CANCELLED: refused, no turn and no new row", async () => {
+      on(EFFECTS, LOOP);
+      const s = await setup();
+      await s.set({ status: "CANCELLED", state: null });
+      expect((await s.rerun()).status).toBe(409);
+      expect(wire.sent).toHaveLength(0);
+      expect(await s.steps()).toEqual([]);
+    }, 30_000);
+
+    it.each([["no switch", []], ["the tool loop", [LOOP]], ["both", [EFFECTS, LOOP]]] as const)(
+      "a run that was going and is cancelled while the step is repeated: the attempt does not wait (%s)", async (_what, names) => {
+      on(...names);
+      const s = await setup();
+      await s.set({ status: "RUNNING", completedAt: null });
+      wire.turns = [['{"to":"a"}'], ['{"to":"b"}']];
+      wire.during = async () => { wire.during = undefined; await s.set({ status: "CANCELLED", state: null }); };
+      const { body } = await s.rerun();
+      expect(body.status).toBe("FAILED");
+      expect(wire.sent).toHaveLength(1);
+      expect((await s.steps()).map(r => [r.status, r.error])).toEqual([["FAILED", "The run was cancelled."]]);
     }, 30_000);
 
     it("at the limit of the same tool in a row, says so, and the next rerun is not blocked by it", async () => {

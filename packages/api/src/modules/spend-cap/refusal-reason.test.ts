@@ -98,7 +98,7 @@ describe("every refusal text has a code, read from the sources", () => {
     expect(new Set(refused).size).toBeGreaterThanOrEqual(34);
     const spoken = refused.map(text => text.replace("limit of the 7", "limit of the project"));
     expect(unmapped(spoken)).toEqual([]);
-    expect(new Set(spoken.map(code))).toEqual(new Set(["ACTION_NOT_RUN", "ACTION_OVER_BUDGET", "CONNECTOR_CAP_GONE", "CONNECTOR_CAP_REACHED", "MONTH_LIMIT_REACHED", "SPEND_BUDGET_UNREADABLE", "SPEND_HALTED"]));
+    expect(new Set(spoken.map(code))).toEqual(new Set(["ACTION_NOT_RUN", "ACTION_OVER_BUDGET", "CONNECTOR_CAP_GONE", "CONNECTOR_CAP_REACHED", "CONNECTOR_NOT_FREE", "MONTH_LIMIT_REACHED", "SPEND_BUDGET_UNREADABLE", "SPEND_HALTED"]));
   });
 
   it("a phone call that was refused before the dialling", () => {

@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { barrier, bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { barrier, bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, waitOutMonthEnd } from "./db-harness";
 
 bindEnvToTestDb();
 const subject = "a".repeat(64);
@@ -45,6 +45,7 @@ const FLAGS = { MCP_RUN_AUTHORITY: "true", MCP_SPEND_PARITY: "true", EXACT_ACTIO
   CAPPED_CONNECTOR_CALLS: "true" };
 
 describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap", () => {
+  waitOutMonthEnd();
   let db: PrismaClient;
   const tenants: string[] = [];
   const slugs: string[] = [];
@@ -90,7 +91,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
   type Account = Awaited<ReturnType<typeof account>>;
 
   /** A run of that account at work on one step, with a priced connector of its own. */
-  async function work(on: Account, budgetUsd: number | null = 20, capUsd = CAP) {
+  async function work(on: Account, budgetUsd: number | null = 20, capUsd: number | null = CAP, markedFree = false) {
     const { tenantId, companyId, pipelineId, accountId } = on;
     const slug = "capconn-" + randomUUID().slice(0, 8);
     slugs.push(slug);
@@ -99,7 +100,7 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     const connector = await db.connector.create({ data: { slug, vendor: "test", description: "Test", name: "Demo", visibility: "PUBLIC", isApproved: true,
       authMethod: "API_KEY", mcpServerUrl: "https://api.githubcopilot.com/mcp/" } });
     const { encrypt } = await import("../../lib/encryption");
-    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: capUsd, scopes: ["read"],
+    const install = await db.tenantConnector.create({ data: { tenantId, connectorId: connector.id, spendCapUsd: capUsd, markedFree, scopes: ["read"],
       encryptedCredentials: encrypt(JSON.stringify({ apiKey: "synthetic-only" }), tenantId + "|tenant_connector|" + connector.id),
       audience: "https://api.githubcopilot.com", cachedToolsManifest: [{ name: "read", description: "Read data" }] } });
     const target = { tenantId, accountId, companyId, agentId: agent.id, installationId: install.id, toolName };
@@ -186,6 +187,39 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     await db.runStep.update({ where: { id: t.runStepId }, data: { costUsd: 1.25 } });
     await db.run.update({ where: { id: t.runId }, data: { costUsd: 1.25 } });
     expect(await t.counted()).toEqual(all(1.25 * M));
+  });
+
+  it("FREE_CONNECTOR_MARK: a permission gives a connector without a cap only when it is marked as free and never reported a cost", async () => {
+    vi.stubEnv("FREE_CONNECTOR_MARK", "false");
+    const unmarked = await work(await account(), 20, null);
+    expect(unmarked.tool).toBeDefined();
+    const { bindRunTools } = await import("../../modules/marketplace/tool-authority");
+    vi.stubEnv("FREE_CONNECTOR_MARK", "true");
+    // The list leaves it out already; the permission is asked again at each call, on its own.
+    const again = (t: Awaited<ReturnType<typeof work>>, agentId: string) => runWithTenant(t.tenantId, () => bindRunTools(t, agentId, [t.tool!]));
+    const agentOf = async (t: { runStepId: string }) => (await db.runStep.findUniqueOrThrow({ where: { id: t.runStepId } })).agentId!;
+    expect(await again(unmarked, await agentOf(unmarked))).toEqual([]);
+    expect(await unmarked.call()).toMatchObject({ status: "FAILED" });
+    expect(await unmarked.cards()).toEqual([]);
+
+    const free = await work(await account(), 20, null, true);
+    expect(free.tool?.meta).not.toHaveProperty("estimateCostUsd");
+    expect(await again(free, await agentOf(free))).toHaveLength(1);
+    wire.mockResolvedValue({ content: [] });
+    const { go } = await free.approved();
+    expect(await go()).toMatchObject({ status: "COMPLETED" });
+    await db.tenantConnectorSpend.update({ where: { installationId: free.install.id }, data: { spendUsd: 0.5 } });
+    expect(await again(free, await agentOf(free))).toEqual([]);
+    // The cost is read for the mark alone too.
+    vi.stubEnv("MCP_SPEND_PARITY", "false");
+    expect(await again(free, await agentOf(free))).toEqual([]);
+    await db.tenantConnectorSpend.update({ where: { installationId: free.install.id }, data: { spendUsd: 0 } });
+    expect(await again(free, await agentOf(free))).toHaveLength(1);
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
+    expect(wire).toHaveBeenCalledTimes(1);
+
+    const priced = await work(await account());
+    expect(priced.tool?.meta).toMatchObject({ paidBy: "tenant" });
   });
 
   it("with the switch off no paid connector is offered, asked for or called under the cap", async () => {

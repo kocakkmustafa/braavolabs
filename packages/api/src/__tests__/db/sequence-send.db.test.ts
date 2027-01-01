@@ -490,6 +490,109 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
     expect(Math.abs(job!.delay - 2 * HOUR)).toBeLessThan(60_000);
   }, 60_000);
 
+  describe("which enrollments stand still, and why", () => {
+    type Setup = Awaited<ReturnType<typeof setup>>;
+    const read = async (t: Setup, query: object, auth: object = { tenantId: t.tenantId, userId: t.userId }) => {
+      const layer = (router as Router & { stack: any[] }).stack.find((l) => l.route?.path === "/paused" && l.route.methods.get);
+      let answer: any;
+      let error: any;
+      await runWithTenant(t.tenantId, () =>
+        layer.route.stack.at(-1).handle({ query, auth }, { json: (v: unknown) => { answer = v; } }, (e: unknown) => { error = e; }));
+      return { answer, error };
+    };
+    /** One more contact of the company with a paused enrollment and what the log says about it, oldest first. */
+    const paused = async (t: Setup, name: string | null, pauses: object[], status = "PAUSED") => {
+      const contact = await db.contact.create({ data: { companyId: t.companyId, name: name as string, email: `${randomUUID()}@example.invalid` } });
+      const row = await db.outreachEnrollment.create({ data: { sequenceId: t.sequence.id, contactId: contact.id, status: status as never } });
+      for (const [i, details] of pauses.entries()) {
+        await db.activityLog.create({ data: { tenantId: t.tenantId, actor: "system", action: "outreach.paused", resource: "outreach_enrollment",
+          resourceId: row.id, details, createdAt: new Date(Date.UTC(2026, 11, 1 + i)) } });
+      }
+      return { ...row, email: contact.email };
+    };
+
+    it("names the last reason of each and what may be started again; the started one is gone from the list", async () => {
+      const t = await setup();
+      const lost = await paused(t, "Lost", [{ step: 0, reason: "delivery_uncertain" }, { step: 1, reason: "job_lost" }]);
+      const unsure = await paused(t, "Unsure", [{ step: 0, reason: "job_lost" }, { step: 2, reason: "delivery_uncertain" }]);
+      const silent = await paused(t, "Silent", []);
+      const strange = await paused(t, "Strange", [{ step: "x", reason: "text of somebody" }]);
+      // Only a pause of an enrollment says why it stands still, not what else the log holds under the same id.
+      for (const other of [{ action: "outreach.sent", resource: "outreach_enrollment" }, { action: "outreach.paused", resource: "other" }]) {
+        await db.activityLog.create({ data: { tenantId: t.tenantId, actor: "system", ...other, resourceId: unsure.id, details: { step: 0, reason: "job_lost" } } });
+      }
+      await paused(t, "Active", [{ step: 0, reason: "job_lost" }], "ACTIVE");
+      await paused(t, "Out", [{ step: 0, reason: "job_lost" }], "UNSUBSCRIBED");
+
+      const { answer } = await read(t, { companyId: t.companyId });
+      expect(answer).toMatchObject({ available: true, canResume: true, next: null });
+      expect(new Map(answer.enrollments.map((e: any) => [e.id, e]))).toEqual(new Map([
+        [lost.id, { id: lost.id, sequence: "s", contact: { name: "Lost", email: lost.email }, step: 2, reason: "job_lost", pausedAt: "2026-12-02T00:00:00.000Z", resumable: true }],
+        [unsure.id, { id: unsure.id, sequence: "s", contact: { name: "Unsure", email: unsure.email }, step: 3, reason: "delivery_uncertain", pausedAt: "2026-12-02T00:00:00.000Z", resumable: false }],
+        [silent.id, { id: silent.id, sequence: "s", contact: { name: "Silent", email: silent.email }, step: null, reason: null, pausedAt: null, resumable: false }],
+        [strange.id, { id: strange.id, sequence: "s", contact: { name: "Strange", email: strange.email }, step: null, reason: null, pausedAt: "2026-12-01T00:00:00.000Z", resumable: false }],
+      ]));
+      // `resumable` is what the route takes.
+      for (const e of [unsure, silent, strange]) {
+        expect((await t.post("/enrollments/:id/resume", e.id)).error).toMatchObject({ statusCode: 409, code: "ENROLLMENT_NOT_RESUMABLE" });
+      }
+      enrollments.push(lost.id);
+      expect(await t.post("/enrollments/:id/resume", lost.id)).toMatchObject({ answer: { success: true }, error: undefined });
+      expect((await read(t, { companyId: t.companyId })).answer.enrollments.map((e: any) => e.id)).not.toContain(lost.id);
+    }, 60_000);
+
+    it("every reason the runner and the sweep write is one the list knows", async () => {
+      const { readFileSync } = await import("node:fs");
+      const { PAUSE_REASONS } = await import("../../modules/outreach/paused");
+      const source = readFileSync(new URL("../../modules/outreach/sequence-runner.ts", import.meta.url), "utf8");
+      const written = [...source.matchAll(/return pause\("(\w+)"\)/g)].map((m) => m[1]);
+      expect(written.length).toBeGreaterThan(4);
+      expect([...PAUSE_REASONS].sort()).toEqual([...new Set([...written, "delivery_uncertain", "job_lost"])].sort());
+    });
+
+    it("fifty at a time, newest first, each once", async () => {
+      const t = await setup();
+      const ids: string[] = [];
+      for (let i = 0; i < 51; i++) ids.push((await paused(t, `N${i}`, [])).id);
+      const first = (await read(t, { companyId: t.companyId })).answer;
+      const rest = (await read(t, { companyId: t.companyId, after: first.next })).answer;
+      expect([first.enrollments.length, rest.enrollments.length, rest.next]).toEqual([50, 1, null]);
+      expect([...first.enrollments, ...rest.enrollments].map((e: any) => e.id)).toEqual(ids.sort().reverse());
+    }, 60_000);
+
+    it("only for a member of the company, and only its own", async () => {
+      const [t, other] = [await setup(), await setup()];
+      await paused(t, "Mine", []);
+      await paused(other, "Theirs", []);
+      expect((await read(t, { companyId: other.companyId })).error).toMatchObject({ statusCode: 404 });
+      const beside = await db.company.create({ data: { tenantId: t.tenantId, name: "beside", slug: `beside-${randomUUID()}` } });
+      expect((await read(t, { companyId: beside.id })).error).toMatchObject({ statusCode: 404 });
+      await db.companyMember.create({ data: { tenantId: t.tenantId, companyId: beside.id, userId: t.userId, role: "OWNER" } });
+      expect((await read(t, { companyId: beside.id })).answer.enrollments).toEqual([]);
+      const stranger = await db.user.create({ data: { id: randomUUID(), tenantId: t.tenantId, role: "MEMBER", email: `${randomUUID()}@example.invalid` } });
+      expect((await read(t, { companyId: t.companyId }, { tenantId: t.tenantId, userId: stranger.id })).error).toMatchObject({ statusCode: 404 });
+      expect((await read(t, { companyId: t.companyId })).answer.enrollments).toMatchObject([{ contact: { name: "Mine" } }]);
+      expect((await read(t, {})).error).toBeDefined();
+      // A row in the log of another workspace says nothing here, whatever it points at.
+      const silent = await paused(t, "Silent", []);
+      await db.activityLog.create({ data: { tenantId: other.tenantId, actor: "system", action: "outreach.paused", resource: "outreach_enrollment", resourceId: silent.id, details: { step: 0, reason: "job_lost" } } });
+      expect((await read(t, { companyId: t.companyId })).answer.enrollments).toMatchObject([{ id: silent.id, reason: null, resumable: false }, {}]);
+    }, 60_000);
+
+    it("switched off nothing is read; without mail or the legal texts nothing can be started", async () => {
+      const t = await setup();
+      await paused(t, "Lost", [{ step: 0, reason: "job_lost" }]);
+      const now = async () => (await read(t, { companyId: t.companyId })).answer;
+      vi.stubEnv("OUTBOUND_EMAIL_ENABLED", "false");
+      expect(await now()).toMatchObject({ available: true, canResume: false, enrollments: [{ resumable: true }] });
+      vi.stubEnv("OUTBOUND_EMAIL_ENABLED", "true");
+      vi.stubEnv("OUTBOUND_LEGAL_SENDER_ADDRESS", "");
+      expect(await now()).toMatchObject({ available: true, canResume: false });
+      vi.stubEnv("OUTREACH_SEQUENCES_ENABLED", "false");
+      expect(await now()).toEqual({ available: false, canResume: false, enrollments: [], next: null });
+    }, 60_000);
+  });
+
   it("a card shows the mails as they are sent, and only to the company that has them", async () => {
     const t = await setup([{ order: 0, channel: "EMAIL", template: "One", delayHours: 0 }]);
     const { enrollmentCards } = await import("../../modules/outreach/approval-card");

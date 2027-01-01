@@ -41,6 +41,30 @@ export function paidCallClosedByCap(meta: ToolMeta | undefined, env: NodeJS.Proc
   return !(estimated && meta?.connector && meta.paidBy === "tenant" && !meta.paidExternalCall && cappedConnectorCallsEnabled(env));
 }
 
+/** FREE_CONNECTOR_MARK (default OFF): an administrator can mark an install as free (free-mark.ts). */
+export function freeMarkEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.FREE_CONNECTOR_MARK === "true";
+}
+
+/** Under the provider spend cap the mark is asked for; without the cap it can only be set. */
+export function freeMarkAsked(env: NodeJS.ProcessEnv = process.env): boolean {
+  return freeMarkEnabled(env) && env.PROVIDER_SPEND_CAP === "true";
+}
+
+/**
+ * Is an install closed because nothing says what it costs? Under the provider spend cap an install without a cap runs only when it is
+ * marked as free and has never reported a cost. One with a cap follows the rules for its cap, whatever the mark says. A cap of 0 is no cap:
+ * nobody can set it, it is what a first cost below one cent leaves behind.
+ */
+export function closedWithoutMark(install: { spendCapUsd?: unknown; markedFree?: boolean }, spentUsd: number, env: NodeJS.ProcessEnv = process.env): boolean {
+  return freeMarkAsked(env) && finitePositive(install.spendCapUsd) === null && !(install.markedFree === true && spentUsd === 0);
+}
+
+/** Does an answer say, in either of its two fields, that the call was not free? What nobody can read (a text, a negative) is no proof of free. */
+export function saysItCosts(...metas: (Record<string, unknown> | undefined)[]): boolean {
+  return metas.some(meta => (meta?.costUsd ?? 0) !== 0);
+}
+
 function finitePositive(v: unknown): number | null {
   const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : v && typeof v === "object" ? Number(String(v)) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;

@@ -40,6 +40,17 @@ describe("why a step goes without its connector tools", () => {
     expect(db.create).not.toHaveBeenCalled();
   });
 
+  it("names the tools of a connector without a limit and without the mark, beside what is missing for another reason", async () => {
+    const alone = (await tellWithheld(step(), [], [], ["mcp_pay_send"]))!;
+    expect(alone.person).toBe("This step had to do without these connector tools: send (pay). Under the spending limit a connector without a spend cap of its own "
+      + "is used only when an administrator has marked it as free and it has not reported a cost. The mark is set in the web app under Settings, Integrations.");
+    expect(db.create.mock.calls[0]![0].data.details).toMatchObject({ reasons: ["not_free"], message: alone.person });
+    const both = (await tellWithheld(step(), [tool("mcp_demo_read")], [], ["mcp_pay_send"]))!;
+    expect(both.person).toContain("send (pay)");
+    expect(both.person).toContain("read (demo)");
+    for (const note of [alone, both]) expect(withNote([{ role: "user", content: `do it\n\n${note.agent}` }], null)).toEqual([{ role: "user", content: "do it" }]);
+  });
+
   it("still says it when the reason or the activity log cannot be reached, and says no reason it does not know", async () => {
     db.installs.mockRejectedValue(new Error("down"));
     db.create.mockRejectedValue(new Error("down"));

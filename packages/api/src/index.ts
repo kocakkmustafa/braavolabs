@@ -16,7 +16,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
-import { httpLogRedact } from "./lib/http-log-redact";
+import { httpLogRedact, httpLogSerializers } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { generationCallerGate } from "./modules/media/generation-caller";
@@ -75,6 +75,7 @@ import { slackRouter } from "./modules/slack/router";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.router";
 import { skillsRegistryRouter } from "./modules/skills-registry/skills.router";
 import { consumeBodyParser, skillInstallRouter } from "./modules/skill-install/router";
+import { teamSkillsRouter } from "./modules/team-skills/router";
 import { templatesRouter } from "./modules/templates/templates.router";
 import { benchRouter } from "./modules/bench/bench.router";
 import { benchCompareRouter } from "./modules/bench/bench-compare.router";
@@ -224,6 +225,8 @@ app.use(pinoHttp({
   // serializer or customProps ever adds the body. Headers (authorization,
   // cookies, signatures) are the live risk. See lib/http-log-redact.ts.
   redact: httpLogRedact,
+  // Addresses are written up to their path.
+  serializers: httpLogSerializers,
 }));
 
 // Webhook routers MUST be mounted BEFORE the global JSON parser. They sign
@@ -323,6 +326,8 @@ api.use("/bench/compare", benchCompareRouter);
 api.use("/skills", skillsRegistryRouter);
 // BRA-483 ENT-03: trusted skill install issuer. 404 while SKILL_INSTALL_AUTHORITY is off.
 api.use("/skill-install/v1", skillInstallRouter());
+// EKP-12: skill texts a company shares with its members. 404 while TEAM_SKILLS is off.
+api.use("/team-skills", teamSkillsRouter);
 // Public Braavolabs Bench leaderboard.
 api.use("/bench", benchRouter);
 // Platform-admin-only: close the account of a person under 18. 404 while ACCOUNT_CLOSURE is off.

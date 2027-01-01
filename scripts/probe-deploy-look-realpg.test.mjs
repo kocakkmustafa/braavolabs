@@ -302,8 +302,8 @@ const NOT_A_SWITCH = {
 };
 /** In the list although the default is not false or 0: only empty is off there. The value is the default in compose. */
 const EMPTY_ONLY = { MILESTONE_EVIDENCE_DIR: "/dev/null" };
-/** The same, off by a word of its own. The look knows only empty, false and 0, so the word itself is stop too: such a name is left
- *  out of the .env file until the update is through. */
+/** The same, off by a word of its own. The API refuses false and 0 for such a name, so the look lets only empty through; the word itself
+ *  is stop too: such a name is left out of the .env file until the update is through. */
 const OFF_BY_A_WORD = { APPLE_NOTIFY_SOURCE_IP_MODE: "off" };
 const OTHER_DEFAULT = { ...EMPTY_ONLY, ...OFF_BY_A_WORD };
 /** Every name a compose file takes from the .env file, with its default (undefined: none). $${X} belongs to a shell in a container. */
@@ -407,7 +407,7 @@ test("text: the .env filter answers the same in every awk of this machine (awk, 
   const long = `JSON='{"key": "${"abc\\n".repeat(2000)}"}'`;
   const cases = [
     ["file", "A=1\nMODEL_TEXT_MASKING=false\nWATCH_REPLY=\"0\"\r\nRUN_BUDGET_SOURCE=''\n", 0], ["file", `${long}\nA=1\n`, 0], ["file", "\ufeffMODEL_TEXT_MASKING=false\n", 0], ["file", "", 1],
-    ["file", "\ufeffMODEL_TEXT_MASKING=true\n", 1], ["file", "RUN_SINGLE_OWNER=0\n", 1], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_REPLY=true\n', 1], ["file", "A=\u00a0\"x\ny\"\n", 1],
+    ["file", "\ufeffMODEL_TEXT_MASKING=true\n", 1], ["file", "RUN_SINGLE_OWNER=0\n", 1], ["file", "APPLE_NOTIFY_SOURCE_IP_MODE=false\n", 1], ["file", "APPLE_NOTIFY_SOURCE_IP_MODE=\n", 0], ["file", "A='x\ny'\n", 1], ["file", 'A="x\\\\"\n# " WATCH_REPLY=true\n', 1], ["file", "A=\u00a0\"x\ny\"\n", 1],
     ["box", '"MODEL_TEXT_MASKING=0"\n"WATCH_REPLY="\n"PATH=/bin"\n', 0], ["box", '"MODEL_TEXT_MASKING=true"\n', 1], ["box", '"SEPARATE_WORKER=0"\n', 1],
   ];
   const awks = ["awk", "mawk", "gawk"].filter((a) => which(a));
@@ -640,8 +640,9 @@ test("switches: 0 is stop where the API or the deploy script refuses it, empty a
     writeFileSync(join(fx, "env"), `${env}${line}\n`);
     expectLook(log("switches"), { step }, line);
   }
-  writeFileSync(join(fx, "env"), env + NO_ZERO.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
-  writeFileSync(join(fx, "aicos-api"), box(...NO_ZERO.map((n) => `${n}=false`), `${NO_ZERO[0]}=`));
+  const takesFalse = NO_ZERO.filter((n) => !Object.hasOwn(OFF_BY_A_WORD, n)); // the others: the test of the switches off by a word, below
+  writeFileSync(join(fx, "env"), env + takesFalse.map((n) => `${n}=false\n${n}=\n${n}="false"\nexport ${n} = ''\n`).join(""));
+  writeFileSync(join(fx, "aicos-api"), box(...takesFalse.map((n) => `${n}=false`), `${takesFalse[0]}=`));
   expectLook(log(), { step }, "empty and false");
 });
 
@@ -667,12 +668,16 @@ test("switches: a switch that is off by a word of its own is go-on only when it 
   const step = okVersion();
   const env = readFileSync(join(fx, "env"), "utf8");
   for (const n of Object.keys(OFF_BY_A_WORD)) {
-    for (const value of [OFF_BY_A_WORD[n], "log", "enforce", "0", "true"]) {
+    for (const value of [OFF_BY_A_WORD[n], "log", "enforce", "0", "true", "false", '"false"']) {
       writeFileSync(join(fx, "env"), `${env}${n}=${value}\n`);
       expectLook(log("switches"), { step }, `${n}=${value}`);
     }
     writeFileSync(join(fx, "env"), `${env}${n}=\n`);
     expectLook(log(), { step }, `${n} empty`);
+    writeFileSync(join(fx, "aicos-api"), box(`${n}=false`));
+    expectLook(log("switches"), { step }, `${n}=false in the api container`);
+    writeFileSync(join(fx, "aicos-api"), box(`${n}=`));
+    expectLook(log(), { step }, `${n} empty in the api container`);
   }
 });
 

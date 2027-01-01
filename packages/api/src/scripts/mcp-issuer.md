@@ -26,7 +26,8 @@ modules/marketplace/withheld-tools.ts). All of these limits are deliberate:
 Before the switch goes on, list what it touches (ids and counts, read only):
 `node packages/api/dist/scripts/connector-run-inventory.js --execute`. Schedules, webhooks and open runs are listed by id; pipelines that
 people start by hand are counted only. With MCP_SPEND_PARITY on, a priced connector whose limit is used up is not offered to any run, as
-before, and that is not said. The API and the worker need the same values.
+before, and that is not said. With PROVIDER_SPEND_CAP and FREE_CONNECTOR_MARK on, neither is one without a limit that no administrator
+marked as free; that is said (`not_free`). The API and the worker need the same values.
 
 With the switch on, installing, testing or refreshing a connector that sends a credential works only for the address above.
 
