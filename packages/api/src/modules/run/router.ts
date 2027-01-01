@@ -733,9 +733,10 @@ runRouter.post("/:id/retry", async (req, res, next) => {
 
     const limit = retryLimit(run.jobBudget);
     const tenantScope = { pipeline: { company: { tenantId } } };
+    let read: string[] = []; // KOD-10: as in /resume
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
     // What the undo puts back: as this transaction found the run, not as it was read above.
-    const found: { from: JobState; completedAt: Date | null; pause?: string[]; read?: string[] } = { from: cur, completedAt: run.completedAt };
+    const found: { from: JobState; completedAt: Date | null; pause?: string[] } = { from: cur, completedAt: run.completedAt };
     try {
       await tenantTx(async (tx) => {
         await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
@@ -745,7 +746,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
           throw new RetryConflict(first); // fresh read no longer FAILED/PAUSED, stopped hard, or lost race
         }
         await askForBudget(tx, { tenantId, runId: run.id }, first.from);
-        found.read = await letGo(tx, tenantId, run.id, first.from); // KOD-10
+        read = await letGo(tx, tenantId, run.id, first.from);
         // As in /resume: beside a paused step another one may still be at work.
         found.pause = await leaveToolPause(tx, run.id, tenantId, async (db) => first.from !== "PAUSED" || noStepAtWork(db, run.id, tenantId));
         assertTransitioned(await transitionRun(tx, run.id, "RUNNING", { tenantId, dualWrite: true }), {
@@ -802,7 +803,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       // Geri alma + iade TEK tx'te; iade yalnız retryCount hâlâ bizim artırdığımız değerdeyse (CAS).
       await tenantTx(async (tx) => {
         const reverted = await revertRunAfterEnqueueFailure(tx, run.id, tenantId, found.from, { completedAt: found.completedAt }, found.pause);
-        await holdAgain(tx, tenantId, found.read ?? []);
+        await holdAgain(tx, tenantId, read);
         if (!reverted) return;
         await tx.run.updateMany({ where: { id: run.id, status: toLegacyStatus(found.from), retryCount, ...tenantScope }, data: { retryCount: { decrement: 1 } } });
       }).catch(() => undefined);
