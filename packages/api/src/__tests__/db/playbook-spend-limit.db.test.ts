@@ -39,7 +39,13 @@ async function setup(limitUsd?: number, companyBudgetUsd?: number) {
   const source = await db.run.create({ data: { pipelineId, tenantId, workspaceId: companyId, status: "COMPLETED", trigger: "manual", ownerUserId: owner,
     costUsd: COST, deliveryApprovedAt: new Date(), deliveryApprovedById: owner, ...(limitUsd === undefined ? {} : { jobBudget: { maxUsd: limitUsd, warnRatio: 0.8 } }) } });
   await db.runStep.create({ data: { runId: source.id, agentId: agent.id, stepIndex: 0, name: "Draft", reasoning: "", status: "COMPLETED", promptTokens: 30, completionTokens: 10 } });
-  const saved = await runWithTenant(tenantId, () => capturePlaybook({ tenantId, userId: owner, role: "OWNER" }, { runId: source.id }));
+  const capture = () => runWithTenant(tenantId, () => capturePlaybook({ tenantId, userId: owner, role: "OWNER" }, { runId: source.id }));
+  // Beside other suites PostgreSQL may refuse the serializable save ("Try again"): that answer alone is tried again.
+  const again = (left: number) => (err: { code?: string }): ReturnType<typeof capture> => {
+    if (!left || err.code !== "playbook_capture_busy") throw err;
+    return capture().catch(again(left - 1));
+  };
+  const saved = await capture().catch(again(4));
   const playbook = await db.pipeline.findUniqueOrThrow({ where: { id: saved.pipelineId } });
   const budget = (requested: { maxUsd: number; warnRatio: number } | null) => playbookReplayBudget(playbook, requested, tenantId);
   /** The first step of a new replay, with the allowance the executor gives it. */

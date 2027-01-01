@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Bağlayıcıların maliyeti",
+      "subtitle": "Bağlayıcılar, ajanlarınızın kullandığı dış hizmetlerdir. Bazıları her çağrı için ücret alır ve ilk faturadan önce bunu gösteren bir şey yoktur.",
+      "askedOn": "Harcama sınırı açık: Kendi sınırı olmayan bir bağlayıcı, yalnızca bir yönetici onu ücretsiz olarak işaretlediyse kullanılır.",
+      "askedOff": "Harcama sınırı henüz açık değil. Açıldığında, kendi sınırı olmayan bir bağlayıcı yalnızca bir yönetici onu ücretsiz olarak işaretlediyse kullanılır.",
+      "limited": "Kendi sınırı: {limit}",
+      "billed": "Sınırı yok ve daha önce maliyet bildirdi ya da maliyeti okunamıyor. Bir sınırla yeniden bağlandığında kullanılabilir.",
+      "free": "Ücretsiz olarak işaretli",
+      "unmarked": "Sınırı yok ve ücretsiz olarak işaretli değil",
+      "closed": "Şu anda kullanılmıyor.",
+      "sure": "Yalnızca arkasındaki hizmet hiçbir çağrı için ücret almıyorsa işaretleyin. Aldığı ücret harcama sınırınıza sayılmaz.",
+      "mark": "Ücretsiz işaretle",
+      "confirm": "Evet, ücretsiz",
+      "unmark": "İşareti kaldır",
+      "cancel": "Vazgeç",
+      "marked": "{name} ücretsiz olarak işaretlendi.",
+      "markGone": "{name} artık ücretsiz olarak işaretli değil.",
+      "loadFailed": "Bağlayıcıların maliyeti yüklenemedi.",
+      "retry": "Yeniden dene",
+      "errChanged": "Bu bağlayıcı bu arada değişti. Kontrol edip yeniden deneyin.",
+      "errCosts": "Sınırı olan ya da maliyet bildirmiş bir bağlayıcı ücretsiz olarak işaretlenemez."
+    },
     "egress": {
       "title": "Onaylı adresler",
       "subtitle": "Kendi ayarlarınızın bağlanabileceği web adresleri; örneğin özel model, giriş sağlayıcısı veya bağlayıcı.",
@@ -971,6 +993,7 @@
       "loading": "Yükleniyor…",
       "making": "Video hâlâ hazırlanıyor.",
       "failed": "Bu video hazırlanamadı ya da alınamadı.",
+      "tooLarge": "Video hazırlandı ama burada saklanamayacak kadar büyük (en çok 16 MB).",
       "gone": "Bu dosya artık burada saklanmıyor.",
       "error": "Dosya yüklenemedi.",
       "save": "Kaydet"
@@ -4140,6 +4163,7 @@
       "stoppedAfterWork": "Bu iş durduruldu. Yapılmış olanlar geçerli kalır ve ücretli olmuş olabilir. Çalıştırmayı yeniden başlatmak bazı bölümleri ikinci kez yapabilir.",
       "paidBefore": "Bundan önce yapılanlar ücretli olmuş olabilir.",
       "connectorGone": "Bu bağlayıcı kapatıldığı ya da artık bir harcama sınırı olmadığı için bu işlem yapılmadı. Pazar yeri ayarlarından kontrol edin.",
+      "connectorNotFree": "Bu bağlayıcının harcama sınırı yok ve ücretsiz olarak işaretli değil, bu yüzden bu işlem yapılmadı. Bir yönetici onu Ayarlar, Entegrasyonlar bölümünden işaretleyebilir.",
       "handoff": "Kararınız kaydedildi, ancak devir tamamlanmadı. Çalıştırmayı yeniden başlatmadan önce durumuna bakın.",
       "stoppedAnswer": "Daha önce sorulan modelin yanıtı",
       "stoppedAnswerNote": "İş, sonraki model yanıt vermeden durduruldu. Bu yalnızca daha önce sorulan bir modelin yanıtıdır. Eksik ya da yanlış olabilir ve ücretli olmuş olabilir.",

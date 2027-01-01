@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Biaya konektor",
+      "subtitle": "Konektor adalah layanan luar yang dipakai agen Anda. Sebagian menagih setiap panggilan, dan tidak ada yang menunjukkannya sebelum tagihan pertama.",
+      "askedOn": "Batas pengeluaran aktif: konektor tanpa batasnya sendiri hanya dipakai jika administrator telah menandainya sebagai gratis.",
+      "askedOff": "Batas pengeluaran belum aktif. Setelah aktif, konektor tanpa batasnya sendiri hanya dipakai jika administrator telah menandainya sebagai gratis.",
+      "limited": "Batas sendiri: {limit}",
+      "billed": "Tanpa batas, dan sudah pernah melaporkan biaya atau biayanya tidak dapat dibaca. Bisa dipakai setelah dihubungkan lagi dengan batas.",
+      "free": "Ditandai gratis",
+      "unmarked": "Tanpa batas dan tidak ditandai gratis",
+      "closed": "Saat ini tidak dipakai.",
+      "sure": "Tandai hanya jika layanan di baliknya tidak pernah menagih panggilan. Yang ditagihnya tidak akan dihitung dalam batas pengeluaran Anda.",
+      "mark": "Tandai gratis",
+      "confirm": "Ya, tidak ada biaya",
+      "unmark": "Hapus tanda",
+      "cancel": "Batal",
+      "marked": "{name} ditandai gratis.",
+      "markGone": "{name} tidak lagi ditandai gratis.",
+      "loadFailed": "Biaya konektor tidak dapat dimuat.",
+      "retry": "Coba lagi",
+      "errChanged": "Konektor ini berubah sementara itu. Periksa lalu coba lagi.",
+      "errCosts": "Konektor yang memiliki batas atau biaya yang dilaporkan tidak dapat ditandai gratis."
+    },
     "egress": {
       "title": "Tujuan yang disetujui",
       "subtitle": "Alamat web yang boleh dihubungi oleh pengaturan Anda sendiri, seperti model khusus, penyedia masuk, atau konektor.",
@@ -971,6 +993,7 @@
       "loading": "Memuat…",
       "making": "Video masih dibuat.",
       "failed": "Video ini tidak dapat dibuat atau diambil.",
+      "tooLarge": "Video sudah dibuat, tetapi terlalu besar untuk disimpan di sini (maksimal 16 MB).",
       "gone": "Berkas ini sudah tidak disimpan di sini.",
       "error": "Berkas tidak dapat dimuat.",
       "save": "Simpan"
@@ -4140,6 +4163,7 @@
       "stoppedAfterWork": "Ini dihentikan. Yang sudah dilakukan tetap berlaku dan mungkin sudah menimbulkan biaya. Memulai proses lagi dapat mengulang sebagian pekerjaan.",
       "paidBefore": "Yang berjalan sebelumnya mungkin sudah menimbulkan biaya.",
       "connectorGone": "Konektor ini dimatikan atau tidak lagi memiliki batas pengeluaran, jadi tindakan ini tidak dijalankan. Periksa di pengaturan marketplace.",
+      "connectorNotFree": "Konektor ini tidak memiliki batas pengeluaran dan tidak ditandai gratis, jadi tindakan ini tidak dijalankan. Administrator dapat menandainya di Pengaturan, Integrasi.",
       "handoff": "Keputusan Anda disimpan, tetapi pengambilalihan tidak selesai. Lihat status proses sebelum memulainya lagi.",
       "stoppedAnswer": "Jawaban dari model sebelumnya",
       "stoppedAnswerNote": "Pekerjaan dihentikan sebelum model berikutnya menjawab. Ini hanya jawaban dari model yang ditanya sebelumnya. Jawaban ini bisa tidak lengkap atau salah, dan mungkin sudah menimbulkan biaya.",

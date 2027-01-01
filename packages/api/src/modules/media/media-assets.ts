@@ -19,6 +19,8 @@ const isMp3 = (b: Buffer) => b.subarray(0, 3).toString("latin1") === "ID3" || (b
 /** The type of a row whose video is still being made (then `;next=` and the time of the next look), and of one that will not come. Their bytes are the provider's task id, never sent. */
 export const VIDEO_WAITING = "application/x-video-waiting";
 export const VIDEO_FAILED = "application/x-video-failed";
+/** One that was made, and is larger than can be kept here. */
+export const VIDEO_TOO_LARGE = "application/x-video-too-large";
 
 export interface Owner { tenantId: string; companyId: string }
 export interface KeptMedia { mediaId: string; mime: string; sizeBytes: number; expiresAt: Date }
@@ -41,6 +43,14 @@ export async function keptPicture({ tenantId, companyId }: Owner, mediaId: strin
     where: { id: mediaId, tenantId, companyId, mime: "image/jpeg", expiresAt: { gt: new Date() } }, select: { bytes: true },
   }));
   return row && Buffer.from(row.bytes).toString("base64");
+}
+
+/** The size in bytes of what `keptPicture` would answer. */
+export async function keptPictureSize({ tenantId, companyId }: Owner, mediaId: string): Promise<number | null> {
+  const row = await runWithTenant(tenantId, async () => await prisma.mediaAsset.findFirst({
+    where: { id: mediaId, tenantId, companyId, mime: "image/jpeg", expiresAt: { gt: new Date() } }, select: { sizeBytes: true },
+  }));
+  return row && row.sizeBytes;
 }
 
 /** Whether a post of this company may carry it: a kept picture, or a video that is there or on its way. */
@@ -74,6 +84,8 @@ export async function openMediaAsset(req: Request, res: Response, next: NextFunc
     if (!asset) throw new AppError(404, "Media not found");
     if (asset.mime.startsWith(VIDEO_WAITING)) throw new AppError(409, "The video is still being made.", undefined, "MEDIA_NOT_READY");
     if (asset.mime === VIDEO_FAILED) throw new AppError(410, "The video could not be made or fetched.", undefined, "MEDIA_FAILED");
+    // The same code, so that every client knows that it will not come; `reason` is for one that can say why.
+    if (asset.mime === VIDEO_TOO_LARGE) throw new AppError(410, "The video was made, but it is larger than can be kept here (16 MB).", { reason: "TOO_LARGE" }, "MEDIA_FAILED");
     res.set({ "Content-Type": asset.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store", "Content-Disposition": "inline" });
     res.end(Buffer.from(asset.bytes));
   } catch (err) { next(err); }

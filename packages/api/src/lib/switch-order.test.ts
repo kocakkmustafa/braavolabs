@@ -45,10 +45,16 @@ describe("switches that only work together", () => {
   });
 
   it("names each switch the capped connector calls miss", () => {
-    const all = { CAPPED_CONNECTOR_CALLS: "true", PROVIDER_SPEND_CAP: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true" };
+    const all = { CAPPED_CONNECTOR_CALLS: "true", PROVIDER_SPEND_CAP: "true", MCP_SPEND_PARITY: "true", EXACT_ACTION_APPROVAL: "true", FREE_CONNECTOR_MARK: "true" };
     expect(switchOrderNotes(all)).toEqual([]);
     expect(switchOrderNotes({ ...all, MCP_SPEND_PARITY: "false" })).toEqual([expect.stringMatching(/^CAPPED_CONNECTOR_CALLS is on and MCP_SPEND_PARITY is off: /)]);
-    expect(switchOrderNotes({ CAPPED_CONNECTOR_CALLS: "true" })).toHaveLength(3);
+    expect(switchOrderNotes({ ...all, FREE_CONNECTOR_MARK: "false" })).toEqual([expect.stringMatching(/^CAPPED_CONNECTOR_CALLS is on and FREE_CONNECTOR_MARK is off: .* not counted/)]);
+    expect(switchOrderNotes({ CAPPED_CONNECTOR_CALLS: "true" })).toHaveLength(4);
+  });
+
+  it("says that without the spend cap the mark as free is only collected", () => {
+    expect(switchOrderNotes({ FREE_CONNECTOR_MARK: "true" })).toEqual([expect.stringMatching(/^FREE_CONNECTOR_MARK is on and PROVIDER_SPEND_CAP is off: /)]);
+    expect(switchOrderNotes({ FREE_CONNECTOR_MARK: "true", PROVIDER_SPEND_CAP: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
   });
 
   it("says that the local model at a limit needs the limit", () => {

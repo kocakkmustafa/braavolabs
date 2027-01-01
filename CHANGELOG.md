@@ -97,6 +97,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **A company shares skill texts with its members.** `/api/v1/team-skills`: every member of the company lists and reads the
+  shared texts (one `SKILL.md` per name, 64 KB at most, 200 per company); an owner or administrator of the workspace who is a
+  member shares, replaces and removes them. Sharing takes a preview first, with what the automatic look found and what would be
+  replaced, and only a yes to exactly that stores the text; somebody else's change in between is never written over. Nothing
+  installs or runs a text. Behind `TEAM_SKILLS` (OFF: no route answers). One migration.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
@@ -117,7 +123,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
   with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
   exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
-  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come, with `details.reason` `TOO_LARGE` for a finished one
+  of more than 16 MB; the page says so in words. A file that the call cannot use is refused before an approval is asked. The policy of the signed-in pages allows
   `blob:` for pictures and media. The tools stay closed for every plan. No migration.
 
 - **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
@@ -151,18 +158,23 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
-- **A second model can read a finished step** (KOD-10). With `SECOND_MODEL_READ` a workflow step or an agent names
-  a second model and whether the run waits for a person. When the step is done that model gets the task and the
-  result and answers `ok` or `risky` with a reason; the web shows it beside the step as an opinion, never as a proof or
-  an approval. It is one more paid call inside the step's cap, the run's cap and every limit: where there is no room, or the
-  answer has another form, the step says "not read" and why. `GET /runs/:id` answers `secondRead` for a step and for the
-  run, `GET /companies/:id/second-readers` the models to choose from, and a save refuses the model that does the work
-  itself. OFF by default. No migration. See `packages/api/src/modules/pipeline/second-read.md`.
+- **An administrator says which connectors cost nothing.** The web settings list the connected tools and what each may
+  cost; one that never bills is marked as free there. Under the spending limit a connector without a limit of its own is
+  used only with that mark, and the step says which tools were left out. Connecting again, other tools after a refresh
+  or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
+  `packages/api/src/modules/marketplace/connector-spend.md`.
 
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
   computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
+
+- **A stopped run starts no further tool.** Before each tool the server reads from the database whether the run was
+  paused, cancelled or ended by a hard stop, whichever process wrote it: for free and paid tools, for tools with an
+  approval, for the steps of a manager and for a repeated step, whatever the switches say. A call that is not started
+  costs nothing and opens no card, and a step or a manager whose action was not started does not end as done. After a
+  pause the model may ask for the call again; was its approval already used in the last moment, a person is asked anew. With
+  the local program a step that has begun to act finishes before a pause takes effect. No migration.
 
 - **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
   `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the
@@ -170,6 +182,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `GET /api/v1/media/assets/:id`; the agent gets its id. `generate_video` asks Runway for `gen4_turbo`, 2 to 10 seconds, and needs
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
+
+- **A second model can read a finished step** (KOD-10). With `SECOND_MODEL_READ` a workflow step or an agent names
+  a second model and whether the run waits for a person. When the step is done that model gets the task and the
+  result and answers `ok` or `risky` with a reason; the web shows it beside the step as an opinion, never as a proof or
+  an approval. It is one more paid call inside the step's cap, the run's cap and every limit: where there is no room, or the
+  answer has another form, the step says "not read" and why. `GET /runs/:id` answers `secondRead` for a step and for the
+  run, `GET /companies/:id/second-readers` the models to choose from, and a save refuses the model that does the work
+  itself. OFF by default. No migration. See `packages/api/src/modules/pipeline/second-read.md`.
 
 - **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
   The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the

@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Quanto os conectores podem custar",
+      "subtitle": "Conectores são serviços externos que seus agentes usam. Alguns cobram por chamada, e nada mostra isso antes da primeira fatura.",
+      "askedOn": "O limite de gastos está ativado: um conector sem limite próprio só é usado se um administrador o marcou como gratuito.",
+      "askedOff": "O limite de gastos ainda não está ativado. Quando estiver, um conector sem limite próprio só será usado se um administrador o marcou como gratuito.",
+      "limited": "Limite próprio: {limit}",
+      "billed": "Sem limite, e já informou um custo ou seu custo não pode ser lido. Poderá ser usado quando for conectado de novo com um limite.",
+      "free": "Marcado como gratuito",
+      "unmarked": "Sem limite e não marcado como gratuito",
+      "closed": "Não está em uso no momento.",
+      "sure": "Marque somente se o serviço por trás dele nunca cobra por uma chamada. O que ele cobrar não contaria no seu limite de gastos.",
+      "mark": "Marcar como gratuito",
+      "confirm": "Sim, não custa nada",
+      "unmark": "Remover marca",
+      "cancel": "Cancelar",
+      "marked": "{name} está marcado como gratuito.",
+      "markGone": "{name} não está mais marcado como gratuito.",
+      "loadFailed": "Não foi possível carregar quanto os conectores podem custar.",
+      "retry": "Tentar novamente",
+      "errChanged": "Este conector foi alterado nesse meio-tempo. Confira e tente novamente.",
+      "errCosts": "Um conector com limite ou com um custo informado não pode ser marcado como gratuito."
+    },
     "egress": {
       "title": "Destinos aprovados",
       "subtitle": "Endereços da web que suas próprias configurações podem acessar, como um modelo personalizado, provedor de login ou conector.",
@@ -971,6 +993,7 @@
       "loading": "Carregando…",
       "making": "O vídeo ainda está sendo criado.",
       "failed": "Não foi possível criar ou obter este vídeo.",
+      "tooLarge": "O vídeo foi criado, mas é grande demais para ser guardado aqui (no máximo 16 MB).",
       "gone": "Este arquivo não está mais guardado aqui.",
       "error": "Não foi possível carregar o arquivo.",
       "save": "Salvar"
@@ -4140,6 +4163,7 @@
       "stoppedAfterWork": "Isto foi interrompido. O que já estava feito continua feito e pode ter custado dinheiro. Iniciar a execução de novo pode repetir algumas partes.",
       "paidBefore": "O que foi executado antes pode ter custado dinheiro.",
       "connectorGone": "Este conector foi desativado ou não tem mais um teto de gastos, por isso esta ação não foi executada. Confira-o nas configurações do marketplace.",
+      "connectorNotFree": "Este conector não tem limite de gastos e não está marcado como gratuito, por isso esta ação não foi executada. Um administrador pode marcá-lo em Configurações, Integrações.",
       "handoff": "Sua decisão foi salva, mas a transferência não foi concluída. Veja o estado da execução antes de iniciá-la de novo.",
       "stoppedAnswer": "Resposta de um modelo anterior",
       "stoppedAnswerNote": "O trabalho foi interrompido antes que outro modelo respondesse. Esta é apenas a resposta de um modelo consultado antes. Ela pode estar incompleta ou errada e pode ter custado dinheiro.",

@@ -86,7 +86,7 @@ export const FIXED: Record<Name, Partial<Record<Mode, string[]>>> = {
   handoff: {
     plain: ["lost: Run.updateMany (1)", "kept: ActivityLog.create (5)"],
     exact: ["lost: Run.updateMany (1)", "kept: ActivityLog.create (5)"],
-    owner: ["lost: raw update runs (1)", "kept: RunStep.updateMany (9)", "kept: RunStep.updateMany (10)", "lost: RunStep.update (2)", "kept: raw update runs (15)"],
+    owner: ["lost: raw update runs (1)", "kept: RunStep.updateMany (9)", "kept: RunStep.updateMany (10)", "lost: RunStep.update (2)", "kept: raw update runs (17)"],
   },
   refusedAfterHandoff: {
     plain: ["lost: Run.updateMany (1)", "kept: HandoffLedger.update (2)", "lost: Run.update (2)", "kept: Run.update (2)", "lost: Run.updateMany (3)",
@@ -94,7 +94,7 @@ export const FIXED: Record<Name, Partial<Record<Mode, string[]>>> = {
     exact: ["lost: Run.updateMany (1)", "kept: HandoffLedger.update (2)", "lost: Run.update (2)", "kept: Run.update (2)", "lost: Run.updateMany, JobReceipt.create (1)",
       "kept: ActivityLog.create (3)"],
     owner: ["lost: raw update runs (1)", "kept: HandoffLedger.update (2)", "lost: Run.updateMany (7)", "kept: Run.updateMany (7)", "lost: Run.updateMany, JobReceipt.create (1)",
-      "kept: raw update runs (13)"],
+      "kept: raw update runs (12)"],
   },
   pause: {
     plain: ["no break", "lost: Run.updateMany (1)", "lost: ActivityLog.create (1)", "kept: ActivityLog.create (1)", "kept: Run.update (1)", "kept: RunStep.update (2)",

@@ -35,7 +35,7 @@ vi.mock("../../lib/db", () => ({
     externalConnection: { findFirst: connFindFirst },
     tenantConnector: { findFirst: tcFindFirst, findMany: tcFindMany },
     toolCall: { create: toolCallCreate, count: tcCountFn },
-    run: { count: runCountFn },
+    run: { count: runCountFn, findFirst: async () => ({ status: "RUNNING" }) },
     draft: { count: draftCountFn, findFirst: draftFindFirst },
     runStep: { count: stepCountFn },
     approval: { create: vi.fn() },

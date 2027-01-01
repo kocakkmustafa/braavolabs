@@ -346,6 +346,9 @@ const envShape = z.object({
   // MAL-11: which company may use which models, as JSON (services/team-model-policy.md). Unset = no policy. Any other value that does not
   // parse, also an empty one, refuses every model call; the boot goes on so that the rest of the API stays up. Read from process.env per call.
   TEAM_MODEL_POLICIES: z.string().optional(),
+  // Under PROVIDER_SPEND_CAP a connector without a spend cap of its own runs only when an administrator marked it as free
+  // (modules/marketplace/free-mark.ts). Default OFF; read from process.env per call, declared here so a mistyped value stops the boot.
+  FREE_CONNECTOR_MARK: z.enum(["true", "false", ""]).optional(),
   // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
   // it on only when every process runs a release that reads that table.
   CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
@@ -426,6 +429,7 @@ const envShape = z.object({
   MEMORY_CAPTURE_ASK: z.string().optional(), // SOH-06: only "true" is ON (memory/options.ts)
   MEMORY_IN_PROMPT: z.string().optional(), // SOH-06: only "true" is ON (memory/prompt-memory.ts)
   MEMORY_ROLE_LIMIT: z.string().optional(), // SOH-08: only "true" is ON (memory/role-limit.ts)
+  TEAM_SKILLS: z.enum(["true", "false", ""]).optional(), // EKP-12: only "true" is ON (team-skills/router.ts)
   APPROVALS_WAIT: z.string().optional(), // OTO-02, same rule (approval/wait-switch.ts)
   EXTERNAL_TARGET_LIST: z.string().optional(), // OTO-03, same rule (external/agent-targets.ts)
   MODEL_TEXT_MASKING: z.string().optional(), // EK1-06: only "true" is ON (lib/personal-data.ts)

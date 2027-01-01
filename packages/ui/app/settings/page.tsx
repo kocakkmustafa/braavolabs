@@ -21,6 +21,7 @@ import { settingsTabFromSearch } from "../../lib/settingsTab";
 import { openBillingPortal } from "../../lib/billing-portal";
 import { useToast } from "../../components/Toast";
 import EgressRulesCard from "../../components/EgressRulesCard";
+import ConnectorCostCard from "../../components/ConnectorCostCard";
 import SecondStepCard from "../../components/SecondStepCard";
 import CrashReportsCard from "../../components/CrashReportsCard";
 import SignOutEverywhereCard from "../../components/SignOutEverywhereCard";
@@ -1025,6 +1026,7 @@ function SettingsContent() {
                 )}
               </ForgeSection>
             )}
+            {active === "integrations" && token && <ConnectorCostCard token={token} />}
 
             {/* ── Governance ── */}
             {active === "governance" && (
