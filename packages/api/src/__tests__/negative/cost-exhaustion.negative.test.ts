@@ -51,6 +51,7 @@ beforeEach(() => {
   decrypt.mockReturnValue(JSON.stringify({ apiKey: "k" }));
   callTool.mockResolvedValue({ content: [] });
   activityCreate.mockResolvedValue({});
+  runFindUnique.mockResolvedValue({ status: "RUNNING" });
 });
 
 describe("connector spend cap", () => {
