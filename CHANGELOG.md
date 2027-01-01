@@ -106,6 +106,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **White space at the end of the database address is ignored.** The API drops it from `DATABASE_URL`. No migration.
+
 - **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
   roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
   to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
