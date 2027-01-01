@@ -389,12 +389,12 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
       const bound = env.RLS_BIND_SYSTEM_SCOPE;
       const { anna, id } = await goesOn();
       const mine = new Date(later());
-      const since = new Date();
+      const sent = notice(id);
       let said: ReturnType<typeof report>;
       env.RLS_BIND_SYSTEM_SCOPE = true;
       await db.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM mobile_subscriptions WHERE tenant_id = ${anna.tenantId} FOR UPDATE`;
-        said = report("apple", id);
+        said = deliver(sent);
         await vi.waitFor(async () => {
           const [{ waiting }] = await db.$queryRaw<[{ waiting: boolean }]>`SELECT EXISTS (SELECT 1 FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%UPDATE%mobile_subscriptions%') AS waiting`;
@@ -403,7 +403,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a store purchase and
         await tx.mobileSubscription.updateMany({ where: { tenantId: anna.tenantId }, data: { status: "active", expiresAt: mine } });
       }, { timeout: 20_000 });
       expect((await said!.finally(() => { env.RLS_BIND_SYSTEM_SCOPE = bound; })).status).toBe(503);
-      expect(await db.iapWebhookDelivery.findMany({ where: { createdAt: { gte: since } }, select: { status: true, failureCode: true } }))
+      // Only its own delivery: other suites send theirs into the same database at the same time.
+      const { notificationUUID } = JSON.parse(Buffer.from(sent.signedPayload.split(".")[1]!, "base64url").toString());
+      expect(await db.iapWebhookDelivery.findMany({ where: { provider: "apple", deliveryId: notificationUUID }, select: { status: true, failureCode: true } }))
         .toEqual(reliable ? [{ status: "RETRYABLE", failureCode: "APPLE_PERSISTENCE_FAILED" }] : []);
       expect(await has(anna)).toMatchObject({ rows: [{ status: "active", expiresAt: mine, autoRenew: true }], events: ["purchase"] });
     });
