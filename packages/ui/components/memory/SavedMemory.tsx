@@ -1,7 +1,7 @@
 "use client";
 /** SOH-07: the saved entries of a company, one of them in full, a correction of it and the way back. Server: modules/memory/edit.ts. */
 import { useEffect, useRef, useState } from "react";
-import { changed, type EditView, type Outcome } from "../../lib/agent-memory/edit";
+import { changed, type EditAction, type EditView, type Outcome } from "../../lib/agent-memory/edit";
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
 import { savedReader, type SavedView } from "../../lib/agent-memory/reader";
 import { LIMIT, visible, type Entry } from "../../lib/agent-memory/shape";
@@ -28,8 +28,13 @@ function Draft({ entry, editor, kept, keep }: { entry: Entry; editor: Extract<Ed
   </>;
 }
 
-function Editor({ entry, editor, ...draft }: { entry: Entry; editor: EditView } & Kept) {
+/** What ends with the entry closed. */
+const CLOSES: readonly EditAction[] = ["UNDO", "APPROVE", "REJECT"];
+
+/** `wait`: the choice of its roles beside it is open. A decision closes the entry, and the choice would be gone with it. */
+function Editor({ entry, editor, wait, ...draft }: { entry: Entry; editor: EditView; wait: boolean } & Kept) {
   const t = useMemoryText();
+  const held = wait && (editor.stage === "pending" || editor.stage === "review" || (editor.stage === "confirm" && CLOSES.includes(editor.action)));
   if (editor.stage === "draft") return <Draft entry={entry} editor={editor} {...draft} />;
   if (editor.stage === "busy") return <p role="status" className="bv-caption">{t("loading")}</p>;
   return <>
@@ -37,20 +42,21 @@ function Editor({ entry, editor, ...draft }: { entry: Entry; editor: EditView } 
     <Exact text={editor.content} />
     {editor.stage === "pending" && <Row>
       <Action primary onClick={editor.review}>{t("reviewEdit")}</Action>
-      <Action onClick={editor.withdraw}>{t("withdraw")}</Action>
+      <Action disabled={held} onClick={editor.withdraw}>{t("withdraw")}</Action>
     </Row>}
     {editor.stage === "review" && <Row>
-      <Action primary onClick={() => editor.choose("APPROVE")}>{t("replace")}</Action>
-      <Action onClick={() => editor.choose("REJECT")}>{t("rejectEdit")}</Action>
-      <Action onClick={editor.withdraw}>{t("withdraw")}</Action>
+      <Action primary disabled={held} onClick={() => editor.choose("APPROVE")}>{t("replace")}</Action>
+      <Action disabled={held} onClick={() => editor.choose("REJECT")}>{t("rejectEdit")}</Action>
+      <Action disabled={held} onClick={editor.withdraw}>{t("withdraw")}</Action>
     </Row>}
     {editor.stage === "confirm" && <>
       <p className="bv-body">{t("confirmChoice")}</p>
       <Row>
-        <Action primary onClick={editor.confirm}>{t(ACTIONS[editor.action])}</Action>
+        <Action primary disabled={held} onClick={editor.confirm}>{t(ACTIONS[editor.action])}</Action>
         <Action onClick={editor.cancel}>{t("cancel")}</Action>
       </Row>
     </>}
+    {held && <p role="status" className="bv-caption" data-testid="roles-first">{t("rolesOpen")}</p>}
   </>;
 }
 
@@ -62,6 +68,8 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
 }) {
   const t = useMemoryText();
   const [view, setView] = useState<SavedView>({ state: "loading" });
+  /** The entry whose choice of roles is open. */
+  const [choosing, setChoosing] = useState<string | null>(null);
   const reader = useRef<ReturnType<typeof savedReader> | null>(null);
   const shown = useRef(view);
   shown.current = view;
@@ -112,9 +120,10 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
       {view.state === "detail" && <>
         <About entry={view.entry} />
         <Exact text={view.entry.content} />
-        {view.editor && <Editor key={view.entry.id} entry={view.entry} editor={view.editor}
+        {view.editor && <Editor key={view.entry.id} entry={view.entry} editor={view.editor} wait={roles && choosing === view.entry.id}
           kept={drafts.current.get(view.entry.id) ?? view.entry.content} keep={text => { drafts.current.set(view.entry.id, text); }} />}
-        {roles && <EntryRoles key={`roles-${view.entry.id}`} connection={connection} companyId={companyId} id={view.entry.id} />}
+        {roles && <EntryRoles key={`roles-${view.entry.id}`} connection={connection} companyId={companyId} id={view.entry.id}
+          closed={view.editor?.stage === "busy"} onUndecided={open => setChoosing(open ? view.entry.id : null)} />}
         {back}
       </>}
     </Section>

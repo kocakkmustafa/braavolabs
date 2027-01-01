@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Lo que pueden costar los conectores",
+      "subtitle": "Los conectores son servicios externos que usan tus agentes. Algunos cobran cada llamada, y nada lo muestra antes de la primera factura.",
+      "askedOn": "El límite de gasto está activado: un conector sin límite propio solo se usa si un administrador lo marcó como gratuito.",
+      "askedOff": "El límite de gasto todavía no está activado. Cuando lo esté, un conector sin límite propio solo se usará si un administrador lo marcó como gratuito.",
+      "limited": "Límite propio: {limit}",
+      "billed": "Sin límite, y ya informó un costo o su costo no se puede leer. Se podrá usar cuando se vuelva a conectar con un límite.",
+      "free": "Marcado como gratuito",
+      "unmarked": "Sin límite y sin marcar como gratuito",
+      "closed": "Por ahora no se usa.",
+      "sure": "Márcalo solo si el servicio que está detrás nunca cobra por una llamada. Lo que cobre no contaría para tu límite de gasto.",
+      "mark": "Marcar como gratuito",
+      "confirm": "Sí, no cuesta nada",
+      "unmark": "Quitar la marca",
+      "cancel": "Cancelar",
+      "marked": "{name} está marcado como gratuito.",
+      "markGone": "{name} ya no está marcado como gratuito.",
+      "loadFailed": "No se pudo cargar lo que pueden costar los conectores.",
+      "retry": "Reintentar",
+      "errChanged": "Este conector cambió mientras tanto. Revísalo e inténtalo de nuevo.",
+      "errCosts": "Un conector con límite o con un costo informado no se puede marcar como gratuito."
+    },
     "egress": {
       "title": "Destinos aprobados",
       "subtitle": "Direcciones web con las que se pueden comunicar tus propias configuraciones, como un modelo personalizado, un proveedor de inicio de sesión o un conector.",
@@ -971,6 +993,7 @@
       "loading": "Cargando…",
       "making": "El video todavía se está creando.",
       "failed": "No se pudo crear u obtener este video.",
+      "tooLarge": "El video se creó, pero es demasiado grande para guardarse aquí (16 MB como máximo).",
       "gone": "Este archivo ya no se guarda aquí.",
       "error": "No se pudo cargar el archivo.",
       "save": "Guardar"
@@ -1267,6 +1290,7 @@
       "rolesSave": "Guardar esta elección",
       "rolesSaved": "Se guardó. Se aplica a partir de ahora; un paso que ya tiene la entrada la conserva.",
       "rolesFirst": "La elección de roles de los agentes de arriba sigue abierta. Termínala primero; después podrás permitir su uso en respuestas.",
+      "rolesOpen": "La elección de roles de los agentes sigue abierta. Primero guárdala o cancélala.",
       "write": "Anotar algo",
       "writeHelp": "Tu texto espera una revisión antes de contar como guardado. No escribas contraseñas ni claves.",
       "type": "Tipo",
@@ -1285,6 +1309,7 @@
       "askUntil": "Permitido hasta las {time}",
       "askUsed": "Usado. Se conservó una entrada.",
       "askExpired": "El tiempo terminó. No se conservó nada.",
+      "askOver": "Ya no hay nada que preguntar sobre esta ejecución.",
       "askFailed": "No se completó. Mira el estado y elige de nuevo.",
       "asks": {
         "store_memory_SEMANTIC": "Un dato",
@@ -1344,6 +1369,34 @@
       "noContacts": "Aún no hay contactos.",
       "dealPipeline": "Embudo de ventas",
       "back": "Atrás"
+    },
+    "outreachPaused": {
+      "title": "Secuencias de correo detenidas",
+      "help": "Estos contactos ya no reciben correos de la secuencia.",
+      "step": "Paso {n}",
+      "since": "detenida el {when}",
+      "noName": "Contacto sin nombre",
+      "resume": "Volver a iniciar",
+      "starting": "Iniciando…",
+      "resumeHelp": "Si la vuelves a iniciar, el siguiente correo puede salir de inmediato.",
+      "notNow": "Se podrá volver a iniciar cuando el envío de correos esté activado.",
+      "started": "La secuencia para {name} se volvió a iniciar.",
+      "gone": "La secuencia para {name} ya no está detenida.",
+      "failed": "No se pudo volver a iniciar la secuencia.",
+      "loadFailed": "No se pudieron cargar las secuencias de correo detenidas.",
+      "retry": "Reintentar",
+      "more": "Mostrar más",
+      "reason": {
+        "job_lost": "El siguiente correo tenía más de un día de retraso, por eso no se envió.",
+        "delivery_uncertain": "No es seguro que el último correo se haya enviado, por eso no sale nada más.",
+        "consent_not_recorded": "No hay registro de que este contacto haya aceptado recibir correos.",
+        "contact_without_email": "El contacto no tiene dirección de correo.",
+        "address_changed": "La dirección del contacto cambió desde que aceptó recibir correos.",
+        "company_not_active": "La empresa no estaba activa.",
+        "steps_unreadable": "No se pudieron leer los pasos de la secuencia.",
+        "account_closed": "El espacio de trabajo no tenía ninguna cuenta abierta.",
+        "unknown": "No se registró ningún motivo."
+      }
     },
     "companyNew": {
       "errDescribe": "Describe tu idea de empresa antes de continuar.",
@@ -4063,6 +4116,7 @@
       "stoppedAfterWork": "Esto se detuvo. Lo que ya estaba hecho sigue hecho y puede haber costado dinero. Volver a iniciar la ejecución puede repetir algunas partes.",
       "paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
       "connectorGone": "Este conector se desactivó o ya no tiene tope de gasto, por eso no se ejecutó esta acción. Revísalo en la configuración del marketplace.",
+      "connectorNotFree": "Este conector no tiene límite de gasto y no está marcado como gratuito, por eso no se ejecutó esta acción. Un administrador puede marcarlo en Configuración, Integraciones.",
       "handoff": "Tu decisión se guardó, pero el relevo no se completó. Mira el estado de la ejecución antes de volver a iniciarla.",
       "stoppedAnswer": "Respuesta de un modelo anterior",
       "stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",

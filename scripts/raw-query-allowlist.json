@@ -90,6 +90,12 @@
     "reason": "AJS-10 redeemLinkCode and unlink in their tenant transaction. Transaction-level advisory lock per bot and account, so two codes spent at once leave one link and an unlink ends a code under way. Bound value only."
   },
   {
+    "file": "packages/api/src/modules/team-skills/service.ts",
+    "kind": "executeRaw",
+    "count": 1,
+    "reason": "EKP-12 share and remove in their tenant transaction (tenantTx). Transaction-level advisory lock per company, so changes at the same moment neither pass the most a company shares nor use a confirmation twice. Bound value only."
+  },
+  {
     "file": "packages/api/src/modules/telegram/ownership.ts",
     "kind": "queryRaw",
     "count": 4,

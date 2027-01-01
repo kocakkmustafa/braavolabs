@@ -343,6 +343,35 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       expect(fetchCalls).toEqual([]);
     });
 
+    it("a sound, a video, a picture past its day and one that is too large open no card for a video", async () => {
+      const r = await newRun();
+      const { keepSound, keepPicture } = await import("../../modules/media/media-assets");
+      const { awaitVideo } = await import("../../modules/media/kept-video");
+      const owner = { tenantId: seed.tenantId, companyId: seed.companyId };
+      const picture = await keepFor(seed.companyId);
+      const set = async (data: object) => { const id = await keepFor(seed.companyId); await db.mediaAsset.update({ where: { id, tenantId: seed.tenantId }, data }); return id; };
+      const sized = async (bytes: number) => (await keepPicture(owner, Buffer.concat([JPEG, Buffer.alloc(bytes - JPEG.length)]).toString("base64")))!.mediaId;
+      // 5,000,000 characters with the 23 that stand before the picture
+      const most = Math.floor((5_000_000 - 23) / 4) * 3;
+      for (const [what, mediaId, why] of [
+        ["sound", (await keepSound(owner, Buffer.from(SOUND)))!.mediaId, "no picture that is kept"],
+        ["waiting video", (await awaitVideo(owner, "task-9"))!.mediaId, "no picture that is kept"],
+        ["finished video", await set({ mime: "video/mp4" }), "no picture that is kept"],
+        ["past its day", await set({ expiresAt: new Date(Date.now() - 1000) }), "no picture that is kept"],
+        ["too large", await sized(most + 1), "too large to start a video"],
+      ] as const) {
+        const out = await executeTool("generate_video", video(mediaId), ctxOf(r));
+        expect([out.status, out.error], what).toEqual(["FAILED", expect.stringContaining(why)]);
+      }
+      expect(await cardCount(r.runId)).toBe(0);
+      expect(await rowsOf(r.runId, "tool.spend")).toHaveLength(0);
+      expect(fetchCalls).toEqual([]);
+      const largest = await newRun();
+      expect((await executeTool("generate_video", video(await sized(most)), ctxOf(largest))).status).toBe("PENDING_APPROVAL");
+      const fine = await newRun();
+      expect((await executeTool("generate_video", video(picture), ctxOf(fine))).status).toBe("PENDING_APPROVAL");
+    });
+
     it("one that went past its day after the yes is refused before anything is sent, and the amount is given back", async () => {
       const r = await newRun();
       const mediaId = await keepFor(seed.companyId);
@@ -365,6 +394,12 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
       const post = (mediaId: string, over: Record<string, unknown> = {}) => executeTool("social_create_post", { companyId: seed.companyId, platform: "linkedin", content: "hi", mediaId }, ctxOf(r, over));
       const asked = await post(picture, { autonomy: "SUPERVISED" });
       expect(asked.status, asked.error).toBe("PENDING_APPROVAL");
+      // what the post cannot carry is refused before anybody is asked
+      const quiet = await newRun();
+      const sound = (await keepSound(owner, Buffer.from(SOUND)))!.mediaId;
+      const unasked = await executeTool("social_create_post", { companyId: seed.companyId, platform: "linkedin", content: "hi", mediaId: sound }, ctxOf(quiet, { autonomy: "SUPERVISED" }));
+      expect([unasked.status, unasked.error]).toEqual(["FAILED", expect.stringContaining("no picture or video")]);
+      expect(await cardCount(quiet.runId)).toBe(0);
       await db.run.update({ where: { id: r.runId, tenantId: seed.tenantId }, data: { status: "RUNNING" } });
       for (const id of [picture, waiting]) {
         const out = await post(id);

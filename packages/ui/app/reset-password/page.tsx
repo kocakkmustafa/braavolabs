@@ -339,7 +339,7 @@ function ResetPasswordInner() {
                       style={{
                         background: "rgba(255,138,138,0.08)",
                         border: "1px solid rgba(255,138,138,0.2)",
-                        color: "#FF8A8A",
+                        color: "var(--color-error)",
                       }}
                     >
                       {reqError}
@@ -394,7 +394,7 @@ function ResetPasswordInner() {
                   style={{
                     background: "rgba(255,138,138,0.08)",
                     border: "1px solid rgba(255,138,138,0.2)",
-                    color: "#FF8A8A",
+                    color: "var(--color-error)",
                   }}
                 >
                   {error}
@@ -414,7 +414,7 @@ function ResetPasswordInner() {
                     describedBy={unmet.length ? rulesId : undefined}
                   />
                   {unmet.length > 0 && (
-                    <div id={rulesId} role="alert" className="mt-2 text-sm" style={{ color: "#FF8A8A" }}>
+                    <div id={rulesId} role="alert" className="mt-2 text-sm" style={{ color: "var(--color-error)" }}>
                       <p>{t("auth.validation.rules.intro")}</p>
                       <ul className="list-disc" style={{ paddingInlineStart: 20 }}>
                         {unmet.map((rule) => (

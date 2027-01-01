@@ -51,9 +51,7 @@ the executor). Everything above still holds: a card for every call, the run's bu
 - **Month**: a call counts in the month its row was written in (UTC), and for its whole life in the run and the job. When the month turns
   between the look and the row, everything is decided once more.
 - **Deleted run**: the row names company, project and agent, so it keeps counting for these and the account only.
-- **Not covered: a connector without a cap.** Nobody knows before its first bill that it costs money. A tool of it that reads like a read
-  action runs without a card, and what it then bills does not count against the limits; from then on the install is capped and refused.
-  Refusing every connector without a cap would also stop the free ones: a decision about the product, not made here.
+- **A connector without a cap** is not priced and not counted here. `FREE_CONNECTOR_MARK` (next section) decides whether it runs at all.
 
 **The cap does not bind the outside service.** It can bill more than was approved, and the limits can be exceeded by that. The approval card
 in the web app says so.
@@ -61,6 +59,30 @@ in the web app says so.
 Give API, worker and the issuer process (`scripts/mcp-issuer.ts`) the same value. Older processes refuse every paid call under the cap and
 do not count the new rows before the step cost shows them: switch it on only after all of them run this release. Way back: switch it off;
 rows already written keep counting.
+
+## Marked as free (`FREE_CONNECTOR_MARK`, default OFF)
+
+Nobody knows before its first bill that a connector without a cap costs money. So an administrator says it: `tenant_connectors.marked_free`.
+
+- **The switch alone** opens `GET /marketplace/free-marks` and `PUT /marketplace/free-marks/:id` (permission `marketplace:connector-manage`) and the
+  card in the web settings under Integrations. It refuses nothing, so the marks can be set first.
+- **With `PROVIDER_SPEND_CAP` too** a connector without a cap runs only when it is marked and has never reported a cost (`closedWithoutMark`, one rule
+  for the tool list, the call and the pinned path). Otherwise its tools are not offered, the step is told their names, and an offer made before
+  is refused with `CONNECTOR_NOT_FREE` before any credential is read. A total that cannot be read counts as a cost. A cap of 0 counts as
+  none: nothing can ever run under it.
+- **With a cap** everything above holds unchanged; the mark is not looked at and cannot be set.
+- **Setting it** names the version of the install that was seen (`accountRevision`, 409 `CONNECTOR_CHANGED` when it is another one) and is written to
+  `activity_log` as `marketplace.free_mark`. It is refused with 409 `CONNECTOR_COSTS_MONEY` when there is a cap or a reported cost.
+- **It ends** when the connector is connected again, when a refresh brings other tool names, and with the first cost it reports. While the switch
+  is on, `_meta.costUsd` and `meta.costUsd` of an install without a cap are both read, whatever `MCP_SPEND_PARITY` says. Any report but zero counts,
+  also a small one that the total rounds away and one that is no amount (a text, a negative number). `tenant_connectors.cost_reported` keeps it:
+  such an install cannot be marked again, also not after it is connected anew; only a cap opens it.
+- **Not covered:** the first bill of a connector marked by mistake. It is recorded (`marketplace.free_mark` with the amount, and with
+  `MCP_SPEND_PARITY` also `mcp.cost.unpriced`), the install is closed, and the amount does not count against the limits. The text beside the button says so. A connector that bills without reporting it is never detected.
+- Setting or ending a mark changes the install row, so MCP bindings of that install must be issued again (fails closed).
+
+Order: switch on with the same value for API, worker and issuer process; mark the free connectors; only then `PROVIDER_SPEND_CAP`. Where the
+spend cap is on already, every connector without a cap stands still from the switch until it is marked. Way back: switch it off, the marks stay.
 
 ## Public API and webhook work
 
@@ -116,7 +138,8 @@ deploy the old release; run the script once more. The copy changes the install r
 ## Known gaps
 
 - Priced means "has a cap". What a connector without a cap charges cannot be known before its first report: it is governed only after
-  that (calls already in flight pass), and one that never reports a cost is never detected. Set a cap to govern it from the start.
+  that (calls already in flight pass), and one that never reports a cost is never detected. Set a cap to govern it from the start, or
+  let `FREE_CONNECTOR_MARK` ask for an administrator's word.
 - The same holds for a priced one: the cap counts what the connector reports. A call without a report, or with an unknown outcome,
   counts in full in the run budget and the monthly limits, but not in the install's total.
 - A reported cost above the estimate is recorded (`mcp.cost.over_estimate`) and raises the total beyond the cap; the run budget counts

@@ -124,6 +124,26 @@ describe.skipIf(!hasTestDb)("MAL-11 w: the old row of a step rerun", () => {
     await s.expectRows("ROLLED_BACK", "COMPLETED");
   }, 30_000);
 
+  it.each(["FAILED", "ROLLED_BACK"] as const)("a %s row of a cancelled run: refused, no model call and no new row", async (status) => {
+    const s = await setup(status);
+    await db.run.update({ where: { id: s.runId }, data: { status: "CANCELLED" } });
+    const res = await s.post("rerun");
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "step_rerun_run_cancelled" });
+    expect(wire.efforts).toHaveLength(0);
+    await s.expectRows();
+  }, 30_000);
+
+  it("a run cancelled after the request read it: no model call, and no row is left waiting", async () => {
+    const s = await setup();
+    stall.once = () => db.run.update({ where: { id: s.runId }, data: { status: "CANCELLED" } });
+    await s.post("rerun");
+    expect(wire.efforts).toHaveLength(0);
+    const [first, ...attempts] = await s.rows();
+    expect(first).toEqual(s.old);
+    expect(attempts.filter(r => r.status === "PENDING" || r.status === "RUNNING")).toEqual([]);
+  }, 30_000);
+
   it("a rerun that fails at the model, twice: both attempts are FAILED, the old row stays rerunnable", async () => {
     const s = await setup();
     wire.status = 400;

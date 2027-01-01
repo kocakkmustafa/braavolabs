@@ -21,7 +21,7 @@ import ComputerSteps from "../runs/ComputerSteps";
 import KeptMedia from "../runs/KeptMedia";
 import RunPlace from "../RunPlace";
 import { WaitingForLine } from "../pipelines/StageGates";
-import RunMemoryAsk from "../memory/RunMemoryAsk";
+import RunMemoryAsk, { RunMemorySign } from "../memory/RunMemoryAsk";
 import JobModes, { type JobAct } from "./JobModes";
 
 type Load = { status: "loading" } | { status: "error" } | { status: "notFound" } | { status: "ready"; run: InboxRun; answer: object; costConsent?: unknown; waitingFor?: unknown };
@@ -41,6 +41,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
   const runId = params?.id;
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const seq = useRef(0);
   const lock = useRef(false);
@@ -105,6 +106,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
 
   return (
     <section data-testid="job-workspace" aria-label={t("app.workspace.label", { title })} className="max-w-3xl mx-auto px-4 sm:px-6 py-8" style={{ display: "grid", gap: 14 }}>
+      <RunMemorySign asking={asking} />
       <nav aria-label={t("app.jobs.title")}>
         <Link href="/inbox" style={{ ...muted, textDecoration: "underline" }}>{t("app.workspace.back")}</Link>
       </nav>
@@ -127,11 +129,11 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
             {load.status === "ready" && <RunCostConsentLine value={load.costConsent} />}
             {load.status === "ready" && <WaitingForLine value={load.waitingFor} />}
           </header>
-          {load.status === "ready" && <RunMemoryAsk run={load.answer} />}
           <JobModes codeChange={codeChange} codeHeadingLevel={2} run={run} token={token} t={t} locale={locale} rtl={rtl} busy={busy} message={message} onAction={(a) => void act(a)} onSteer={steer}
             extraLinks={<Link href={`/runs/${encodeURIComponent(run.id)}?view=classic`} style={{ ...muted, alignSelf: "center", textDecoration: "underline" }}>{t("app.workspace.classic")}</Link>} />
           {load.status === "ready" && <ComputerSteps run={load.answer} />}
           {load.status === "ready" && <KeptMedia run={load.answer} />}
+          {load.status === "ready" && <RunMemoryAsk run={load.answer} onAsking={setAsking} />}
         </article>
       )}
     </section>

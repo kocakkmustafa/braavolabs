@@ -66,11 +66,23 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
 
+- **The request log writes the path.** The address of a request, the page it came from and the address an answer sends
+  on to stand in the API's log up to their path; method, status, time and the other fields stay. No migration.
+
+- **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
+  that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
+
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
   1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
   are filled by a consolidation. A new agent or provider setting that names no model gets
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
+
+- **Stopped email sequences say why.** The CRM tab of a company lists the contacts whose email sequence stands still, each with
+  its reason, and starts one again where the server takes it. `GET /outreach/paused?companyId=` answers the list to members of
+  the company. Only while `OUTREACH_SEQUENCES_ENABLED` is on (OFF); nothing is read otherwise. The choices of a model count the
+  same month as each call while `PROVIDER_SPEND_CAP` is on: runs, chat, research, comparisons and calls still open (behind
+  `AGENT_MODEL_AUTHORITY`, OFF). Error texts of six more pages follow the theme. No migration.
 
 - **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
   owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
@@ -80,11 +92,21 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
+  roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
+  to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
+
 - **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
   `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
   share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
+- **A company shares skill texts with its members.** `/api/v1/team-skills`: every member of the company lists and reads the
+  shared texts (one `SKILL.md` per name, 64 KB at most, 200 per company); an owner or administrator of the workspace who is a
+  member shares, replaces and removes them. Sharing takes a preview first, with what the automatic look found and what would be
+  replaced, and only a yes to exactly that stores the text; somebody else's change in between is never written over. Nothing
+  installs or runs a text. Behind `TEAM_SKILLS` (OFF: no route answers). One migration.
 
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
@@ -106,13 +128,23 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
   with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
   exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
-  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come, with `details.reason` `TOO_LARGE` for a finished one
+  of more than 16 MB; the page says so in words. A file that the call cannot use is refused before an approval is asked. The policy of the signed-in pages allows
   `blob:` for pictures and media. The tools stay closed for every plan. No migration.
 
 - **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
   `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
   card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
   `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
+
+- **A switch lets every connector call ask.** With `CONNECTOR_CALLS_ALWAYS_ASK` each call of a tool that comes from a
+  connector opens an approval, at every autonomy level, and only an administrator puts a further connector tool on an agent;
+  tools an agent already lists stay. Turn it on after `EXACT_ACTION_APPROVAL`, same value on api and worker. OFF by default.
+  No migration.
+
+- **Cancelled runs and a repeated step.** `POST /runs/steps/:id/rerun` on a step of a cancelled run answers `409
+  step_rerun_run_cancelled`: no model is asked and no step record is added. A run that is cancelled while a step is
+  being repeated ends that attempt as `FAILED` ("The run was cancelled."). Other runs are as before. No migration.
 
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
@@ -131,6 +163,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **An administrator says which connectors cost nothing.** The web settings list the connected tools and what each may
+  cost; one that never bills is marked as free there. Under the spending limit a connector without a limit of its own is
+  used only with that mark, and the step says which tools were left out. Connecting again, other tools after a refresh
+  or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
+  `packages/api/src/modules/marketplace/connector-spend.md`.
+
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the

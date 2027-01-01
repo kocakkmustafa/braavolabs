@@ -11,6 +11,8 @@
  *   POST   /marketplace/connectors/:slug/refresh   re-fetch the live manifest
  *   POST   /marketplace/connectors/:slug/revoke    destroy credentials + disable
  *   POST   /marketplace/connectors/:slug/uninstall
+ *   GET    /marketplace/free-marks           what each install costs (ADMIN, FREE_CONNECTOR_MARK)
+ *   PUT    /marketplace/free-marks/:id       { markedFree, accountRevision }
  *
  * Publisher surfaces (auth + ADMIN, marketplace:connector-manage):
  *   POST   /marketplace/publish              upsert a connector (own tenant)
@@ -39,6 +41,7 @@ import { signManifest, verifyManifest, isSignedManifest, carryDeclaredCapabiliti
 import { randomUUID } from "node:crypto";
 import { connectorAad, refreshInstall, revokeInstall, uninstallInstall, audienceOf, toInstalledView } from "./connector-lifecycle";
 import { readConnectorSpend } from "./connector-spend-store";
+import { readFreeMarks, setFreeMark } from "./free-mark";
 import { firstOffSiteCredentialUrl } from "./same-site";
 import { claimQuota } from "../billing/metering";
 import { getEffectivePlan } from "../billing/entitlement-ledger.service";
@@ -279,6 +282,8 @@ tenantRouter.post(["/connectors/:slug/install", "/profiles/:slug/install"], requ
         cachedToolsManifest: manifest as any,
         cachedAt: new Date(),
         spendCapUsd: body.spendCapUsd ?? null,
+        // Other credentials can belong to an account that is billed: an administrator marks it again.
+        markedFree: false,
         // Re-install keeps the existing scopes unless the body sets them.
         ...(body.scopes !== undefined ? { scopes: body.scopes } : {}),
         audience: audienceOf(connector.mcpServerUrl),
@@ -301,6 +306,20 @@ tenantRouter.post(["/connectors/:slug/install", "/profiles/:slug/install"], requ
       },
     });
     res.json({ profile: body.profile, id: install.id, slug: connector.slug, version: connector.version });
+  } catch (err) { next(err); }
+});
+
+tenantRouter.get("/free-marks", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+  try {
+    res.set("Cache-Control", "private, no-store");
+    res.json(await readFreeMarks(req.auth!.tenantId));
+  } catch (err) { next(err); }
+});
+
+tenantRouter.put("/free-marks/:id", requirePermission("marketplace:connector-manage"), async (req, res, next) => {
+  try {
+    await setFreeMark(req.auth!, req.params.id, req.body);
+    res.json({ success: true });
   } catch (err) { next(err); }
 });
 

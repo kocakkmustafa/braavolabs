@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Was Konnektoren kosten dürfen",
+      "subtitle": "Konnektoren sind externe Dienste, die Ihre Agenten nutzen. Manche berechnen jeden Aufruf, und vor der ersten Rechnung ist das nirgends zu sehen.",
+      "askedOn": "Die Ausgabengrenze ist aktiv: Ein Konnektor ohne eigene Grenze wird nur genutzt, wenn ein Administrator ihn als kostenlos markiert hat.",
+      "askedOff": "Die Ausgabengrenze ist noch nicht aktiv. Sobald sie es ist, wird ein Konnektor ohne eigene Grenze nur genutzt, wenn ein Administrator ihn als kostenlos markiert hat.",
+      "limited": "Eigene Grenze: {limit}",
+      "billed": "Keine Grenze, und er hat bereits Kosten gemeldet oder seine Kosten sind nicht lesbar. Er kann wieder genutzt werden, wenn er mit einer Grenze neu verbunden wird.",
+      "free": "Als kostenlos markiert",
+      "unmarked": "Keine Grenze und nicht als kostenlos markiert",
+      "closed": "Wird zurzeit nicht genutzt.",
+      "sure": "Markieren Sie ihn nur, wenn der Dienst dahinter nie etwas für einen Aufruf berechnet. Was er berechnet, würde nicht auf Ihre Ausgabengrenze angerechnet.",
+      "mark": "Als kostenlos markieren",
+      "confirm": "Ja, er kostet nichts",
+      "unmark": "Markierung entfernen",
+      "cancel": "Abbrechen",
+      "marked": "{name} ist als kostenlos markiert.",
+      "markGone": "{name} ist nicht mehr als kostenlos markiert.",
+      "loadFailed": "Die Kosten der Konnektoren konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "errChanged": "Dieser Konnektor wurde inzwischen geändert. Prüfen Sie ihn und versuchen Sie es erneut.",
+      "errCosts": "Ein Konnektor mit einer Grenze oder gemeldeten Kosten kann nicht als kostenlos markiert werden."
+    },
     "egress": {
       "title": "Freigegebene Ziele",
       "subtitle": "Webadressen, die Ihre eigenen Einstellungen kontaktieren dürfen, etwa ein eigenes Modell, ein Anmeldeanbieter oder ein Konnektor.",
@@ -971,6 +993,7 @@
       "loading": "Wird geladen…",
       "making": "Das Video wird noch erstellt.",
       "failed": "Dieses Video konnte nicht erstellt oder abgeholt werden.",
+      "tooLarge": "Das Video wurde erstellt, ist aber zu groß, um hier gespeichert zu werden (höchstens 16 MB).",
       "gone": "Diese Datei ist hier nicht mehr gespeichert.",
       "error": "Die Datei konnte nicht geladen werden.",
       "save": "Speichern"
@@ -1267,6 +1290,7 @@
       "rolesSave": "Diese Auswahl speichern",
       "rolesSaved": "Gespeichert. Es gilt ab jetzt; ein Schritt, der den Eintrag schon hat, behält ihn.",
       "rolesFirst": "Die Auswahl der Agentenrollen oben ist noch offen. Schließe sie zuerst ab; danach kannst du den Eintrag für Antworten zulassen.",
+      "rolesOpen": "Die Auswahl der Agentenrollen ist noch offen. Speichere sie zuerst oder brich sie ab.",
       "write": "Etwas notieren",
       "writeHelp": "Dein Text wartet auf eine Prüfung, bevor er als gespeichert gilt. Gib keine Passwörter oder Schlüssel ein.",
       "type": "Art",
@@ -1285,6 +1309,7 @@
       "askUntil": "Erlaubt bis {time}",
       "askUsed": "Verwendet. Ein Eintrag wurde behalten.",
       "askExpired": "Die Zeit ist abgelaufen. Nichts wurde behalten.",
+      "askOver": "Zu diesem Lauf gibt es nichts mehr zu fragen.",
       "askFailed": "Das hat nicht geklappt. Prüfe den Stand und wähle erneut.",
       "asks": {
         "store_memory_SEMANTIC": "Eine Tatsache",
@@ -1344,6 +1369,34 @@
       "noContacts": "Noch keine Kontakte.",
       "dealPipeline": "Deal-Pipeline",
       "back": "Zurück"
+    },
+    "outreachPaused": {
+      "title": "Angehaltene E-Mail-Sequenzen",
+      "help": "Diese Kontakte erhalten keine weiteren E-Mails aus der Sequenz.",
+      "step": "Schritt {n}",
+      "since": "angehalten am {when}",
+      "noName": "Kontakt ohne Namen",
+      "resume": "Erneut starten",
+      "starting": "Wird gestartet…",
+      "resumeHelp": "Nach dem erneuten Start kann die nächste E-Mail sofort hinausgehen.",
+      "notNow": "Ein erneuter Start ist möglich, sobald der E-Mail-Versand eingeschaltet ist.",
+      "started": "Die Sequenz für {name} wurde erneut gestartet.",
+      "gone": "Die Sequenz für {name} ist nicht mehr angehalten.",
+      "failed": "Die Sequenz konnte nicht erneut gestartet werden.",
+      "loadFailed": "Die angehaltenen E-Mail-Sequenzen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "more": "Mehr anzeigen",
+      "reason": {
+        "job_lost": "Die nächste E-Mail war mehr als einen Tag verspätet und wurde deshalb zurückgehalten.",
+        "delivery_uncertain": "Es ist nicht sicher, ob die letzte E-Mail gesendet wurde. Deshalb geht nichts weiter hinaus.",
+        "consent_not_recorded": "Es ist nicht festgehalten, dass dieser Kontakt E-Mails zugestimmt hat.",
+        "contact_without_email": "Der Kontakt hat keine E-Mail-Adresse.",
+        "address_changed": "Die Adresse des Kontakts hat sich seit der Zustimmung zu E-Mails geändert.",
+        "company_not_active": "Das Unternehmen war nicht aktiv.",
+        "steps_unreadable": "Die Schritte der Sequenz konnten nicht gelesen werden.",
+        "account_closed": "Im Arbeitsbereich gab es kein offenes Konto.",
+        "unknown": "Es wurde kein Grund festgehalten."
+      }
     },
     "companyNew": {
       "errDescribe": "Bitte beschreibe deine Unternehmensidee, bevor du fortfährst.",
@@ -4063,6 +4116,7 @@
       "stoppedAfterWork": "Dies wurde gestoppt. Was bereits erledigt war, bleibt erledigt und kann Geld gekostet haben. Ein erneuter Start des Laufs kann Teile davon ein zweites Mal ausführen.",
       "paidBefore": "Was davor lief, kann Geld gekostet haben.",
       "connectorGone": "Dieser Konnektor wurde ausgeschaltet oder hat keine Ausgabengrenze mehr, deshalb wurde diese Aktion nicht ausgeführt. Prüfen Sie ihn in den Marktplatz-Einstellungen.",
+      "connectorNotFree": "Dieser Konnektor hat keine Ausgabengrenze und ist nicht als kostenlos markiert, deshalb wurde diese Aktion nicht ausgeführt. Ein Administrator kann ihn unter Einstellungen, Integrationen markieren.",
       "handoff": "Ihre Entscheidung wurde gespeichert, aber die Übernahme wurde nicht abgeschlossen. Sehen Sie sich den Stand des Laufs an, bevor Sie ihn erneut starten.",
       "stoppedAnswer": "Antwort eines früheren Modells",
       "stoppedAnswerNote": "Die Arbeit wurde gestoppt, bevor ein weiteres Modell geantwortet hatte. Dies ist nur die Antwort eines Modells, das vorher gefragt wurde. Sie kann unvollständig oder falsch sein und Geld gekostet haben.",

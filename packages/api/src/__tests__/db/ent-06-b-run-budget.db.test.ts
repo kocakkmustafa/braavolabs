@@ -16,7 +16,7 @@ import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed, forgetSpend } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed, forgetSpend, waitOutMonthEnd } from "./db-harness";
 
 bindEnvToTestDb();
 const wire = vi.hoisted(() => vi.fn());
@@ -38,6 +38,7 @@ const ESTIMATE = 4;
 const SERVER = "https://mcp.ent06b.example.test";
 
 describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget source and route parity", () => {
+  waitOutMonthEnd();
   let db: PrismaClient;
   let server: Server;
   let base: string;
@@ -406,10 +407,13 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("ENT-06 b run budget 
   });
 
   describe("R4 only money of the current UTC month counts", () => {
-    const now = new Date();
-    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const last = new Date(month.getTime() - 86_400_000);
-    const instantBefore = new Date(month.getTime() - 1);
+    let now: Date; let month: Date; let last: Date; let instantBefore: Date; // of the test itself, not of the loading of the file
+    beforeEach(() => {
+      now = new Date();
+      month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      last = new Date(month.getTime() - 86_400_000);
+      instantBefore = new Date(month.getTime() - 1);
+    });
     const usd = (micros: number) => BigInt(micros * 1_000_000);
     /** A run row with its own dates; `updatedAt` is written last because every other write moves it. */
     async function old(over: { status?: "RUNNING" | "COMPLETED" | "CANCELLED"; costUsd?: number; budgetUsd?: number; createdAt?: Date; updatedAt?: Date; completedAt?: Date | null } = {}) {
