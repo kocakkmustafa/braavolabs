@@ -799,6 +799,10 @@
       "viaSource": "· über {source}",
       "planUnavailable": "Ihr Tarif kann gerade nicht angezeigt werden.",
       "stripeBlocked": "Abodetails können nicht angezeigt werden: Die Regeln dieses Servers für ausgehende Verbindungen haben die Anfrage an Stripe blockiert. Ihr Abo selbst ist unverändert.",
+      "paymentFailed": "Die letzte Zahlung ist fehlgeschlagen. Bitte die Zahlungsmethode dort prüfen, wo der Tarif gekauft wurde.",
+      "paymentBoughtAt": "Gekauft über {source}.",
+      "paymentReturns": "Bis die Zahlung eingeht, ist kein Tarif aktiv. Danach kommt er zurück.",
+      "noActivePlan": "Kein aktiver Tarif",
       "portalUnavailable": "Das Abrechnungsportal ist derzeit nicht verfügbar. Bitte versuche es später erneut.",
       "manageBilling": "Abrechnung verwalten",
       "meterRuns": "Runs diesen Monat",
@@ -1397,6 +1401,16 @@
         "account_closed": "Im Arbeitsbereich gab es kein offenes Konto.",
         "unknown": "Es wurde kein Grund festgehalten."
       }
+    },
+    "firstRun": {
+      "title": "Der erste Lauf",
+      "body": "Bisher ist nichts gelaufen. „{pipeline}“ in {workspace} einmal starten und sehen, was herauskommt.",
+      "noInstruction": "Noch ohne Anweisung: {names}. Der Start ist trotzdem möglich; ohne Anweisung sagen nur Rolle und Aufgabe, was zu tun ist.",
+      "writeInstruction": "Anweisung schreiben",
+      "start": "Ersten Lauf starten",
+      "starting": "Wird gestartet…",
+      "steps": "{done} von {total} abgeschlossen",
+      "unread": "Der Lauf konnte gerade nicht gelesen werden."
     },
     "companyNew": {
       "errDescribe": "Bitte beschreibe deine Unternehmensidee, bevor du fortfährst.",

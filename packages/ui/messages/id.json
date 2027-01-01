@@ -799,6 +799,10 @@
       "viaSource": "· melalui {source}",
       "planUnavailable": "Paket Anda tidak dapat ditampilkan saat ini.",
       "stripeBlocked": "Detail langganan tidak dapat ditampilkan: aturan koneksi keluar server ini memblokir permintaan ke Stripe. Langganan Anda sendiri tidak berubah.",
+      "paymentFailed": "Pembayaran terakhir tidak berhasil. Periksa metode pembayaran di tempat paket dibeli.",
+      "paymentBoughtAt": "Dibeli melalui {source}.",
+      "paymentReturns": "Tidak ada paket yang aktif sampai pembayaran berhasil. Setelah itu paket kembali.",
+      "noActivePlan": "Tidak ada paket aktif",
       "portalUnavailable": "Portal penagihan sedang tidak tersedia. Silakan coba lagi nanti.",
       "manageBilling": "Kelola penagihan",
       "meterRuns": "Eksekusi bulan ini",
@@ -1397,6 +1401,16 @@
         "account_closed": "Ruang kerja tidak memiliki akun yang terbuka.",
         "unknown": "Tidak ada alasan yang dicatat."
       }
+    },
+    "firstRun": {
+      "title": "Eksekusi pertama Anda",
+      "body": "Belum ada yang dijalankan. Mulai “{pipeline}” di {workspace} satu kali dan lihat hasilnya.",
+      "noInstruction": "Belum ada instruksi: {names}. Anda tetap bisa memulai; tanpa instruksi, hanya peran dan tugas yang menentukan apa yang dilakukan.",
+      "writeInstruction": "Tulis instruksi",
+      "start": "Mulai eksekusi pertama",
+      "starting": "Memulai…",
+      "steps": "{done} dari {total} selesai",
+      "unread": "Eksekusi tidak dapat dibaca saat ini."
     },
     "companyNew": {
       "errDescribe": "Jelaskan ide perusahaan Anda sebelum melanjutkan.",

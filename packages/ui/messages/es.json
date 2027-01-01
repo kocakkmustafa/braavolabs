@@ -799,6 +799,10 @@
       "viaSource": "· vía {source}",
       "planUnavailable": "Ahora mismo no se puede mostrar tu plan.",
       "stripeBlocked": "No se pueden mostrar los detalles de la suscripción: las reglas de conexiones salientes de este servidor bloquearon la solicitud a Stripe. Tu suscripción no ha cambiado.",
+      "paymentFailed": "El último pago no se realizó. Revisa el método de pago donde se compró el plan.",
+      "paymentBoughtAt": "Comprado a través de {source}.",
+      "paymentReturns": "Hasta que se realice el pago no hay ningún plan activo. Después vuelve.",
+      "noActivePlan": "Ningún plan activo",
       "portalUnavailable": "El portal de facturación no está disponible en este momento. Inténtalo de nuevo más tarde.",
       "manageBilling": "Gestionar Facturación",
       "meterRuns": "Ejecuciones Este Mes",
@@ -1397,6 +1401,16 @@
         "account_closed": "El espacio de trabajo no tenía ninguna cuenta abierta.",
         "unknown": "No se registró ningún motivo."
       }
+    },
+    "firstRun": {
+      "title": "Tu primera ejecución",
+      "body": "Todavía no se ha ejecutado nada. Inicia «{pipeline}» en {workspace} una vez y mira qué devuelve.",
+      "noInstruction": "Aún sin instrucciones: {names}. Puedes iniciar de todos modos; sin ellas, solo el rol y la tarea indican qué hacer.",
+      "writeInstruction": "Escribir las instrucciones",
+      "start": "Iniciar la primera ejecución",
+      "starting": "Iniciando…",
+      "steps": "{done} de {total} terminados",
+      "unread": "Ahora mismo no se pudo leer la ejecución."
     },
     "companyNew": {
       "errDescribe": "Describe tu idea de empresa antes de continuar.",
