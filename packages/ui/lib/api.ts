@@ -1,3 +1,4 @@
+import { parseConnectorCost } from "./connector-cost";
 import { parseEgressView, type EgressApproval, type EgressRule } from "./egress-rules";
 import type { ComputerScope, ComputerScopes } from "./computer-scope";
 import type { InboxBucket, JobCodeSummary, JobReceipt, ModelsOverview } from "@ai-company-os/core";
@@ -306,6 +307,9 @@ export interface ExternalControlReview {
 }
 
 export const api = {
+  connectorCost: async (token: string) => parseConnectorCost(await apiFetch<unknown>("/marketplace/free-marks", { token, cache: "no-store" })),
+  markConnectorFree: (token: string, id: string, body: { markedFree: boolean; accountRevision: string }) =>
+    apiFetch<{ success: boolean }>(`/marketplace/free-marks/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body), token }),
   egressRules: async (token: string) => parseEgressView(await apiFetch<unknown>("/egress-rules", { token })),
   approveEgressRule: (token: string, body: EgressApproval) =>
     apiFetch<{ rule: EgressRule }>("/egress-rules", { method: "POST", body: JSON.stringify(body), token }),

@@ -113,6 +113,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **An administrator says which connectors cost nothing.** The web settings list the connected tools and what each may
+  cost; one that never bills is marked as free there. Under the spending limit a connector without a limit of its own is
+  used only with that mark, and the step says which tools were left out. Connecting again, other tools after a refresh
+  or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
+  `packages/api/src/modules/marketplace/connector-spend.md`.
+
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
