@@ -47,6 +47,8 @@ export type EntitlementEventType =
   | "purchase"
   | "renewal"
   | "cancel"
+  /** Only whether it renews. Plan and paid time stay as they are. */
+  | "auto_renew"
   | "grace"
   | "refund"
   | "revoke"
@@ -147,6 +149,9 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
         // Auto-renew turns off but the tenant keeps what they paid for
         // until expiresAt — cancelling is not an immediate downgrade.
         autoRenew = false;
+        break;
+      case "auto_renew":
+        if (isCurrentlyGranting(status)) autoRenew = e.autoRenew;
         break;
       case "grace":
         if (noGrace) {

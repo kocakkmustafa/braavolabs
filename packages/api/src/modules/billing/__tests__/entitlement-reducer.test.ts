@@ -94,6 +94,15 @@ describe("foldStream — single-stream lifecycle", () => {
     expect(state).toMatchObject({ status: "active", planTier: "INDIVIDUAL", expiresAt: T3 });
   });
 
+  it("auto_renew changes only whether it renews, and nothing on a stream that is over", () => {
+    const bought = ev({ id: "e1", type: "purchase", sourceTimestamp: T0, planTier: "TEAM", expiresAt: T3 });
+    const word = (autoRenew: boolean, at: Date) => ev({ id: `w${at.getTime()}`, type: "auto_renew", sourceTimestamp: at, autoRenew });
+    const paid = { status: "active", planTier: "TEAM", expiresAt: T3 };
+    expect(foldStream([word(false, T1), bought])).toMatchObject({ ...paid, autoRenew: false });
+    expect(foldStream([bought, word(true, T2), word(false, T1)])).toMatchObject({ ...paid, autoRenew: true });
+    expect(foldStream([bought, ev({ id: "e2", type: "revoke", sourceTimestamp: T1 }), word(true, T2)])).toMatchObject({ status: "revoked", autoRenew: false });
+  });
+
   describe("without a grace period (noGrace)", () => {
     const paid = (source: EntitlementEvent["source"], expiresAt: Date | null) => ev({ id: "e1", type: "purchase", source, sourceTimestamp: T0, planTier: "TEAM", expiresAt });
     const late = (source: EntitlementEvent["source"], sourceTimestamp: Date, more: Partial<EntitlementEvent> = {}) =>

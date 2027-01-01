@@ -53,9 +53,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 - **A plan can run exactly as long as it is paid.** With `NO_PAYMENT_GRACE` a workspace has no plan while the
   App Store, Google Play or Stripe tries a failed renewal again, and has it back with the payment; paid time is never
-  cut, and an unpaid change within a period leaves the plan as it was paid. `/billing/iap/entitlement` then says
-  `paymentRetry`, no second plan is sold meanwhile, and the seats of a team are kept for the return. OFF by default;
-  then nothing changes. No migration.
+  cut, and an unpaid change within a period leaves the plan as it was paid: more seats count once they are paid, and
+  only whether the plan renews is taken over. `/billing/iap/entitlement` then says `paymentRetry`, no second plan is
+  sold meanwhile, and the seats of a team are kept for the return. OFF by default; then nothing changes. No migration.
 
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The

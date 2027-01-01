@@ -7,6 +7,9 @@
  */
 export const noPaymentGrace = (): boolean => process.env.NO_PAYMENT_GRACE === "true";
 
+/** What was added to a Stripe subscription that owes a payment is not paid yet. */
+export const owesStripe = (subscription: { status?: unknown }): boolean => noPaymentGrace() && subscription.status !== "active";
+
 /**
  * Stripe's reasons for an invoice that asks for more than, or something else than, the running period: other seats, another plan,
  * usage, something added by hand. While only such an invoice is unpaid, the period itself stays paid.

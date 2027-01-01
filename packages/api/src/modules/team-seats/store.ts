@@ -235,11 +235,14 @@ export async function recordCapacity(input: {
   /** Apple only: everybody who proved this purchase with a login, earliest first. */
   provenBy?: readonly string[];
   group?: boolean;
+  /** A payment is open: fewer seats count, more only once they are paid. */
+  unpaid?: boolean;
 }): Promise<void> {
   const { tenantId, source, streamId, quantity, at, eventId } = input;
   if (!Number.isSafeInteger(quantity) || quantity < 0 || Number.isNaN(at.getTime())) throw new Error("Invalid seat quantity");
   await tenantTx(async tx => {
     await lockTenantRow(tx, tenantId);
+    if (input.unpaid && quantity >= ((await lastCapacity(tx, tenantId, source, streamId))?.quantity ?? 0)) return;
     let purchaserUserId: string | null = null;
     if (source === "apple") {
       const known = (await lastCapacity(tx, tenantId, source, streamId))?.purchaserUserId ?? null;

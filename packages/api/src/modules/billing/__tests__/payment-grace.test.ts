@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { asksForThePeriod, noPaymentGrace } from "../payment-grace";
+import { asksForThePeriod, noPaymentGrace, owesStripe } from "../payment-grace";
 
 afterEach(() => { vi.unstubAllEnvs(); });
 
@@ -7,6 +7,12 @@ it("only the word true switches the grace off", () => {
   for (const value of ["", "false", "1", "TRUE"]) { vi.stubEnv("NO_PAYMENT_GRACE", value); expect(noPaymentGrace()).toBe(false); }
   vi.stubEnv("NO_PAYMENT_GRACE", "true");
   expect(noPaymentGrace()).toBe(true);
+});
+
+it("a Stripe subscription owes a payment unless it is active, and only with the switch on", () => {
+  expect(owesStripe({ status: "past_due" })).toBe(false);
+  vi.stubEnv("NO_PAYMENT_GRACE", "true");
+  expect(["active", "past_due", "unpaid", undefined].map(status => owesStripe({ status }))).toEqual([false, true, true, true]);
 });
 
 it("an invoice is for the period unless Stripe names a reason beside it", () => {
