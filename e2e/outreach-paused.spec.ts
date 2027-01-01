@@ -97,7 +97,8 @@ test("starts one again: asked once, said, gone from the list, the keyboard stays
   const busy = page.getByRole("button", { name: `${en.starting} Bo` });
   await expect(busy).toHaveAttribute("aria-busy", "true");
   await expect(again(page, "Ada")).toBeDisabled();
-  await busy.click({ force: true });
+  // Not a forced click: the side menu may lie open over the button, and a press by place would then follow its link.
+  await busy.dispatchEvent("click");
   go();
   await expect(card(page).getByRole("status")).toHaveText("The sequence for Bo was started again.");
   await expect(item(page, "Bo")).toHaveCount(0);
