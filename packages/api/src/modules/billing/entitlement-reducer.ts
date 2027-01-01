@@ -50,6 +50,9 @@ export type EntitlementEventType =
   /** Only whether it renews. Plan and paid time stay as they are. */
   | "auto_renew"
   | "grace"
+  /** Stripe: the payment that failed is the one for the period that ends at `expiresAt`. Read with `noGrace` only; anything else
+   * that folds a stream passes over it. */
+  | "period_unpaid"
   | "refund"
   | "revoke"
   | "restore";
@@ -112,7 +115,9 @@ function compareEvents(a: EntitlementEvent, b: EntitlementEvent): number {
  * `noGrace` (payment-grace.ts): a failed payment leaves the stream with the time that is paid and nothing more, so the
  * ordinary check of `expiresAt` ends it. What is paid stands in the last paid event, not in the "grace" one: there the
  * stores name the end of their extension. Stripe has moved the whole subscription into the unpaid period by then, so there
- * the paid time is over when the payment fails.
+ * the paid time is over when the payment fails, but only if the payment was for that period. A "grace" event does not say so:
+ * it looks the same when more seats or another plan were not paid, and then the period itself is. So a Stripe plan ends early
+ * only with a "period_unpaid" event for the same end beside it; without one the time on record counts as paid.
  */
 export function foldStream(events: EntitlementEvent[], noGrace = false): StreamState | null {
   if (events.length === 0) return null;
@@ -134,6 +139,12 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
   let planTier: string | null = null;
   let expiresAt: Date | null = null;
   let autoRenew = true;
+  // Ends of the Stripe periods that owe something, and that are not paid themselves. Both only since the last payment.
+  let owing = new Set<number | null>();
+  let unpaid = new Set<number | null>();
+  const endUnpaidPeriod = (at: Date) => {
+    if (isCurrentlyGranting(status) && expiresAt && expiresAt > at && [...owing].some(end => unpaid.has(end))) expiresAt = at;
+  };
 
   for (const e of sorted) {
     switch (e.type) {
@@ -144,6 +155,8 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
         planTier = normalizePlanForEntitlement(e.planTier);
         expiresAt = e.expiresAt;
         autoRenew = e.autoRenew;
+        owing = new Set();
+        unpaid = new Set();
         break;
       case "cancel":
         // Auto-renew turns off but the tenant keeps what they paid for
@@ -156,8 +169,12 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
       case "grace":
         if (noGrace) {
           status = "active"; // the plan stays the one that is paid, whatever plan the failed payment was for
-          if (!expiresAt || (e.source === "stripe" && expiresAt > e.sourceTimestamp)) expiresAt = e.sourceTimestamp;
+          if (!expiresAt) expiresAt = e.sourceTimestamp;
           autoRenew = e.autoRenew;
+          if (e.source === "stripe") {
+            owing.add(e.expiresAt?.getTime() ?? null);
+            endUnpaidPeriod(e.sourceTimestamp);
+          }
           break;
         }
         status = "in_grace_period";
@@ -167,6 +184,11 @@ export function foldStream(events: EntitlementEvent[], noGrace = false): StreamS
         if (e.planTier !== null) planTier = normalizePlanForEntitlement(e.planTier);
         if (e.expiresAt !== null) expiresAt = e.expiresAt;
         autoRenew = e.autoRenew;
+        break;
+      case "period_unpaid":
+        if (!noGrace) break;
+        unpaid.add(e.expiresAt?.getTime() ?? null);
+        endUnpaidPeriod(e.sourceTimestamp);
         break;
       case "refund":
         status = "refunded";

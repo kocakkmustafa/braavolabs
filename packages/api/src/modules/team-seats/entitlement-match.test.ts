@@ -67,7 +67,9 @@ describe("Team seat, term and past entitlement match", () => {
   it("lets every seat rest during payment grace with NO_PAYMENT_GRACE, and the subscription pays for nothing then", () => {
     vi.stubEnv("NO_PAYMENT_GRACE", "true");
     try {
-      const unpaid = [buy(), row({ type: "grace", autoRenew: true })];
+      const change = [buy(), row({ type: "grace", autoRenew: true, expiresAt: at(15) })];
+      expect(match(change)).toMatchObject({ state: "team-active", active: ["a", "b"] }); // only a change may be unpaid
+      const unpaid = [...change, row({ type: "period_unpaid", expiresAt: at(15) })];
       expect(match(unpaid)).toMatchObject({ state: "not-team", active: [], suspended: ["a", "b", "c"], canAssign: false });
       expect([payingStreams("t", unpaid, now), grantingTeamStreams("t", unpaid, now)]).toEqual([[], []]);
       expect(match([...unpaid, row({ type: "renewal", planTier: "TEAM", expiresAt: at(45) })])).toMatchObject({ state: "team-active", active: ["a", "b"] });

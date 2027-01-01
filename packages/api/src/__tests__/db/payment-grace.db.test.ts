@@ -276,12 +276,16 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a plan runs as long 
     const subscription = (w: { tenantId: string }, status: string, more: More = {}) => ({ id: `sub_${w.tenantId}`, customer: `cus_${w.tenantId}`, status,
       cancel_at_period_end: more.cancels ?? false, latest_invoice: more.invoice, ...PERIOD,
       items: { data: [{ id: "si_1", quantity: more.quantity ?? 1, price: { id: prices[more.plan ?? "INDIVIDUAL"] } }] } });
-    async function says(w: { tenantId: string }, status: string, more: More = {}) {
-      const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type: "customer.subscription.updated", livemode: false, created: now() - (more.ago ?? 0),
-        data: { object: subscription(w, status, more) } });
+    async function send(type: string, object: object, ago = 0) {
+      const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type, livemode: false, created: now() - ago, data: { object } });
       const v1 = createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET!).update(`${now()}.${payload}`).digest("hex");
       return (await fetch(`${base}/webhooks/stripe`, { method: "POST", body: payload, headers: { "content-type": "application/json", "stripe-signature": `t=${now()},v1=${v1}` } })).status;
     }
+    const says = (w: { tenantId: string }, status: string, more: More = {}) => send("customer.subscription.updated", subscription(w, status, more), more.ago);
+    /** Stripe reports the failed payment itself as well, and says there what the invoice is for. */
+    const fails = (w: { tenantId: string }, reason: string | null, ago: number, end = PERIOD.current_period_end) => send("invoice.payment_failed", {
+      id: "in_1", customer: `cus_${w.tenantId}`, subscription: `sub_${w.tenantId}`, billing_reason: reason, amount_due: 100, attempt_count: 1,
+      lines: { data: [{ period: { end: end - 30 * 86_400 } }, { period: { end } }] } }, ago);
 
     it.each([["in_cycle"], ["in_unnamed"], [undefined]])("a failed renewal ends the plan at once, and the payment brings it back: %s", async (invoice) => {
       const w = await workspace();
@@ -416,10 +420,79 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a plan runs as long 
       const w = await workspace();
       await says(w, "active", { ago: 100 });
       await says(w, "past_due", { invoice: "in_cycle", ago: 50 });
+      expect(await fails(w, "subscription_cycle", 50)).toBe(200);
       expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "in_grace_period" });
       expect(stripe.asked).toBe(0);
       vi.stubEnv("NO_PAYMENT_GRACE", "true");
       expect(await w.plan()).toBe("MANUAL_REVIEW");
+    });
+
+    it("switched on later: an unpaid change from before never cut what is paid", async () => {
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      vi.stubEnv("TEAM_SEATS", "true");
+      const w = await workspace();
+      await says(w, "active", { plan: "TEAM", quantity: 2, ago: 100 });
+      const { expiresAt } = await w.says();
+      expect(await fails(w, "subscription_update", 50)).toBe(200);
+      await says(w, "past_due", { plan: "TEAM", quantity: 2, invoice: "in_change", ago: 50 });
+      expect([await w.events(), stripe.asked]).toEqual([["renewal", "grace"], 0]);
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      const paid = async () => {
+        expect(await w.says()).toMatchObject({ effectiveTier: "TEAM", status: "active", expiresAt });
+        expect((await w.call("GET", "/billing/seats")).body).toMatchObject({ state: "team-active", capacity: 2 });
+      };
+      await paid();
+      // Tried again, and reported again.
+      await fails(w, "subscription_update", 40);
+      await says(w, "past_due", { plan: "TEAM", quantity: 2, invoice: "in_change", ago: 40 });
+      // An invoice of an earlier period says nothing about this one.
+      await fails(w, "subscription_cycle", 30, PERIOD.current_period_end - 30 * 86_400);
+      await paid();
+      // The paid time passes: then it is over.
+      await w.passes(1);
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+    });
+
+    it.each(["before", "after"])("switched on later: a renewal that failed meanwhile gives nothing, its failure told %s the state", async (when) => {
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      const w = await workspace();
+      await says(w, "active", { ago: 100 });
+      if (when === "before") await fails(w, "subscription_cycle", 51);
+      await says(w, "past_due", { invoice: "in_cycle", ago: 50 });
+      if (when === "after") await fails(w, "subscription_cycle", 49);
+      await fails(w, "subscription_cycle", 30); // recorded once for a period
+      expect((await w.events()).filter(t => t === "period_unpaid")).toHaveLength(1);
+      expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "in_grace_period" });
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+      await says(w, "active", { ago: 20 });
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      // Paid: an unpaid change afterwards cuts nothing.
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      await says(w, "past_due", { invoice: "in_change", ago: 10 });
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      expect(await w.plan()).toBe("INDIVIDUAL");
+    });
+
+    it("switched on later: a renewal without that report runs to the end on record, and the next attempt tells", async () => {
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      const w = await workspace();
+      await says(w, "active", { ago: 100 });
+      await says(w, "past_due", { invoice: "in_cycle", ago: 50 });
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      await fails(w, "subscription_cycle", 10);
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+    });
+
+    it.each(["false", "true"])("a failed payment alone neither ends a plan from before the ledger nor fails the event (%s)", async (value) => {
+      vi.stubEnv("NO_PAYMENT_GRACE", value);
+      const w = await workspace();
+      await db.tenant.update({ where: { id: w.tenantId }, data: { plan: "PRO" } });
+      expect(await fails(w, "subscription_cycle", 50)).toBe(200);
+      expect(await send("invoice.payment_failed", { id: "in_2", customer: `cus_${w.tenantId}`, amount_due: 1, attempt_count: 1 })).toBe(200);
+      expect(await w.events()).toEqual([]);
+      expect((await db.tenant.findUnique({ where: { id: w.tenantId } }))!.plan).toBe("PRO");
     });
 
     it("the seats of a team rest and are all there again after the payment", async () => {
@@ -432,6 +505,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a plan runs as long 
       await says(w, "past_due", { plan: "TEAM", quantity: 2, invoice: "in_cycle", ago: 50 });
       stripe.running = true;
       expect(await seats()).toMatchObject({ state: "not-team" });
+      expect(await w.call("POST", "/billing/seats/quantity", { quantity: 3, expectedQuantity: 2 })).toMatchObject({ status: 409, body: { code: "SEATS_NO_TERM" } });
       await says(w, "active", { plan: "TEAM", quantity: 2, ago: 5 });
       expect(await seats()).toEqual(before);
     });

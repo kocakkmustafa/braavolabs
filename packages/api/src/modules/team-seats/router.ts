@@ -29,7 +29,7 @@ import { maySit } from "./gate";
 import { teamSeatsEnabled } from "./settings";
 import { changeSeats, readSeats, type ChangeResult, type SeatState } from "./store";
 import { recordStripeSeats, stripeSeatItem } from "./stripe-seats";
-import { owesStripe } from "../billing/payment-grace";
+import { noPaymentGrace, owesStripe } from "../billing/payment-grace";
 
 export const seatsRouter = Router();
 
@@ -151,6 +151,11 @@ async function changeQuantity({ tenantId, userId }: { tenantId: string; userId: 
   const config = stripeConfig();
   const state = await readSeats(tenantId);
   const streams = state.streams.filter(s => s.source === "stripe");
+  // An unpaid web plan grants no seats, so it is not among the streams.
+  if (state.streams.length === 0 && state.unnamedWeb && noPaymentGrace()) {
+    const [status, message, code] = REFUSED.term;
+    throw new AppError(status, message, undefined, code);
+  }
   if (streams.length !== 1) throw new AppError(409, "This Team plan was not bought on the web. Change the seats in the store.", undefined, "SEATS_NOT_STRIPE");
   const { streamId, quantity: known } = streams[0]!;
   const subscription = await getSubscription(config, streamId);
