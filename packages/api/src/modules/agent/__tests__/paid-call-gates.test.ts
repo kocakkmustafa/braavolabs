@@ -153,7 +153,7 @@ describe("P1 flag off: nothing new reads, writes or logs", () => {
     expect(r.status).toBe("COMPLETED");
     expect(activityLogCreate).not.toHaveBeenCalled();
     // only the question every tool asks: was the run stopped (run/stopped-run.ts)
-    for (const [query] of runFindFirst.mock.calls) expect(query).toEqual({ where: { id: "run-1", pipeline: { company: { tenantId: TENANT } } }, select: { status: true } });
+    for (const [query] of runFindFirst.mock.calls) expect(query).toEqual({ where: { id: "run-1", pipeline: { company: { tenantId: TENANT } } }, select: { status: true, completedAt: true } });
     expect(transaction).not.toHaveBeenCalled();
   });
   it("flag on but a tool WITHOUT estimateCostUsd: none of the paid machinery runs", async () => {

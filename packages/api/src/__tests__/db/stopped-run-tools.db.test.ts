@@ -119,6 +119,7 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
       const res = await fetch(`${base}/${path}`, { method: "POST", headers: { "content-type": "application/json",
         authorization: `Bearer ${jwt.sign({ userId, tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" })}` }, body: "{}" });
       expect(res.status, await res.clone().text()).toBe(200);
+      return await res.json() as { status?: string };
     };
     const { processRun } = await import("../../modules/pipeline/runner");
     const { runWithoutTenant } = await import("../../lib/tenant-context");
@@ -126,6 +127,7 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
       ...seed, runId, operator,
       work: () => runWithoutTenant("worker:pipeline-runs", () => processRun({ id: randomUUID(), data: { runId, tenantId }, attemptsMade: 0, opts: { attempts: 1 } } as never)),
       stop: () => post(`runs/${runId}/stop`),
+      repeat: (stepId: string) => post(`runs/steps/${stepId}/rerun`),
       hardStop: () => post(`governance/hard-stop/${runId}`),
       /** As another process writes it: over a connection of its own. */
       set: (status: "PAUSED" | "CANCELLED" | "RUNNING") => db.run.update({ where: { id: runId }, data: { status, state: status } }),
@@ -154,6 +156,19 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
     expect(await s.status()).toBe(status);
     expect((await s.steps()).map(step => step.status)).not.toContain("COMPLETED");
     expect(wire.sent).toHaveLength(1);
+  };
+
+  /** One loop of a manager or a worker with a single turn, and what it offers to keep as its answer. */
+  const loop = async (s: Awaited<ReturnType<typeof setup>>, hierarchical: "manager" | "worker", arm: () => void) => {
+    const step = await db.runStep.create({ data: { runId: s.runId, agentId: s.operator.id, stepIndex: 0, name: "head", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
+    wire.turns = [[["halt_plain", { q: "a" }]]];
+    arm();
+    const { runAgentLoop } = await import("../../modules/agent/claude");
+    const { runWithoutTenant } = await import("../../lib/tenant-context");
+    const onCheckpoint = vi.fn((checkpoint: object, _answer?: string) => checkpoint);
+    const out = await runWithoutTenant("worker:pipeline-runs", () => runAgentLoop({ systemPrompt: "s", userMessage: "go", toolNames: ["halt_plain"], maxTurns: 1, tenantId: s.tenantId,
+      govContext: { tenantId: s.tenantId, companyId: s.companyId, runId: s.runId, runStepId: step.id, hierarchical, onCheckpoint: onCheckpoint as never } })).catch((err: unknown) => err);
+    return { out, answers: onCheckpoint.mock.calls.map(([, answer]) => answer) };
   };
 
   const KINDS: [string, Call][] = [["a plain tool", ["halt_plain", { q: "a" }]], ["a tool that needs an approval", ["halt_gated", { q: "a" }]],
@@ -366,6 +381,48 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
     }, 30_000);
   });
 
+  describe("a step that a person repeats", () => {
+    const repeat = async (status: "RUNNING" | "FAILED", names: readonly string[], during: (s: Awaited<ReturnType<typeof setup>>) => Promise<unknown>) => {
+      on(names);
+      const s = await setup();
+      const then = new Date("2026-12-01T10:00:00Z");
+      await db.run.update({ where: { id: s.runId }, data: { status, state: status, completedAt: status === "FAILED" ? then : null } });
+      const old = await db.runStep.create({ data: { runId: s.runId, agentId: s.operator.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed", error: "old", startedAt: then, completedAt: then, createdAt: then } });
+      wire.turns = [[["halt_plain", { q: "a" }]]];
+      wire.during = async () => { wire.during = undefined; await during(s); };
+      const answer = await s.repeat(old.id);
+      const attempt = (await s.steps()).find(each => each.id !== old.id)!;
+      return { ...s, answer, attempt };
+    };
+    const SETS = named([[], [OWNER], [CAP], [LOOP], [EFFECTS]]);
+
+    it.each(SETS)("the run is stopped hard while the model answers: no tool, no further question, and the attempt ends as not done (%s)", async (_name, names) => {
+      const s = await repeat("RUNNING", names, each => each.hardStop());
+      expect(act).not.toHaveBeenCalled();
+      expect(wire.sent).toHaveLength(1);
+      expect(s.answer.status).toBe("FAILED");
+      expect(s.attempt).toMatchObject({ status: "FAILED", error: "The run was stopped." });
+    }, 30_000);
+
+    it.each(SETS)("the finished run is started again and stopped hard meanwhile: no tool (%s)", async (_name, names) => {
+      const s = await repeat("FAILED", names, async each => {
+        await db.run.update({ where: { id: each.runId }, data: { status: "RUNNING", state: "RUNNING", completedAt: null } });
+        await each.hardStop();
+      });
+      expect(act).not.toHaveBeenCalled();
+      expect(wire.sent).toHaveLength(1);
+      expect(s.attempt.status).toBe("FAILED");
+    }, 30_000);
+
+    it.each(SETS)("a run that a hard stop had ended and that stays as it was: the step does its work (%s)", async (_name, names) => {
+      const s = await repeat("FAILED", names, async each => {
+        await db.activityLog.create({ data: { tenantId: each.tenantId, actor: "user", action: "governance.hard_stop", resource: "run", resourceId: each.runId } });
+      });
+      expect(act).toHaveBeenCalledTimes(1);
+      expect(s.attempt).toMatchObject({ status: "COMPLETED", error: null });
+    }, 30_000);
+  });
+
   it("a pause in the last turn of a step: the step waits with what it has, and does not end as done without its action", async () => {
     const s = await setup({ budgetUsd: 0.000001 }); // the first answer uses it up
     wire.turns = [[["halt_plain", { q: "a" }]]];
@@ -398,20 +455,37 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
     expect(await s.status()).toBe("COMPLETED");
   }, 30_000);
 
+  it.each(named([[], [OWNER], [EXACT, OWNER, STATE, CAP, SCOPE], [EFFECTS]]))("a pause while a manager writes its tenth and last turn: it goes on with new turns and the action runs once (%s)", async (_name, names) => {
+    on(names);
+    const s = await setup({ manager: true });
+    wire.turns = Array.from({ length: 10 }, (_, n): Call[] => [["halt_plain", { n }]]);
+    wire.during = async () => { if (wire.sent.length === 10) { wire.during = undefined; await s.set("PAUSED"); } };
+    await s.work();
+    expect(act).toHaveBeenCalledTimes(9);
+    expect(await s.status()).toBe("PAUSED");
+    wire.turns = [[["halt_plain", { n: 9 }]]];
+    await s.set("RUNNING");
+    await s.work();
+    expect(act.mock.calls.map(([input]) => (input as { n: number }).n)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await s.status()).toBe("COMPLETED");
+  }, 30_000);
+
+  it.each(["manager", "worker"] as const)("a stop while a %s writes its last turn: the kept turn is no answer", async who => {
+    const s = await setup({ manager: true });
+    const { out, answers } = await loop(s, who, () => { wire.during = () => s.set("PAUSED"); });
+    expect(out).toMatchObject({ runStatus: "PAUSED" });
+    expect(act).not.toHaveBeenCalled();
+    expect(answers.length).toBeGreaterThan(0);
+    expect(answers.every(answer => answer === undefined)).toBe(true);
+  }, 30_000);
+
   it("a stop in the last moment of a manager's last turn: the kept turn is no answer of the manager", async () => {
     const s = await setup({ manager: true });
-    const step = await db.runStep.create({ data: { runId: s.runId, agentId: s.operator.id, stepIndex: 0, name: "head", status: "RUNNING", reasoning: "", input: {}, startedAt: new Date() } });
-    wire.turns = [[["halt_plain", { q: "a" }]]];
-    last.moment = () => s.set("PAUSED");
-    const { runAgentLoop } = await import("../../modules/agent/claude");
-    const { runWithoutTenant } = await import("../../lib/tenant-context");
-    const onCheckpoint = vi.fn((checkpoint: object, _answer?: string) => checkpoint);
-    await expect(runWithoutTenant("worker:pipeline-runs", () => runAgentLoop({ systemPrompt: "s", userMessage: "go", toolNames: ["halt_plain"], maxTurns: 1, tenantId: s.tenantId,
-      govContext: { tenantId: s.tenantId, companyId: s.companyId, runId: s.runId, runStepId: step.id, hierarchical: "manager", onCheckpoint: onCheckpoint as never } })))
-      .rejects.toMatchObject({ runStatus: "PAUSED" });
+    const { out, answers } = await loop(s, "manager", () => { last.moment = () => s.set("PAUSED"); });
+    expect(out).toMatchObject({ runStatus: "PAUSED" });
     expect(act).not.toHaveBeenCalled();
-    expect(onCheckpoint.mock.calls.length).toBeGreaterThan(0);
-    for (const [, answer] of onCheckpoint.mock.calls) expect(answer).toBeUndefined();
+    expect(answers.length).toBeGreaterThan(0);
+    expect(answers.every(answer => answer === undefined)).toBe(true);
   }, 30_000);
 
   it("a step without a turn left does not end as done when its tool was not started", async () => {

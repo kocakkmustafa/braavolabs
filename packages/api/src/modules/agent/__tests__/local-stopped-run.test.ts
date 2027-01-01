@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 
 const m = vi.hoisted(() => ({
-  spawn: vi.fn(), handler: vi.fn(), status: vi.fn<() => string | null>(), hard: vi.fn(async () => false),
+  spawn: vi.fn(), handler: vi.fn(), status: vi.fn<() => string | null | Promise<string>>(), hard: vi.fn(async () => false),
   replies: [] as string[], onReply: (() => {}) as (turn: number) => void, turn: 0,
 }));
 vi.mock("node:child_process", () => ({ spawn: m.spawn }));
@@ -12,7 +12,7 @@ vi.mock("../../../config/env", () => ({ env: { LLM_PROVIDER: "local" } }));
 vi.mock("../../../lib/logger", () => ({ logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../lib/db", () => ({ prisma: { run: { findFirst: async (query: { where: unknown }) => {
   expect(query.where).toEqual({ id: "run-A", pipeline: { company: { tenantId: "tenant-A" } } });
-  const status = m.status();
+  const status = await m.status();
   return status === null ? null : { status };
 } } } }));
 vi.mock("../../../lib/runEvents", () => ({ publishRunEvent: vi.fn() }));
@@ -105,6 +105,21 @@ describe("a run that is stopped while the local program answers", () => {
     stopDuring(1, "CANCELLED");
     await expect(go()).rejects.toMatchObject({ runStatus: "CANCELLED" });
     expect(m.handler).toHaveBeenCalledOnce();
+  });
+
+  it("the calls of one turn meet a pause together: all start or none", async () => {
+    m.replies = [block(1) + "\n" + block(2), "done"];
+    const answers = (first: string, second: string) => {
+      let asked = 0;
+      m.status.mockImplementation(() => m.turn !== 1 || ++asked > 2 ? "RUNNING" : asked === 1 ? new Promise<string>((resolve) => { setTimeout(() => resolve(first), 30); }) : second);
+    };
+    answers("RUNNING", "PAUSED");
+    await expect(go()).resolves.toMatchObject({ finalContent: "done" });
+    expect(m.handler).toHaveBeenCalledTimes(2);
+    m.turn = 0; m.handler.mockClear();
+    answers("PAUSED", "RUNNING");
+    await expect(go()).rejects.toMatchObject({ runStatus: "PAUSED" });
+    expect(m.handler).not.toHaveBeenCalled();
   });
 
   it("the step ends only when a tool that is already at work has ended", async () => {

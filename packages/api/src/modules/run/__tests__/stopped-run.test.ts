@@ -15,7 +15,7 @@ describe("was this run stopped", () => {
   it.each(["PENDING", "RUNNING", "WAITING_APPROVAL", "COMPLETED"])("%s is no stop", async (status) => {
     findFirst.mockResolvedValue({ status });
     expect(await runStop(at)).toBeNull();
-    expect(findFirst.mock.calls).toEqual([[{ where: { id: "r", pipeline: { company: { tenantId: "t" } } }, select: { status: true } }]]);
+    expect(findFirst.mock.calls).toEqual([[{ where: { id: "r", pipeline: { company: { tenantId: "t" } } }, select: { status: true, completedAt: true } }]]);
     expect(hardStopped).not.toHaveBeenCalled();
   });
   it.each(["PAUSED", "CANCELLED"])("%s is one, for a repeated step too", async (status) => {
@@ -23,13 +23,18 @@ describe("was this run stopped", () => {
     expect(await runStop(at)).toBe(status);
     expect(await runStop({ ...at, rerun: stand })).toBe(status);
   });
-  it("FAILED is one only after a hard stop, and never for a repeated step", async () => {
-    findFirst.mockResolvedValue({ status: "FAILED" });
+  it("FAILED is one only after a hard stop; for a repeated step not the end it was found with, but a later one", async () => {
+    const end = new Date(1_000);
+    findFirst.mockResolvedValue({ status: "FAILED", completedAt: end });
     expect(await runStop(at)).toBeNull();
+    expect(await runStop({ ...at, rerun: { status: "FAILED", completedAt: new Date(0) } })).toBeNull();
     hardStopped.mockResolvedValue(true);
     expect(await runStop(at)).toBe("FAILED");
     expect(hardStopped).toHaveBeenLastCalledWith("t", "r");
-    expect(await runStop({ ...at, rerun: stand })).toBeNull();
+    expect(await runStop({ ...at, rerun: { status: "FAILED", completedAt: end } })).toBeNull();
+    for (const before of [{ status: "FAILED" as const, completedAt: new Date(0) }, { status: "COMPLETED" as const, completedAt: end }]) {
+      expect(await runStop({ ...at, rerun: before })).toBe("FAILED");
+    }
   });
   it("a read that fails once is tried again; a run that cannot be read does not count as one at work", async () => {
     findFirst.mockRejectedValueOnce(new Error("down")).mockResolvedValue({ status: "RUNNING" });

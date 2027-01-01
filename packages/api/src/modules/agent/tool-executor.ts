@@ -107,7 +107,7 @@ export interface ToolExecResult {
   notSent?: true;
   /** The run was not at work in the moment before the call: nothing was sent, whatever the switches say. */
   notStarted?: true;
-  /** With `notStarted`: the run was stopped, or could not be read (run/stopped-run.ts). The loop ends its turn with it. */
+  /** With `notStarted`: the run was stopped or waits, or could not be read (run/stopped-run.ts). The loop ends its turn with it. */
   runStop?: RunStop;
   /** RUN_TASK_EFFECTS only: the platform did not start the action. The step it belongs to must not end as COMPLETED. */
   refused?: Refusal;
@@ -769,6 +769,9 @@ async function runTool(
         status: "FAILED",
         durationMs: Date.now() - start,
         error: `Deferred: ${reason}; "${toolName}" was not started`,
+        notStarted: true,
+        // The loop must not end as done with this turn, also when it was its last one.
+        runStop: !run?.status ? "UNREADABLE" : run.status === "CANCELLED" || run.status === "FAILED" ? run.status : "PAUSED",
         ...(process.env.RUN_TASK_EFFECTS === "true" ? { refused: "later" as const } : {}),
       };
     }
