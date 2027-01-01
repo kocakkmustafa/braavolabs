@@ -1267,6 +1267,7 @@
       "rolesSave": "Simpan pilihan ini",
       "rolesSaved": "Tersimpan. Ini berlaku mulai sekarang; langkah yang sudah menerima entri ini tetap memilikinya.",
       "rolesFirst": "Pilihan peran agen di atas belum selesai. Selesaikan dulu; setelah itu Anda dapat mengizinkan pemakaian dalam balasan.",
+      "rolesOpen": "Pilihan peran agen belum selesai. Simpan atau batalkan dulu.",
       "write": "Catat sesuatu",
       "writeHelp": "Teks Anda menunggu tinjauan sebelum dianggap tersimpan. Jangan masukkan kata sandi atau kunci.",
       "type": "Jenis",
@@ -1285,6 +1286,7 @@
       "askUntil": "Diizinkan sampai {time}",
       "askUsed": "Terpakai. Satu entri disimpan.",
       "askExpired": "Waktunya habis. Tidak ada yang disimpan.",
+      "askOver": "Tidak ada lagi yang perlu ditanyakan tentang eksekusi ini.",
       "askFailed": "Ini tidak berhasil. Lihat statusnya, lalu pilih lagi.",
       "asks": {
         "store_memory_SEMANTIC": "Sebuah fakta",
@@ -1344,6 +1346,34 @@
       "noContacts": "Belum ada kontak.",
       "dealPipeline": "Pipeline transaksi",
       "back": "Kembali"
+    },
+    "outreachPaused": {
+      "title": "Rangkaian email yang berhenti",
+      "help": "Kontak ini tidak lagi menerima email dari rangkaian.",
+      "step": "Langkah {n}",
+      "since": "berhenti {when}",
+      "noName": "Kontak tanpa nama",
+      "resume": "Mulai lagi",
+      "starting": "Memulai…",
+      "resumeHelp": "Jika Anda memulainya lagi, email berikutnya bisa langsung terkirim.",
+      "notNow": "Bisa dimulai lagi setelah pengiriman email diaktifkan.",
+      "started": "Rangkaian untuk {name} dimulai lagi.",
+      "gone": "Rangkaian untuk {name} tidak lagi berhenti.",
+      "failed": "Rangkaian tidak dapat dimulai lagi.",
+      "loadFailed": "Rangkaian email yang berhenti tidak dapat dimuat.",
+      "retry": "Coba lagi",
+      "more": "Tampilkan lainnya",
+      "reason": {
+        "job_lost": "Email berikutnya terlambat lebih dari satu hari, jadi tidak dikirim.",
+        "delivery_uncertain": "Tidak pasti apakah email terakhir terkirim, jadi tidak ada lagi yang dikirim.",
+        "consent_not_recorded": "Tidak ada catatan bahwa kontak ini setuju menerima email.",
+        "contact_without_email": "Kontak ini tidak memiliki alamat email.",
+        "address_changed": "Alamat kontak berubah sejak ia setuju menerima email.",
+        "company_not_active": "Perusahaan sedang tidak aktif.",
+        "steps_unreadable": "Langkah-langkah rangkaian tidak dapat dibaca.",
+        "account_closed": "Ruang kerja tidak memiliki akun yang terbuka.",
+        "unknown": "Tidak ada alasan yang dicatat."
+      }
     },
     "companyNew": {
       "errDescribe": "Jelaskan ide perusahaan Anda sebelum melanjutkan.",

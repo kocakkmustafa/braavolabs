@@ -1267,6 +1267,7 @@
       "rolesSave": "Zapisz ten wybór",
       "rolesSaved": "Zapisano. Obowiązuje od teraz; krok, który już ma ten wpis, zachowuje go.",
       "rolesFirst": "Wybór ról agentów powyżej nie jest jeszcze zakończony. Najpierw go dokończ; potem możesz zezwolić na użycie w odpowiedziach.",
+      "rolesOpen": "Wybór ról agentów nie jest jeszcze zakończony. Najpierw go zapisz albo anuluj.",
       "write": "Zanotuj coś",
       "writeHelp": "Twój tekst czeka na sprawdzenie, zanim zostanie uznany za zapisany. Nie wpisuj haseł ani kluczy.",
       "type": "Rodzaj",
@@ -1285,6 +1286,7 @@
       "askUntil": "Zezwolono do {time}",
       "askUsed": "Wykorzystano. Zachowano jeden wpis.",
       "askExpired": "Czas minął. Nic nie zachowano.",
+      "askOver": "Nie ma już o co pytać w sprawie tego uruchomienia.",
       "askFailed": "Operacja się nie powiodła. Sprawdź stan i wybierz ponownie.",
       "asks": {
         "store_memory_SEMANTIC": "Fakt",
@@ -1344,6 +1346,34 @@
       "noContacts": "Brak kontaktów.",
       "dealPipeline": "Pipeline transakcji",
       "back": "Wstecz"
+    },
+    "outreachPaused": {
+      "title": "Zatrzymane sekwencje e-maili",
+      "help": "Te kontakty nie dostają kolejnych e-maili z sekwencji.",
+      "step": "Krok {n}",
+      "since": "zatrzymano {when}",
+      "noName": "Kontakt bez nazwy",
+      "resume": "Uruchom ponownie",
+      "starting": "Uruchamianie…",
+      "resumeHelp": "Po ponownym uruchomieniu następny e-mail może wyjść od razu.",
+      "notNow": "Ponowne uruchomienie będzie możliwe po włączeniu wysyłania e-maili.",
+      "started": "Sekwencja dla {name} została uruchomiona ponownie.",
+      "gone": "Sekwencja dla {name} nie jest już zatrzymana.",
+      "failed": "Nie udało się ponownie uruchomić sekwencji.",
+      "loadFailed": "Nie udało się wczytać zatrzymanych sekwencji e-maili.",
+      "retry": "Spróbuj ponownie",
+      "more": "Pokaż więcej",
+      "reason": {
+        "job_lost": "Następny e-mail był spóźniony o ponad dobę, dlatego go wstrzymano.",
+        "delivery_uncertain": "Nie ma pewności, czy ostatni e-mail został wysłany, dlatego nic więcej nie wychodzi.",
+        "consent_not_recorded": "Brak zapisu, że ten kontakt zgodził się na e-maile.",
+        "contact_without_email": "Kontakt nie ma adresu e-mail.",
+        "address_changed": "Adres kontaktu zmienił się od czasu zgody na e-maile.",
+        "company_not_active": "Firma nie była aktywna.",
+        "steps_unreadable": "Nie udało się odczytać kroków sekwencji.",
+        "account_closed": "W obszarze roboczym nie było otwartego konta.",
+        "unknown": "Nie zapisano powodu."
+      }
     },
     "companyNew": {
       "errDescribe": "Opisz pomysł na firmę przed przejściem dalej.",

@@ -14,3 +14,9 @@ export function parseOptions(raw: unknown, companyId: string): MemoryOptions {
     .map(({ origin, type }) => ({ origin, type }));
   return { read: yes("read"), review: yes("review"), edit: yes("edit"), capture: yes("capture"), recovery: yes("recovery"), roles: yes("roles"), asks };
 }
+
+/** A refusal will be the same the next time. Silence and a fault of the server say nothing. */
+export function noQuestion(error: unknown): readonly Ask[] | null {
+  const status = Number((error as { status?: unknown } | null)?.status);
+  return status >= 400 && status < 500 && status !== 408 && status !== 429 ? [] : null;
+}

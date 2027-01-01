@@ -1267,6 +1267,7 @@
       "rolesSave": "Save this choice",
       "rolesSaved": "Saved. It holds from now on; a step that already has the entry keeps it.",
       "rolesFirst": "The choice of agent roles above is still open. Finish it first; then you can allow use in replies.",
+      "rolesOpen": "The choice of agent roles is still open. Save it or cancel it first.",
       "write": "Write something down",
       "writeHelp": "Your text waits for a review before it counts as saved. Do not enter passwords or keys.",
       "type": "Kind",
@@ -1285,6 +1286,7 @@
       "askUntil": "Allowed until {time}",
       "askUsed": "Used. One entry was kept.",
       "askExpired": "The time is over. Nothing was kept.",
+      "askOver": "There is nothing left to ask about this run.",
       "askFailed": "This did not go through. Look at the state, then choose again.",
       "asks": {
         "store_memory_SEMANTIC": "A fact",
@@ -1344,6 +1346,34 @@
       "noContacts": "No contacts yet.",
       "dealPipeline": "Deal Pipeline",
       "back": "Back"
+    },
+    "outreachPaused": {
+      "title": "Stopped email sequences",
+      "help": "These contacts get no further email from the sequence.",
+      "step": "Step {n}",
+      "since": "stopped {when}",
+      "noName": "Contact without a name",
+      "resume": "Start again",
+      "starting": "Starting…",
+      "resumeHelp": "If you start it again, the next email can go out right away.",
+      "notNow": "It can be started again once sending email is switched on.",
+      "started": "The sequence for {name} was started again.",
+      "gone": "The sequence for {name} is no longer stopped.",
+      "failed": "The sequence could not be started again.",
+      "loadFailed": "The stopped email sequences could not be loaded.",
+      "retry": "Try again",
+      "more": "Show more",
+      "reason": {
+        "job_lost": "The next email was more than a day late, so it was held back.",
+        "delivery_uncertain": "It is not certain whether the last email was sent, so nothing more goes out.",
+        "consent_not_recorded": "There is no record that this contact agreed to be emailed.",
+        "contact_without_email": "The contact has no email address.",
+        "address_changed": "The contact's address has changed since they agreed to be emailed.",
+        "company_not_active": "The company was not active.",
+        "steps_unreadable": "The steps of the sequence could not be read.",
+        "account_closed": "The workspace had no open account.",
+        "unknown": "No reason was recorded."
+      }
     },
     "companyNew": {
       "errDescribe": "Please describe your company idea before continuing.",

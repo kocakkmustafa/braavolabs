@@ -1267,6 +1267,7 @@
       "rolesSave": "Salvar esta escolha",
       "rolesSaved": "Salvo. Vale a partir de agora; uma etapa que já tem a entrada continua com ela.",
       "rolesFirst": "A escolha das funções dos agentes acima ainda está aberta. Conclua-a primeiro; depois você pode permitir o uso nas respostas.",
+      "rolesOpen": "A escolha das funções dos agentes ainda está aberta. Salve-a ou cancele-a primeiro.",
       "write": "Anotar algo",
       "writeHelp": "Seu texto aguarda uma revisão antes de contar como salvo. Não digite senhas nem chaves.",
       "type": "Tipo",
@@ -1285,6 +1286,7 @@
       "askUntil": "Permitido até {time}",
       "askUsed": "Usado. Um registro foi guardado.",
       "askExpired": "O tempo acabou. Nada foi guardado.",
+      "askOver": "Não há mais nada a perguntar sobre esta execução.",
       "askFailed": "Isso não foi concluído. Veja o estado e escolha de novo.",
       "asks": {
         "store_memory_SEMANTIC": "Um fato",
@@ -1344,6 +1346,34 @@
       "noContacts": "Nenhum contato ainda.",
       "dealPipeline": "Funil de negócios",
       "back": "Voltar"
+    },
+    "outreachPaused": {
+      "title": "Sequências de e-mail paradas",
+      "help": "Estes contatos não recebem mais e-mails da sequência.",
+      "step": "Etapa {n}",
+      "since": "parada em {when}",
+      "noName": "Contato sem nome",
+      "resume": "Iniciar de novo",
+      "starting": "Iniciando…",
+      "resumeHelp": "Se você iniciar de novo, o próximo e-mail pode sair na hora.",
+      "notNow": "Será possível iniciar de novo quando o envio de e-mails estiver ativado.",
+      "started": "A sequência para {name} foi iniciada de novo.",
+      "gone": "A sequência para {name} não está mais parada.",
+      "failed": "Não foi possível iniciar a sequência de novo.",
+      "loadFailed": "Não foi possível carregar as sequências de e-mail paradas.",
+      "retry": "Tentar novamente",
+      "more": "Mostrar mais",
+      "reason": {
+        "job_lost": "O próximo e-mail estava mais de um dia atrasado, por isso não foi enviado.",
+        "delivery_uncertain": "Não há certeza de que o último e-mail foi enviado, por isso nada mais sai.",
+        "consent_not_recorded": "Não há registro de que este contato aceitou receber e-mails.",
+        "contact_without_email": "O contato não tem endereço de e-mail.",
+        "address_changed": "O endereço do contato mudou desde que ele aceitou receber e-mails.",
+        "company_not_active": "A empresa não estava ativa.",
+        "steps_unreadable": "Não foi possível ler as etapas da sequência.",
+        "account_closed": "O espaço de trabalho não tinha nenhuma conta aberta.",
+        "unknown": "Nenhum motivo foi registrado."
+      }
     },
     "companyNew": {
       "errDescribe": "Descreva sua ideia de empresa antes de continuar.",

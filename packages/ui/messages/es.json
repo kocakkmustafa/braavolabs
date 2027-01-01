@@ -1267,6 +1267,7 @@
       "rolesSave": "Guardar esta elección",
       "rolesSaved": "Guardado. Se aplica desde ahora; un paso que ya tiene la entrada la conserva.",
       "rolesFirst": "La elección de roles de los agentes de arriba sigue abierta. Termínala primero; después podrás permitir su uso en respuestas.",
+      "rolesOpen": "La elección de roles de los agentes sigue abierta. Primero guárdala o cancélala.",
       "write": "Anotar algo",
       "writeHelp": "Tu texto espera una revisión antes de contar como guardado. No escribas contraseñas ni claves.",
       "type": "Tipo",
@@ -1285,6 +1286,7 @@
       "askUntil": "Permitido hasta las {time}",
       "askUsed": "Usado. Se conservó una entrada.",
       "askExpired": "El tiempo terminó. No se conservó nada.",
+      "askOver": "Ya no hay nada que preguntar sobre esta ejecución.",
       "askFailed": "No se completó. Mira el estado y elige de nuevo.",
       "asks": {
         "store_memory_SEMANTIC": "Un dato",
@@ -1344,6 +1346,34 @@
       "noContacts": "Aún no hay contactos.",
       "dealPipeline": "Embudo de ventas",
       "back": "Atrás"
+    },
+    "outreachPaused": {
+      "title": "Secuencias de correo detenidas",
+      "help": "Estos contactos ya no reciben correos de la secuencia.",
+      "step": "Paso {n}",
+      "since": "detenida el {when}",
+      "noName": "Contacto sin nombre",
+      "resume": "Volver a iniciar",
+      "starting": "Iniciando…",
+      "resumeHelp": "Si la vuelve a iniciar, el siguiente correo puede salir de inmediato.",
+      "notNow": "Se podrá volver a iniciar cuando el envío de correos esté activado.",
+      "started": "La secuencia para {name} se ha vuelto a iniciar.",
+      "gone": "La secuencia para {name} ya no está detenida.",
+      "failed": "No se pudo volver a iniciar la secuencia.",
+      "loadFailed": "No se pudieron cargar las secuencias de correo detenidas.",
+      "retry": "Reintentar",
+      "more": "Mostrar más",
+      "reason": {
+        "job_lost": "El siguiente correo llevaba más de un día de retraso, por eso no se envió.",
+        "delivery_uncertain": "No es seguro que el último correo se haya enviado, por eso no sale nada más.",
+        "consent_not_recorded": "No consta que este contacto haya aceptado recibir correos.",
+        "contact_without_email": "El contacto no tiene dirección de correo.",
+        "address_changed": "La dirección del contacto ha cambiado desde que aceptó recibir correos.",
+        "company_not_active": "La empresa no estaba activa.",
+        "steps_unreadable": "No se pudieron leer los pasos de la secuencia.",
+        "account_closed": "El espacio de trabajo no tenía ninguna cuenta abierta.",
+        "unknown": "No se registró ningún motivo."
+      }
     },
     "companyNew": {
       "errDescribe": "Describe tu idea de empresa antes de continuar.",

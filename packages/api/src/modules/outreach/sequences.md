@@ -54,10 +54,16 @@ in a row (about 75 minutes), the switch was off when the step was due, or the qu
 - **Nothing is sent twice:** a step queued again goes through every check above, and only the job that claims it in the database sends it.
   A step that was claimed and has no record is never repeated: it ends as `delivery_uncertain`.
 
+## Who sees that one stands still (`paused.ts`)
+
+`GET /outreach/paused?companyId=` lists the PAUSED enrollments of a company for its members, newest first, 50 at a time (`next` goes back
+as `after`): sequence, contact, step, the last recorded reason and `resumable`. A reason that is not one of the list is answered as
+null. With sequences switched off it answers `available: false` and reads nothing; `canResume` is false while mails cannot be sent at all.
+The web shows the list on the company's CRM tab, only when there is something in it, and offers to start again what is `resumable`.
+
 ## Known limits
 
 - An enrollment PAUSED for any other reason has no route back.
-- No screen shows the reason of a pause or offers to start it again; it stands in the activity log.
 - A signed approval on a paired phone does not carry the text of the mails.
 - The lock of an agent that was deleted afterwards cannot be released any more: what it enrolled stays held. When the record does not name
   the agent, a deleted agent is not among those that are asked, and its lock holds nothing.

@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { barrier, bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { barrier, bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, waitOutMonthEnd } from "./db-harness";
 
 bindEnvToTestDb();
 const subject = "a".repeat(64);
@@ -45,6 +45,7 @@ const FLAGS = { MCP_RUN_AUTHORITY: "true", MCP_SPEND_PARITY: "true", EXACT_ACTIO
   CAPPED_CONNECTOR_CALLS: "true" };
 
 describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap", () => {
+  waitOutMonthEnd();
   let db: PrismaClient;
   const tenants: string[] = [];
   const slugs: string[] = [];

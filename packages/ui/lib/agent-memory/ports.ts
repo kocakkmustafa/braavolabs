@@ -2,8 +2,8 @@
 import { apiFetch } from "../../lib/api";
 import { captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
 import type { CandidatePort } from "./candidates";
-import type { CapturePort } from "./capture";
-import { NO_OPTIONS, parseOptions, type MemoryOptions } from "./options";
+import type { Ask, CapturePort } from "./capture";
+import { NO_OPTIONS, noQuestion, parseOptions, type MemoryOptions } from "./options";
 import type { Decision, Proof } from "./review";
 import type { SavedPort } from "./reader";
 import type { RolePort } from "./roles";
@@ -24,10 +24,13 @@ export function memoryConnection(companyId: string) {
   const preview = (id: string, signal: AbortSignal) => request(`${path(id)}/consent`, signal, { companyId, action: "PREVIEW" });
   const decide = (id: string, proof: Proof, action: Decision, signal: AbortSignal) =>
     request(`${path(id)}/consent`, signal, { ...proof, companyId, action, confirmed: true });
+  const options = (signal: AbortSignal, runId?: string): Promise<MemoryOptions> =>
+    request(`/memory/options${query}${runId ? `&runId=${encodeURIComponent(runId)}` : ""}`, signal).then(raw => parseOptions(raw, companyId));
   return {
     valid,
-    options: (signal: AbortSignal, runId?: string): Promise<MemoryOptions> =>
-      request(`/memory/options${query}${runId ? `&runId=${encodeURIComponent(runId)}` : ""}`, signal).then(raw => parseOptions(raw, companyId), () => NO_OPTIONS),
+    options: (signal: AbortSignal) => options(signal).catch(() => NO_OPTIONS),
+    /** What a run asks now; null: no answer, and nobody knows. */
+    asks: (signal: AbortSignal, runId: string): Promise<readonly Ask[] | null> => options(signal, runId).then(({ asks }) => asks, noQuestion),
     saved: ({ edit, recovery }: Pick<MemoryOptions, "edit" | "recovery">): SavedPort => ({
       list: signal => request(`/memory${query}&status=APPROVED`, signal),
       detail: (id, signal) => request(path(id) + query, signal),

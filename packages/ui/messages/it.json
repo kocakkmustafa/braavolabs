@@ -1267,6 +1267,7 @@
       "rolesSave": "Salva questa scelta",
       "rolesSaved": "Salvato. Vale da ora in poi; un passaggio che ha già la voce la conserva.",
       "rolesFirst": "La scelta dei ruoli degli agenti qui sopra è ancora aperta. Prima completala; poi potrai consentire l’uso nelle risposte.",
+      "rolesOpen": "La scelta dei ruoli degli agenti è ancora aperta. Prima salvala o annullala.",
       "write": "Annota qualcosa",
       "writeHelp": "Il tuo testo attende una verifica prima di contare come salvato. Non inserire password o chiavi.",
       "type": "Tipo",
@@ -1285,6 +1286,7 @@
       "askUntil": "Consentito fino alle {time}",
       "askUsed": "Usato. Una voce è stata conservata.",
       "askExpired": "Il tempo è scaduto. Nulla è stato conservato.",
+      "askOver": "Non c’è più nulla da chiedere per questa esecuzione.",
       "askFailed": "L’operazione non è riuscita. Guarda lo stato, poi scegli di nuovo.",
       "asks": {
         "store_memory_SEMANTIC": "Un fatto",
@@ -1344,6 +1346,34 @@
       "noContacts": "Ancora nessun contatto.",
       "dealPipeline": "Pipeline delle trattative",
       "back": "Indietro"
+    },
+    "outreachPaused": {
+      "title": "Sequenze email ferme",
+      "help": "Questi contatti non ricevono altre email dalla sequenza.",
+      "step": "Passaggio {n}",
+      "since": "ferma dal {when}",
+      "noName": "Contatto senza nome",
+      "resume": "Riavvia",
+      "starting": "Riavvio…",
+      "resumeHelp": "Se la riavvii, la prossima email può partire subito.",
+      "notNow": "Si potrà riavviare quando l'invio di email sarà attivo.",
+      "started": "La sequenza per {name} è stata riavviata.",
+      "gone": "La sequenza per {name} non è più ferma.",
+      "failed": "Non è stato possibile riavviare la sequenza.",
+      "loadFailed": "Non è stato possibile caricare le sequenze email ferme.",
+      "retry": "Riprova",
+      "more": "Mostra altro",
+      "reason": {
+        "job_lost": "La prossima email era in ritardo di oltre un giorno, quindi non è stata inviata.",
+        "delivery_uncertain": "Non è certo che l'ultima email sia stata inviata, quindi non parte altro.",
+        "consent_not_recorded": "Non risulta che questo contatto abbia accettato di ricevere email.",
+        "contact_without_email": "Il contatto non ha un indirizzo email.",
+        "address_changed": "L'indirizzo del contatto è cambiato da quando ha accettato di ricevere email.",
+        "company_not_active": "L'azienda non era attiva.",
+        "steps_unreadable": "Non è stato possibile leggere i passaggi della sequenza.",
+        "account_closed": "Lo spazio di lavoro non aveva account aperti.",
+        "unknown": "Nessun motivo registrato."
+      }
     },
     "companyNew": {
       "errDescribe": "Descrivi la tua idea di azienda prima di continuare.",

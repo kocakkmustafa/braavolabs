@@ -1267,6 +1267,7 @@
       "rolesSave": "Bu seçimi kaydet",
       "rolesSaved": "Kaydedildi. Bundan sonra geçerli; kaydı zaten almış olan adımda kayıt kalır.",
       "rolesFirst": "Yukarıdaki ajan rolü seçimi henüz bitmedi. Önce onu tamamlayın; ardından yanıtlarda kullanımına izin verebilirsiniz.",
+      "rolesOpen": "Ajan rolü seçimi henüz bitmedi. Önce onu kaydedin ya da vazgeçin.",
       "write": "Bir şey not edin",
       "writeHelp": "Metniniz kayıtlı sayılmadan önce incelenmeyi bekler. Parola veya anahtar yazmayın.",
       "type": "Tür",
@@ -1285,6 +1286,7 @@
       "askUntil": "{time} saatine kadar izinli",
       "askUsed": "Kullanıldı. Bir kayıt saklandı.",
       "askExpired": "Süre doldu. Hiçbir şey saklanmadı.",
+      "askOver": "Bu çalıştırma için sorulacak bir şey kalmadı.",
       "askFailed": "İşlem tamamlanmadı. Duruma bakıp yeniden seçin.",
       "asks": {
         "store_memory_SEMANTIC": "Bir bilgi",
@@ -1344,6 +1346,34 @@
       "noContacts": "Henüz kişi yok.",
       "dealPipeline": "Satış Hattı",
       "back": "Geri"
+    },
+    "outreachPaused": {
+      "title": "Duran e-posta dizileri",
+      "help": "Bu kişilere diziden artık e-posta gitmiyor.",
+      "step": "{n}. adım",
+      "since": "{when} tarihinde durdu",
+      "noName": "Adı olmayan kişi",
+      "resume": "Yeniden başlat",
+      "starting": "Başlatılıyor…",
+      "resumeHelp": "Yeniden başlatırsanız sıradaki e-posta hemen gidebilir.",
+      "notNow": "E-posta gönderimi açıldığında yeniden başlatılabilir.",
+      "started": "{name} için dizi yeniden başlatıldı.",
+      "gone": "{name} için dizi artık durmuyor.",
+      "failed": "Dizi yeniden başlatılamadı.",
+      "loadFailed": "Duran e-posta dizileri yüklenemedi.",
+      "retry": "Yeniden dene",
+      "more": "Daha fazla göster",
+      "reason": {
+        "job_lost": "Sıradaki e-posta bir günden fazla geciktiği için gönderilmedi.",
+        "delivery_uncertain": "Son e-postanın gidip gitmediği kesin değil, bu yüzden başka e-posta gönderilmiyor.",
+        "consent_not_recorded": "Bu kişinin e-posta almayı kabul ettiğine dair kayıt yok.",
+        "contact_without_email": "Kişinin e-posta adresi yok.",
+        "address_changed": "Kişi e-posta almayı kabul ettikten sonra adresi değişmiş.",
+        "company_not_active": "Şirket etkin değildi.",
+        "steps_unreadable": "Dizinin adımları okunamadı.",
+        "account_closed": "Çalışma alanında açık hesap yoktu.",
+        "unknown": "Neden kaydedilmemiş."
+      }
     },
     "companyNew": {
       "errDescribe": "Devam etmeden önce lütfen şirket fikrinizi açıklayın.",

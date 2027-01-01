@@ -73,6 +73,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
 
+- **Stopped email sequences say why.** The CRM tab of a company lists the contacts whose email sequence stands still, each with
+  its reason, and starts one again where the server takes it. `GET /outreach/paused?companyId=` answers the list to members of
+  the company. Only while `OUTREACH_SEQUENCES_ENABLED` is on (OFF); nothing is read otherwise. The choices of a model count the
+  same month as each call while `PROVIDER_SPEND_CAP` is on: runs, chat, research, comparisons and calls still open (behind
+  `AGENT_MODEL_AUTHORITY`, OFF). Error texts of six more pages follow the theme. No migration.
+
 - **The memory of a workspace on the web, and approved memory for a step.** On the page of a workspace an
   owner reads the saved entries, proposes a correction, takes it back or returns to the version before,
   reviews waiting entries and writes one down after a yes to its exact text. The page of a run asks
@@ -80,6 +86,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
+- **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
+  roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
+  to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
 
 - **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
   `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the

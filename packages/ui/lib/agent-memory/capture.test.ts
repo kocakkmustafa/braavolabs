@@ -1,7 +1,7 @@
 /** SOH-06: nothing is kept without a yes, and a yes covers one text or one question of one run. */
 import { expect, it, vi } from "vitest";
 import { answerConsent, parseConsent, readConsent, writeMemory, type CapturePort } from "./capture";
-import { NO_OPTIONS, parseOptions } from "./options";
+import { NO_OPTIONS, noQuestion, parseOptions } from "./options";
 import { runMemoryState } from "./run";
 import { companyId } from "./testing";
 
@@ -95,4 +95,9 @@ it("reads from a run whether an agent was held back", () => {
   expect(runMemoryState(run({ ...call, toolName: "web_search" })).refused).toBe(false);
   expect(runMemoryState(run({ ...call, status: "RUNNING" })).mark).not.toBe(runMemoryState(run(call)).mark);
   for (const odd of [null, undefined, "x", {}, { steps: [null, { toolCalls: "x" }] }]) expect(runMemoryState(odd)).toMatchObject({ companyId: "", runId: "", refused: false });
+});
+
+it("takes a refusal for the end of the questions, and silence for nothing", () => {
+  for (const status of [400, 403, 404]) expect(noQuestion({ status })).toEqual([]);
+  for (const error of [{ status: 408 }, { status: 429 }, { status: 500 }, { status: 503 }, new Error("offline"), null, undefined]) expect(noQuestion(error)).toBeNull();
 });

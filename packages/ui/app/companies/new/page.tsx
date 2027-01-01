@@ -593,7 +593,7 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
           style={{
             background: "rgba(255,77,77,0.08)",
             border: "1px solid rgba(255,77,77,0.2)",
-            color: "#FF8A8A",
+            color: "var(--color-error)",
           }}
         >
           <span className="material-symbols-outlined flex-shrink-0" style={{ fontSize: 18, color: "#FF4D4D", marginTop: 1 }}>error</span>
@@ -732,12 +732,12 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
 
             {/* Validation messages */}
             {description.length > 0 && description.length < 10 && (
-              <p className="px-5 pb-1 text-xs" style={{ color: "#FF8A8A" }}>
+              <p className="px-5 pb-1 text-xs" style={{ color: "var(--color-error)" }}>
                 {t("app.companyNew.minChars", { n: 10 - description.length })}
               </p>
             )}
             {touched && description.length === 0 && (
-              <p className="px-5 pb-1 text-xs" style={{ color: "#FF8A8A" }}>
+              <p className="px-5 pb-1 text-xs" style={{ color: "var(--color-error)" }}>
                 {t("app.companyNew.enterDesc")}
               </p>
             )}
