@@ -192,6 +192,7 @@ function expectNoMutationEffects() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("WEB_CHECKOUT", "true");
   vi.clearAllMocks();
   db.tenantFindUnique.mockResolvedValue({
     id: "tenant-1",
@@ -248,6 +249,45 @@ describe.each(mutationRoutes)("%s %s tenant billing authorization", (method, pat
     } else {
       expect(integrations.createCustomerPortalSession).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe("web checkout switch (WEB_CHECKOUT)", () => {
+  const refused = { statusCode: 409, code: "WEB_CHECKOUT_OFF", message: "Plans are not sold on the web. Subscriptions are available in the Braavolabs iOS app." };
+
+  it.each([undefined, "", "false", "1", "TRUE", " true"])("opens nothing while it is %j: no customer, no session, no record", async (value) => {
+    vi.stubEnv("WEB_CHECKOUT", value);
+    db.tenantFindUnique.mockResolvedValue({ id: "tenant-1", name: "Tenant One", slug: "tenant-one", stripeCustomerId: null, users: [] });
+    for (const plan of ["INDIVIDUAL", "TEAM"]) {
+      const { res, nextError } = await invoke("POST", "/checkout", "OWNER", { plan, billingCycle: "monthly" });
+      expect(nextError).toMatchObject(refused);
+      expect(res.body).toBeUndefined();
+    }
+    expectNoMutationEffects();
+  });
+
+  it("answers the same whatever is asked for, and a member still hears that the right is missing", async () => {
+    vi.stubEnv("WEB_CHECKOUT", "");
+    expect((await invoke("POST", "/checkout", "ADMIN", { plan: "FREE", quantity: 5 })).nextError).toMatchObject(refused);
+    const member = await invoke("POST", "/checkout", "MEMBER", { plan: "TEAM" });
+    expect([member.res.statusCode, member.nextError]).toEqual([403, undefined]);
+  });
+
+  it("makes the customer and the session as before once it is on", async () => {
+    db.tenantFindUnique.mockResolvedValue({ id: "tenant-1", name: "Tenant One", slug: "tenant-one", stripeCustomerId: null, users: [{ email: "owner@example.test" }] });
+    integrations.createCustomer.mockResolvedValue("cus_new");
+    const { res, nextError } = await invoke("POST", "/checkout", "OWNER", { plan: "INDIVIDUAL" });
+    expect([nextError, res.body]).toEqual([undefined, { url: "https://checkout.test/session" }]);
+    expect(integrations.createCustomer).toHaveBeenCalledTimes(1);
+    expect(integrations.createCheckoutSession.mock.calls[0][1]).toBe("cus_new");
+  });
+
+  it.each(["", "true"])("leaves the customer portal and the plan of a web subscriber alone (%j)", async (value) => {
+    vi.stubEnv("WEB_CHECKOUT", value);
+    const portal = await invoke("POST", "/portal", "OWNER");
+    expect([portal.nextError, portal.res.body]).toEqual([undefined, { url: "https://portal.test/session" }]);
+    expect(integrations.createCustomerPortalSession).toHaveBeenCalledExactlyOnceWith(expect.any(Object), "cus_existing", "https://app.braavolabs.com/settings");
+    expect((await invoke("GET", "/subscription", "MEMBER")).res.body).toMatchObject({ plan: "INDIVIDUAL", stripeCustomerId: "cus_existing" });
   });
 });
 
