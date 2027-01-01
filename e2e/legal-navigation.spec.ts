@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { UI } from "./ports";
+import { asWideAsTheWindow } from "./webkit-scrollbars";
 
 const DELETION = "/legal/account-deletion";
 const LOCALES = ["en", "tr", "es", "de", "fr", "ar"] as const;
@@ -326,6 +327,7 @@ async function termsJump(page: Page, locale: string, documents: string[]) {
 }
 
 test.use({deviceScaleFactor: 1, serviceWorkers: "block"});
+test.beforeEach(async ({page, browserName, isMobile}) => asWideAsTheWindow(page, browserName, isMobile));
 for (const locale of LOCALES) for (const path of PATHS) {
  test(`legal navigation ${locale} ${path}: three widths, two motions, real document semantics`, async ({context, page}, testInfo) => {
   const source = identity(locale);
