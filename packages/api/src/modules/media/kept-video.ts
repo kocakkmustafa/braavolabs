@@ -15,10 +15,7 @@ import { getActiveIntegration } from "../integration/checker";
 import { keep, type KeptMedia, type Owner, VIDEO_FAILED, VIDEO_TOO_LARGE, VIDEO_WAITING } from "./media-assets";
 
 const MINUTE_MS = 60_000;
-/**
- * The most that one answer of `safeExternalFetch` may hold. Not raised for a video: keeping one takes about ten times its size in
- * memory for a moment (measured 2027-01-01: 32 MB took 460 MB, and the API has 1 GB).
- */
+/** The most that one answer of `safeExternalFetch` may hold. The limit is not raised, because of memory. */
 export const VIDEO_MAX_BYTES = 16 * 1024 * 1024;
 const STATUS_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 2 * MINUTE_MS;
@@ -42,7 +39,7 @@ export async function awaitVideo(owner: Owner, taskId: string): Promise<KeptMedi
 
 const kind = (err: unknown) => err instanceof Error ? [err.name, (err as { code?: unknown }).code].filter(Boolean).join(" ") : "unknown";
 
-type Look = { bytes: Buffer<ArrayBuffer> } | { failed: string; mime?: string } | { later: string };
+type Look = { bytes: Buffer<ArrayBuffer> } | { failed: string; mime?: typeof VIDEO_TOO_LARGE } | { later: string };
 
 async function look(companyId: string, taskId: string): Promise<Look> {
   const creds = await getActiveIntegration(companyId, "RUNWAY");
@@ -94,7 +91,8 @@ async function fetchOne(row: Row): Promise<void> {
     await change(claim, { mime: "video/mp4", bytes: seen.bytes, sizeBytes: seen.bytes.length, expiresAt: new Date(Date.now() + KEEP_MS) });
   } else if ("failed" in seen) {
     logger.warn({ mediaId: id, reason: seen.failed }, "a video will not come");
-    await change(claim, { mime: seen.mime ?? VIDEO_FAILED });
+    // Too large is final: the row keeps nothing.
+    await change(claim, seen.mime === VIDEO_TOO_LARGE ? { mime: VIDEO_TOO_LARGE, bytes: Buffer.alloc(0), sizeBytes: 0 } : { mime: VIDEO_FAILED });
   } else {
     if (seen.later !== NOT_FINISHED) logger.warn({ mediaId: id, reason: seen.later }, "a video could not be fetched, it is tried again");
     await change(claim, { mime: waitingUntil(Date.now() + (age < OFTEN_FOR_MS ? MINUTE_MS : 15 * MINUTE_MS)) });

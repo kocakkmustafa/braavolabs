@@ -76,7 +76,8 @@ Nobody knows before its first bill that a connector without a cap costs money. S
 - **It ends** when the connector is connected again, when a refresh brings other tool names, and with the first cost it reports. While the switch
   is on, `_meta.costUsd` and `meta.costUsd` of an install without a cap are both read, whatever `MCP_SPEND_PARITY` says. Any report but zero counts,
   also a small one that the total rounds away and one that is no amount (a text, a negative number). `tenant_connectors.cost_reported` keeps it:
-  such an install cannot be marked again, also not after it is connected anew; only a cap opens it.
+  such an install cannot be marked again, also not after it is revoked and connected anew; only a cap opens it. Removing the connector deletes
+  the install with its note and its total: installed again it is a new install, starts without a mark and can be marked.
   The note and a mark of the same moment leave one state: the cost is noted first and holds the row, then the mark ends; a mark that waited for
   the row is refused with 409 `CONNECTOR_CHANGED`. `closedWithoutMark` asks for the note itself too, whatever the mark says.
 - **Not covered:** the first bill of a connector marked by mistake. It is recorded (`marketplace.free_mark` with the amount, and with

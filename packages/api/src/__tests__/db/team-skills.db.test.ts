@@ -276,6 +276,69 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
     for (const name of ["%00", "..%2Fx", "ODD", "nothing"]) expect((await open(reader, name)).status, name).toBe(404);
   });
 
+  it("a company id that is no text is refused as a request, and nothing is stored", async () => {
+    const seen = (await preview(admin, text())).body;
+    for (const id of ["\ud800", "a\udc00b"]) {
+      const out = [await preview(admin, text(), id), await confirm(admin, seen, { companyId: id }), await remove(admin, "weekly-note", sha("x"), { companyId: id })];
+      expect(out.map((o) => o.status), JSON.stringify(id)).toEqual([400, 400, 400]);
+    }
+    expect(await rows()).toEqual([]);
+    expect(await log()).toEqual([]);
+  });
+
+  it("a removal waits for a change of the same company that is under way, and then sees it", async () => {
+    const old = await share(admin, text());
+    const seen = (await preview(admin, text("weekly-note", "Newer."))).body;
+    const access = await import("../../modules/memory/access");
+    const real = access.lockMembership;
+    let goOn!: () => void;
+    const held = new Promise<void>((done) => { goOn = done; });
+    let reached!: () => void;
+    const inside = new Promise<void>((done) => { reached = done; });
+    // the replacement stops halfway, inside its transaction
+    const pause = vi.spyOn(access, "lockMembership").mockImplementationOnce(async (...a) => { const row = await real(...a); reached(); await held; return row; });
+    try {
+      const replacement = confirm(admin, seen);
+      await inside;
+      let ended = false;
+      const removal = remove(owner, "weekly-note", old.sha256).finally(() => { ended = true; });
+      const key = `team-skills:${mine.tenantId}:${mine.companyId}`;
+      const waiting = async () => (await db.$queryRaw<unknown[]>`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(${key}, 0)`).length > 0;
+      await vi.waitFor(async () => expect(ended || await waiting()).toBe(true), { timeout: 3000, interval: 20 });
+      expect(ended, "the removal went past the change").toBe(false);
+      goOn();
+      expect((await replacement).status).toBe(201);
+      const late = await removal;
+      expect([late.status, late.body.code]).toEqual([409, "TEAM_SKILL_CHANGED"]);
+    } finally { goOn(); pause.mockRestore(); }
+    expect((await rows()).map((r) => Number(r.version))).toEqual([2]);
+  });
+
+  it("the log entry of a change carries the time of the database, as the confirmations do", async () => {
+    const access = await import("../../modules/memory/access");
+    const real = access.lockMembership;
+    // a database that is a minute ahead of the server
+    const told: Date[] = [];
+    const clock = vi.spyOn(access, "lockMembership").mockImplementation(async (...a) => {
+      const row = await real(...a);
+      const now = new Date(row.now.getTime() + 60_000);
+      told.push(now);
+      return { ...row, now };
+    });
+    const at: Date[] = [];
+    try {
+      await share(admin, text());
+      at.push(told.at(-1)!);
+      const now = await share(admin, text("weekly-note", "Newer."));
+      at.push(told.at(-1)!);
+      expect((await remove(owner, "weekly-note", now.sha256)).status).toBe(200);
+      at.push(told.at(-1)!);
+    } finally { clock.mockRestore(); }
+    const entries = await log();
+    expect(entries.map((e) => e.action)).toEqual(["team_skill.shared", "team_skill.replaced", "team_skill.removed"]);
+    expect(entries.map((e) => e.createdAt)).toEqual(at);
+  });
+
   it("a description on the lines below its key is shown as one line", async () => {
     const head = (description: string) => `---\nname: folded\n${description}\nlicense: MIT\n---\ndescription: no\n`;
     for (const [what, given, shows] of [["folded", "description: >\n  How we\n  write it\n\n  well", "How we write it well"], ["kept lines", "description: |-\r\n  One\r\n  two: three", "One two: three"],

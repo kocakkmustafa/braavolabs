@@ -1620,6 +1620,11 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
     if (step.run.status === "CANCELLED") {
       throw new AppError(409, "This run was cancelled; start a new run to do the step again", undefined, "step_rerun_run_cancelled");
     }
+    // Nobody works on a paused run: the attempt would only wait. Once it is resumed, the run does the step or ends, and a step of a run
+    // that ended can be repeated.
+    if (step.run.status === "PAUSED") {
+      throw new AppError(409, "This run is paused; resume it, then do the step again", undefined, "step_rerun_run_paused");
+    }
 
     // SOH-09 b: the digest ceiling the runner would apply, before the allowance below is read from the run.
     const digestRefusal = await bindDigestCeiling(step.run, req.auth!.tenantId);
