@@ -159,6 +159,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the https address of a picture to start from. The amount on a card follows the new prices: 0.05 USD for a picture plus
   its text, 0.05 USD for a second of video. An hourly pass deletes pictures past their day. Both tools stay closed for every plan. No migration.
 
+- **An open choice of agent roles stays on the page.** When the time to review a correction runs out, or a proposal is
+  refused, a saved entry with an open choice of roles stays where it is, with the reason beside it; the correction is
+  decided after it is read again. A waiting entry that is read again keeps the choice too. The card of a signed review
+  shows a fingerprint only beside a value with no hidden part. No migration.
+
 - **The speech tool keeps its sound.** `text_to_speech` asks ElevenLabs for `eleven_multilingual_v2` and for one MP3 (64 kbit/s).
   The server keeps it for 30 days beside the pictures, the members of its company open it at `GET /api/v1/media/assets/:id`, and the
   agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays

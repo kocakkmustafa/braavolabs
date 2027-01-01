@@ -38,6 +38,8 @@ export function candidateReview({ companyId, port, valid, publish }: {
   let more = true;
   /** Nothing was written or decided since the list was last begun from its start. */
   let fresh = false;
+  /** The entry that stood on the screen last. */
+  let seen: string | undefined;
   const decided = new Set<string>();
   const later = new Set<string>();
   const show = (next: CandidateView) => { view = next; publish(next); };
@@ -54,11 +56,10 @@ export function candidateReview({ companyId, port, valid, publish }: {
   const pass = (to: Set<string>) => { to.add(queue.shift()!); };
   /** The next entry that still waits; one that somebody else has decided meanwhile is passed over. */
   async function next(going: () => boolean, outcome?: CandidateOutcome) {
-    const said = outcome ? { outcome } : {};
     for (;;) {
       const id = queue[0];
       if (id === undefined) {
-        if (!more && fresh) { if (going()) show({ state: "empty", later: later.size > 0, ...said }); return; }
+        if (!more && fresh) { if (going()) show({ state: "empty", later: later.size > 0, ...(outcome ? { outcome } : {}) }); return; }
         // After the last page the cursor is null again: the list is read once more from its start, for a new entry can stand anywhere in it.
         if (cursor === null) fresh = true;
         const page = candidatePage(await port.page(cursor, signal), cursor);
@@ -75,10 +76,13 @@ export function candidateReview({ companyId, port, valid, publish }: {
       } catch (error) {
         if (!going()) return;
         if ((error as { status?: unknown } | null)?.status !== 404) throw error;
+        // Somebody was reading it: its end is told.
+        if (id === seen) outcome ??= { failure: "changed" };
         pass(decided);
         continue;
       }
       if (!going()) return;
+      seen = id;
       show(reviewing(review, sent + review.leftMs, outcome));
       return;
     }
@@ -111,6 +115,8 @@ export function candidateReview({ companyId, port, valid, publish }: {
   return {
     /** From the first entry on. */
     load: () => run(null, going => { queue = []; cursor = null; more = true; decided.clear(); later.clear(); return next(going); }),
+    /** After an error: on from where it stood, with the same entry first. */
+    again: () => run(view, going => next(going)),
     /** A new entry was written. An entry on the screen stays; the new one comes before the end. */
     added() {
       fresh = false;

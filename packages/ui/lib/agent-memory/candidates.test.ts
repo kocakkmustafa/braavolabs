@@ -107,6 +107,41 @@ it("shows what was put off again when the list is begun anew", async () => {
   expect(h.at("review").item.id).toBe("a");
 });
 
+it("goes on with the same entry after an error, not from the start", async () => {
+  const h = await setup();
+  h.at("review").skip();
+  await tick();
+  h.decide.mockRejectedValueOnce({ status: 500 });
+  h.preview.mockRejectedValueOnce({ status: 500 });
+  h.at("review").choose("REJECT");
+  h.at("confirm").confirm();
+  await tick();
+  expect(h.view()).toEqual({ state: "error" });
+  await h.waiting.again();
+  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" } });
+  expect(h.view().outcome).toBeUndefined();
+  expect(h.page).toHaveBeenCalledOnce();
+});
+
+it("tells that the entry on the screen was decided elsewhere, also after an error", async () => {
+  const h = await setup();
+  h.decide.mockRejectedValueOnce({ status: 500 });
+  h.preview.mockRejectedValueOnce({ status: 500 }).mockRejectedValueOnce({ status: 404 });
+  h.at("review").choose("REJECT");
+  h.at("confirm").confirm();
+  await tick();
+  expect(h.view()).toEqual({ state: "error" });
+  await h.waiting.again();
+  expect(h.view()).toMatchObject({ state: "review", item: { id: "b" }, outcome: { failure: "changed" } });
+  // One that nobody saw is passed over without a word.
+  const other = await setup(["a", "b", "c"]);
+  other.preview.mockRejectedValueOnce({ status: 404 });
+  other.at("review").skip();
+  await tick();
+  expect(other.at("review").item.id).toBe("c");
+  expect(other.view().outcome).toBeUndefined();
+});
+
 it("passes over an entry somebody else has decided", async () => {
   const h = await setup();
   h.preview.mockRejectedValueOnce({ status: 404 });
