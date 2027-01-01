@@ -1,7 +1,14 @@
 
 import { useTranslations as useLegacyTranslations } from "next-intl";
 import Link from "next/link";
+import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import MainContentTarget from "../components/MainContentTarget";
+
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("uiCopy");
+  return { title: t("mb10483661821") };
+}
 
 export default function NotFound() {
   const uiText = useLegacyTranslations("uiCopy");

@@ -187,6 +187,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   has no readable authority behind it. The CLI and the desktop app pin it.
   Still a preview: it grants nothing, and `MCP_AUTHORITY_READ` is off by default. Earlier client
   previews (off by default) refuse the new field and show no restriction.
+- **Finding one's way in the web app.** Each page names itself in the browser tab and has
+  a heading and its main part, which a screen reader can move between. Where resuming a
+  Make scenario cannot be undone, the approval on the approvals and inbox pages says so.
+
 - **Community skill registry** (`/api/v1/skills`, branch `feat/skill-registry`).
   Publishers release SKILL.md packages from a GitHub tag (proved with a
   `.braavo-publisher` file); the registry builds a canonical, size-limited text

@@ -166,7 +166,6 @@ export const PUBLIC_MESSAGE_MANIFEST: Record<string, { uiCopy: readonly string[]
   },
   "/about": {
     "uiCopy": [
-      "m008ca53ea0d6",
       "m00cce1870e41",
       "m0eab38f1efb0",
       "m0fb31a980179",

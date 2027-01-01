@@ -118,7 +118,8 @@ export default async function BlogPostPage({
       </nav>
 
       {/* ── Article ── */}
-      <article id="main-content" tabIndex={-1} className="max-w-3xl mx-auto px-6 md:px-10 pt-12 pb-20">
+      <main id="main-content" tabIndex={-1}>
+      <article className="max-w-3xl mx-auto px-6 md:px-10 pt-12 pb-20">
         <Link
           href="/blog"
           className="bv-mono inline-flex items-center gap-2 mb-8"
@@ -169,6 +170,7 @@ export default async function BlogPostPage({
           </div>
         )}
       </article>
+      </main>
     </div>
   );
 }
