@@ -22,7 +22,7 @@ import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope } from "./tool-executor";
 import { auditToolInput } from "../memory/capture-log";
 import { noteOutsideAction } from "../run/run-owner";
-import { localClaudeEnv, withoutSignIn } from "./local-claude-env";
+import { LOCAL_CLAUDE_ARGS, localClaudeEnv, withoutSignIn } from "./local-claude-env";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface LocalCallbacks {
@@ -238,9 +238,7 @@ async function callClaudeCLI(
   systemPrompt?: string,
 ): Promise<{ result: string; costUsd: number; inputTokens: number | null; outputTokens: number | null }> {
   assertLocalClaudeAllowed();
-  // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts
-  const args = ["-p", "-", "--output-format", "json"];
-
+  // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts.
   // Embed system prompt into the user prompt via stdin to avoid argument length limits
   // (system prompts with tool schemas can exceed OS arg limits)
   const fullPrompt = systemPrompt
@@ -249,7 +247,7 @@ async function callClaudeCLI(
 
   return new Promise((resolve, reject) => {
     const childEnv = localClaudeEnv();
-    const child = spawn("claude", args, {
+    const child = spawn("claude", LOCAL_CLAUDE_ARGS, {
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });

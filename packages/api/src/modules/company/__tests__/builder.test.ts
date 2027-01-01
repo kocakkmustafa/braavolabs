@@ -490,7 +490,7 @@ describe("local claude builder: environment and output", () => {
     vi.resetModules();
   });
 
-  it.each([0, 1])("exit %i: the program gets its sign-in and no other key, and neither comes back", async (code) => {
+  it.each([0, 1])("exit %i: the program gets its sign-in, no other key and no tool of its own, and no key comes back", async (code) => {
     tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL", companies: [] });
     entitlementFindMany.mockResolvedValue([]);
     envMock.LLM_PROVIDER = "local";
@@ -498,8 +498,9 @@ describe("local claude builder: environment and output", () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "invented-sign-in");
     vi.resetModules();
     let got: Record<string, string> = {};
-    const spawn = vi.fn((_command: string, _args: string[], options: { env: Record<string, string> }) => {
+    const spawn = vi.fn((_command: string, args: string[], options: { env: Record<string, string> }) => {
       got = options.env;
+      expect(args[args.indexOf("--tools") + 1]).toBe("");
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn() });
       child.stdin.resume().on("end", () => {
         // The sign-in first: the error keeps only the beginning.

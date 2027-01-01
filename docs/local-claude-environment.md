@@ -1,7 +1,13 @@
-# What the local `claude` program gets from the environment
+# How the local `claude` program is started
 
-With `LLM_PROVIDER=local` the server starts the `claude` program (Claude Code) for agents and for the company builder. It gets the
-variables it needs to run and to sign in, chosen by name. Every other variable stays with the server. Code:
+With `LLM_PROVIDER=local` the server starts the `claude` program (Claude Code) for agents and for the company builder. It is
+started without its built-in tools (`--tools ""`, Claude Code 2.1 or later): an agent acts only through the tools of the platform, with
+their approvals and their record. The MCP servers of the account it runs under stay known to it; one of their tools runs only where
+`permissions.allow` in `~/.claude/settings.json` names it.
+
+## What it gets from the environment
+
+It gets the variables it needs to run and to sign in, chosen by name. Every other variable stays with the server. Code:
 `packages/api/src/modules/agent/local-claude-env.ts`. Keep this page and that file in step.
 
 | What | Variables |

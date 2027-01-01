@@ -1,5 +1,11 @@
 /**
- * The environment of the local `claude` program (LLM_PROVIDER=local): what it needs to run and to sign in, chosen by name.
+ * How the local `claude` program is started (LLM_PROVIDER=local): one prompt on stdin, one JSON answer, and none of its built-in
+ * tools. An agent acts only through the tools of the platform, which are checked and recorded there.
+ */
+export const LOCAL_CLAUDE_ARGS: readonly string[] = ["-p", "-", "--output-format", "json", "--tools", ""];
+
+/**
+ * Its environment: what it needs to run and to sign in, chosen by name.
  * Every other variable stays with the server. docs/local-claude-environment.md lists the names and their sources: keep that
  * page and this file in step. braavolabs-cli keeps the same list for its employees (src/daemon/worker-env.ts); there the
  * subscription token stays away, here it is one of the ways to sign in. Values are never logged.

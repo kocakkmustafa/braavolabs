@@ -61,7 +61,7 @@ const SERVER_ONLY = ["OPENAI_API_KEY", "GROQ_API_KEY", "STRIPE_SECRET_KEY", "TEL
     writeFileSync(join(folder, "claude"), `#!${process.execPath}
 const fs = require("node:fs");
 const stdin = fs.readFileSync(0, "utf8");
-fs.appendFileSync(${JSON.stringify(join(folder, "seen"))}, JSON.stringify({ stdin, env: process.env }) + "\\n");
+fs.appendFileSync(${JSON.stringify(join(folder, "seen"))}, JSON.stringify({ stdin, args: process.argv.slice(2), env: process.env }) + "\\n");
 // The sign-in first: a stored error keeps only the beginning.
 const all = JSON.stringify({ ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, ...process.env });
 if (fs.existsSync(${JSON.stringify(join(folder, "fail"))})) { process.stderr.write("refused: " + all); process.exit(1); }
@@ -153,10 +153,12 @@ process.stdout.write(JSON.stringify({ result, total_cost_usd: 0, usage: { input_
     rmSync(join(folder, "seen"), { force: true });
     if (how === "fails") writeFileSync(join(folder, "fail"), "");
     const done = await work();
-    const seen = readFileSync(join(folder, "seen"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { stdin: string; env: Record<string, string> });
+    const seen = readFileSync(join(folder, "seen"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { stdin: string; args: string[]; env: Record<string, string> });
     prompts = seen.map(turn => turn.stdin);
     expect(seen).toHaveLength(how === "fails" ? 1 : 2);
-    for (const { env } of seen) {
+    for (const { args, env } of seen) {
+      // None of the built-in tools of the program.
+      expect(args[args.indexOf("--tools") + 1]).toBe("");
       expect(env).toMatchObject({ PATH: folder, ANTHROPIC_API_KEY: keys.signIn });
       expect(Object.keys(env).filter(name => [...SERVER_ONLY, "DATABASE_URL", "JWT_SECRET", "ENCRYPTION_KEY"].includes(name))).toEqual([]);
     }
