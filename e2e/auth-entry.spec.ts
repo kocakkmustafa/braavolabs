@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { UI } from "./ports";
+import { asWideAsTheWindow } from "./webkit-scrollbars";
 
 // Hosted harness only. Do not call registration helpers or touch its database:
 // every auth endpoint is blocked unless a test provides a synthetic response.
@@ -16,7 +17,8 @@ const messagesFor = (locale: string) => JSON.parse(readFileSync(
   join(process.cwd(), "packages/ui/messages", `${locale}.json`), "utf8",
 ));
 
-test.beforeEach(async ({ context, page }) => {
+test.beforeEach(async ({ context, page, browserName, isMobile }) => {
+  await asWideAsTheWindow(page, browserName, isMobile);
   await context.route(/\/api\/v1\/auth\//, (route) => route.abort());
   // Consent fixture belongs only to the isolated browser context, not auth.
   await context.addInitScript(() => localStorage.setItem("cookie_consent", "essential-only"));

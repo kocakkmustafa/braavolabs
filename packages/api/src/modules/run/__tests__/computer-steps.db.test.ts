@@ -23,6 +23,8 @@ vi.mock("../../../middleware/auth", async original => {
 
 type Person = { tenantId: string; userId: string };
 const app = "com.apple.Notes";
+// Thirteen digits in a row: a part of a random id has twelve at most, so none can hold them by chance.
+const point = 1234123412341, turn = 4321432143214;
 const typed = "Hello wörld 👋\r\nsecond line";
 const effect = (op: string, value: string, x: number | null = null) => ({ kind: "computer.effect", v: 2, approvalId: null, actionHash: null, app, op, x, y: x, value, pngSha256: null });
 
@@ -105,16 +107,16 @@ describe.skipIf(!hasTestDb)("the computer steps of a run", () => {
   it("lists kind, app, length of a text and the end of each, in order, and nothing of what was typed, pressed or named", async () => {
     await asked({ kind: "computer.picture", app, number: 1, provider: "anthropic" }, texts.looked, { sight: "picture" });
     await asked({ kind: "computer.open", app }, texts.open_declined, { sight: "open" });
-    await asked({ ...effect("click", "281474976710001", 1234), approvalId: "approval-private", pngSha256: "b".repeat(64) }, texts.done, { first: { kind: "computer.look", app, x: 1234, y: 1234 } });
+    await asked({ ...effect("click", "281474976710001", point), approvalId: "approval-private", pngSha256: "b".repeat(64) }, texts.done, { first: { kind: "computer.look", app, x: point, y: point } });
     await asked(effect("type", typed), texts.sent);
     await asked(effect("key", "cmd+shift+4"), texts.failed);
-    await asked(effect("scroll", "0,-4321", 1234), texts.expired);
+    await asked(effect("scroll", `0,-${turn}`, point), texts.expired);
     const r = await read();
     const line = (kind: string, result: string, more = {}) => ({ id: expect.stringMatching(/^pca_/), step: "write", kind, app, at: expect.any(String), endedAt: expect.any(String), result, ...more });
     expect(r.body.computerSteps).toEqual({ steps: [line("look", "looked"), line("open", "declined"), line("click", "done"),
       line("type", "sent", { characters: 26 }), line("key", "failed"), line("scroll", "expired")] });
     expect(r.cache).toBe("private, no-store");
-    for (const part of ["Hello", "second line", "cmd+shift", "4321", "1234", "Private window", "b".repeat(64), "approval-private", "anthropic", "computerId"]) expect(r.text, part).not.toContain(part);
+    for (const part of ["Hello", "second line", "cmd+shift", String(turn), String(point), "Private window", "b".repeat(64), "approval-private", "anthropic", "computerId"]) expect(r.text, part).not.toContain(part);
   });
 
   it("every way an action can end has its word", async () => {

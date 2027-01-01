@@ -12,7 +12,7 @@ import { filterRunnableAgentTools, resolveToolPlan } from "../agent/tool-policy"
 import { type McpRestrictions, MAX_TOOLS_PER_AGENT, mcpRestriction } from "../agent/tool-policy-config";
 import { deriveConnectorToolMeta } from "./connector-tool-risk";
 import { checkConnectorCallAllowed } from "./connector-lifecycle";
-import { connectorCallCeilingUsd, mcpSpendParityEnabled, pricedConnectorMeta, ungovernedConnectorRefusal } from "./connector-spend";
+import { closedWithoutMark, connectorCallCeilingUsd, freeMarkAsked, mcpSpendParityEnabled, pricedConnectorMeta, ungovernedConnectorRefusal } from "./connector-spend";
 import { connectorSpentUsd, livePrice, readConnectorSpend } from "./connector-spend-store";
 import { parseConnectorToolName } from "./dynamic-tools";
 
@@ -274,7 +274,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
     const install = await tx.tenantConnector.findFirst({
       where: { tenantId, ...(parsed.installationId ? { id: parsed.installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
-      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, connector: { select: { name: true, authMethod: true } } },
+      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, markedFree: true, costReported: true, connector: { select: { name: true, authMethod: true } } },
     });
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();
@@ -297,7 +297,8 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     const risk = deriveConnectorToolMeta(remote.name, remote.description, remote.inputSchema, remote.riskHint);
     // ENT-06 b: a priced install stays a governed paid tool on the pinned path (same rules as listConnectorToolsForTenant).
     const parity = mcpSpendParityEnabled();
-    const spentUsd = parity ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id], tx), install.id) : 0;
+    const spentUsd = parity || freeMarkAsked() ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id], tx), install.id) : 0;
+    if (closedWithoutMark(install, spentUsd)) throw unavailable();
     const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
     if (parity && (ceiling === null ? spentUsd > 0
       : ungovernedConnectorRefusal() !== null || ceiling <= 0)) throw unavailable();

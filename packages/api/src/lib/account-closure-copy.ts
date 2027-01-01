@@ -5,7 +5,7 @@ export const ACCOUNT_CLOSED = "ACCOUNT_CLOSED";
 
 const COPY: Record<NotificationLocale, string> = {
   en: "This account is closed because Braavolabs is only for people aged 18 and over. You can still download your data and delete your account.",
-  tr: "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerini indirebilir ve hesabını silebilirsin.",
+  tr: "Braavolabs yalnızca 18 yaş ve üzeri kişiler için olduğundan bu hesap kapatıldı. Verilerinizi indirebilir ve hesabınızı silebilirsiniz.",
   "es-419": "Esta cuenta está cerrada porque Braavolabs es solo para personas de 18 años o más. Todavía puedes descargar tus datos y eliminar tu cuenta.",
   "pt-BR": "Esta conta foi encerrada porque o Braavolabs é apenas para pessoas com 18 anos ou mais. Você ainda pode baixar seus dados e excluir sua conta.",
   de: "Dieses Konto ist geschlossen, weil Braavolabs nur für Personen ab 18 Jahren ist. Du kannst deine Daten weiterhin herunterladen und dein Konto löschen.",

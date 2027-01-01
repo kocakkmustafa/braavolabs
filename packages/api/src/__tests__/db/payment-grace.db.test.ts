@@ -107,7 +107,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a plan runs as long 
   }, 120_000);
   beforeEach(async () => {
     await (await import("../../lib/redis")).redis.del("rl:iap:webhook:127.0.0.1");
-    for (const [name, value] of Object.entries({ NO_PAYMENT_GRACE: "true", TEAM_SEATS: "", TEAM_SINGLE_SEAT_SINCE: "", IAP_ACCOUNT_TOKEN_CHECK: "" })) vi.stubEnv(name, value);
+    for (const [name, value] of Object.entries({ NO_PAYMENT_GRACE: "true", WEB_CHECKOUT: "true", TEAM_SEATS: "", TEAM_SINGLE_SEAT_SINCE: "", IAP_ACCOUNT_TOKEN_CHECK: "" })) vi.stubEnv(name, value);
     store.clear();
     Object.assign(stripe, { reasons: { in_cycle: "subscription_cycle", in_change: "subscription_update", in_unnamed: null }, asked: 0, running: false, live: null, sent: [] });
   });

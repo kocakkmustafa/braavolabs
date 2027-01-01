@@ -380,7 +380,7 @@ function Footer() {
           </div>
 
           <div>
-            <h5 className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("mfb1404813b60")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("mfb1404813b60")}</h5>
             {(["Features", "Pricing", "Integrations", "Changelog"] as const).map((link) => (
               <a
                 key={link}
@@ -394,7 +394,7 @@ function Footer() {
           </div>
 
           <div>
-            <h5 className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("mca345aad7aa1")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("mca345aad7aa1")}</h5>
             {(["About", "Blog", "Contact", "Status"] as const).map((link) => (
               <a
                 key={link}
@@ -408,7 +408,7 @@ function Footer() {
           </div>
 
           <div>
-            <h5 className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("m5bed3a4a7338")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3" style={{ color: "var(--color-outline)" }}>{uiText("m5bed3a4a7338")}</h5>
             {[
               { label: "Privacy", href: "/privacy" },
               { label: "Terms", href: "/terms" },

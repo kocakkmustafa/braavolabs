@@ -186,6 +186,127 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
     expect((await setModel(admin, "claude-unpriced-other")).status).toBe(200);
   });
 
+  describe("with the spend cap on, the company's month is the one each call is measured against", () => {
+    const key = () => ({ tenantId: seed.tenantId, callId: randomUUID() });
+    /** One call of a chat, research or comparison, as the server holds it. */
+    const session = async (kind: "cascade" | "research" | "compare", maximum: bigint, actual: bigint | null, companyId: string | null = seed.companyId) => {
+      const id = key();
+      await db.spendSessionHold.create({ data: { ...id, binding: "b", companyId, sessionKind: kind, sessionId: "s", model: A,
+        keySource: "tenant", payer: "tenant", maximum, state: "open" } });
+      if (actual !== null) await db.spendSessionHold.update({ where: { tenantId_callId: id }, data: { state: "settled", actual, closedAt: new Date() } });
+    };
+    const report = (costMicros: bigint | null) => db.usageReport.create({ data: { ...key(), binding: "b", companyId: seed.companyId,
+      route: "tenant-key", provider: "ANTHROPIC", model: A, costMicros, reportedAt: new Date() } });
+    const offered = async () => {
+      const { body } = await options();
+      return { ...body.budget, refusal: body.options.find((o: { model: string }) => o.model === A)?.refusal };
+    };
+    /** Asks both ways; each question gets as far as the hold of its call. */
+    const questions = async () => {
+      const { holdSessionCall } = await import("../../lib/session-call-hold");
+      const held = async () => {
+        await holdSessionCall(seed.tenantId, { kind: "cascade", id: "s", companyId: seed.companyId, userId: admin },
+          { provider: "ANTHROPIC", model: A, bound: { inputBytes: 10, messageCount: 1, maxOutputTokens: 10 } as never });
+        return { answer: "sent" };
+      };
+      for (const fn of [ask.automatic, ask.selected]) fn.mockImplementation(held);
+      const question = { prompt: "invented question", companyId: seed.companyId };
+      return async () => [
+        await call("POST", "/research/cascade", admin, question),
+        await call("POST", "/research/cascade/selected", admin, { ...question, selection: { provider: "ANTHROPIC", model: A } }),
+      ];
+    };
+    beforeEach(async () => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+      await limit(10);
+    });
+
+    it("chat, research and comparisons count beside the runs, and what is still open counts at its most", async () => {
+      await spend("4.000000");
+      await session("cascade", 2_000_000n, 1_500_000n);
+      await session("research", 2_000_000n, 1_000_000n);
+      await session("compare", 3_499_999n, null);
+      expect(await offered()).toEqual({ state: "warn", limitUsd: 10, spentUsd: 9.999999, refusal: null });
+      expect((await setModel(admin, A)).status).toBe(200);
+
+      await session("cascade", 1n, null);
+      expect(await offered()).toEqual({ state: "over", limitUsd: 10, spentUsd: 10, refusal: "budget" });
+      expect(await setModel(admin, B)).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED", details: { scope: "company", raiseCompanyId: seed.companyId } } });
+      expect(await stored()).toBe(A);
+      // The call itself says the same.
+      const { holdSessionCall } = await import("../../lib/session-call-hold");
+      await expect(holdSessionCall(seed.tenantId, { kind: "cascade", id: "s", companyId: seed.companyId, userId: admin },
+        { provider: "ANTHROPIC", model: A, bound: { inputBytes: 10, messageCount: 1, maxOutputTokens: 10 } as never })).rejects.toThrow("Provider spend blocked: company");
+    });
+
+    it("what an app with its own key reported counts; a reported call of unknown cost leaves the month unknown", async () => {
+      await report(10_000_000n);
+      expect(await offered()).toEqual({ state: "over", limitUsd: 10, spentUsd: 10, refusal: "budget" });
+      await limit(25);
+      expect(await offered()).toMatchObject({ state: "ok", refusal: null });
+      await report(null);
+      expect(await offered()).toEqual({ state: "none", limitUsd: 25, spentUsd: null, refusal: "budget-unreadable" });
+      expect(await setModel(admin, A)).toMatchObject({ status: 422, body: { details: { reason: "budget-unreadable" } } });
+      await limit(0);
+      expect((await offered()).refusal).toBe("budget");
+      await limit(null);
+      expect((await offered()).refusal).toBeNull();
+    });
+
+    it("a month that cannot be read is not an empty one", async () => {
+      const { HOLD_ACTION, HOLD_RESOURCE } = await import("../../lib/session-hold-ledger");
+      await session("cascade", 2_000_000n, 1_000_000n);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin, action: HOLD_ACTION.superseded, resource: HOLD_RESOURCE, details: { actualMicros: "much" } } });
+      expect(await offered()).toEqual({ state: "none", limitUsd: 10, spentUsd: null, refusal: "budget-unreadable" });
+      await limit(null);
+      expect((await offered()).refusal).toBeNull();
+    });
+
+    it("a question in a month that cannot be told gets the call's own answer, which says what is missing", async () => {
+      const both = await questions();
+      await report(1_000_000n);
+      for (const said of await both()) expect(said).toMatchObject({ status: 200, body: { answer: "sent" } });
+      await report(null);
+      for (const said of await both()) expect(said).toMatchObject({ status: 409, body: { code: "SPEND_COST_WAITING" } });
+      // A limit that refuses whatever the month holds goes on refusing before any model is asked.
+      const asked = ask.automatic.mock.calls.length + ask.selected.mock.calls.length;
+      await limit(0);
+      for (const said of await both()) expect(said).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED" } });
+      await limit("a lot");
+      for (const said of await both()) expect(said).toMatchObject({ status: 422, body: { details: { reason: "budget-unreadable" } } });
+      expect(ask.automatic.mock.calls.length + ask.selected.mock.calls.length).toBe(asked);
+    });
+
+    it("a question while the ledger cannot be read: the call says so", async () => {
+      const both = await questions();
+      const { HOLD_ACTION, HOLD_RESOURCE } = await import("../../lib/session-hold-ledger");
+      await session("cascade", 2_000_000n, 1_000_000n);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin, action: HOLD_ACTION.superseded, resource: HOLD_RESOURCE, details: { actualMicros: "much" } } });
+      for (const said of await both()) expect(said).toMatchObject({ status: 503, body: { code: "SPEND_UNAVAILABLE" } });
+    });
+
+    it("another company, another tenant and the month before do not count", async () => {
+      const beside = await db.company.create({ data: { tenantId: seed.tenantId, name: "beside", status: "ACTIVE", slug: "beside-" + randomUUID() } });
+      await session("cascade", 20_000_000n, 20_000_000n, beside.id);
+      await session("cascade", 20_000_000n, 20_000_000n, null);
+      const other = await seedTenant(db, "mal08-other");
+      tenants.push(other.tenantId);
+      await db.run.create({ data: { pipelineId: other.pipelineId, status: "COMPLETED", costUsd: "20.000000" } as never });
+      const before = new Date();
+      before.setUTCDate(0);
+      await db.run.create({ data: { pipelineId: seed.pipelineId, status: "COMPLETED", costUsd: "20.000000", createdAt: before } as never });
+      expect(await offered()).toEqual({ state: "ok", limitUsd: 10, spentUsd: 0, refusal: null });
+    });
+
+    it("with the cap off the runs count alone, as before", async () => {
+      await session("cascade", 20_000_000n, 20_000_000n);
+      await report(null);
+      await spend("4.000000");
+      vi.stubEnv("PROVIDER_SPEND_CAP", undefined);
+      expect(await offered()).toEqual({ state: "ok", limitUsd: 10, spentUsd: 4, refusal: null });
+    });
+  });
+
   it("a model that only stood in the mode list before the switch is judged when it comes into use", async () => {
     await db.agent.update({ where: { id: agentId }, data: { modelMode: "DIRECT", modelModeConfig: { compareModels: [A, B] } } });
     expect((await setModel(member, A)).status).toBe(403);

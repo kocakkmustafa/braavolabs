@@ -39,6 +39,7 @@ model Tenant {
   secondSteps SecondStep[]
   secondStepRecoveryCodes SecondStepRecoveryCode[]
   crashReportConsents CrashReportConsent[]
+  teamSkills TeamSkill[]
   hostedUsage HostedUsage[]
   webhookSenderGrants WebhookSenderGrant[]
   runCostConsents RunCostConsent[]
@@ -255,6 +256,7 @@ model User {
   pairingIntents PairingIntent[]
   secondStep SecondStep?
   crashReportConsent CrashReportConsent?
+  teamSkills TeamSkill[]
   companyMemberships CompanyMember[]
 }
 
@@ -522,6 +524,7 @@ model Company {
   mediaAssets        MediaAsset[]
   members            CompanyMember[]
   webhookCredentials WebhookCredential[]
+  teamSkills         TeamSkill[]
 
   @@unique([tenantId, slug])
   @@index([tenantId])
@@ -1549,6 +1552,10 @@ model TenantConnector {
   // connector that loops on its own paid tools.
   spendCapUsd  Decimal? @map("spend_cap_usd") @db.Decimal(10, 2)
   spendUsd     Decimal  @default(0) @map("spend_usd") @db.Decimal(10, 2)
+  // An administrator said that this install never costs money (FREE_CONNECTOR_MARK, marketplace/free-mark.ts).
+  markedFree   Boolean  @default(false) @map("marked_free")
+  // Without a cap it once reported a cost, whatever the amount: it cannot be marked as free any more.
+  costReported Boolean  @default(false) @map("cost_reported")
   // SEC-BRA-03: allowed remote tool names (empty = unrestricted, legacy
   // behaviour), the MCP server origin the credentials are bound to, and
   // the revoke timestamp (non-null = credentials destroyed, calls refused).
@@ -3755,4 +3762,28 @@ model CrashReportConsent {
 
   @@index([tenantId])
   @@map("crash_report_consents")
+}
+
+// EKP-12: a skill text (SKILL.md) that a company shares with its members. One row per name; sharing it again replaces the text
+// and raises the version. Read and written only by modules/team-skills.
+model TeamSkill {
+  id          String   @id @default(cuid())
+  tenantId    String   @map("tenant_id")
+  companyId   String   @map("company_id")
+  name        String
+  version     BigInt   @default(1)
+  description String
+  content     String
+  sha256      String
+  // Null once the person is gone: the text belongs to the company.
+  authorId    String?  @map("author_id")
+  sharedAt    DateTime @default(dbgenerated("clock_timestamp()")) @map("shared_at") @db.Timestamptz(3)
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  author      User?    @relation(fields: [authorId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([companyId, name])
+  @@index([tenantId])
+  @@index([authorId])
+  @@map("team_skills")
 }

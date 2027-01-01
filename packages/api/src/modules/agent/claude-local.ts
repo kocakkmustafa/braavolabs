@@ -22,12 +22,17 @@ import { disabledFeatureForTool, isDeployMergeCall, outboundFeatureDisabledError
 import { guardUngovernedTenantScope, ungovernedPaidRefusal, withActingScope } from "./tool-executor";
 import { auditToolInput } from "../memory/capture-log";
 import { noteOutsideAction } from "../run/run-owner";
+import { LOCAL_CLAUDE_ARGS, localClaudeEnv, withoutSignIn } from "./local-claude-env";
 import type { AgentGovContext, AgentTurnResult, AgentLoopResult } from "./claude";
 
 interface LocalCallbacks {
   onUsage?: AgentGovContext["onUsage"];
   onPaid?: (usd: number) => void;
   assertResumeClaim?: () => Promise<void>;
+  /** Asked right before each tool of a sequential step: throws when its run was stopped. `acted`: a tool of this loop has started. */
+  beforeTool?: (acted: boolean) => Promise<void>;
+  acted?: boolean;
+  asked?: Promise<void>;
   /**
    * EKP-05: the governed run this local loop serves (claude.ts sets it from
    * govContext). Absent for an ungoverned call.
@@ -233,9 +238,7 @@ async function callClaudeCLI(
   systemPrompt?: string,
 ): Promise<{ result: string; costUsd: number; inputTokens: number | null; outputTokens: number | null }> {
   assertLocalClaudeAllowed();
-  // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts
-  const args = ["-p", "-", "--output-format", "json"];
-
+  // Use stdin piping to avoid OS argument length limits with long prompts AND system prompts.
   // Embed system prompt into the user prompt via stdin to avoid argument length limits
   // (system prompts with tool schemas can exceed OS arg limits)
   const fullPrompt = systemPrompt
@@ -243,8 +246,9 @@ async function callClaudeCLI(
     : prompt;
 
   return new Promise((resolve, reject) => {
-    const child = spawn("claude", args, {
-      env: { ...process.env },
+    const childEnv = localClaudeEnv();
+    const child = spawn("claude", LOCAL_CLAUDE_ARGS, {
+      env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -260,6 +264,8 @@ async function callClaudeCLI(
 
     child.on("close", (code) => {
       clearTimeout(timeout);
+      stdout = withoutSignIn(stdout, childEnv);
+      stderr = withoutSignIn(stderr, childEnv);
 
       if (code !== 0) {
         const errMsg = stderr.trim() || `Process exited with code ${code}`;
@@ -380,6 +386,13 @@ async function executeLocalTurn(
       }
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
+      // Before the note: a tool that is not started must not look like one whose result is not known.
+      // One after the other, and a refusal holds for the rest: calls of one turn must not meet a pause half and half.
+      const { beforeTool } = callbacks;
+      if (beforeTool) {
+        callbacks.asked = (callbacks.asked ?? Promise.resolve()).then(() => beforeTool(callbacks.acted === true)).then(() => { callbacks.acted = true; });
+        await callbacks.asked;
+      }
       await noteOutsideAction(callbacks.audit?.runId, callbacks.audit?.runStepId, call.name, false, callbacks.audit?.delegated);
       try {
         const output = await registeredTool.handler(
@@ -411,7 +424,7 @@ async function executeLocalTurn(
         };
       }
     }),
-    !!callbacks.assertResumeClaim,
+    !!callbacks.assertResumeClaim || !!callbacks.beforeTool,
   ).finally(recordRest);
 
   return {

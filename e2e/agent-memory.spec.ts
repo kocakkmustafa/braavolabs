@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { UI, UI_LAB } from "./ports";
 
@@ -14,7 +14,7 @@ const ALL = { read: true, review: true, edit: true, capture: true, recovery: tru
 function memoryServer(options: Partial<typeof ALL & { roles: boolean }> | null, rows: Entry[] = []) {
   const writes: Record<string, unknown>[] = [];
   const consents = new Map<string, { state: string; revision: string | null; expiresAtMs: number; candidate?: string }>();
-  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0 };
+  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0, /** How long a review is good for. */ reviewMs: 300_000, /** The answer about the options waits for it. */ hold: undefined as Promise<void> | undefined };
   let count = 0;
   function answer(path: string, query: URLSearchParams, body: Record<string, any> | null): [number, unknown] {
     const missing: [number, unknown] = [404, { error: "x" }];
@@ -69,7 +69,7 @@ function memoryServer(options: Partial<typeof ALL & { roles: boolean }> | null, 
       const version = row.parentId ? "memory-replacement.v1" : "memory-consent.v1";
       if (body!.action === "PREVIEW") {
         const now = Date.now(), parent = rows.find(one => one.id === row.parentId);
-        return [200, { version, serverNowMs: now, expiresAtMs: now + 300_000, review: "a".repeat(64), item: { ...show(row), companyId: "c1", confidence: 0.5 }, ...(parent ? { replaces: { id: parent.id, updatedAt: parent.updatedAt } } : {}) }];
+        return [200, { version, serverNowMs: now, expiresAtMs: now + state.reviewMs, review: "a".repeat(64), item: { ...show(row), companyId: "c1", confidence: 0.5 }, ...(parent ? { replaces: { id: parent.id, updatedAt: parent.updatedAt } } : {}) }];
       }
       row.status = body!.action === "APPROVE" ? "APPROVED" : "DEPRECATED";
       if (row.parentId && row.status === "APPROVED") rows.find(one => one.id === row.parentId)!.status = "DEPRECATED";
@@ -94,6 +94,7 @@ async function open(page: Page, server: ReturnType<typeof memoryServer>, path: s
     const to = url.pathname.replace(/^\/api\/v1/, "");
     if (to === "/companies/c1") return json(200, { id: "c1", name: "Synthetic", status: "ACTIVE", agents: [], pipelines: [] });
     if (to === "/runs/r1" && runDetail) return json(200, runDetail());
+    if (to === "/memory/options") await server.state.hold;
     if (to.startsWith("/memory")) return json(...server.answer(to, url.searchParams, req.method() === "POST" ? req.postDataJSON() as Record<string, unknown> : null));
     return json(200, req.method() === "GET" ? [] : {});
   });
@@ -250,6 +251,7 @@ for (const [name, site, path] of [["run", UI, "/runs/r1"], ["workspace", UI, "/c
     await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
     await noSideways(page);
     expect(server.writes.every(write => write.action === "STATUS")).toBe(true);
+    await expect(button).toBeEnabled();
     await button.focus();
     await page.keyboard.press("Enter");
     const back = ask.getByRole("button", { name: "Take back A fact" });
@@ -293,11 +295,11 @@ test("a look that failed is over with the next good one", async ({ page }) => {
   await expect(ask).toContainText("Allowed until");
   server.state.unseen = 1;
   await page.clock.fastForward(302_000);
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
   server.consents.get("store_memory,SEMANTIC,r1")!.state = "USED";
   // It looks again by itself.
   await page.clock.fastForward(302_000);
-  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask).toContainText("Used. One entry was saved.");
   await expect(ask.getByRole("alert")).toBeHidden();
 });
 
@@ -309,7 +311,7 @@ test("an answer that was lost on its way is told as it stands", async ({ page })
   const allow = ask.getByRole("button", { name: "Allow once A fact" });
   server.state.refuse = { status: 500 };
   await allow.click();
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
   // The yes is there, only its answer is not.
   server.state.refuse = { status: 500 };
   server.consents.set(key, { state: "ACCEPT", revision: uuid(90), expiresAtMs: Date.now() + 300_000 });
@@ -320,8 +322,8 @@ test("an answer that was lost on its way is told as it stands", async ({ page })
   server.state.refuse = { status: 409 };
   server.consents.set(key, { state: "USED", revision: uuid(91), expiresAtMs: 0 });
   await ask.getByRole("button", { name: "Take back A fact" }).click();
-  await expect(ask).toContainText("Used. One entry was kept.");
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask).toContainText("Used. One entry was saved.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
 });
 
 test("an entry that is too long to come to an agent by itself says so, in the list and in full", async ({ page }) => {
@@ -357,7 +359,7 @@ test("an owner chooses which agent roles get an entry, saved or still waiting, o
   expect(server.writes).toEqual([{ path: "/memory/w1/consent", companyId: "c1", action: "PREVIEW" }]);
   await save.click();
   await expect(now).toHaveText("Only: analyst and writer");
-  await expect(saved.getByRole("status")).toContainText("Saved.");
+  await expect(saved.getByRole("status")).toContainText("Saved, and it applies from now on.");
   expect(server.writes.at(-1)).toEqual({ path: "/memory/m1/roles", version: "memory-roles.v1", companyId: "c1", confirmed: true, from: ["gone", "writer"], to: ["analyst", "writer"] });
 
   // Somebody else was faster: nothing is written over, and their choice is shown.
@@ -395,7 +397,7 @@ test("an entry is not allowed while a choice of its roles is open, on a narrow s
   await box.getByRole("radio", { name: "Only the roles I choose" }).check();
   await box.getByRole("checkbox", { name: "writer" }).check();
   await expect(allow).toBeDisabled();
-  await expect(first).toContainText("Finish it first");
+  await expect(first).toContainText("Finish choosing the agent roles above first");
   await noSideways(page);
   // Not to allow it, or to leave it for later, stays possible.
   for (const name of ["Do not allow use", "Decide later"]) await expect(box.getByRole("button", { name, exact: true })).toBeEnabled();
@@ -423,6 +425,477 @@ test("the roles are not there while the server does not offer them", async ({ pa
   await expect(page.getByTestId("saved-memory").getByRole("button", { name: "Back to the list" })).toBeVisible();
   await expect(page.getByTestId("memory-candidates").getByTestId("memory-text")).toBeVisible();
   await expect(page.getByTestId("entry-roles")).toHaveCount(0);
+});
+
+test("a correction is not decided while a choice of the roles of its entry is open, on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
+  await openMemory(page, server);
+  await press(page, "saved-memory", "My pending proposals");
+  await press(page, "saved-memory", "Proposal 1");
+  const box = page.getByTestId("saved-memory"), first = box.getByTestId("roles-first");
+  const replace = box.getByRole("button", { name: "Replace saved version" }), change = box.getByRole("button", { name: "Change", exact: true });
+  const decisions = ["Replace saved version", "Reject proposal", "Withdraw pending proposal"];
+  const chooseWriter = async () => {
+    await change.click();
+    await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+    await box.getByRole("checkbox", { name: "writer" }).check();
+  };
+  await expect(replace).toBeEnabled();
+  await expect(first).toHaveCount(0);
+  await chooseWriter();
+  // Each of them closes the entry, and the choice with it.
+  for (const name of decisions) await expect(box.getByRole("button", { name })).toBeDisabled();
+  await expect(first).toContainText("still open");
+  await noSideways(page);
+  await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(first).toHaveCount(0);
+  // Opened between the two presses of each decision.
+  for (const name of decisions) {
+    const decide = box.getByRole("button", { name });
+    await decide.click();
+    await expect(box).toContainText("Confirm this choice?");
+    await chooseWriter();
+    await expect(decide).toBeDisabled();
+    await expect(first).toBeVisible();
+    await box.getByTestId("entry-roles").getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(decide).toBeEnabled();
+    await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  }
+  await replace.click();
+  await chooseWriter();
+  // A choice that was sent and is not known to be kept holds the yes as well.
+  server.state.refuse = { status: 500 };
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
+  await expect(replace).toBeEnabled();
+  await chooseWriter();
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+  expect(server.rows.map(row => row.status)).toEqual(["APPROVED", "CANDIDATE"]);
+  await replace.click();
+  await expect(box.getByRole("status").first()).toHaveText("The saved version was replaced.");
+  expect(server.rows).toMatchObject([{ status: "DEPRECATED", roles: ["writer"] }, { status: "APPROVED" }]);
+});
+
+test("a correction can be proposed beside an open choice of roles, and is not taken back before the choice is made", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved")]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory"), first = box.getByTestId("roles-first");
+  await box.getByRole("button", { name: /Saved/ }).click();
+  await box.getByRole("button", { name: "Change", exact: true }).click();
+  await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await box.getByRole("textbox").fill("Corrected");
+  await press(page, "saved-memory", "Propose edit");
+  await expect(first).toHaveCount(0);
+  await press(page, "saved-memory", "Propose edit");
+  // The proposal leaves the entry open, and the choice with it.
+  await expect(box.getByRole("button", { name: "Withdraw pending proposal" })).toBeDisabled();
+  await expect(box.getByRole("button", { name: "Review replacement" })).toBeEnabled();
+  await expect(first).toBeVisible();
+  await expect(box.getByRole("radio", { name: "Only the roles I choose" })).toBeChecked();
+});
+
+/** Opens the choice beside an entry and picks one role, without saving it. */
+async function pickWriter(box: Locator) {
+  await box.getByRole("button", { name: "Change", exact: true }).click();
+  await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await box.getByRole("checkbox", { name: "writer" }).check();
+}
+
+for (const pressed of [false, true]) {
+  test(`an open choice of roles stays when the time of a review runs out (${pressed ? "second" : "first"} press)`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
+    await openMemory(page, server);
+    await press(page, "saved-memory", "My pending proposals");
+    server.state.reviewMs = 4_000;
+    await press(page, "saved-memory", "Proposal 1");
+    const box = page.getByTestId("saved-memory"), ended = box.getByTestId("edit-ended"), writer = box.getByRole("checkbox", { name: "writer" });
+    if (pressed) await press(page, "saved-memory", "Replace saved version");
+    await pickWriter(box);
+    await expect(ended.getByRole("alert")).toContainText("too much time has passed");
+    await expect(ended.getByRole("status").last()).toContainText("still open");
+    await expect(writer).toBeChecked();
+    await expect(writer).toBeFocused();
+    await noSideways(page);
+    // Nothing is decided here any more, and nothing was.
+    for (const name of ["Replace saved version", "Reject proposal", "Withdraw pending proposal", "Propose edit"]) await expect(box.getByRole("button", { name })).toHaveCount(0);
+    expect(server.writes.filter(write => write.action !== "PREVIEW")).toEqual([]);
+    await box.getByRole("button", { name: "Save this choice" }).click();
+    await expect(box.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+    await expect(box).not.toContainText("still open");
+    expect(server.rows.map(row => row.status)).toEqual(["APPROVED", "CANDIDATE"]);
+    // Read again, the correction can be decided.
+    server.state.reviewMs = 300_000;
+    await press(page, "saved-memory", "Back to the list");
+    await press(page, "saved-memory", "My pending proposals");
+    await press(page, "saved-memory", "Proposal 1");
+    await press(page, "saved-memory", "Replace saved version");
+    await press(page, "saved-memory", "Replace saved version");
+    await expect(box.getByRole("status").first()).toHaveText("The saved version was replaced.");
+    expect(server.rows).toMatchObject([{ status: "DEPRECATED", roles: ["writer"] }, { status: "APPROVED" }]);
+  });
+}
+
+test("an open choice of roles stays when a proposal or its review is refused", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved")]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory"), ended = box.getByTestId("edit-ended"), writer = box.getByRole("checkbox", { name: "writer" });
+  const propose = async () => {
+    await box.getByRole("button", { name: /Saved/ }).click();
+    await pickWriter(box);
+    if (await box.getByRole("textbox").inputValue() !== "Corrected") await box.getByRole("textbox").fill("Corrected");
+    await press(page, "saved-memory", "Propose edit");
+  };
+  await propose();
+  server.state.refuse = { status: 409, code: "MEMORY_EDIT_PENDING" };
+  await press(page, "saved-memory", "Propose edit");
+  await expect(ended.getByRole("alert")).toContainText("already has an open proposal");
+  await expect(writer).toBeChecked();
+  await box.getByTestId("entry-roles").getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(ended).not.toContainText("still open");
+  // What was written is still there.
+  await press(page, "saved-memory", "Back to the list");
+  await propose();
+  await press(page, "saved-memory", "Propose edit");
+  await page.route(url => url.pathname.endsWith("/consent"), route => route.abort());
+  await press(page, "saved-memory", "Review replacement");
+  await expect(ended.getByRole("alert")).toContainText("It is not certain");
+  await expect(writer).toBeChecked();
+  expect(server.rows.map(row => row.status)).toEqual(["APPROVED", "CANDIDATE"]);
+});
+
+test("without an open choice of roles a refused proposal leads back to the list", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved")]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory");
+  for (const open of [false, true]) {
+    await box.getByRole("button", { name: /Saved/ }).click();
+    if (open) {
+      await pickWriter(box);
+      await box.getByTestId("entry-roles").getByRole("button", { name: "Cancel", exact: true }).click();
+    } else await box.getByRole("textbox").fill("Corrected");
+    await press(page, "saved-memory", "Propose edit");
+    server.state.refuse = { status: 409, code: "MEMORY_EDIT_PENDING" };
+    await press(page, "saved-memory", "Propose edit");
+    await expect(box.getByRole("alert")).toContainText("already has an open proposal");
+    await expect(box.getByTestId("entry-roles")).toHaveCount(0);
+  }
+});
+
+test("a choice that was left open on one entry does not hold the next one", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("m2", "Other"), entry("e2", "Corrected", { status: "CANDIDATE", parentId: "m2" })]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory");
+  await box.getByRole("button", { name: /Saved/ }).click();
+  await pickWriter(box);
+  await press(page, "saved-memory", "Back to the list");
+  await press(page, "saved-memory", "My pending proposals");
+  // Refused before anything of the entry is drawn.
+  await page.evaluate(() => {
+    const ask = window.fetch;
+    window.fetch = (input, init) => String(input instanceof Request ? input.url : input).endsWith("/consent") ? Promise.reject(new TypeError("away")) : ask(input, init);
+  });
+  await press(page, "saved-memory", "Proposal 1");
+  await expect(box.getByRole("alert").first()).toContainText("It is not certain");
+  await expect(box.getByRole("button", { name: /Other/ })).toBeVisible();
+  await expect(box.getByTestId("entry-roles")).toHaveCount(0);
+});
+
+test("a waiting entry that is read again keeps the open choice of its roles", async ({ page }) => {
+  const server = memoryServer({ read: true, review: true, roles: true }, ["Put off", "Waiting", "Next"].map((text, n) => entry(`w${n}`, text, { status: "CANDIDATE" })));
+  server.state.reviewMs = 1_500;
+  await openMemory(page, server);
+  const box = page.getByTestId("memory-candidates"), writer = box.getByRole("checkbox", { name: "writer" });
+  await press(page, "memory-candidates", "Decide later");
+  await expect(box.getByTestId("memory-text")).toHaveText("Waiting");
+  await pickWriter(box);
+  // Its time is over.
+  await page.waitForTimeout(1_600);
+  server.state.reviewMs = 300_000;
+  await press(page, "memory-candidates", "Do not allow use");
+  await expect(box.getByRole("alert").first()).toContainText("too much time has passed");
+  await expect(writer).toBeChecked();
+  await expect(box.getByRole("button", { name: "Allow use in replies" })).toBeDisabled();
+  // A refused answer, and then no answer to the new look.
+  await press(page, "memory-candidates", "Do not allow use");
+  let away = true;
+  await page.route(url => url.pathname.endsWith("/memory/w1/consent"), route => away ? route.abort() : route.fallback());
+  await press(page, "memory-candidates", "Do not allow use");
+  await expect(box).toContainText("This could not be loaded.");
+  await expect(writer).toBeChecked();
+  away = false;
+  await press(page, "memory-candidates", "Try again");
+  await expect(box.getByRole("button", { name: "Allow use in replies" })).toBeDisabled();
+  await expect(writer).toBeChecked();
+  expect(server.rows[1]).toMatchObject({ status: "CANDIDATE" });
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+  // The next entry has a choice of its own.
+  await pickWriter(box);
+  await press(page, "memory-candidates", "Do not allow use");
+  await press(page, "memory-candidates", "Do not allow use");
+  await expect(box.getByTestId("memory-text")).toHaveText("Next");
+  await expect(box.getByTestId("entry-roles-now")).toHaveText("Every agent role");
+  await expect(box.getByRole("button", { name: "Allow use in replies" })).toBeEnabled();
+  // Without an open choice nothing stays of an entry that cannot be read.
+  await page.route(url => url.pathname.endsWith("/memory/w2/consent"), route => route.abort());
+  await press(page, "memory-candidates", "Do not allow use");
+  await press(page, "memory-candidates", "Do not allow use");
+  await expect(box).toContainText("This could not be loaded.");
+  await expect(box.getByTestId("memory-text")).toHaveCount(0);
+});
+
+for (const way of ["Do not allow use", "Decide later"]) {
+  test(`an entry that does not wait any more goes with its open choice, also when the next cannot be read (${way})`, async ({ page }) => {
+    const server = memoryServer({ read: true, review: true, roles: true }, ["First", "Second"].map((text, n) => entry(`w${n}`, text, { status: "CANDIDATE" })));
+    await openMemory(page, server);
+    const box = page.getByTestId("memory-candidates");
+    await expect(box.getByTestId("memory-text")).toHaveText("First");
+    await pickWriter(box);
+    let fail = () => {}, away = true;
+    const held = new Promise<void>(resolve => { fail = resolve; });
+    await page.route(url => url.pathname.endsWith("/memory/w1/consent"), async route => { if (!away) return route.fallback(); await held; await route.abort(); });
+    const said = way === "Decide later" ? "" : "Not allowed.";
+    await press(page, "memory-candidates", way);
+    if (said) {
+      let go = () => {};
+      const answer = new Promise<void>(resolve => { go = resolve; });
+      await page.route(url => url.pathname.endsWith("/memory/w0/consent"), async route => { await answer; await route.fallback(); });
+      await press(page, "memory-candidates", way);
+      // The answer is on its way: the choice still stands there, out of reach.
+      await expect(box).toContainText("Loading");
+      const save = box.getByText("Save this choice");
+      await expect(save).toBeVisible();
+      await save.click({ force: true });
+      await save.evaluate(button => button.focus());
+      await expect(save).not.toBeFocused();
+      go();
+    }
+    const gone = async () => { for (const part of ["memory-text", "entry-roles"]) await expect(box.getByTestId(part)).toHaveCount(0); };
+    await expect(box).toContainText("Loading");
+    await gone();
+    fail();
+    await expect(box).toContainText("This could not be loaded.");
+    await expect(box).toContainText(said);
+    await gone();
+    away = false;
+    await press(page, "memory-candidates", "Try again");
+    await expect(box.getByTestId("memory-text")).toHaveText("Second");
+    await expect(box).toContainText(said);
+    await expect(box.getByTestId("entry-roles-now")).toHaveText("Every agent role");
+    expect(server.writes.filter(write => String(write.path).endsWith("/roles"))).toEqual([]);
+  });
+}
+
+test("no choice of roles is opened while a decision about the entry is on its way", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
+  await openMemory(page, server);
+  await press(page, "saved-memory", "My pending proposals");
+  await press(page, "saved-memory", "Proposal 1");
+  const box = page.getByTestId("saved-memory"), change = box.getByRole("button", { name: "Change", exact: true });
+  await expect(change).toBeEnabled();
+  await press(page, "saved-memory", "Replace saved version");
+  let go = () => {};
+  const held = new Promise<void>(resolve => { go = resolve; });
+  await page.route(url => url.pathname.endsWith("/memory/e1/consent"), async route => { await held; await route.fallback(); });
+  await press(page, "saved-memory", "Replace saved version");
+  await expect(change).toBeDisabled();
+  go();
+  await expect(box.getByRole("status").first()).toHaveText("The saved version was replaced.");
+});
+
+const KEY = "store_memory,SEMANTIC,r1";
+/** The middle of the one button in a part: where a pointer rests between two presses. */
+const center = async (part: Locator): Promise<[number, number]> => {
+  // Not at the edge: the message to a run lies over the end of the window there.
+  await part.evaluate(one => one.scrollIntoView({ block: "center", behavior: "instant" }));
+  const at = (await part.getByRole("button").boundingBox())!;
+  return [at.x + at.width / 2, at.y + at.height / 2];
+};
+const answers = (server: ReturnType<typeof memoryServer>) => server.writes.filter(write => write.action !== "STATUS").map(write => write.action);
+
+test("two quick presses and a held key are one answer", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask");
+  const allow = ask.getByRole("button", { name: "Allow once A fact" }), back = ask.getByRole("button", { name: "Take back A fact" });
+  await expect(allow).toBeEnabled();
+  await page.mouse.click(...await center(ask));
+  await expect(back).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(back).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT"]);
+  // And the other way round: a yes is not given again by taking it back.
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT", "REVOKE"]);
+  // A held Enter presses again and again.
+  await expect(allow).toBeEnabled();
+  await allow.focus();
+  for (const until = Date.now() + 2_500; Date.now() < until; await page.waitForTimeout(40)) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(back).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT", "REVOKE", "ACCEPT"]);
+  await expect(back).toBeFocused();
+  // A new press is an answer again.
+  await page.keyboard.press("Enter");
+  await expect(allow).toBeVisible();
+  expect(server.consents.get(KEY)?.state).toBe("REVOKE");
+});
+
+test("looking again is not a yes, however quickly it is pressed twice", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  server.state.unseen = 1;
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask"), allow = ask.getByRole("button", { name: "Allow once A fact" });
+  await ask.getByRole("button", { name: "Try again A fact" }).click();
+  await expect(allow).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual([]);
+});
+
+/** A run whose page is told to read it again by `again`; the answer about its questions waits for `release`. */
+async function openLiveRun(page: Page, site: string, path: string, asks = [{ origin: "store_memory", type: "SEMANTIC" }, { origin: "generate_icp", type: "SEMANTIC" }]) {
+  const server = memoryServer({ capture: true });
+  server.state.asks = asks;
+  const state = { status: "RUNNING", calls: [{ id: "t1", toolName: "store_memory", status: "RUNNING" }] as unknown[], steps: 1 };
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (to, init) => {
+      if (!String(to instanceof Request ? to.url : to).endsWith("/stream")) return real(to, init);
+      const body = new ReadableStream({ start(out) { (window as any).runChanged = () => out.enqueue(new TextEncoder().encode("data: {}\n\n")); } });
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    };
+  });
+  const answer = () => ({ ...run(state.calls), status: state.status, steps: Array.from({ length: state.steps }, (_, n) => ({ ...run(n ? [] : state.calls).steps[0], id: `s${n}`, name: `Step number ${n}`, stepIndex: n })) });
+  let release = () => {};
+  const hold = () => { server.state.hold = new Promise(resolve => { release = resolve; }); };
+  hold();
+  await open(page, server, path, answer, site);
+  const again = async () => {
+    const read = page.waitForResponse(response => response.url().endsWith("/runs/r1") && response.request().method() === "GET");
+    // The job page asks every ten seconds, the others hear of it.
+    if (path === "/runs/r1" && site === UI_LAB) await page.clock.fastForward(10_000); else await page.evaluate(() => (window as any).runChanged());
+    await (await read).finished();
+  };
+  return { server, state, again, hold, release: () => release() };
+}
+/** Where everything stands that can be pressed, in the window, outside the question and the sign that leads to it. */
+const places = (page: Page) => page.evaluate(() => [...document.querySelector(".bv-dash, [data-testid=job-workspace]")!.querySelectorAll<HTMLElement>("a, button, input, select, textarea")]
+  .filter(one => !one.closest("[data-testid=run-memory-ask]") && one.dataset.testid !== "run-memory-sign" && one.offsetParent)
+  .map(one => { const { left, top, width, height } = one.getBoundingClientRect(); return [(one.textContent || one.getAttribute("aria-label") || one.tagName).trim(), ...[left, top, width, height].map(Math.round)].join(" | "); }));
+const toTheEnd = (page: Page) => page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+
+// The page of a run, the one a workspace links to, and the new one of UI_LAB.
+for (const [name, site, path, own] of [["run", UI, "/runs/r1", "Export trail"], ["workspace", UI, "/companies/c1/runs/r1", "Hard Stop"], ["job", UI_LAB, "/runs/r1", "Stop"]] as const) {
+  for (const width of [360, 1280]) {
+    test(`the question comes, changes and ends, and no button of the run moves (${name} page, ${width})`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 480 });
+      const { server, state, again, hold, release } = await openLiveRun(page, site, path);
+      const ask = page.getByTestId("run-memory-ask"), sign = page.getByTestId("run-memory-sign");
+      await expect(page.getByRole("button", { name: own })).toBeVisible();
+      await expect(ask).toHaveCount(0);
+      await expect(sign).toHaveCount(0);
+      // The page comes in with a movement of its own.
+      await page.waitForTimeout(1_200);
+      const before = await places(page);
+      expect(before.some(one => one.includes(own))).toBe(true);
+      release();
+      await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+      expect(await places(page)).toEqual(before);
+      await expect(sign).toBeVisible();
+      await noSideways(page);
+
+      // The sign is in the free edge of the page, over nothing, and leads to the question.
+      const at = (await sign.boundingBox())!;
+      expect(at.height).toBeGreaterThanOrEqual(24);
+      expect(before.filter(one => { const [x, y, w, h] = one.split(" | ").slice(1).map(Number); return x! < at.x + at.width && at.x < x! + w! && y! < at.y + at.height - 1 && at.y + 1 < y! + h! && h! > 0; })).toEqual([]);
+      await sign.click();
+      await expect(ask).toBeFocused();
+      await expect(ask).toBeInViewport();
+
+      await toTheEnd(page);
+      await ask.getByRole("button", { name: "Allow once A fact" }).click();
+      await expect(ask).toContainText("Allowed until");
+      state.calls = [{ id: "t1", toolName: "store_memory", status: "FAILED", error: "Memory capture requires current consent" }];
+      await again();
+      await expect(ask.getByTestId("memory-refused")).toBeVisible();
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      // A panel under the pointer lifts a little.
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(500);
+      if (name !== "run") expect(await places(page)).toEqual(before);
+
+      // The run is over, and with it the question. The page changes with the run; the end of the question changes nothing more.
+      hold();
+      state.status = "COMPLETED";
+      server.state.asks = [];
+      await again();
+      await expect(page.getByRole("button", { name: "Hard Stop" }).or(page.getByRole("button", { name: "Stop", exact: true }))).toHaveCount(0);
+      await toTheEnd(page);
+      await page.waitForTimeout(300);
+      const last = await places(page);
+      release();
+      await expect(ask.getByRole("status")).toHaveText("There's nothing else to decide for this run.");
+      await expect(ask.getByRole("button")).toHaveCount(0);
+      await expect(sign).toHaveCount(0);
+      expect(await places(page)).toEqual(last);
+    });
+  }
+}
+
+test("a press just after the run has grown above the question is no answer", async ({ page }) => {
+  // One column: a new step makes the page longer.
+  await page.setViewportSize({ width: 360, height: 780 });
+  const { server, state, again, release } = await openLiveRun(page, UI, "/companies/c1/runs/r1", [{ origin: "store_memory", type: "SEMANTIC" }]);
+  release();
+  const ask = page.getByTestId("memory-ask"), allow = ask.getByRole("button", { name: "Allow once A fact" });
+  await expect(allow).toBeEnabled();
+  state.steps = 2;
+  await again();
+  await expect(page.getByText("Step number 1")).toBeVisible();
+  await expect(allow).toBeDisabled();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  // Before the window has even been drawn again.
+  await page.evaluate(() => {
+    const box = document.querySelector("#run-memory")!, more = document.createElement("div");
+    more.style.height = "200px";
+    box.before(more);
+    box.querySelector("button")!.click();
+  });
+  await expect(allow).toBeDisabled();
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual([]);
+  await page.mouse.click(...await center(ask));
+  await expect(ask).toContainText("Allowed until");
+});
+
+test("a look at the questions that fails ends none, and is made again", async ({ page }) => {
+  const { server, state, again, release } = await openLiveRun(page, UI, "/companies/c1/runs/r1");
+  release();
+  const ask = page.getByTestId("run-memory-ask");
+  await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+  let down = true;
+  await page.route(url => url.pathname.endsWith("/memory/options"), route => down ? route.abort() : route.fallback());
+  server.state.asks = [];
+  state.status = "PAUSED";
+  const failed = page.waitForEvent("requestfailed", request => request.url().includes("/memory/options"));
+  await again();
+  await failed;
+  await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+  down = false;
+  await page.clock.fastForward(16_000);
+  await expect(ask).toContainText("There's nothing else to decide for this run.");
 });
 
 for (const theme of ["dark", "light"]) {
@@ -457,7 +930,7 @@ for (const theme of ["dark", "light"]) {
     await open(page, server, "/companies/c1/runs/r1", () => run(), UI, theme);
     await page.getByRole("button", { name: "Allow once A fact" }).click();
     await expect(page.getByTestId("memory-ask")).toContainText("Allowed until");
-    expect(await scan("run-memory-ask")).toEqual([]);
+    expect(await scan("run-memory-ask", "run-memory-sign")).toEqual([]);
   });
 }
 

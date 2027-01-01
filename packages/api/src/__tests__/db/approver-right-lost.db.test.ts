@@ -273,13 +273,13 @@ describe.skipIf(!hasTestDb)("a yes falls with the right to give it", () => {
     expect(acted).toHaveBeenCalledTimes(1);
   });
 
-  it("a run that is paused before it can ask: the call did not run and is still waiting", async () => {
+  it.each([["PAUSED", { notStarted: true }], ["FAILED", { notAsked: true }]] as const)("a run that is %s before it can ask: the call did not run and is still waiting", async (status, answer) => {
     const p = await paused(null);
     await lose(p.people[0]!, "removed");
     const { executeTool } = await import("../../modules/agent/tool-executor");
-    await db.run.update({ where: { id: p.runId }, data: { status: "PAUSED" } });
+    await db.run.update({ where: { id: p.runId }, data: { status } });
     const r = await inTenant(() => executeTool(tool.name, { q: "a0" }, { ...p.ctx, replayApproved: true, replayApprovalId: p.ids[0] } as never));
-    expect(r).toMatchObject({ status: "FAILED", notAsked: true });
+    expect(r).toMatchObject({ status: "FAILED", ...answer });
     expect(await db.approval.findUniqueOrThrow({ where: { id: p.ids[0]! } })).toMatchObject({ status: "APPROVED", consumedAt: null });
     expect(acted).not.toHaveBeenCalled();
   });

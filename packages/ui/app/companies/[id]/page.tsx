@@ -28,6 +28,7 @@ import { useTranslations } from "next-intl";
 import ComparePanel from "../../../components/ComparePanel";
 import CompanySummaryCard from "../../../components/companies/CompanySummaryCard";
 import AgentMemory from "../../../components/memory/AgentMemory";
+import PausedSequences from "../../../components/outreach/PausedSequences";
 import DraftPreview from "../../../components/agents/DraftPreview";
 import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
@@ -800,7 +801,7 @@ export default function CompanyDetailPage() {
       )}
 
       {/* ── CRM / Contacts tab ── */}
-      {tab === "contacts" && <DealsKanban companyId={company.id} token={token!} />}
+      {tab === "contacts" && <><PausedSequences companyId={company.id} /><DealsKanban companyId={company.id} token={token!} /></>}
 
       {/* ── Memory tab ── */}
       {tab === "memory" && (
@@ -808,24 +809,24 @@ export default function CompanyDetailPage() {
           {/* Candidate */}
           <div className="bv-glass bv-panel" style={{ borderRadius: 16 }}>
             <div className="bv-panel-head">
-              <h4 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-                <span className="bv-dot bv-running bv-ping" />{uiText("m081fc0171fee")}</h4>
+              <h3 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
+                <span className="bv-dot bv-running bv-ping" />{uiText("m081fc0171fee")}</h3>
             </div>
             <MemoryChip text={t("app.companyDetail.memoryTitle")} meta={t("app.companyDetail.memoryBody")} variant="candidate" />
           </div>
           {/* Approved */}
           <div className="bv-glass bv-panel" style={{ borderRadius: 16 }}>
             <div className="bv-panel-head">
-              <h4 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-                <span className="bv-dot bv-completed" />{uiText("m1d156cc858d3")}</h4>
+              <h3 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
+                <span className="bv-dot bv-completed" />{uiText("m1d156cc858d3")}</h3>
             </div>
             <div className="bv-caption" style={{ textAlign: "center", padding: "24px 0", color: "var(--color-outline)" }}>{uiText("mf1cc2bc9a8a0")}</div>
           </div>
           {/* Deprecated */}
           <div className="bv-glass bv-panel" style={{ borderRadius: 16 }}>
             <div className="bv-panel-head">
-              <h4 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-                <span className="bv-dot bv-cancelled" />{uiText("m564fb4aee15b")}</h4>
+              <h3 className="bv-micro" style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
+                <span className="bv-dot bv-cancelled" />{uiText("m564fb4aee15b")}</h3>
             </div>
             <div className="bv-caption" style={{ textAlign: "center", padding: "24px 0", color: "var(--color-outline)" }}>{uiText("m307ccca51ae0")}</div>
           </div>
@@ -1069,9 +1070,9 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
     <div>
       {/* Contacts */}
       <div style={{ marginBottom: 24 }}>
-        <h3 className="bv-micro" style={{ marginBottom: 12 }}>
+        <h2 className="bv-micro" style={{ marginBottom: 12 }}>
           {t("app.companyDetail.contactsTitle", { n: contacts.length })}
-        </h3>
+        </h2>
         {contacts.length > 0 ? (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             {contacts.slice(0, 10).map((c: any) => (
@@ -1096,7 +1097,7 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
       </div>
 
       {/* Kanban */}
-      <h3 className="bv-micro" style={{ marginBottom: 12 }}>{t("app.companyDetail.dealPipeline")}</h3>
+      <h2 className="bv-micro" style={{ marginBottom: 12 }}>{t("app.companyDetail.dealPipeline")}</h2>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 12, overflowX: "auto" }}>
         {dealsByStage.map((stage) => (
           <div
@@ -1105,7 +1106,7 @@ function DealsKanban({ companyId, token }: { companyId: string; token: string })
             style={{ padding: 12, minHeight: 180, borderRadius: 12 }}
           >
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-              <h4 className="bv-micro" style={{ margin: 0 }}>{t(`app.companyDetail.dealStage${stage.lkey}`)}</h4>
+              <h3 className="bv-micro" style={{ margin: 0 }}>{t(`app.companyDetail.dealStage${stage.lkey}`)}</h3>
               <span className={`bv-pill ${stage.accentClass}`} style={{ fontSize: 10 }}>{stage.deals.length}</span>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

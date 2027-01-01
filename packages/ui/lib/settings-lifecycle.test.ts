@@ -104,6 +104,8 @@ function settingsHarness() {
     // BRA-006: the settings page renders the shared "subscribe in the app" box; it is not under test here.
     // ONY-09: the approved destinations card has its own test (lib/egress-rules-card.test.tsx).
     if (name.endsWith("/EgressRulesCard")) return { default: () => null };
+    // What connectors may cost has its own test (lib/connector-cost-card.test.tsx).
+    if (name.endsWith("/ConnectorCostCard")) return { default: () => null };
     // GUV-01: the card of the second step has its own test (lib/second-step.test.tsx).
     if (name.endsWith("/SecondStepCard")) return { default: () => null };
     // The setting for crash reports has its own tests (lib/crash-reports.test.tsx, e2e/crash-reports.spec.ts).

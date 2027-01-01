@@ -37,7 +37,7 @@ describe("the kept files of a run", () => {
   });
 
   it("tells a file that is being made from one that will not come, is gone, or was not reached", () => {
-    expect([whyNot({ status: 409, code: "MEDIA_NOT_READY" }), whyNot({ status: 410, code: "MEDIA_FAILED" }), whyNot({ status: 404 }), whyNot({ status: 500 }), whyNot(new TypeError()), whyNot(null)]).toEqual(["making", "failed", "gone", "error", "error", "error"]);
+    expect([whyNot({ status: 409, code: "MEDIA_NOT_READY" }), whyNot({ status: 410, code: "MEDIA_FAILED" }), whyNot({ status: 410, code: "MEDIA_FAILED", mediaReason: "TOO_LARGE" }), whyNot({ status: 410, code: "MEDIA_FAILED", mediaReason: { a: 1 } }), whyNot({ status: 404 }), whyNot({ status: 500 }), whyNot(new TypeError()), whyNot(null)]).toEqual(["making", "failed", "tooLarge", "failed", "gone", "error", "error", "error"]);
   });
 
   it("has every word in every language, and draws no address from outside", () => {
@@ -46,7 +46,7 @@ describe("the kept files of a run", () => {
       const words = messages[locale].app.keptMedia as Record<string, string>;
       expect(Object.keys(words)).toEqual(Object.keys(en));
       if (locale !== "en") for (const key of Object.keys(en)) if (key !== "video") expect(words[key], `${locale} ${key}`).not.toBe(en[key]);
-      expect(new Set([words.making, words.failed, words.gone, words.error, words.loading]).size, locale).toBe(5);
+      expect(new Set([words.making, words.failed, words.tooLarge, words.gone, words.error, words.loading]).size, locale).toBe(6);
       const out = html(<KeptMedia run={run(call("generate_image", "p1"), call("text_to_speech", "s1"), call("generate_video", "v1"))} />, locale);
       for (const key of ["title", "note", "picture", "sound", "video", "listen", "watch", "loading"]) expect(out, `${locale} ${key}`).toContain(words[key]);
       expect(out.match(/data-state="[a-z]+"/g)).toEqual(['data-state="loading"', 'data-state="idle"', 'data-state="idle"']);

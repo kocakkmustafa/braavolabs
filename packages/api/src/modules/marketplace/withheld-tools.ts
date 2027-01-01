@@ -9,7 +9,7 @@ import type { ToolDefinition } from "../agent/registry";
 import { parseConnectorToolName } from "./dynamic-tools";
 
 export type WithheldReason = "switched_off" | "no_person" | "begun_before" | "starter_changed" | "repeated_step" |
-  "signed_in_connector" | "no_permission" | "unreadable";
+  "signed_in_connector" | "no_permission" | "not_free" | "unreadable";
 
 const WHY: Record<WithheldReason, string> = {
   switched_off: "The permissions for connector tools were switched off after this run began.",
@@ -19,6 +19,7 @@ const WHY: Record<WithheldReason, string> = {
   repeated_step: "A single step that is run again after its run ended gets no connector tools.",
   signed_in_connector: "The connector is signed in with an account (OAuth), and such a connector is not given to a run at the moment.",
   no_permission: "No valid permission of the person who started the run could be used for them: none was given, it is over, a rule or the spending limit of the connector forbids it, or it could not be checked at that moment.",
+  not_free: "Under the spending limit a connector without a spend cap of its own is used only when an administrator has marked it as free and it has not reported a cost. The mark is set in the web app under Settings, Integrations.",
   unreadable: "Why could not be read.",
 };
 
@@ -129,13 +130,21 @@ export type WithheldStep = {
   tenantId: string; companyId: string; pipelineId: string; run: WithheldRun; stepId: string; stepIndex: number; resumed: boolean;
 };
 
-/** Says what this step goes without; null when it has everything its agent lists. Never throws. */
-export async function tellWithheld(step: WithheldStep, listed: readonly ToolDefinition[], given: readonly ToolDefinition[]): Promise<WithheldNote | null> {
+/**
+ * Says what this step goes without; null when it has everything its agent lists. Never throws. `unmarked`: what was not listed at all,
+ * because its connector has no spend cap and is not marked as free (connector-spend.ts, closedWithoutMark).
+ */
+export async function tellWithheld(
+  step: WithheldStep, listed: readonly ToolDefinition[], given: readonly ToolDefinition[], unmarked: string[] = [],
+): Promise<WithheldNote | null> {
   const has = new Set(given.map(t => t.name));
   const names = listed.map(t => t.name).filter(name => !has.has(name));
-  if (names.length === 0) return null;
+  if (names.length + unmarked.length === 0) return null;
   const { tenantId, run } = step;
-  const groups = await groupsOf(run, tenantId, names);
+  const groups: Withheld[] = [
+    ...(unmarked.length > 0 ? [{ reason: "not_free" as const, names: unmarked }] : []),
+    ...(names.length > 0 ? await groupsOf(run, tenantId, names) : []),
+  ];
   const note = withheldNote(groups, step.resumed);
   try {
     const line = { tenantId, action: "run.connector_withheld", resource: "run", resourceId: run.id };

@@ -27,6 +27,8 @@ vi.mock("../../auth/pairing-sessions", () => ({ bindPairingRequest: mocks.resolv
 vi.mock("../../agent/approval-frame-store", () => ({ dropFrame: mocks.drop }));
 vi.mock("../../../lib/paired-outbox", () => ({ readPairedReview: mocks.review, commitPairedDecision: mocks.commit }));
 
+const woken = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/lock-wake", async (orig) => ({ ...await orig<object>(), wakeAfterClose: woken }));
 // Real HTTP, auth, permission, handle capture and routing. The authority adapter
 // has its own DB + cryptography tests. Here a fake transaction checks wiring.
 const actor = { tenantId: "tenant", userId: "user", sessionId: "phone" };
@@ -182,4 +184,13 @@ it("never commits a grant too large for complete review, even with a matching ha
   expect((await post("paired/review", {})).status).toBe(404);
   expect((await post("paired/decide", body)).status).toBe(404);
   expect(mocks.commit).not.toHaveBeenCalled();
+});
+it("a decision signed on a phone wakes the phones; a review or a refused decision does not", async () => {
+  expect((await post("paired/review", {})).status).toBe(200);
+  mocks.commit.mockResolvedValue(false);
+  expect((await post("paired/decide", body)).status).toBe(404);
+  expect(woken).not.toHaveBeenCalled();
+  mocks.commit.mockResolvedValue(true);
+  expect((await post("paired/decide", body)).status).toBe(200);
+  expect(woken.mock.calls).toEqual([[actor.tenantId]]);
 });

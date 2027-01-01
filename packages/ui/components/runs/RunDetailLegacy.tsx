@@ -31,7 +31,7 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
-import RunMemoryAsk from "../memory/RunMemoryAsk";
+import RunMemoryAsk, { RunMemorySign } from "../memory/RunMemoryAsk";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
 import { runMotion } from "../../lib/brandMotion";
@@ -85,6 +85,7 @@ export default function RunDetailPage() {
   const runId = params?.id;
   const [run, setRun] = useState<RunDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const stepRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -175,6 +176,7 @@ export default function RunDetailPage() {
           padding: "24px 24px 120px",
         }}
       >
+        <RunMemorySign asking={asking} />
         {/* Breadcrumb */}
         <div style={{ marginBottom: 20 }}>
           <Link
@@ -194,6 +196,8 @@ export default function RunDetailPage() {
           </Link>
         </div>
 
+        {/* The page keeps its heading while the run is not there. */}
+        {(!loaded || err || !run) && <h1 className="sr-only">{t("app.runDetail.title")}</h1>}
         {!loaded ? (
           <div className="animate-shimmer" style={{ height: 96, borderRadius: 16 }} />
         ) : err ? (
@@ -260,8 +264,6 @@ export default function RunDetailPage() {
                 )}
               </div>
             </div>
-
-            <RunMemoryAsk run={run} className="mb-5" />
 
             {/* ── Error banner ── */}
             {run.error && (
@@ -550,8 +552,9 @@ export default function RunDetailPage() {
               </div>
             </div>
 
-            {/* Last on the page, below the rail too: it grows with the run and moves no button. */}
+            {/* Last on the page, below the rail too: they grow with the run and move no button of it. */}
             <KeptMedia run={run} />
+            <RunMemoryAsk run={run} className="mt-5" onAsking={setAsking} />
 
             {/* ── Docked steer composer (running only) ── */}
             {run.status.toLowerCase() === "running" && (

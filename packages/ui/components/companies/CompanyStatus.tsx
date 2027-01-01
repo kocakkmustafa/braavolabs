@@ -85,7 +85,7 @@ export default function CompanyStatus() {
       </p>
 
       {load.status === "error" && (
-        <div role="alert" data-testid="company-error" className="mb-5 flex items-center gap-3 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.22)", color: "#FF8A8A", flexWrap: "wrap" }}>
+        <div role="alert" data-testid="company-error" className="mb-5 flex items-center gap-3 px-4 py-3 rounded-xl text-sm" style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.22)", color: "var(--color-error)", flexWrap: "wrap" }}>
           <div style={{ flex: "1 1 220px" }}>
             <p style={{ fontWeight: 700, margin: 0 }}>{ct("errorTitle")}</p>
             <p style={{ margin: 0 }}>{ct("errorBody")}</p>

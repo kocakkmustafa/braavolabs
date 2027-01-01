@@ -90,6 +90,7 @@ import { computerSteps } from "./computer-steps";
 import { targetField } from "./computer-target";
 import { notTheirComputer } from "./computer-task";
 import { bindDigestCeiling, digestRunBudget, digestRunRefusal } from "../digest/digest-run-budget";
+import { wakeAfterClose } from "../../lib/lock-wake";
 
 export const runRouter = Router();
 runRouter.use(authMiddleware);
@@ -658,8 +659,9 @@ class RetryBudgetRace extends Error {}
  * OTO-02 (APPROVALS_WAIT): the offer to go on with another provider belongs to the try that failed. A new try ends it: a card that
  * waits without an end would otherwise bring back, on a later yes, where the first try stood.
  */
-async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<void> {
-  if (!approvalsWait()) return;
+async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string): Promise<number> {
+  let ended = 0;
+  if (!approvalsWait()) return ended;
   const mine = { runId, type: "HANDOFF" as const, status: "PENDING" as const, run: { pipeline: { company: { tenantId } } } };
   for (const { id, metadata } of await tx.approval.findMany({ where: mine, select: { id: true, metadata: true }, orderBy: { id: "asc" } })) {
     const { count } = await tx.approval.updateMany({
@@ -667,9 +669,11 @@ async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runI
     });
     const handoffId = (metadata as { handoffId?: unknown } | null)?.handoffId;
     if (count !== 1) continue;
+    ended++;
     if (typeof handoffId === "string") await tx.handoffLedger.updateMany({ where: { id: handoffId, tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.closed_by_retry", resource: "approval", resourceId: id, details: { runId } } });
   }
+  return ended;
 }
 
 runRouter.post("/:id/retry", async (req, res, next) => {
@@ -728,9 +732,10 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     let retryCount = (run.retryCount ?? 0) + 1; // tx içinde GÜNCEL değerle değiştirilir
     // What the undo puts back: as this transaction found the run, not as it was read above.
     const found: { from: JobState; completedAt: Date | null; pause?: string[] } = { from: cur, completedAt: run.completedAt };
+    let oldOffers = 0;
     try {
       await tenantTx(async (tx) => {
-        await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
+        oldOffers = await endOldOffers(tx, tenantId, run.id); // the approvals first, then the run, as on every decision path
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
         if (!first.ok) {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");
@@ -783,6 +788,7 @@ runRouter.post("/:id/retry", async (req, res, next) => {
       if (err instanceof RetryBudgetRace) throw retryCodes(409, "retry_budget_exhausted", { reason: "retry limit reached concurrently", stopped: ["retries"] });
       throw err;
     }
+    if (oldOffers) wakeAfterClose(tenantId);
 
     // Only the CAS winner reaches here: exactly one enqueue. A failed enqueue puts
     // the run back (only while it is still RUNNING) and refunds the retry.
@@ -1020,6 +1026,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
     // `decide` on it would act on a run that is already running. Best-effort:
     // `decide`'s run-state guard covers the gap if this write fails.
     if (dual) {
+      let offers = 0;
       await tenantTx(async (tx) => {
         const open = (await tx.approval.findMany({
           where: { runId: run.id, type: "HANDOFF", status: "PENDING" },
@@ -1033,6 +1040,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
             data: { status: "REJECTED", decidedAt: new Date() },
           });
           if (closed.count !== 1) continue;
+          offers++;
           const prev = a.metadata && typeof a.metadata === "object" && !Array.isArray(a.metadata) ? (a.metadata as Record<string, unknown>) : {};
           await tx.approval.update({ where: { id: a.id, run: tenantScope }, data: { metadata: { ...prev, closedBy: "system:continue" } as never } });
           // Rule #9: the system decision is logged like approval.rejected / approval.expired.
@@ -1047,7 +1055,7 @@ runRouter.post("/:id/continue", handoffLimiter, async (req, res, next) => {
             },
           });
         }
-      }).catch((e) =>
+      }).then(() => { if (offers) wakeAfterClose(req.auth!.tenantId); }).catch((e) =>
         logger.warn({ runId: run.id, err: e }, "close pending HANDOFF approval after /continue failed"));
     }
 
@@ -1606,6 +1614,16 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
       ["COMPLETED", "CANCELLED", "FAILED"].includes(step.run.status)
     ) {
       throw new AppError(409, "Step requires approval and its run is finished; use /runs/:id/retry (step_gate_requires_retry)");
+    }
+
+    // A cancelled run is over for good (rerun-stand.ts): nothing is written and no model is asked.
+    if (step.run.status === "CANCELLED") {
+      throw new AppError(409, "This run was cancelled; start a new run to do the step again", undefined, "step_rerun_run_cancelled");
+    }
+    // Nobody works on a paused run: the attempt would only wait. Once it is resumed, the run does the step or ends, and a step of a run
+    // that ended can be repeated.
+    if (step.run.status === "PAUSED") {
+      throw new AppError(409, "This run is paused; resume it, then do the step again", undefined, "step_rerun_run_paused");
     }
 
     // SOH-09 b: the digest ceiling the runner would apply, before the allowance below is read from the run.

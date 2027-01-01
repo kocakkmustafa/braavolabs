@@ -46,6 +46,7 @@ import { readOrderedCard, requireOrderedCard } from "./ordered-card";
 import { managedDecisionsEnabled, signManagedDecision } from "./managed-decision";
 import { rateLimit } from "../../middleware/rateLimit";
 import { assertSeat } from "../team-seats/gate";
+import { wakeAfterClose } from "../../lib/lock-wake";
 
 export const approvalRouter = Router();
 approvalRouter.use(capturePairingHandle);
@@ -634,6 +635,8 @@ approvalRouter.post("/:id/decide", requirePermission("approval:decide"), async (
         ? "Approval was closed by the system (the run was stopped or the approval expired)"
         : "Approval was just decided by another admin", undefined, back ? TAKEN_BACK : undefined);
     }
+
+    wakeAfterClose(req.auth!.tenantId);
 
     // Refused here: the copy that waits on the phone must not be answered any more.
     if (siteQuestion && siteQuestion !== "invalid") await withdrawPhoneQuestion(siteQuestion);

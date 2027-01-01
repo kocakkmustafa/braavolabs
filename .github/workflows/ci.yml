@@ -5,11 +5,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Nightly test round by the clock; it touches nothing live.
+  schedule:
+    - cron: "7 23 * * *"
+  workflow_dispatch:
 
 env:
   # Required proof uploads remain bounded; this optional Docker Desktop record is not.
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   NODE_VERSION: "24.22.0"
+
+# A newer push to a pull request replaces its unfinished run. Runs on main and scheduled runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -304,7 +313,8 @@ jobs:
   db-migration-check:
     name: DB Migration Check
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The two passes over all database tests took 17 to 24 minutes on 2027-01-01.
+    timeout-minutes: 30
     needs: lint-and-typecheck
     services:
       postgres:
@@ -402,11 +412,12 @@ jobs:
       # KOD-09, EK2-08, EK2-04, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, executor-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database; managed-decision, signed-bundle and skill-registry-path (.db.test.ts) run the built command line (BRAAVO_CLI_DIST below). The public
       # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
       # the steps that make the role passwords, and no package script runs, so the install sees no secret.
+      # cli-current.yml runs the same files against the newest command line; raise the commit here when it has moved on.
       - name: Check out the CLI (pinned)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kocakkmustafa/braavolabs-cli
-          ref: 7a5ee0c5c16f81fc5882332dbbd9e9eaa67a5956
+          ref: 237ca6856d7debc28ddcb5dd96db41a0707b841e
           path: .braavo-cli
           persist-credentials: false
       # The compiler is called directly: no package script of the command line runs here either.

@@ -18,6 +18,8 @@ export interface AppSubscribeCopy {
   cta: string;
   /** "Already subscribed? Sign in…" — only for signed-out visitors. */
   signedIn?: string;
+  /** Label of the link to the pricing page, where there is no sign-in hint: /billing, /settings and the cost calculator. */
+  pricing?: string;
 }
 
 type Translate = (key: string, values?: Record<string, string>) => string;
@@ -32,7 +34,7 @@ export function appSubscribeCopy(t: Translate, locale: string, options: { signIn
     title: t("appSubscribeTitle"),
     body: t("appSubscribeBody", { price: t("individualPeriod", { price }) }),
     cta: t("appSubscribeCta"),
-    ...(options.signInHint ? { signedIn: t("appSubscribeSignedIn") } : {}),
+    ...(options.signInHint ? { signedIn: t("appSubscribeSignedIn") } : { pricing: t("links.pricing") }),
   };
 }
 
@@ -43,6 +45,7 @@ export default function AppSubscribeBox({ copy, className = "" }: { copy: AppSub
       <p className="text-on-surface-variant mt-4 leading-relaxed max-w-[62ch]">{copy.body}</p>
       <a href={IOS_APP_URL} rel="noopener" className="bv-btn bv-btn-primary no-underline mt-7" data-testid="app-subscribe-cta">{copy.cta}</a>
       {copy.signedIn ? <p className="text-on-surface-variant text-sm mt-4">{copy.signedIn}</p> : null}
+      {copy.pricing ? <a href="/pricing" className="text-on-surface-variant text-sm underline mt-4" data-testid="app-subscribe-pricing">{copy.pricing}</a> : null}
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,9 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
     "/companies": [company],
     "/companies/c1": company,
     "/companies/c1/agents": [agent],
+    "/starters": { templates: [{ id: "s1", name: "Invented studio", tagline: "Writes notes.", emoji: "📝", description: "Writes invented notes.", outcome: "A note a day", trialCost: 1, primitives: ["research"], agentCount: 1, pipelineCount: 1, pipelineSteps: 2 }] },
+    "/companies/c1/models": { models: [] },
+    "/research/compare/options": { companyId: "c1", maxCandidates: 3, selections: [{ provider: "ANTHROPIC", model: "demo-model-2", reasoningEfforts: [] }] },
     "/pipelines": [pipeline],
     "/dashboard/runs": { runs: [run("run-aaaaaaaaaaaa1", "COMPLETED"), run("run-aaaaaaaaaaaa2", "RUNNING")], total: 2 },
     "/approvals": waiting.items,
@@ -40,7 +43,7 @@ function answers(waiting: { items: unknown[] }): Record<string, unknown> {
   };
 }
 
-async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string) {
+async function open(page: Page, url: string, theme: "light" | "dark" = "dark", waiting = { items: [approval("ap1")] as unknown[] }, runs: "some" | "none" | "loading" | "failed" = "some", longName?: string, refused: string[] = [], more: Record<string, unknown> = {}) {
   await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
   await page.addInitScript((t) => {
     try {
@@ -49,7 +52,7 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
       localStorage.setItem("aicos-auth", JSON.stringify({ state: { token: "e2e-token", refreshToken: null, tenantId: "t1", theme: t }, version: 0 }));
     } catch { /* storage unavailable */ }
   }, theme);
-  const data = answers(waiting);
+  const data = { ...answers(waiting), ...more };
   if (longName) {
     const rows = [{ ...run("run-aaaaaaaaaaaa1", "COMPLETED"), pipelineName: longName, pipeline: { name: longName, companyName: longName }, companyName: longName }];
     data["/dashboard/runs"] = { runs: rows, total: 1 };
@@ -67,6 +70,7 @@ async function open(page: Page, url: string, theme: "light" | "dark" = "dark", w
     }
     // as a server without the opening of a card: the answer goes straight through
     if (/^\/approvals\/[^/]+\/open$/.test(path)) return route.fulfill({ status: 404, headers: cors, json: { error: "not found" } });
+    if (refused.includes(`${req.method()} ${path}`)) return route.fulfill({ status: 500, headers: cors, json: { error: "invented" } });
     if (path === "/dashboard/runs" && runs === "loading") return; // never answered
     if (path === "/dashboard/runs" && runs === "failed") return route.fulfill({ status: 500, headers: cors, json: { error: "invented" } });
     if (path === "/dashboard/runs" && runs === "none") return route.fulfill({ status: 200, headers: cors, json: { runs: [], total: 0 } });
@@ -287,6 +291,84 @@ for (const theme of ["dark", "light"] as const) {
   }
 }
 
+// the notes of the model picker in its two failed states
+for (const theme of ["dark", "light"] as const) {
+  test(`scan, ${theme}: the model choices cannot be loaded`, async ({ page }) => {
+    await open(page, `${UI_LAB}/settings/models`, theme, undefined, "some", undefined, ["GET /research/compare/options"]);
+    await expect(page.getByTestId("model-picker-load-error")).toHaveText(en.app.models.pickerLoadError);
+    await page.waitForLoadState("networkidle");
+    expect(await scan(page)).toEqual([]);
+  });
+
+  test(`scan, ${theme}: the chosen model cannot be saved`, async ({ page }) => {
+    await open(page, `${UI_LAB}/settings/models`, theme, undefined, "some", undefined, ["PATCH /companies/c1/agents/a1"]);
+    await page.getByTestId("model-picker-apply").click();
+    await expect(page.getByTestId("model-picker-status")).toHaveText(en.app.models.pickerError);
+    await page.waitForLoadState("networkidle");
+    expect(await scan(page)).toEqual([]);
+  });
+}
+
+// what a page says when something failed or a field is not right yet
+const abTest = { id: "t1", name: "Tone", status: "DRAFT", variantCount: 2, totalRuns: 0, companyName: "Example Co", agentName: "Scout", variants: [] };
+const SAID: Array<{ name: string; url: string; refused?: string[]; more?: Record<string, unknown>; say: (page: Page) => Promise<Locator> }> = [
+  { name: "the models cannot be loaded", url: `${UI_LAB}/settings/models`, refused: ["GET /companies/c1/models"], say: async (page) => page.getByTestId("models-error") },
+  { name: "the state of a company cannot be loaded", url: `${UI_LAB}/companies/c1/status`, refused: ["GET /companies/c1"], say: async (page) => page.getByTestId("company-error") },
+  { name: "an A/B test without a name", url: "/ab-tests", say: async (page) => {
+    await page.getByRole("button", { name: en.app.abTests.newTest }).first().click();
+    await page.getByRole("button", { name: en.app.abTests.createTest }).click();
+    return page.getByText(en.app.abTests.errNameRequired);
+  } },
+  { name: "an A/B test cannot be started", url: "/ab-tests", refused: ["PATCH /ab-tests/t1/start"], more: { "/ab-tests": [abTest] }, say: async (page) => {
+    await page.getByRole("button", { name: en.app.abTests.expand }).first().click();
+    await page.getByRole("button", { name: en.app.abTests.startTest }).first().click();
+    return page.getByText(en.surface.error.generic);
+  } },
+  { name: "a company without a description", url: "/companies/new", say: async (page) => {
+    await page.getByRole("button", { name: en.app.companyNew.continueBtn }).click();
+    return page.getByText(en.app.companyNew.enterDesc);
+  } },
+  { name: "a description that is too short", url: "/companies/new", say: async (page) => {
+    await page.getByPlaceholder(en.app.companyNew.descPlaceholder).fill("Short");
+    return page.getByText(/at least 10 characters \(5 more needed\)/);
+  } },
+  { name: "a company cannot be planned", url: "/companies/new", refused: ["POST /companies/build"], say: async (page) => {
+    await page.getByPlaceholder(en.app.companyNew.descPlaceholder).fill("An invented bakery");
+    await page.getByRole("button", { name: en.app.companyNew.continueBtn }).click();
+    return page.getByText(en.app.companyNew.failStart);
+  } },
+  { name: "the sign-in of a team cannot be loaded", url: "/settings/identity", refused: ["GET /sso/oidc"], say: async (page) => page.getByRole("alert").filter({ hasText: en.surface.error.generic }) },
+  { name: "a reset link cannot be sent", url: "/reset-password", refused: ["POST /auth/forgot-password"], say: async (page) => {
+    await page.locator('input[type="email"]').fill("e2e@example.invalid");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.errors.generic);
+  } },
+  { name: "a new password that breaks the rules", url: "/reset-password?token=invented", say: async (page) => {
+    await page.locator('input[type="password"]').first().fill("abc");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.validation.rules.intro);
+  } },
+  { name: "two new passwords that differ", url: "/reset-password?token=invented", say: async (page) => {
+    await page.locator('input[type="password"]').first().fill("Invented12345");
+    await page.locator('input[type="password"]').nth(1).fill("Invented12346");
+    await page.locator('button[type="submit"]').click();
+    return page.getByText(en.auth.validation.passwordsMismatch);
+  } },
+];
+for (const theme of ["dark", "light"] as const) {
+  for (const { name, url, refused, more, say } of SAID) {
+    test(`scan, ${theme}: ${name}`, async ({ page }) => {
+      await open(page, url, theme, undefined, "some", undefined, refused, more);
+      const said = await say(page);
+      await expect(said).toBeVisible();
+      // the theme's own colour for an error, not one that suits only the other theme
+      expect(await said.evaluate((el) => getComputedStyle(el).color)).toBe(theme === "dark" ? "rgb(255, 138, 138)" : "rgb(186, 26, 26)");
+      await page.waitForLoadState("networkidle");
+      expect(await scan(page)).toEqual([]);
+    });
+  }
+}
+
 // a list without rows must not be half a table
 for (const path of ["/runs", "/dashboard"]) {
   for (const state of ["none", "loading", "failed"] as const) {
@@ -322,3 +404,100 @@ for (const theme of ["dark", "light"] as const) {
     }
   }
 }
+
+// where a screen reader finds its way: one main, every text in a part of the page, headings in order, and a tab that says where it is
+const STRUCTURE = ["region", "landmark-one-main", "landmark-no-duplicate-contentinfo", "landmark-unique", "landmark-main-is-top-level", "landmark-no-duplicate-main", "page-has-heading-one", "heading-order", "image-redundant-alt", "document-title"];
+async function outline(page: Page, settled = false): Promise<string[]> {
+  // a page that keeps asking (a run does) is read once what the test waits for stands on it
+  if (!settled) await page.waitForLoadState("networkidle");
+  const result = await new AxeBuilder({ page }).withRules(STRUCTURE).analyze();
+  return result.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")}`));
+}
+
+const PUBLIC_PAGES = ["/", "/about", "/blog", "/blog/five-risk-stops-explained", "/changelog", "/compare", "/contact", "/docs", "/docs/getting-started", "/gdpr", "/kvkk", "/legal/account-deletion", "/status", "/support", "/terms", "/no-such-page"];
+const step = { id: "st1", order: 0, name: "Draft", status: "COMPLETED", agentId: "a1", agent: { name: "Scout", role: "Research" }, toolCalls: [], reasoning: "Invented reasoning.", output: "Invented.", costUsd: 0.1, createdAt: "2026-01-01T00:00:00Z" };
+const wholeRun = { id: "r1", status: "COMPLETED", pipelineId: "p1", pipeline: { id: "p1", name: "Weekly digest", steps: [], company: { id: "c1", name: "Example Co" } }, steps: [step], approvals: [], costUsd: 0.2, startedAt: "2026-01-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z" };
+
+test.describe("structure", () => {
+  for (const path of [...PUBLIC_PAGES, "/bench", "/start", "/settings", "/settings/identity", "/companies/c1"]) {
+    test(path, async ({ page }) => {
+      await open(page, path);
+      expect(await outline(page)).toEqual([]);
+    });
+  }
+  test("the heading of the about page is named by its own words", async ({ page }) => {
+    await open(page, "/about");
+    const words = ["mf6caaee885a1", "md7f19caf7275", "m1bcc79112898"].map((id) => en.uiCopy[id].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveAccessibleName(new RegExp(words.join("\\s*")));
+  });
+  test("the switched-on start page has one main", async ({ page }) => {
+    await open(page, `${UI_LAB}/start`);
+    await expect(page.getByTestId("start-intent")).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  test("the memory of a company and the people of a company", async ({ page }) => {
+    await open(page, "/companies/c1");
+    for (const tab of [en.app.companyDetail.tabCrm, en.app.companyDetail.tabMemory]) {
+      await page.locator("button").filter({ hasText: tab }).last().click();
+      expect(await outline(page), tab).toEqual([]);
+    }
+  });
+  test("the dialog of a new A/B test", async ({ page }) => {
+    await open(page, "/ab-tests");
+    await page.getByRole("button", { name: en.app.abTests.newTest }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  test("a run with an opened step", async ({ page }) => {
+    await open(page, "/companies/c1/runs/r1", "dark", undefined, "some", undefined, [], { "/runs/r1": wholeRun });
+    await page.getByRole("button", { name: /Draft/ }).first().click();
+    await expect(page.getByText(en.app.runDetail.reasoning, { exact: true })).toBeVisible();
+    expect(await outline(page, true)).toEqual([]);
+  });
+  // a page whose content is not there, or that broke, still says what it is
+  for (const { url, refused, more } of [
+    { url: "/runs/r9", refused: ["GET /runs/r9"] },
+    { url: "/companies/c1/runs/r9", refused: ["GET /runs/r9"] },
+    { url: "/pipelines/p9", refused: ["GET /pipelines/p9"] },
+    { url: "/ab-tests/t9", refused: ["GET /ab-tests/t9"] },
+    { url: "/ab-tests/t8", more: { "/ab-tests/t8": {}, "/ab-tests/t8/results": {} } },
+  ]) {
+    test(`a heading without the content ${url}`, async ({ page }) => {
+      await open(page, url, "dark", undefined, "some", undefined, refused ?? [], more ?? {});
+      await expect(page.locator("h1")).toHaveCount(1);
+    });
+  }
+  test("the cookie question lies in a part of the page", async ({ page }) => {
+    await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+    await page.goto(`${UI}/terms`);
+    await expect(page.getByRole("button", { name: en.static.cookieConsent.acceptAll })).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  for (const path of ["/login", "/register"]) {
+    test(`${path} signed out says the name once`, async ({ page }) => {
+      await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+      await page.goto(`${UI}${path}`);
+      await expect(page.locator('img[src="/braavolabs-logo.png"]').first()).toBeAttached();
+      expect(await outline(page)).toEqual([]);
+    });
+  }
+});
+
+const TITLES: Array<[string, string]> = [
+  ["/dashboard", en.nav.commandCenter], ["/runs", en.app.runsList.title], ["/runs/r1", en.app.runDetail.title], ["/companies", en.nav.workspaces],
+  ["/companies/new", en.nav.newWorkspace], ["/companies/c1/export", en.app.exportBundle.title], ["/companies/c1/status", en.app.companyStatus.title],
+  ["/companies/c1/runs/r1", en.app.runDetail.title], ["/approvals", en.nav.approvals], ["/inbox", en.nav.inbox], ["/start", en.nav.start],
+  ["/agents", en.app.agents.title], ["/drafts", en.nav.drafts], ["/analytics", en.nav.analytics], ["/risks", en.nav.risks], ["/pipelines", en.nav.workflows],
+  ["/integrations", en.nav.integrations], ["/integrations/import", en.app.importAutomation.title], ["/connections", en.nav.connections],
+  ["/ab-tests", en.nav.abTests], ["/webhooks", en.nav.webhooks], ["/billing", en.nav.billing], ["/settings", en.nav.settings],
+  ["/settings/identity", en.app.settings.identity.title], ["/settings/models", en.app.models.title], ["/onboarding", en.nav.quickStart],
+  ["/ordered-reviews", en.app.orderedReviews.title], ["/auth/verified", en.auth.login.tabSignIn], ["/no-such-page", en.uiCopy.mb10483661821],
+];
+test("every signed-in page names itself in the tab", async ({ page }) => {
+  test.setTimeout(180_000);
+  await open(page, `${UI_LAB}/dashboard`);
+  for (const [path, title] of TITLES) {
+    await page.goto(`${UI_LAB}${path}`);
+    await expect.soft(page, path).toHaveTitle(`${title} | Braavolabs`);
+  }
+});

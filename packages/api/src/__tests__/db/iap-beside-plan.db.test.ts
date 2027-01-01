@@ -21,6 +21,7 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(), 
   askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); if (stripe.refused) throw new Error("not allowed"); return stripe.answer; },
   createCustomer: async () => `cus_${randomUUID()}`,
+  createCustomerPortalSession: async (_config: unknown, customer: string) => `https://portal.example.invalid/${customer}`,
   createCheckoutSession: async () => { stripe.checkouts += 1; return "https://checkout.example.invalid"; },
 }));
 vi.mock("../../modules/billing/iap/jws", async (original) => ({
@@ -137,6 +138,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     };
     return { tenantId, userId, call, bought, review, said };
   }
+  beforeEach(() => { vi.stubEnv("WEB_CHECKOUT", "true"); }); // these tests are about the sale itself
   const nothing = { effectiveTier: null, hasManualReview: false };
 
   it("a workspace without a plan hears nothing new", async () => {
@@ -195,6 +197,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true });
     await w.bought("active", -5);
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true, unrecordedPlan: true });
+  });
+
+  it("sells nothing on the web while WEB_CHECKOUT is off, and a web subscriber still reaches the customer portal", async () => {
+    const off = { status: 409, body: { code: "WEB_CHECKOUT_OFF", error: "Plans are not sold on the web. Subscriptions are available in the Braavolabs iOS app." } };
+    const w = await workspace();
+    for (const value of ["", "false"]) {
+      vi.stubEnv("WEB_CHECKOUT", value);
+      for (const plan of ["INDIVIDUAL", "TEAM"]) expect(await w.call("POST", "/billing/checkout", { plan })).toMatchObject(off);
+    }
+    expect([stripe.checkouts, stripe.asked]).toEqual([0, []]);
+    expect(await db.tenant.findUnique({ where: { id: w.tenantId }, select: { stripeCustomerId: true } })).toEqual({ stripeCustomerId: null });
+    expect(await db.activityLog.count({ where: { tenantId: w.tenantId } })).toBe(0);
+
+    const customer = `cus_${randomUUID()}`;
+    const payer = await workspace({ stripeCustomerId: customer });
+    expect(await payer.call("POST", "/billing/portal")).toMatchObject({ status: 200, body: { url: `https://portal.example.invalid/${customer}` } });
+
+    vi.stubEnv("WEB_CHECKOUT", "true");
+    expect((await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(200);
+    expect(stripe.checkouts).toBe(1);
   });
 
   it("a web subscription on record may be what the old plan is, until Stripe proves that it is over", async () => {

@@ -37,9 +37,9 @@ function Choice({ view }: { view: Extract<RoleView, { state: "choosing" }> }) {
   </>;
 }
 
-/** `onUndecided` tells whether a choice is open, at once with every change. */
-export function EntryRoles({ connection, companyId, id, onUndecided }: {
-  connection: MemoryConnection; companyId: string; id: string; onUndecided?: (undecided: boolean) => void;
+/** `onUndecided` tells whether a choice is open, at once with every change and when it goes. `closed`: none is opened now. */
+export function EntryRoles({ connection, companyId, id, closed, onUndecided }: {
+  connection: MemoryConnection; companyId: string; id: string; closed?: boolean; onUndecided: (undecided: boolean) => void;
 }) {
   const t = useMemoryText();
   const locale = useLocale();
@@ -49,17 +49,21 @@ export function EntryRoles({ connection, companyId, id, onUndecided }: {
   useEffect(() => {
     const setting = roleSetting({ companyId, id, port: connection.roles, valid: connection.valid, publish: next => {
       setView(next);
-      tell.current?.(undecided(next));
+      tell.current(undecided(next));
     } });
     void setting.load();
-    return () => setting.dispose();
+    return () => {
+      setting.dispose();
+      // Left with the choice open: the next entry begins without one.
+      tell.current(false);
+    };
   }, [connection, companyId, id]);
   const title = useId();
   const kept = useKeptFocus<HTMLDivElement>(view);
   const outcome = view.state === "shown" ? view.outcome : undefined;
   return (
     <div {...kept} role="group" aria-labelledby={title} className="grid gap-2 min-w-0" data-testid="entry-roles">
-      <h4 id={title} className="bv-title">{t("rolesTitle")}</h4>
+      <h3 id={title} className="bv-title">{t("rolesTitle")}</h3>
       <p className="bv-caption">{t("rolesHelp")}</p>
       <Said {...(outcome === "done" ? { good: t("rolesSaved") } : outcome ? { bad: t(outcome === "changed" ? "failures.changed" : "askFailed") } : {})} />
       {view.state === "loading" && <p role="status" className="bv-caption">{t("loading")}</p>}
@@ -72,7 +76,7 @@ export function EntryRoles({ connection, companyId, id, onUndecided }: {
           {view.roles === null ? t("rolesAll") : view.roles.length === 0 ? t("rolesNone")
             : t("rolesSome", { roles: new Intl.ListFormat(locale, { type: "conjunction" }).format(view.roles.map(role => visible(role))) })}
         </p>
-        <Row><Action onClick={view.choose}>{t("rolesChange")}</Action></Row>
+        <Row><Action disabled={closed} onClick={view.choose}>{t("rolesChange")}</Action></Row>
       </>}
       {view.state === "choosing" && <Choice view={view} />}
     </div>

@@ -86,7 +86,7 @@ export default function DocsIndexPage() {
       </header>
 
       {/* ── Category sections ── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[1100px] mx-auto px-6 md:px-10 pb-24">
+      <main id="main-content" tabIndex={-1} className="max-w-[1100px] mx-auto px-6 md:px-10 pb-24">
         {CATEGORY_ORDER.map((cat) => {
           const pages = docs.filter((d) => d.category === cat);
           if (pages.length === 0) return null;
@@ -159,7 +159,7 @@ export default function DocsIndexPage() {
             </section>
           );
         })}
-      </div>
+      </main>
 
       {/* ── Footer ── */}
       <footer className="border-t border-outline-variant">
@@ -175,7 +175,7 @@ export default function DocsIndexPage() {
               <p className="text-sm text-on-surface-variant leading-relaxed">{uiText("mfa2b75fcfa90")}</p>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("mc06c8b9bd590")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("mc06c8b9bd590")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/features" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("m818b2a78eb90")}</a>
                 <a href="/pricing" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("m4cc1f3608ddc")}</a>
@@ -183,7 +183,7 @@ export default function DocsIndexPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("mdc663d5d4765")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("mdc663d5d4765")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/docs" className="text-sm text-primary hover:text-on-surface transition-colors no-underline">{uiText("m87eedb771754")}</a>
                 <a href="/blog" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("mf6823057de7d")}</a>
@@ -191,7 +191,7 @@ export default function DocsIndexPage() {
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m975952c059f7")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m975952c059f7")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/about" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("mad1ae8839ed9")}</a>
                 <a href="/contact" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("m8d136db7d880")}</a>

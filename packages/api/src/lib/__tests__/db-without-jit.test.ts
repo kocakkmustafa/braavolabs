@@ -42,6 +42,15 @@ describe("withoutJit", () => {
     expect(withoutJit(url)).toBe(expected);
   });
 
+  it.each([
+    ["a plain URL", `${BASE} `, `${BASE}?options=${OFF}`],
+    ["a URL with a query", `${BASE}?schema=public `, `${BASE}?schema=public&options=${OFF}`],
+    ["options at the end", `${BASE}?options=-c%20TimeZone%3DUTC  `, `${BASE}?options=-c%20TimeZone%3DUTC%20${OFF}`],
+    ["a line end", `${BASE}?schema=public\n`, `${BASE}?schema=public&options=${OFF}`],
+  ])("drops white space at the end of %s", (_name, url, expected) => {
+    expect(withoutJit(url)).toBe(expected);
+  });
+
   it("the later setting wins: options that switch JIT on end with it off", () => {
     expect(withoutJit(`${BASE}?options=-c%20jit%3Don`)).toBe(`${BASE}?options=-c%20jit%3Don%20${OFF}`);
   });
@@ -72,6 +81,12 @@ describe("the application's client", () => {
     h.env.DATABASE_URL = `${BASE}?schema=public`;
     await import("../db");
     expect(h.clientOptions).toHaveLength(1);
+    expect(h.clientOptions[0].datasourceUrl).toBe(`${BASE}?schema=public&options=${OFF}`);
+  });
+
+  it("connects with an address that ends in a space", async () => {
+    h.env.DATABASE_URL = `${BASE}?schema=public `;
+    await import("../db");
     expect(h.clientOptions[0].datasourceUrl).toBe(`${BASE}?schema=public&options=${OFF}`);
   });
 

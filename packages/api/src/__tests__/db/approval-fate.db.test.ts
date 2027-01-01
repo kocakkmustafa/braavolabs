@@ -21,6 +21,8 @@ import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
+const woken = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/lock-wake", async (orig) => ({ ...await orig<object>(), wakeAfterClose: woken }));
 bindEnvToTestDb();
 
 const enqueueRunMock = vi.hoisted(() => vi.fn());
@@ -460,8 +462,10 @@ d("approval fate on a real Postgres (BRA-227 PR-0, characterisation)", () => {
       const a = await db.approval.create({
         data: { id: randomUUID(), runId, type: "HANDOFF", status: "PENDING", description: "handoff", tenantId: seed.tenantId, metadata: { handoffId: ledger.id } },
       });
+      woken.mockClear();
       const r = await invoke(cont, { params: { id: runId }, body: { provider: "OLLAMA", baseUrl: "http://127.0.0.1:11434" }, auth: auth() }, seed.tenantId);
       expect(r.nextErr).toBeUndefined();
+      expect(woken.mock.calls).toEqual([[seed.tenantId]]);
       const approval = await db.approval.findUniqueOrThrow({ where: { id: a.id } });
       expect(approval.status).toBe("REJECTED");
       expect(approval.decidedBy).toBeNull();

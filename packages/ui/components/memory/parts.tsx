@@ -32,20 +32,23 @@ export function Section({ title, help, view, testId, className = "", children }:
   return (
     <section {...useKeptFocus<HTMLElement>(view)} aria-labelledby={`${id}-title`} aria-describedby={help ? `${id}-help` : undefined} data-testid={testId}
       className={`bv-glass bv-panel min-w-0 ${className}`} style={{ borderRadius: 16 }}>
-      <h3 id={`${id}-title`} className="bv-title">{title}</h3>
+      <h2 id={`${id}-title`} className="bv-title">{title}</h2>
       {help && <p id={`${id}-help`} className="bv-caption">{help}</p>}
       {children}
     </section>
   );
 }
 
-export function Action({ children, onClick, primary, disabled, busy, labelledBy }: {
+export function Action({ children, onClick, primary, disabled, busy, quiet, labelledBy }: {
   children: ReactNode; onClick: () => void; primary?: boolean; disabled?: boolean;
   /** Keeps the focus while the answer is on its way; the caller ignores a second press. */
-  busy?: boolean; labelledBy?: string;
+  busy?: boolean;
+  /** Takes no press for a moment and keeps the focus; the caller ignores one. */
+  quiet?: boolean; labelledBy?: string;
 }) {
   const id = useId();
-  return <button type="button" id={id} disabled={disabled} aria-disabled={busy} aria-busy={busy} aria-labelledby={labelledBy && `${id} ${labelledBy}`} onClick={onClick}
+  return <button type="button" id={id} disabled={disabled} aria-disabled={busy || quiet} aria-busy={busy} aria-labelledby={labelledBy && `${id} ${labelledBy}`} onClick={onClick}
+    onKeyDown={event => { if (event.key === "Enter" && event.repeat) event.preventDefault(); /* A held key is one press. */ }}
     className={`bv-btn ${primary ? "bv-btn-primary" : "bv-btn-ghost"} min-h-11 max-w-full`} style={{ whiteSpace: "normal" }}>{children}</button>;
 }
 export const Row = ({ children }: { children: ReactNode }) => <div className="flex flex-wrap gap-2">{children}</div>;

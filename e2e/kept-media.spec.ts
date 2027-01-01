@@ -15,7 +15,7 @@ const isApi = (url: URL) => url.pathname.startsWith("/api/v1/") && (url.hostname
 const at = "2026-11-13T09:00:00.000Z";
 const PAGES = [{ name: "run", url: `${UI}/runs/r1` }, { name: "company", url: `${UI}/companies/c1/runs/r1` }, { name: "workspace", url: `${UI_LAB}/runs/r1` }];
 /** `once`: only the first request gets this answer. */
-type File = { once?: File; status?: number; code?: string; type?: string; body?: Buffer; wait?: Promise<void> };
+type File = { once?: File; status?: number; code?: string; details?: object; type?: string; body?: Buffer; wait?: Promise<void> };
 const FILES: Record<string, File> = { pic1: { type: "image/jpeg", body: PICTURE }, snd1: { type: "audio/mpeg", body: SOUND }, vid1: { type: "video/mp4", body: VIDEO } };
 const call = (toolName: string, mediaId: string, more: object = {}) => ({ id: `t-${mediaId}`, toolName, status: "COMPLETED", startedAt: at, output: { mediaId, expiresAt: "2026-12-13T09:00:00.000Z", ...more } });
 const CALLS = [call("generate_image", "pic1"), call("text_to_speech", "snd1"), call("generate_video", "vid1", { expiresAt: undefined, taskId: "x" })];
@@ -42,7 +42,7 @@ async function open(page: Page, url: string, { calls = CALLS, files = {}, theme 
       if (file.once) [file, files[id]] = [file.once, { ...file, once: undefined }];
       await file.wait;
       if (file.body) return route.fulfill({ status: 200, headers: { ...cors, "content-type": file.type! }, body: file.body });
-      return route.fulfill({ status: file.status, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify({ error: "no", code: file.code }) });
+      return route.fulfill({ status: file.status, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify({ error: "no", code: file.code, details: file.details }) });
     }
     const [status, body] = path === "/auth/refresh" ? [200, { token: "new-token", refreshToken: "r2", tenant: { id: "t1" } }] : path === "/runs/r1" ? [200, run] : path === "/runs/r1/handoffs" ? [200, { handoffs: [] }] : path === "/runs/r1/receipt" ? [404, { error: "none" }]
       : path === "/approvals" ? [200, [approval]] : path === "/drafts" ? [200, [draft]] : path === "/companies" ? [200, [{ id: "c1", name: "Studio", status: "ACTIVE" }]] : [200, []];
@@ -110,8 +110,8 @@ for (const { name, url } of PAGES) {
         await open(page, url, { theme, step: "Step".repeat(60), calls: [...CALLS, call("generate_video", "vid2"), call("generate_image", "pic2")], files: { vid2: { status: 409, code: "MEDIA_NOT_READY" } } });
         await file(page, 3).getByRole("button").click();
         await expect(file(page, 3)).toContainText("still being made");
-        await expect(file(page, 3).getByRole("button", { name: "Look again" })).toBeVisible();
-        await expect(file(page, 4)).toContainText("not kept here any more");
+        await expect(file(page, 3).getByRole("button", { name: "Check again" })).toBeVisible();
+        await expect(file(page, 4)).toContainText("This file is no longer kept here.");
         const over = await list(page).evaluate((box) => {
           const edge = box.getBoundingClientRect();
           return { wide: edge.right > document.documentElement.clientWidth + 1, out: [...box.querySelectorAll("*")].filter((e) => { const r = e.getBoundingClientRect(); return r.right > edge.right + 1 || r.left < edge.left - 1; }).length };
@@ -128,10 +128,12 @@ for (const { name, url } of PAGES) {
 
 test("a file that does not come says why, and keeps its room", async ({ page }) => {
   const broken = gate();
-  const files: Record<string, File> = { a: { status: 410, code: "MEDIA_FAILED" }, b: { status: 404 }, c: { status: 500 }, d: { type: "text/html", body: Buffer.from("<b>x</b>") }, e: { type: "image/jpeg", body: Buffer.from("no picture") }, f: { type: "audio/mpeg", body: SOUND }, g: { ...FILES.pic1, wait: broken.wait } };
-  await open(page, PAGES[0].url, { calls: ["a", "b", "c", "d", "e", "f", "g"].map((id) => call("generate_image", id)), files });
+  const files: Record<string, File> = { a: { status: 410, code: "MEDIA_FAILED" }, b: { status: 404 }, c: { status: 500 }, d: { type: "text/html", body: Buffer.from("<b>x</b>") }, e: { type: "image/jpeg", body: Buffer.from("no picture") }, f: { type: "audio/mpeg", body: SOUND }, g: { ...FILES.pic1, wait: broken.wait }, h: { status: 410, code: "MEDIA_FAILED", details: { reason: "TOO_LARGE" } } };
+  await open(page, PAGES[0].url, { calls: ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => call("generate_image", id)), files });
   await expect(file(page, 6)).toHaveAttribute("data-state", "loading");
-  for (const [n, words] of ["could not be made or fetched", "not kept here any more", "could not be loaded", "could not be loaded", "could not be loaded", "could not be loaded"].entries()) await expect(file(page, n)).toContainText(words);
+  for (const [n, words] of ["This video couldn't be made or downloaded.", "This file is no longer kept here.", "The file couldn't be loaded.", "The file couldn't be loaded.", "The file couldn't be loaded.", "The file couldn't be loaded."].entries()) await expect(file(page, n)).toContainText(words);
+  await expect(file(page, 7)).toContainText("too large to be kept here (16 MB at most)");
+  await expect(file(page, 7).getByRole("button")).toHaveCount(0);
   await expect(list(page).locator("img, b")).toHaveCount(0);
   // What is over has no press; what may come on a second try has one.
   for (const [n, presses] of [0, 0, 1, 1, 1, 1].entries()) await expect(file(page, n).getByRole("button")).toHaveCount(presses);
@@ -174,7 +176,7 @@ for (const { name, url, start } of CARDS) for (const end of ["comes", "does not 
     if (end === "comes") await drawn(file(page).getByRole("img", { name: "Picture" }));
     else await expect(file(page).getByRole("button", { name: "Try again" })).toBeVisible();
     expect(await place()).toEqual(before);
-    await expect(file(page).locator("figcaption")).toHaveText("Picture or video that goes with this"); // the same line, so the same height
+    await expect(file(page).locator("figcaption")).toHaveText("Attached picture or video"); // the same line, so the same height
     if (name !== "draft") await expect(page.getByTestId("approval-hidden")).not.toContainText("mediaId");
     if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}-${end}.png`), fullPage: true }); }
   });

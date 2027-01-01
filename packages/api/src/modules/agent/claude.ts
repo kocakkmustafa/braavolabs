@@ -70,6 +70,7 @@ import { buildContextSummary, NO_PRIOR_CONTEXT } from "../run/handoff-summary";
 import { inTurns, steerText } from "./steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { mayWork, type RerunStand } from "../run/rerun-stand";
+import { isFinalStop, runStop } from "../run/stopped-run";
 import { ActionRefusedError, actionNotDone, type Refusal } from "./action-refused";
 import { currentRunOwner } from "../run/owner-context";
 import { outsideActionSaved, unsavedTurn } from "../run/run-owner";
@@ -102,7 +103,7 @@ export interface AgentGovContext {
    * for another step's approval: such a step takes no further turn. Given only with stopOnApproval (a step's own approval
    * then already ended the loop) and exact approvals (the parked step continues from its checkpoint). */
   scopeStopped?: (completedTurns: number) => Promise<boolean>;
-  /** Was the run ended by a hard stop? Asked only when it is FAILED. Absent for a step rerun, which works on a run that is over. */
+  /** Was the run ended by a hard stop? Asked only when it is FAILED. */
   hardStopped?: () => Promise<boolean>;
   /**
    * Graduated autonomy (Feature D6) of the agent executing this step. Threaded
@@ -427,7 +428,12 @@ function parseToolArgs(argumentsJson: string): unknown {
 const REPEATED_TOOL = "The same tool was called too many times in a row, so the step was stopped.";
 
 /** What a turn has done so far, readable when it is cut in the middle: `begun` calls reached the executor, `done` ones have a result. */
-interface TurnProgress { begun: Set<number>; done: Map<number, AgentTurnResult["toolCalls"][number]> }
+interface TurnProgress {
+  begun: Set<number>;
+  done: Map<number, AgentTurnResult["toolCalls"][number]>;
+  /** A call was not started because the run was stopped (run/stopped-run.ts): the loop ends with this turn. */
+  stopped?: true;
+}
 
 const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
   role: "tool" as const,
@@ -531,6 +537,7 @@ async function executeToolCalls(
         ...(govContext.toolGuard ? {toolOrdinal:JSON.stringify(["turn",turnOrdinal,index])} : {}),
         ...(extraTools ? { extraTools } : {}),
       });
+      if (progress && result.runStop) progress.stopped = true;
       if (result.status === "PENDING_APPROVAL" && govContext.toolGuard) govContext.toolGuard.waiting = true;
       if (result.status === "PENDING_APPROVAL" && govContext.hierarchical && govContext.approvalStop) {
         govContext.approvalStop.status ??= "WAITING_APPROVAL";
@@ -538,6 +545,8 @@ async function executeToolCalls(
       const errorMsg =
         result.status === "PENDING_APPROVAL"
           ? approvalPauseText(result.approvalId)
+          // Whoever goes on with the run reads this. A refusal with a mark says it by itself (toToolMessages).
+          : result.runStop && !result.refused ? `${result.error}. Call it again with exactly the same input if it is still needed`
           : result.error;
       return {
         id: call.id,
@@ -1948,7 +1957,7 @@ async function runProviderAgentLoopInner(
     // the next turn projects from; a final-turn append would change its
     // observable shape).
     const refusedNow = toolCallResults.some((tc) => tc.refused);
-    const continuing = (totalCost < budgetUsd || refusedNow) && requestedCalls.length > 0;
+    const continuing = (totalCost < budgetUsd || refusedNow || !!progress.stopped) && requestedCalls.length > 0;
     const toolMessages = toToolMessages(toolCallResults);
     if (continuing) {
       messages.push({ role: "assistant", content: result.content, toolCalls: requestedCalls });
@@ -1983,7 +1992,7 @@ async function runProviderAgentLoopInner(
         serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
-        !govContext.toolGuard?.paused && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
+        !govContext.toolGuard?.paused && !progress.stopped && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
         taken,
       );
       saved = await save();
@@ -2041,10 +2050,14 @@ async function runProviderAgentLoopInner(
     }
 
     // A run that waits takes the step up again. A call that only came at the wrong moment may be asked for again, while turns are left.
-    if (govContext && refusedNow) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, {});
+    if (govContext && (refusedNow || progress.stopped)) await checkTurnBoundaryInterrupt(govContext, buildCheckpoint, taken, {});
     if (govContext && notDone &&
         (notDone.by === "refused" || requestedCalls.length === 0 || totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
       throw new ActionRefusedError(notDone.error);
+    }
+    // The run is at work again, but this loop has no turn left to ask for the action once more: the step is not done.
+    if (progress.stopped && (totalCost >= budgetUsd || turn + 1 >= effectiveMaxTurns)) {
+      throw new ActionRefusedError("The run was stopped before an action of this step, and the action was not started");
     }
 
     // Budget check
@@ -2187,6 +2200,12 @@ export async function runAgentLoop(config: {
           gov.hierarchical === "manager" && !admitted);
       }
     } : undefined;
+    // A step that began to act has no saved turns here to go on from, so a pause takes effect after it; a stop takes effect at once.
+    const beforeLocalTool = gov && !gov.hierarchical ? async (acted: boolean) => {
+      const stop = await runStop({ tenantId: gov.tenantId, runId: gov.runId, ...(gov.rerun ? { rerun: gov.rerun } : {}) });
+      if (stop === "UNREADABLE") throw new ResumeClaimError(false);
+      if (stop && (isFinalStop(stop) || !acted)) throw new HandoffInterrupt(gov.runId, stop, null, 0);
+    } : undefined;
     await checkLocal?.();
     if (!gov) await refuseStoppedWork(config);
     logger.info("Using local Claude CLI for agent loop");
@@ -2205,6 +2224,7 @@ export async function runAgentLoop(config: {
         await checkLocal();
         admitted = true;
       } : gov?.assertResumeClaim,
+      ...(beforeLocalTool ? { beforeTool: beforeLocalTool } : {}),
       onPaid: (usd) => notifyPaidDelta(config.govContext?.onPaid, usd, { runStepId: config.govContext?.runStepId }),
       onUsage: (input, output) => notifyUsage(config.govContext, input, output),
     });

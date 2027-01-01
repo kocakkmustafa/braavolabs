@@ -177,7 +177,7 @@ export default function IdentitySettingsPage() {
       <div className="bv-dash min-h-screen bv-dash-shell">
         <div className="max-w-4xl mx-auto px-6 py-10 animate-fade-in">
           {/* breadcrumb */}
-          <nav className="flex items-center gap-2 mb-8" aria-label={uiText("m58a52b30df2b")}>
+          <nav className="flex items-center gap-2 mb-8" aria-label={uiText("m17301d36c0f7")}>
             <Link
               href="/settings"
               className="bv-micro text-on-surface-variant hover:text-on-surface transition-colors"
@@ -213,7 +213,7 @@ export default function IdentitySettingsPage() {
       <div className="max-w-4xl mx-auto px-6 py-10 animate-fade-in bv-stagger">
 
         {/* ── Breadcrumb ── */}
-        <nav className="flex items-center gap-2 mb-8" aria-label={uiText("m58a52b30df2b")}>
+        <nav className="flex items-center gap-2 mb-8" aria-label={uiText("m17301d36c0f7")}>
           <Link
             href="/settings"
             className="text-on-surface-variant hover:text-on-surface transition-colors"
@@ -398,7 +398,7 @@ export default function IdentitySettingsPage() {
                 style={{
                   background: "rgba(255,77,77,0.08)",
                   border: "1px solid rgba(255,77,77,0.25)",
-                  color: "#FF8A8A",
+                  color: "var(--color-error)",
                   fontSize: 13,
                 }}
               >

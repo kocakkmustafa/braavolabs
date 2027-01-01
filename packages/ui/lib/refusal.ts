@@ -31,6 +31,7 @@ const SENTENCES: Readonly<Record<string, Sentence>> = {
   CONNECTOR_CAP_REACHED: { key: "connectorCap", detail: true },
   BUDGET_INVALID: { key: "budgetInvalid", detail: true },
   CONNECTOR_CAP_GONE: { key: "connectorGone" },
+  CONNECTOR_NOT_FREE: { key: "connectorNotFree" },
   // The work ran, or a part of it: never "start again"
   JOB_BUDGET_OVER_AFTER_WORK: { key: "afterWork", detail: true },
   RUN_BUDGET_EXHAUSTED_AFTER_ACTION: { key: "afterAction", detail: true },

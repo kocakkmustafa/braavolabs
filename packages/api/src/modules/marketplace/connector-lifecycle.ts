@@ -41,11 +41,11 @@ export function isToolInScope(scopes: string[] | null | undefined, remoteToolNam
   return list.length === 0 || list.includes("*") || list.includes(remoteToolName);
 }
 
-/** Strip secret material from an install row before it leaves the API. */
-export function toInstalledView<T extends { encryptedCredentials?: unknown }>(
+/** Strip secret material from an install row before it leaves the API. The mark as free has an answer of its own (free-mark.ts). */
+export function toInstalledView<T extends { encryptedCredentials?: unknown; markedFree?: unknown; costReported?: unknown }>(
   install: T,
-): Omit<T, "encryptedCredentials"> {
-  const { encryptedCredentials: _omit, ...rest } = install;
+): Omit<T, "encryptedCredentials" | "markedFree" | "costReported"> {
+  const { encryptedCredentials: _omit, markedFree: _mark, costReported: _cost, ...rest } = install;
   return rest;
 }
 
@@ -131,9 +131,12 @@ export async function refreshInstall(tenantId: string, slug: string, { profile, 
     }
   }
 
+  // The mark as free was given for the tools the administrator knew.
+  const names = (list: unknown) => JSON.stringify((Array.isArray(list) ? list : []).map(tool => String(tool?.name)).sort());
+  const sameTools = names(install.cachedToolsManifest) === names(tools);
   await prisma.tenantConnector.update({
     where: { id: install.id, accountRevision, revokedAt: null },
-    data: { cachedToolsManifest: tools as any, cachedAt: new Date() },
+    data: { cachedToolsManifest: tools as any, cachedAt: new Date(), ...(sameTools ? {} : { markedFree: false }) },
   });
   return { toolCount: tools.length };
 }
