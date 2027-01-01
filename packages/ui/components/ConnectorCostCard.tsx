@@ -39,7 +39,7 @@ export function ConnectorCostPanel({ view, t, locale, busy, confirming, notice, 
           return (
             <li key={c.id} className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-surface-container" data-state={c.state}>
               <div className="min-w-0 flex-1 basis-56">
-                <bdi className="block text-sm font-semibold text-on-surface break-words">{name}</bdi>
+                <span className="block text-sm font-semibold text-on-surface break-words"><bdi>{name}</bdi></span>
                 <span className="bv-caption">{t(c.state, c.limitUsd === null ? undefined : { limit: formatCurrency(c.limitUsd, "USD", locale) })}</span>
                 {c.closed && <span className="block text-sm text-error">{t("closed")}</span>}
                 {sure && <span id={`${id}-${c.id}`} className="block text-sm mt-2 text-on-surface">{t("sure")}</span>}
