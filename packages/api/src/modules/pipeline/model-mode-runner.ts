@@ -307,21 +307,22 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     void _drop;
     const candidates: Candidate[] = [];
     const before = opts.earlier?.mode === "COMPARE" ? opts.earlier.answers : [];
-    const answers: EarlierAnswer[] = [];
+    const keptFor = (model: string) => before.find((a) => a.asked === model);
+    // All of them go along, also one that is not compared any more: it stands for a call of this step.
+    const answers: EarlierAnswer[] = [...before];
     let spent = 0;
-    let last: AgentLoopResult | undefined;
+    let last = before.length > 0 ? resultOfEarlier(before[before.length - 1]!) : undefined;
     for (const model of models) {
-      const answered = before.find((a) => a.asked === model);
+      const answered = keptFor(model);
       if (answered) {
-        last = resultOfEarlier(answered);
-        answers.push(answered);
-        candidates.push(candidate(model, last, answered.costUsd));
+        candidates.push(candidate(model, resultOfEarlier(answered), answered.costUsd));
         continue;
       }
       let leg = firstLeg;
       if (last) {
         const allow = allowance(spent);
-        if (allow.reason) {
+        // The first one is always asked, as long as there is no answer to choose.
+        if (allow.reason && (bestOf(candidates) || models.some(keptFor))) {
           candidates.push({ model: clip(model) as string, provider: null, actualModel: null, actualProvider: null, costUsd: 0, confidence: null, selected: false, skipped: allow.reason });
           continue;
         }
@@ -338,7 +339,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       candidates.push(candidate(model, run, run.totalCostUsd));
     }
 
-    // İlk aday her zaman çalışır; sonuç tanımsız olamaz.
+    // İlk aday her zaman çalışır ya da yanıtı saklıdır; sonuç tanımsız olamaz.
     const chosen = bestOf(candidates)!;
     chosen.selected = true;
     const result: AgentLoopResult = {

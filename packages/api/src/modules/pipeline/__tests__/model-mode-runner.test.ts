@@ -365,11 +365,11 @@ describe("a step that goes on after a pause", () => {
   const HAIKU = "claude-haiku-5-5";
   const first = (over: object = {}) => ({ asked: HAIKU, model: HAIKU, provider: "ANTHROPIC" as const, text: BAD, stopReason: "end_turn", costUsd: 0.2, inputTokens: 10, outputTokens: 5, ...over });
   const begun = { costUsd: 0.3 };
-  type Given = { earlier: EarlierModels; config?: object; prior?: number; budget?: number; mode?: string; run?: ReturnType<typeof mk> };
-  const goOn = async ({ earlier, config = { cheapModel: HAIKU }, prior = 0.2, budget = 1, mode = "CASCADE", run = mk((p) => res({ model: p.model, finalContent: "second" })) }: Given) => ({
+  type Given = { earlier: EarlierModels | null; messages?: object[]; config?: object; prior?: number; budget?: number; mode?: string; run?: ReturnType<typeof mk> };
+  const goOn = async ({ earlier, messages = [{ role: "user", content: "go" }], config = { cheapModel: HAIKU }, prior = 0.2, budget = 1, mode = "CASCADE", run = mk((p) => res({ model: p.model, finalContent: "second" })) }: Given) => ({
     run, asked: () => run.mock.calls.map(([p]: any[]) => p.model),
     ...await runStepWithModelMode({ agent: { model: STRONG, tools: [], modelMode: mode, modelModeConfig: config }, companyConfig: {}, runLoop: run, runBudgetUsd: budget, priorSpentUsd: prior,
-      loopParams: { ...params, toolNames: [], budgetUsd: budget - prior, resumeMessages: [{ role: "user", content: "go" }], govContext: { runId: "r" } }, earlier }) });
+      loopParams: { ...params, toolNames: [], budgetUsd: budget - prior, resumeMessages: messages as any, govContext: { runId: "r" } }, earlier }) });
 
   it("CASCADE: the kept answer stands for the first model, whichever cheap model is set by now", async () => {
     for (const config of [{ cheapModel: HAIKU }, { cheapModel: "claude-haiku-4-5" }, {}]) {
@@ -438,6 +438,27 @@ describe("a step that goes on after a pause", () => {
     it("CASCADE after a pause: the same answer again, with the cost of every leg of the further model", async () => {
       const earlier: EarlierModels = { mode: "CASCADE", answers: [first()], begun };
       expect((await saved({ earlier }, [cp([go], 0.1)])).kept).toEqual([{ ...earlier, begun: { costUsd: 0.4 } }]);
+    });
+    it("CASCADE: turns of the first model that stand in the messages do not count as the further model's", async () => {
+      const messages = [go, answer, { role: "tool", content: "{}" }, go];
+      const { kept } = await saved({ earlier: null, messages }, [cp(messages), cp([...messages, { ...answer }])]);
+      expect(kept.map((k) => k!.begun)).toEqual([undefined, { costUsd: 0 }]);
+    });
+    it("COMPARE after a pause: the answers from before it and the ones since", async () => {
+      const earlier: EarlierModels = { mode: "COMPARE", answers: [first()] };
+      const { calls, kept } = await saved({ earlier, mode: "COMPARE", config: { compareModels: [HAIKU, "m-b", STRONG] } }, [cp([go])]);
+      expect(calls.map((c) => c.model)).toEqual(["m-b", STRONG]);
+      expect(kept[0]!.answers.map((a) => [a.asked, a.costUsd])).toEqual([[HAIKU, 0.2], ["m-b", 0.01]]);
+    });
+    it("COMPARE with other models by now: what was answered goes along, and the first new one is asked whatever is left", async () => {
+      const earlier: EarlierModels = { mode: "COMPARE", answers: [first(), first({ asked: "m-b", unpriced: 1 })] };
+      const given = { earlier, mode: "COMPARE", config: { compareModels: ["m-new", "m-b"] } };
+      const { calls, kept } = await saved(given, [cp([go])]);
+      expect(calls.map((c) => c.model)).toEqual(["m-new"]);
+      expect(kept).toEqual([earlier]);
+      const little = { ...given, prior: 0.98 };
+      expect((await goOn(little)).asked()).toEqual([]);
+      expect((await goOn({ ...little, config: { compareModels: ["m-new", "m-other"] } })).asked()).toEqual(["m-new"]);
     });
     it("COMPARE: every answer so far", async () => {
       const { kept } = await saved(null, [cp([go])], "COMPARE", { compareModels: [HAIKU, "m-b", STRONG] });

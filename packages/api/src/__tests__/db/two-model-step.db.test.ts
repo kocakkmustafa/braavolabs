@@ -248,6 +248,7 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
       const { run, step } = await goOn(runId);
       expect([asked(), step.status, run.steps.length], String(step.error)).toEqual([[CHEAP, STRONG, STRONG], "COMPLETED", 1]);
       expect(wire.asked[2]!.messages.map(m => m.role).slice(0, wire.asked[1]!.messages.length + 2)).toEqual([...wire.asked[1]!.messages.map(m => m.role), "assistant", "tool"]);
+      expect(wire.asked[2]!.messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("The run was interrupted between two turns") });
       const detail = step.modeDetail as { cheapCostUsd: number; strongCostUsd: number };
       expect(Number(step.costUsd)).toBeCloseTo(detail.cheapCostUsd + detail.strongCostUsd, 6);
     }, LONG);
@@ -312,8 +313,10 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
     }, LONG);
   });
 
-  it.each([["on", "true", "PENDING"], ["off", "", "FAILED"]])("the run ended between the models, tool guard %s: nothing is sent, and the first answer does not say that a further model failed", async (_a, guard, status) => {
-    vi.stubEnv("RUN_TOOL_LOOP", guard);
+  it.each([["the tool guard on", { RUN_TOOL_LOOP: "true" }, "PENDING"], ["the tool guard off", {}, "FAILED"],
+    ["the loop limits on", { RUN_LOOP_BUDGET: "true", RUN_MAX_TURNS: "9", RUN_MAX_AGENT_MESSAGES: "9" }, "FAILED"],
+  ] as const)("the run ended between the models, %s: nothing is sent, and the first answer does not say that a further model failed", async (_what, switches, status) => {
+    for (const [name, value] of Object.entries(switches)) vi.stubEnv(name, value);
     const runId = await begin(CASCADE);
     wire.answer = async () => { await db.run.update({ where: { id: runId }, data: { status: "FAILED", error: "stopped", completedAt: new Date() } }); return undefined; };
     await pass(runId);
