@@ -413,6 +413,34 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       expect(await c.seen()).toMatchObject({ state: "billed" });
     });
 
+    it("the note stays when the connector is revoked and connected anew; removed and installed again it is a new install that can be marked", async () => {
+      const c = await installed();
+      const { noteConnectorCost } = await import("../../modules/marketplace/free-mark");
+      const note = () => runWithTenant(mine.tenantId, () => noteConnectorCost(mine.tenantId, c.id, c.slug, 0.004));
+      await c.mark(true);
+      await note();
+      expect((await as("ADMIN", "POST", `/marketplace/connectors/${c.slug}/revoke`, {})).status).toBe(200);
+      expect(await c.install()).toBe(c.id);
+      expect(await c.seen()).toMatchObject({ state: "billed", closed: true });
+      expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
+
+      expect((await as("ADMIN", "POST", `/marketplace/connectors/${c.slug}/uninstall`, {})).status).toBe(200);
+      const id = await c.install();
+      expect(id).not.toBe(c.id);
+      const row = () => db.tenantConnector.findUniqueOrThrow({ where: { id } });
+      const seen = async () => (await as("ADMIN", "GET", "/marketplace/free-marks")).body.connectors.find((i: { id: string }) => i.id === id);
+      expect(await seen()).toMatchObject({ state: "unmarked", closed: true });
+      expect(await c.offer()).toEqual({ tool: undefined, left: [c.name] });
+      const { accountRevision } = await row();
+      expect((await as("ADMIN", "PUT", `/marketplace/free-marks/${id}`, { markedFree: true, accountRevision })).status).toBe(200);
+      // A late note of the removed install is not about this one.
+      await note();
+      expect(await row()).toMatchObject({ markedFree: true, costReported: false });
+      expect(await seen()).toMatchObject({ state: "free", closed: false });
+      expect(await callOf((await c.offer()).tool!)).toMatchObject({ status: "COMPLETED" });
+      expect(calls).toEqual(["lookup"]);
+    });
+
     it("while the marks are collected a cost in _meta is already noted; with the switch off it is not read, as before", async () => {
       vi.stubEnv("PROVIDER_SPEND_CAP", "false");
       meta = { costUsd: 1.25 };
