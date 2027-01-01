@@ -132,6 +132,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
     for (const [who, outsider] of Object.entries(outsiders)) {
       const answers = [await list(outsider), await open(outsider, "weekly-note"), await preview(outsider, text("b")), await remove(outsider, "weekly-note", skill.sha256)];
       expect(answers.map((a) => a.status), who).toEqual([404, 404, 404, 404]);
+      expect(answers[0].body, who).toEqual({ error: "Company not found" });
       expect(answers[0].body, who).toEqual((await list(outsider, "cnothing")).body);
       expect(JSON.stringify(answers), who).not.toMatch(/weekly|Ada/);
     }

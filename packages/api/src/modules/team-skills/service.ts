@@ -75,8 +75,9 @@ function accept(text: string) {
   return skill;
 }
 
-const sign = (actor: Actor, membershipId: string, company: string, text: string, replaces: string | null, until: number) =>
-  `${until}.${createHmac("sha256", env.JWT_SECRET).update(JSON.stringify([version, actor.tenantId, actor.userId, membershipId, company, sha256(text), replaces, until])).digest("hex")}`;
+/** A membership is one person in one company, and a new one after somebody was removed. */
+const sign = (membershipId: string, text: string, replaces: string | null, until: number) =>
+  `${until}.${createHmac("sha256", env.JWT_SECRET).update(JSON.stringify([version, membershipId, sha256(text), replaces, until])).digest("hex")}`;
 
 const present = (tx: Tx, tenantId: string, company: string, name: string) =>
   tx.teamSkill.findFirst({ where: { tenantId, companyId: company, name }, select: listed });
@@ -122,7 +123,7 @@ export async function previewSkill(actor: Actor, body: unknown) {
     const until = now + CONFIRM_MS;
     return {
       version, companyId, ...skill, content: text, sha256: sha256(text), replaces: before && shown(before),
-      confirmation: sign(actor, membershipId, companyId, text, before?.sha256 ?? null, until), expiresAt: new Date(until),
+      confirmation: sign(membershipId, text, before?.sha256 ?? null, until), expiresAt: new Date(until),
     };
   });
 }
@@ -133,7 +134,7 @@ export async function shareSkill(actor: Actor, body: unknown) {
   return tenantTx(async (tx) => {
     const { membershipId, now } = await sharer(tx, actor, companyId);
     const until = Number(confirmation.split(".")[0]);
-    const expected = sign(actor, membershipId, companyId, text, replaces, until);
+    const expected = sign(membershipId, text, replaces, until);
     if (until <= now || !timingSafeEqual(Buffer.from(expected), Buffer.from(confirmation))) {
       throw new AppError(409, "Look at the preview again and confirm it", undefined, "TEAM_SKILL_CONFIRM_AGAIN");
     }
