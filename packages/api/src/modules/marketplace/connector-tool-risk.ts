@@ -139,7 +139,7 @@ function hasVerb(haystack: string, verbs: string[]): boolean {
 }
 
 /**
- * Derive a conservative ToolMeta for a dynamic connector tool.
+ * Classify a dynamic connector tool by what is known about it.
  *
  * Precedence (highest wins):
  *   1. money verb (name/desc) OR publisher hint "money"  → moneyTouching + high + approval
@@ -148,7 +148,7 @@ function hasVerb(haystack: string, verbs: string[]): boolean {
  *   4. read verb (name/desc) AND no higher signal         → low, no approval
  *   5. anything else (ambiguous)                          → medium + approval (fail-safe)
  */
-export function deriveConnectorToolMeta(
+function classifyConnectorTool(
   name: string,
   description?: string,
   _inputSchema?: Record<string, unknown>,
@@ -187,4 +187,24 @@ export function deriveConnectorToolMeta(
   // Ambiguous: unknown verb, no read signal, no hint. Fail SAFE — a human
   // approves it once rather than letting an unknown remote side effect run.
   return { requiresApproval: true, riskLevel: "medium", moneyTouching: false };
+}
+
+/** CONNECTOR_CALLS_ALWAYS_ASK, default OFF: every call of a connector tool asks a person. Read per call, never cached. */
+export function connectorCallsAlwaysAsk(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.CONNECTOR_CALLS_ALWAYS_ASK === "true";
+}
+
+/**
+ * The ToolMeta of a dynamic connector tool: its classification, and with CONNECTOR_CALLS_ALWAYS_ASK on also an approval for every
+ * call at every autonomy level, whatever the classification says. `moneyTouching` stays as classified, so the card keeps its wording.
+ */
+export function deriveConnectorToolMeta(
+  name: string,
+  description?: string,
+  inputSchema?: Record<string, unknown>,
+  publisherRiskHint?: PublisherRiskHint,
+): ToolMeta {
+  const meta = classifyConnectorTool(name, description, inputSchema, publisherRiskHint);
+  if (!connectorCallsAlwaysAsk()) return meta;
+  return { ...meta, requiresApproval: true, alwaysRequiresApproval: true, riskLevel: "high" };
 }

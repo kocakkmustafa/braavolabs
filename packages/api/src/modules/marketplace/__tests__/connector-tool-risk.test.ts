@@ -7,8 +7,9 @@
  * mutating verbs → high + approval, read verbs → low, ambiguous → medium +
  * approval (never low).
  */
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import {
+  connectorCallsAlwaysAsk,
   deriveConnectorToolMeta,
   type PublisherRiskHint,
 } from "../connector-tool-risk";
@@ -16,6 +17,8 @@ import {
   isMoneyTouching,
   requiresApprovalForAutonomy,
 } from "../../agent/registry";
+import { classifyTool } from "../../agent/tool-policy";
+import { pricedConnectorMeta } from "../connector-spend";
 
 describe("deriveConnectorToolMeta — money verbs → moneyTouching (rule #3)", () => {
   for (const name of [
@@ -134,5 +137,62 @@ describe("deriveConnectorToolMeta — publisher hint only raises risk", () => {
     const meta = deriveConnectorToolMeta("charge_card", "", undefined, "low");
     expect(meta.moneyTouching).toBe(true);
     expect(meta.riskLevel).toBe("high");
+  });
+});
+
+describe("CONNECTOR_CALLS_ALWAYS_ASK", () => {
+  const SWITCH = "CONNECTOR_CALLS_ALWAYS_ASK";
+  const LEVELS = ["SUPERVISED", "BALANCED", "AUTONOMOUS"] as const;
+  const HINTS: PublisherRiskHint[] = [undefined, "low", "medium", "high", "money"];
+  const LOW = '{"requiresApproval":false,"riskLevel":"low","moneyTouching":false}';
+  const MEDIUM = '{"requiresApproval":true,"riskLevel":"medium","moneyTouching":false}';
+  const HIGH = '{"requiresApproval":true,"riskLevel":"high","moneyTouching":false}';
+  const MONEY = '{"requiresApproval":true,"riskLevel":"high","moneyTouching":true}';
+  /** name, description, and the result with the switch off for each publisher hint in the order of HINTS. */
+  const TABLE: Array<[string, string | undefined, string[]]> = [
+    ["get_status", "Shows the status", [LOW, LOW, MEDIUM, HIGH, MONEY]],
+    ["listItems", undefined, [LOW, LOW, MEDIUM, HIGH, MONEY]],
+    ["frobnicate_widget", "Does a thing", [MEDIUM, LOW, MEDIUM, HIGH, MONEY]],
+    ["", "", [MEDIUM, LOW, MEDIUM, HIGH, MONEY]],
+    ["delete_record", "Gets rid of a row", [HIGH, HIGH, HIGH, HIGH, MONEY]],
+    ["charge_card", "Reads and charges a card", [MONEY, MONEY, MONEY, MONEY, MONEY]],
+    ["run_action", "Refunds the order", [MONEY, MONEY, MONEY, MONEY, MONEY]],
+  ];
+  const derive = (name: string, description: string | undefined, hint: PublisherRiskHint) => deriveConnectorToolMeta(name, description, { type: "object" }, hint);
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, "", "false", "0", "1", "TRUE", " true"])("is off with %j and then changes no byte of any result", (value) => {
+    vi.stubEnv(SWITCH, value);
+    expect(connectorCallsAlwaysAsk()).toBe(false);
+    for (const [name, description, off] of TABLE) {
+      expect(HINTS.map((hint) => JSON.stringify(derive(name, description, hint)))).toEqual(off);
+    }
+  });
+
+  it("on: every input asks at every autonomy level, and money stays as classified", () => {
+    vi.stubEnv(SWITCH, "true");
+    for (const [name, description, off] of TABLE) {
+      HINTS.forEach((hint, i) => {
+        const meta = derive(name, description, hint);
+        expect(meta).toEqual({ requiresApproval: true, alwaysRequiresApproval: true, riskLevel: "high", moneyTouching: off[i] === MONEY });
+        for (const level of LEVELS) expect(requiresApprovalForAutonomy(meta, level)).toBe(true);
+        expect(classifyTool("mcp_demo_x", new Map([["mcp_demo_x", meta]]))).toBe("elevated");
+      });
+    }
+  });
+
+  it("on: a priced tool keeps it", () => {
+    vi.stubEnv(SWITCH, "true");
+    expect(pricedConnectorMeta(derive("get_status", "", undefined), { ceilingUsd: 2 })).toMatchObject({
+      requiresApproval: true, alwaysRequiresApproval: true, riskLevel: "high", moneyTouching: true, paidBy: "tenant",
+    });
+  });
+
+  it("is read for each call, so nothing keeps an older answer", () => {
+    vi.stubEnv(SWITCH, "true");
+    expect(derive("get_status", "", undefined).alwaysRequiresApproval).toBe(true);
+    vi.stubEnv(SWITCH, "false");
+    expect(JSON.stringify(derive("get_status", "", undefined))).toBe(LOW);
   });
 });
