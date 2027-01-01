@@ -8,6 +8,7 @@
 import { resolveEffectiveModelMode, type ModelMode } from "@ai-company-os/core";
 import { AppError } from "../../middleware/error";
 import { prisma, tenantTx } from "../../lib/db";
+import { logger } from "../../lib/logger";
 import { roleCan, type AppRole } from "../../lib/rbac";
 import { requireMemberCompany } from "../../lib/company-scope";
 import {
@@ -17,9 +18,12 @@ import { buildTenantProviderChain, listTenantProviderLinks, type ProviderChainLi
 import { REASONING_EFFORTS, supportedReasoningEfforts, type ReasoningEffort } from "../../services/reasoning-effort";
 import { teamModelBounds } from "../../services/team-model-policy";
 import { tenantBudgetSet } from "../../lib/provider-authority";
+import { clientUsage } from "../../lib/usage-report-store";
+import { platformExposure } from "../jobs/goal-budget-check";
 import { listPrice, routeOf } from "../spend-cap/route-policy";
 import { SPEND_STOPPED, SPEND_STOPPED_STATUS } from "../spend-cap/spend-stop";
 import { BUDGET_CONFIG_KEY, computeBudgetStatus, parseMonthlyBudget, type BudgetStatus } from "./budget";
+import { monthStartUtc } from "./models-overview";
 import { isSafeModelName, parseAutoSelectionEnabled, parseCompanyModelMode } from "./model-mode-settings";
 import { companyMonthCostUsd } from "./summary";
 
@@ -66,14 +70,37 @@ function budgetUnreadable(config: unknown): boolean {
     && parseMonthlyBudget(config) === null;
 }
 
+/**
+ * What counts against the company limit this month, in USD; null when it cannot be told. While the spend cap is on every
+ * call is measured against all of it: runs, chat, research and comparisons, holds still open, and what apps with their own
+ * key reported. A reported call of unknown cost refuses every paid call under a limit, so the sum is not known then.
+ * Without the cap nothing but runs is on record.
+ */
+async function countedMonthUsd(tenantId: string, companyId: string, now: Date): Promise<number | null> {
+  // A company without a paid run this month has spent nothing.
+  if (process.env.PROVIDER_SPEND_CAP !== "true") return Number(await companyMonthCostUsd(tenantId, companyId, now) ?? 0);
+  const start = monthStartUtc(now);
+  try {
+    // One snapshot: a hold that settles meanwhile counts once.
+    return await tenantTx(async tx => {
+      const client = await clientUsage(tx, tenantId, { companyId, projectId: "", agentId: "", runId: "" }, start);
+      if (client.unknownCostCalls !== 0) return null;
+      return Number(await platformExposure(tx, tenantId, companyId, start) + client.company) / 1e6;
+    }, { isolationLevel: "RepeatableRead" });
+  } catch (err) {
+    logger.warn({ err, companyId }, "Spend of the company could not be read for its model choices");
+    return null;
+  }
+}
+
 export async function loadModelAuthority(
   input: { tenantId: string; companyId: string; role: string }, now: Date = new Date(),
 ): Promise<ModelAuthorityView> {
   const { tenantId, companyId } = input;
-  const [company, chain, monthCostUsd, tenantBudget] = await Promise.all([
+  const [company, chain, spentUsd, tenantBudget] = await Promise.all([
     prisma.company.findFirst({ where: { id: companyId, tenantId }, select: { config: true } }),
     buildTenantProviderChain(tenantId),
-    companyMonthCostUsd(tenantId, companyId, now),
+    countedMonthUsd(tenantId, companyId, now),
     // As at the call: an unknown price is refused only while the customer has set a budget; unreadable counts as set.
     process.env.PROVIDER_SPEND_CAP === "true"
       ? tenantTx(tx => tenantBudgetSet(tx, tenantId)).catch(() => true) : null,
@@ -83,14 +110,14 @@ export async function loadModelAuthority(
   const route = head ? routeOf(head.source, head.provider) : null;
   const usable = head && (route === "tenant-key" || route === "local") ? head : undefined;
   const local = usable !== undefined && LOCAL_PROVIDERS.has(usable.provider);
-  // A company without a paid run this month has spent nothing; a limit of 0 means paid calls are off, never unlimited.
-  const budget = computeBudgetStatus(parseMonthlyBudget(company.config), Number(monthCostUsd ?? 0));
-  const unreadable = budgetUnreadable(company.config);
+  // A limit of 0 means paid calls are off, never unlimited.
+  const budget = computeBudgetStatus(parseMonthlyBudget(company.config), spentUsd);
+  const unreadable = budgetUnreadable(company.config) || (budget.limitUsd !== null && spentUsd === null);
   const priceNeeded = tenantBudget !== null && (tenantBudget || unreadable || budget.limitUsd !== null);
   const bounds = teamModelBounds(tenantId, companyId);
 
-  const limitRefusal = unreadable ? "budget-unreadable" as const
-    : budget.state === "over" || budget.limitUsd === 0 ? "budget" as const : null;
+  const limitRefusal = budget.state === "over" || budget.limitUsd === 0 ? "budget" as const
+    : unreadable ? "budget-unreadable" as const : null;
   const policyAllows = (config: AIClientConfig) => !bounds || bounds.allows(config);
 
   const refusal = (model: string): ModelRefusal | null => {
