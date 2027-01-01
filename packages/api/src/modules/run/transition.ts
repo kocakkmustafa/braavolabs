@@ -52,7 +52,7 @@ import {
 } from "./job-state";
 import { isReceiptOutcome, writeReceipt, type ReceiptClient } from "./receipt";
 import { ownerWhere } from "./owner-context";
-import { endWaitingRepeats, RUN_CANCELLED, type StepClient } from "./waiting-repeat";
+import { endReplacedRepeats, endWaitingRepeats, RUN_CANCELLED, RUN_CHANGED, type StepClient } from "./waiting-repeat";
 import { logger } from "../../lib/logger";
 
 /** Only the literal string "true" enables dual write; anything else (or unset) is off. */
@@ -213,8 +213,12 @@ export async function transitionRun(
   const res = await tx.run.updateMany({ where, data });
   if (res.count !== 1) return { ok: false, reason: "lost_race", from, to };
 
-  // A cancelled run never goes on, so an attempt to repeat one of its steps does not wait for it.
-  if (to === "CANCELLED") await endWaitingRepeats(tx as StepClient, opts.tenantId, runId, RUN_CANCELLED);
+  // A run that is over for good never goes on, so an attempt to repeat one of its steps does not wait for it. One that failed can be
+  // started again and keeps the attempt it would go on with (a hard stop ends that one too: governance/router.ts).
+  const steps = tx as StepClient;
+  if (to === "CANCELLED") await endWaitingRepeats(steps, opts.tenantId, runId, RUN_CANCELLED);
+  else if (to === "COMPLETED") await endWaitingRepeats(steps, opts.tenantId, runId, RUN_CHANGED);
+  else if (to === "FAILED") await endReplacedRepeats(steps, opts.tenantId, runId);
 
   // BRA-P0-04c: makbuz YALNIZ bayrak açıkken, geçişi kazanan çağrıda ve terminal
   // sonuçta yazılır. Hata geçişi geri almaz (yutulur + uyarı); aşağıya bakın.

@@ -5,11 +5,13 @@ import { ownRunStep } from "./own-run-step";
 
 /**
  * A step a person asked to repeat (`POST /runs/steps/:id/rerun`) works on a row of its own. Paused, or waiting for an approval, that
- * attempt is PENDING until the run goes on. A run that was stopped for good never goes on, so its attempt ends with it.
+ * attempt is PENDING until the run goes on. A run that is over for good never goes on, so its attempt ends with it. A run that FAILED
+ * without a hard stop can be started again (retry, another provider) and then goes on with the attempt: there it is kept.
  */
 export const RUN_CANCELLED = "The run was cancelled.";
 export const RUN_STOPPED = "The run was stopped.";
 export const RUN_CHANGED = "The run changed while this step was being repeated.";
+export const REPLACED = "A newer attempt of this step was begun.";
 export const NOT_BEGUN = "The run was not at work when this step was to begin, so nothing was done.";
 
 const ended = (error: string) => ({ status: "FAILED" as const, reasoning: `Step failed: ${error}`, error, completedAt: new Date() });
@@ -39,9 +41,14 @@ const end = async (db: StepClient, tenantId: string, ids: string[], error: strin
   if (ids.length > 0) await db.runStep?.updateMany?.({ where: { id: { in: ids }, status: "PENDING", ...ownRunStep(tenantId) }, data: ended(error) });
 };
 
-/** For whoever just stopped the run, in the same transaction. Writes nothing when no repeated attempt waits. */
+/** For whoever just ended the run, in the same transaction. Writes nothing when no repeated attempt waits. */
 export async function endWaitingRepeats(db: StepClient, tenantId: string, runId: string, error: string): Promise<void> {
   await end(db, tenantId, (await waitingRepeats(db, tenantId, runId)).map((row) => row.id), error);
+}
+
+/** On a run that FAILED: only the attempts with a newer one of the same step. Whoever starts the run again goes on with the newest. */
+export async function endReplacedRepeats(db: StepClient, tenantId: string, runId: string): Promise<void> {
+  await end(db, tenantId, (await waitingRepeats(db, tenantId, runId)).filter((row) => row.replaced).map((row) => row.id), REPLACED);
 }
 
 /**

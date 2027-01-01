@@ -63,7 +63,7 @@ import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
 import { runWithTenant } from "../../lib/tenant-context";
 import type { RerunStand } from "../run/rerun-stand";
-import { endRepeatNobodyTakes, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_CHANGED, RUN_STOPPED } from "../run/waiting-repeat";
+import { endRepeatNobodyTakes, endReplacedRepeats, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_CHANGED, RUN_STOPPED } from "../run/waiting-repeat";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -702,6 +702,12 @@ export async function executeStep(
       })).catch((err) => { if (err instanceof ResumeClaimError && err.lost) return null; throw err; });
   if (!runStep) {
     return { stepId: "", status: "INTERRUPTED", lostOwnership: true, reasoning: "Another worker has the run", output: null, costUsd: 0, toolCallIds: [] };
+  }
+  // On a run that is over nobody goes on with an attempt that waited there: whoever starts it again goes on with this newer one.
+  if (delivery.rerunStand) {
+    const tenantId = run.pipeline.company.tenantId;
+    await runWithTenant(tenantId, () => tenantTx((tx) => endReplacedRepeats(tx, tenantId, runId)))
+      .catch((err) => logger.warn({ runId, runStepId: runStep.id, err }, "an older waiting attempt could not be ended (non-fatal)"));
   }
 
   // BRA-335 PR-2: the live floor of THIS step row: earlier legs + the replayed paid call + what this call's loop(s) paid so far

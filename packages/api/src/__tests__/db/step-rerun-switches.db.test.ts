@@ -546,6 +546,120 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect((await s.steps()).map(r => r.completedAt !== null)).toEqual([true]);
     }, 30_000);
 
+    /** The queue's own job for the run, start to end. */
+    const job = async (s: Setup) => {
+      const { processRun } = await vi.importActual<{ processRun: (job: unknown) => Promise<void> }>("../../modules/pipeline/runner");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      return runWithoutTenant("worker:pipeline-runs", () =>
+        processRun({ id: randomUUID(), name: "run", data: { runId: s.runId, tenantId: s.tenantId }, attemptsMade: 0, opts: { attempts: 2 } }));
+    };
+    /** Step s is done and t at work in the real runner. s is rolled back and repeated, and parked by a pause; only then t answers, or is refused. */
+    const parkedThenEnds = async (kind: string, t: "answers" | "is refused", run: Record<string, unknown> = {}) => {
+      const s = await setup("RUNNING");
+      await db.pipeline.update({ where: { id: s.pipelineId }, data: { steps: [{ name: "s", agentRole: "operator", order: 0 },
+        { name: "t", agentRole: "operator", order: kind === "in a row" ? 1 : 0 }] as never } });
+      await s.set({ status: "PENDING", state: null });
+      const gate = () => { let open!: () => void; const passed = new Promise<void>(ok => { open = ok; }); return { passed, open }; };
+      const atLast = gate(), may = gate();
+      let calls = 0;
+      wire.during = async () => { if (++calls === 2) { atLast.open(); await may.passed; if (t === "is refused") wire.refuse = true; } };
+      const worker = job(s);
+      await atLast.passed;
+      let done: Awaited<ReturnType<Setup["steps"]>>[number] | undefined;
+      for (let i = 0; i < 200 && !done; i++) { done = (await s.steps()).find(r => r.status === "COMPLETED"); if (!done) await new Promise(ok => setTimeout(ok, 25)); }
+      expect((await s.post(`steps/${done!.id}/rollback`)).status).toBe(200);
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; expect((await s.post(`${s.runId}/pause`)).status).toBe(200); };
+      const again = await s.post(`steps/${done!.id}/rerun`);
+      if (again.status === 200) expect((await waiting(s)).map(r => r.status).sort()).toEqual(["PENDING", "RUNNING"]);
+      await s.set(run);
+      may.open();
+      await worker;
+      wire.refuse = false;
+      return { ...s, again, attempt: async () => (await db.runStep.findMany({ where: { runId: s.runId, stepIndex: done!.stepIndex, name: done!.name }, orderBy: { createdAt: "asc" } }))[1] };
+    };
+
+    it.each(switches.flatMap(([what, names]) => [[what, "in a row", names], [what, "side by side", names]] as [string, string, string[]][]))(
+      "parked first, and then another step ends the run as done: it ends with the run (%s, steps %s)", async (_what, kind, names) => {
+      on(...names);
+      const s = await parkedThenEnds(kind, "answers");
+      if (names.includes(OWNER)) { // the worker has the run: nothing is repeated beside it
+        expect(s.again.status).toBe(409);
+        return;
+      }
+      expect((await s.run()).status).toBe("COMPLETED");
+      expect(await waiting(s)).toEqual([]);
+      expect(await s.attempt()).toMatchObject({ status: "FAILED", error: "The run changed while this step was being repeated." });
+      // and the step can be repeated on the run that is done
+      expect((await s.post(`steps/${(await s.attempt()).id}/rerun`)).body.status).toBe("COMPLETED");
+    }, 60_000);
+
+    it("with the full record of states the pause holds: the run goes on with the attempt and ends with nothing waiting", async () => {
+      on(DUAL);
+      const s = await parkedThenEnds("in a row", "answers");
+      expect((await s.run()).status).toBe("PAUSED");
+      expect((await s.attempt()).status).toBe("PENDING");
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      await job(s);
+      expect((await s.run()).status).toBe("COMPLETED");
+      expect(await waiting(s)).toEqual([]);
+    }, 60_000);
+
+    it.each([["a failed step", "is refused", {}], ["its budget", "answers", { jobBudget: { maxUsd: 0.0000001 } }]] as const)(
+      "parked first, and then the run ends by %s: a run that can be started again keeps the attempt and goes on with it", async (_what, t, run) => {
+      on(DUAL);
+      const s = await parkedThenEnds("in a row", t, run);
+      expect((await s.run()).status).toBe("FAILED");
+      const kept = await s.attempt();
+      expect(kept.status).toBe("PENDING");
+      await s.set({ jobBudget: { maxUsd: 1 } });
+      await db.handoffLedger.updateMany({ where: { runId: s.runId }, data: { status: "CANCELLED" } }); // nobody takes the offer of another provider
+      expect((await s.post(`${s.runId}/retry`)).status).toBeLessThan(300);
+      await job(s);
+      expect((await s.run()).status).toBe("COMPLETED");
+      expect(await waiting(s)).toEqual([]);
+      expect(await s.attempt()).toMatchObject({ id: kept.id, status: "COMPLETED" });
+    }, 60_000);
+
+    it("on a run that failed: whoever repeats the step again begins a newer attempt, and the one that waited ends", async () => {
+      const s = await parkedThenEnds("in a row", "is refused");
+      expect((await s.run()).status).toBe("FAILED");
+      const [first] = await db.runStep.findMany({ where: { runId: s.runId, name: "s" }, orderBy: { createdAt: "asc" } });
+      expect((await s.post(`steps/${first.id}/rerun`)).body.status).toBe("COMPLETED");
+      expect(await s.attempt()).toMatchObject({ status: "FAILED", error: "A newer attempt of this step was begun." });
+      expect(await waiting(s)).toEqual([]);
+    }, 60_000);
+
+    it.each(["FAILED", "COMPLETED", "CANCELLED"] as const)("the end of the run as %s: of its waiting attempts only one that the run could go on with is kept", async (to) => {
+      const s = await atWork();
+      const row = (stepIndex: number, name: string, status: "PENDING" | "COMPLETED" | "FAILED", minute: number) =>
+        db.runStep.create({ data: { runId: s.runId, stepIndex, name, status, reasoning: "seed", createdAt: new Date(Date.UTC(2026, 11, 2, 10, minute)) } });
+      const replaced = await row(0, "s", "PENDING", 1);
+      await row(0, "s", "COMPLETED", 2);
+      await row(1, "t", "FAILED", 3);
+      const newest = await row(1, "t", "PENDING", 4), first = await row(2, "u", "PENDING", 5);
+      const { transitionRun } = await import("../../modules/run/transition");
+      expect(await db.$transaction(tx => transitionRun(tx, s.runId, to, { tenantId: s.tenantId }))).toMatchObject({ ok: true });
+      const now = async (id: string) => { const r = await db.runStep.findUniqueOrThrow({ where: { id } }); return [r.status, r.error]; };
+      const end = ["FAILED", to === "CANCELLED" ? "The run was cancelled." : "The run changed while this step was being repeated."];
+      expect(await now(replaced.id)).toEqual(to === "FAILED" ? ["FAILED", "A newer attempt of this step was begun."] : end);
+      expect(await now(newest.id)).toEqual(to === "FAILED" ? ["PENDING", null] : end);
+      expect(await now(first.id)).toEqual(["PENDING", null]);
+    }, 30_000);
+
+    it("waiting for an approval that runs out: it ends with the run", async () => {
+      on(EXACT);
+      const s = await atWork();
+      wire.turns = [['!{"to":"b"}']];
+      expect((await s.rerun()).body.status).toBe("INTERRUPTED");
+      const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId, status: "PENDING" } });
+      await db.approval.update({ where: { id: card.id }, data: { expiresAt: new Date(Date.now() - 60_000) } });
+      const { runApprovalExpiry } = await import("../../modules/approval/expiry-cron");
+      await runApprovalExpiry([s.tenantId]);
+      expect((await s.run()).status).toBe("CANCELLED");
+      expect(await states(s)).toEqual([CANCELLED]);
+    }, 30_000);
+
     it("resumed, and a worker begins the step anew before the attempt is parked: only the worker's row counts", async () => {
       const s = await atWork();
       const { AsyncResource } = await import("node:async_hooks");
