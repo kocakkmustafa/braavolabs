@@ -146,6 +146,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the
   computer". Behind `COMPUTER_ACTIONS` (OFF). No migration. See `docs/computer-look.md`.
 
+- **A stopped run starts no further tool.** Before each tool the server reads from the database whether the run was
+  paused, cancelled or ended by a hard stop, whichever process wrote it: for free and paid tools, for tools with an
+  approval and for the steps of a manager, whatever the switches say. A call that is not started opens no card and uses
+  neither money nor an approval. The step keeps what it has done, and after a pause the model may ask for the call again.
+  No migration.
+
 - **The image and video tools ask for models of today.** `generate_image` asks OpenAI for `gpt-image-2.6-flare` at quality
   `low`, in one of the three standard sizes; the two older size names become the nearest one. That model answers with the
   picture itself, so the server keeps it for 30 days and the members of its company open it at

@@ -28,6 +28,9 @@ interface LocalCallbacks {
   onUsage?: AgentGovContext["onUsage"];
   onPaid?: (usd: number) => void;
   assertResumeClaim?: () => Promise<void>;
+  /** Asked right before each tool of a sequential step: throws when its run was stopped. `acted`: a tool of this loop has started. */
+  beforeTool?: (acted: boolean) => Promise<void>;
+  acted?: boolean;
   /**
    * EKP-05: the governed run this local loop serves (claude.ts sets it from
    * govContext). Absent for an ungoverned call.
@@ -381,6 +384,8 @@ async function executeLocalTurn(
 
       if (callbacks.assertResumeClaim) await callbacks.assertResumeClaim();
       await noteOutsideAction(callbacks.audit?.runId, callbacks.audit?.runStepId, call.name, false, callbacks.audit?.delegated);
+      await callbacks.beforeTool?.(callbacks.acted === true);
+      callbacks.acted = true;
       try {
         const output = await registeredTool.handler(
           registeredTool.meta?.injectTenantId && tenantId
@@ -411,7 +416,7 @@ async function executeLocalTurn(
         };
       }
     }),
-    !!callbacks.assertResumeClaim,
+    !!callbacks.assertResumeClaim || !!callbacks.beforeTool,
   ).finally(recordRest);
 
   return {

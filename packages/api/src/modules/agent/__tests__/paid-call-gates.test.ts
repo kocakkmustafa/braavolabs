@@ -152,7 +152,9 @@ describe("P1 flag off: nothing new reads, writes or logs", () => {
     const r = await executeTool("free_x", input, { ...ctx, extraTools: new Map([["free_x", free as never]]) });
     expect(r.status).toBe("COMPLETED");
     expect(activityLogCreate).not.toHaveBeenCalled();
-    expect(runFindFirst).not.toHaveBeenCalled();
+    // only the question every tool asks: was the run stopped (run/stopped-run.ts)
+    for (const [query] of runFindFirst.mock.calls) expect(query).toEqual({ where: { id: "run-1", pipeline: { company: { tenantId: TENANT } } }, select: { status: true } });
+    expect(transaction).not.toHaveBeenCalled();
   });
   it("flag on but a tool WITHOUT estimateCostUsd: none of the paid machinery runs", async () => {
     approvalFindMany.mockResolvedValue([grant(null, "plain_x")]);
@@ -413,18 +415,21 @@ describe("review fixes", () => {
   });
   it.each(["missing", "read failure"])("BRA-356: no correction when run status is unknown (%s)", async (reason) => {
     handler.mockResolvedValue({ ok: true, costUsd: 0.01 });
-    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" });
-    if (reason === "missing") runFindFirst.mockResolvedValue(null);
-    else runFindFirst.mockRejectedValue(new Error("read failed"));
+    runFindFirst.mockImplementation(async () => {
+      if (handler.mock.calls.length === 0) return { status: "RUNNING" };
+      if (reason === "missing") return null;
+      throw new Error("read failed");
+    });
     await executeTool("paid_x", input, makeCtx().ctx);
     expect(handler).toHaveBeenCalledOnce();
     expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend.adjust");
   });
   it("a call cancelled in flight writes NO correction row (no refund after a cancel)", async () => {
     handler.mockResolvedValue({ ok: true, costUsd: 0.01 });
-    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }).mockResolvedValue({ status: "CANCELLED" });
+    runFindFirst.mockImplementation(async () => ({ status: handler.mock.calls.length ? "CANCELLED" : "RUNNING" }));
     const { ctx } = makeCtx();
     await executeTool("paid_x", input, ctx);
+    expect(handler).toHaveBeenCalledOnce();
     expect(activityLogCreate.mock.calls.map((c) => c[0].data.action)).not.toContain("tool.spend.adjust");
   });
   it("a positive sub-micro estimate counts as one micro-dollar, never free", async () => {
@@ -528,8 +533,8 @@ describe("r2 N6: test gaps", () => {
 
 describe("P5 cancel: no refund, in-flight outcome recorded, nothing starts afterwards", () => {
   it("run cancelled while the handler ran → result cancelled_in_flight, charge stays", async () => {
-    runFindFirst.mockResolvedValueOnce({ status: "RUNNING" }) // gate (i), the only read before the handler
-      .mockResolvedValue({ status: "CANCELLED" }); // the read after the handler
+    // RUNNING at every read before the handler, CANCELLED at the one after it
+    runFindFirst.mockImplementation(async () => ({ status: handler.mock.calls.length ? "CANCELLED" : "RUNNING" }));
     const { ctx, charged } = makeCtx();
     await executeTool("paid_x", input, ctx);
     const res = activityLogCreate.mock.calls.map((c) => c[0].data).find((d) => d.action === "tool.spend.result")!;
