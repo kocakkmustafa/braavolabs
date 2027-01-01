@@ -41,8 +41,7 @@
         "desc": "Flujos multi-paso con programación cron, colas basadas en BullMQ y rollback a nivel de paso."
       },
       "governance": {
-        "title": "Motor de Gobernanza",
-        "desc": "Detección de anomalías de costo, prevención de bucles, protección anti-spam, filtros de seguridad de marca. Paradas duras al superar el presupuesto."
+        "title": "Motor de Gobernanza"
       },
       "analytics": {
         "title": "Analítica y CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Rotar client secret",
-        "client_secret_hint_new": "Almacenado cifrado AES-256-GCM en reposo con AAD vinculado al inquilino.",
+        "client_secret_hint_new": "Se guarda cifrado (AES-256-GCM) y vinculado a tu organización.",
         "client_secret_hint_rotate": "Deja en blanco para mantener el secreto actual. Pega un valor nuevo para rotarlo.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Registra esta URL en el IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agentes",
       "pipeline": "Flujo",
       "byokTitle": "Un último paso — elige cómo tus agentes acceden a un LLM",
-      "byokSubtitle": "Tienes dos opciones. Ambas mantienen tus datos aislados por tenant y auditados.",
+      "byokSubtitle": "Tienes dos opciones. En ambos casos tus datos se mantienen separados de los de otros clientes y lo que ocurre queda registrado.",
       "byokCloudTitle": "☁ Cloud BYOK (cualquier plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modelo local autoalojado — requiere configuración",
@@ -742,7 +741,7 @@
         "spent_so_far": "Gastado en {days} días este mes",
         "projected_to_eom": "Proyección fin de mes: {amount} ({daily}/día prom.)",
         "of_budget": "del presupuesto proyectado",
-        "over_budget_warning": "Presupuesto superado. Las aprobaciones automáticas de gasto están bloqueadas hasta que aumentes el límite o comience un nuevo mes.",
+        "over_budget_warning": "Sobre presupuesto. Las aprobaciones automáticas de gasto están bloqueadas hasta que aumentes el límite o comience un nuevo mes.",
         "monthly_budget_usd": "Presupuesto mensual (USD)",
         "save": "Guardar",
         "clear": "Borrar",
@@ -802,7 +801,7 @@
       "stripeBlocked": "No se pueden mostrar los detalles de la suscripción: las reglas de conexiones salientes de este servidor bloquearon la solicitud a Stripe. Tu suscripción no cambió.",
       "paymentFailed": "El último pago no se realizó. Revisa el método de pago donde se compró el plan.",
       "paymentBoughtAt": "Comprado a través de {source}.",
-      "paymentReturns": "Hasta que se realice el pago no hay ningún plan activo. Después vuelve.",
+      "paymentReturns": "Ahora mismo no hay ningún plan activo. Vuelve en cuanto se realice el pago.",
       "noActivePlan": "Ningún plan activo",
       "portalUnavailable": "El portal de facturación no está disponible en este momento. Inténtalo de nuevo más tarde.",
       "manageBilling": "Gestionar Facturación",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Vista previa pública",
       "releaseDate": "Mayo 2026",
       "items": [
-        "El enrutamiento BYOK del tenant y las rutas locales configuradas bloquean la ejecución si no hay una ruta elegible.",
+        "Tu propia clave de IA y el modelo local que configuraste bloquean la ejecución cuando ninguno ofrece una ruta utilizable.",
         "DRM de exportación de pipelines con licencias JWT offline.",
         "Inicio de sesión con Google + GitHub OAuth.",
         "Deploy reforzado: webhooks HMAC, bloqueo de cuenta, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Comprende las empresas, los agentes, los pipelines, las ejecuciones, las decisiones y la actividad registrada.",
         "blocks": {
           "0": {
-            "text": "Una empresa agrupa un objetivo, agentes y pipelines dentro de tu espacio de trabajo con sesión iniciada. Un agente cumple una función; un pipeline ordena el trabajo; una ejecución es una instancia de ese pipeline. Varias empresas pueden pertenecer a la misma cuenta o al mismo tenant."
+            "text": "Una empresa agrupa un objetivo, agentes y pipelines dentro de tu espacio de trabajo con sesión iniciada. Un agente cumple una función; un pipeline ordena el trabajo; una ejecución es una instancia de ese pipeline. Varias empresas pueden pertenecer a la misma cuenta u organización."
           },
           "1": {
             "text": "Nueve componentes básicos"
@@ -3664,7 +3663,7 @@
             "text": "Los registros de actividad y de pasos ayudan a explicar el estado, los resultados, los datos de costos disponibles y los resúmenes de decisiones. Los datos faltantes son desconocidos, no cero. Una solicitud registrada no demuestra que su efecto externo haya terminado. Conserva los resultados importantes y verifica su concordancia con los sistemas externos antes de reintentar un trabajo de resultado incierto."
           },
           "8": {
-            "text": "El nombre de una empresa o un endpoint de modelo local, por sí solos, no establecen un tenant separado, un entorno aislado del sistema operativo ni una ruta de datos completamente sin conexión."
+            "text": "El nombre de una empresa o la dirección de un modelo local, por sí solos, no crean una organización separada, una zona aislada en tu computadora ni una vía completamente sin conexión para tus datos."
           }
         }
       },

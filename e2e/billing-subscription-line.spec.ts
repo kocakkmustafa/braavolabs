@@ -215,7 +215,7 @@ test("/settings billing tab, failed entitlement read: 'can't be shown right now'
 
 test.describe("a payment that failed", () => {
   const FAILED = "The last payment did not go through. Check the payment method where the plan was bought.";
-  const RETURNS = "No plan is active until the payment goes through. Then it comes back.";
+  const RETURNS = "No plan is active right now. It comes back once the payment goes through.";
   const notice = (page: Page) => page.getByTestId("billing-payment-failed");
 
   for (const c of [

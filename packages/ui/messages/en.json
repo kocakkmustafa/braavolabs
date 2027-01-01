@@ -41,8 +41,7 @@
         "desc": "Multi-step workflows with cron scheduling, BullMQ-powered queues, and step-level rollback capability."
       },
       "governance": {
-        "title": "Governance Engine",
-        "desc": "Cost anomaly detection, loop prevention, spam protection, brand safety filters. Hard stops on budget overruns."
+        "title": "Governance Engine"
       },
       "analytics": {
         "title": "Analytics & CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Rotate client secret",
-        "client_secret_hint_new": "Stored AES-256-GCM encrypted at rest with tenant-bound AAD.",
+        "client_secret_hint_new": "Stored encrypted (AES-256-GCM) and tied to your organization.",
         "client_secret_hint_rotate": "Leave blank to keep the existing secret. Paste a new value to rotate.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Register this URL in the IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agents",
       "pipeline": "Pipeline",
       "byokTitle": "One last step — pick how your agents access an LLM",
-      "byokSubtitle": "You have two options. Both keep your data tenant-isolated and audit-logged.",
+      "byokSubtitle": "You have two options. Either way your data is kept apart from other customers' data and what happens is logged.",
       "byokCloudTitle": "☁ Cloud BYOK (any plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Self-hosted local model — configuration required",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Subscription details can't be shown: this server's outbound rules blocked the request to Stripe. Your subscription itself has not changed.",
       "paymentFailed": "The last payment did not go through. Check the payment method where the plan was bought.",
       "paymentBoughtAt": "Bought through {source}.",
-      "paymentReturns": "No plan is active until the payment goes through. Then it comes back.",
+      "paymentReturns": "No plan is active right now. It comes back once the payment goes through.",
       "noActivePlan": "No active plan",
       "portalUnavailable": "Billing portal is unavailable right now. Please try again later.",
       "manageBilling": "Manage Billing",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Public preview",
       "releaseDate": "May 2026",
       "items": [
-        "Tenant-owned BYOK and configured local routing fail closed when no eligible route exists.",
+        "If there is no usable route through your own AI key or your configured local model, the request is refused.",
         "Pipeline export DRM with offline JWT licenses.",
         "Google + GitHub OAuth sign-in.",
         "Hardened deploy: HMAC webhooks, account lockout, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Understand companies, agents, pipelines, runs, decisions and recorded activity.",
         "blocks": {
           "0": {
-            "text": "A company groups a goal, agents and pipelines inside your authenticated workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or tenant."
+            "text": "A company groups a goal, agents and pipelines inside your signed-in workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or organization."
           },
           "1": {
             "text": "Nine building blocks"

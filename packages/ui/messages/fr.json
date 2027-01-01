@@ -41,8 +41,7 @@
         "desc": "Workflows multi-étapes avec planification cron, files d'attente BullMQ et rollback au niveau du step."
       },
       "governance": {
-        "title": "Moteur de Gouvernance",
-        "desc": "Détection d'anomalies de coût, prévention des boucles, protection anti-spam, filtres de sécurité de marque. Arrêts durs en cas de dépassement de budget."
+        "title": "Moteur de Gouvernance"
       },
       "analytics": {
         "title": "Analyse et CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Renouveler le client secret",
-        "client_secret_hint_new": "Stocké chiffré AES-256-GCM au repos avec AAD lié au locataire.",
+        "client_secret_hint_new": "Conservé chiffré (AES-256-GCM) et lié à votre organisation.",
         "client_secret_hint_rotate": "Laisser vide pour conserver le secret existant. Collez une nouvelle valeur pour le renouveler.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Enregistrez cette URL dans l'IdP : {url}",
@@ -550,7 +549,7 @@
       "agents": "Agents",
       "pipeline": "Pipeline",
       "byokTitle": "Une dernière étape — choisissez comment vos agents accèdent à un LLM",
-      "byokSubtitle": "Vous avez deux options. Les deux gardent vos données isolées par tenant et auditées.",
+      "byokSubtitle": "Vous avez deux options. Dans les deux cas, vos données sont séparées de celles des autres clients et ce qui se passe est consigné.",
       "byokCloudTitle": "☁ Cloud BYOK (tous les plans)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modèle local auto-hébergé — configuration requise",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Impossible d’afficher les détails de l’abonnement : les règles de connexions sortantes de ce serveur ont bloqué la requête vers Stripe. Votre abonnement n’a pas changé.",
       "paymentFailed": "Le dernier paiement a échoué. Vérifiez le moyen de paiement là où l’offre a été achetée.",
       "paymentBoughtAt": "Achetée via {source}.",
-      "paymentReturns": "Aucune offre n’est active tant que le paiement n’a pas abouti. Elle revient ensuite.",
+      "paymentReturns": "Aucune offre n’est active pour le moment. Elle revient dès que le paiement aboutit.",
       "noActivePlan": "Aucune offre active",
       "portalUnavailable": "Le portail de facturation est indisponible pour le moment. Veuillez réessayer plus tard.",
       "manageBilling": "Gérer la Facturation",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Aperçu public",
       "releaseDate": "Mai 2026",
       "items": [
-        "Le routage BYOK du tenant et les routes locales configurées bloquent l’exécution sans route éligible.",
+        "Votre propre clé d’IA et votre modèle local configuré bloquent l’exécution quand aucun chemin utilisable n’existe.",
         "DRM d'export de pipeline avec licences JWT hors ligne.",
         "Connexion Google + GitHub OAuth.",
         "Déploiement durci : webhooks HMAC, verrouillage de compte, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Comprendre les entreprises, les agents, les pipelines, les exécutions, les décisions et l'activité enregistrée.",
         "blocks": {
           "0": {
-            "text": "Une entreprise regroupe un objectif, des agents et des pipelines dans l'espace de travail auquel vous êtes connecté. Un agent remplit un rôle ; un pipeline ordonne le travail ; une exécution correspond à un lancement de ce pipeline. Plusieurs entreprises peuvent appartenir au même compte ou au même tenant."
+            "text": "Une entreprise regroupe un objectif, des agents et des pipelines dans l'espace de travail auquel vous êtes connecté. Un agent remplit un rôle ; un pipeline ordonne le travail ; une exécution correspond à un lancement de ce pipeline. Plusieurs entreprises peuvent appartenir au même compte ou à la même organisation."
           },
           "1": {
             "text": "Neuf composants de base"
@@ -3664,7 +3663,7 @@
             "text": "Les enregistrements d'activité et d'étapes aident à comprendre l'état, les résultats, les données de coût disponibles et les résumés de décisions. Une donnée manquante est inconnue, pas égale à zéro. Une requête enregistrée ne prouve pas que son effet externe est terminé. Conservez les résultats importants et vérifiez leur concordance avec les systèmes externes avant de réessayer un travail à l'issue incertaine."
           },
           "8": {
-            "text": "Un nom d'entreprise ou un point de terminaison de modèle local ne suffit pas à établir un tenant distinct, un bac à sable du système d'exploitation ou un chemin de données entièrement hors ligne."
+            "text": "Un nom d'entreprise ou l'adresse d'un modèle local ne suffit pas à créer une organisation distincte, une zone isolée sur votre ordinateur ou un parcours entièrement hors ligne pour vos données."
           }
         }
       },

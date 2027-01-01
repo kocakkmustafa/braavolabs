@@ -41,8 +41,7 @@
         "desc": "多步骤工作流，支持 cron 调度、基于 BullMQ 的队列以及步骤级回滚。"
       },
       "governance": {
-        "title": "治理引擎",
-        "desc": "检测成本异常、防止循环、提供垃圾信息防护和品牌安全过滤。预算超支时强制停止。"
+        "title": "治理引擎"
       },
       "analytics": {
         "title": "分析与 CRM",
@@ -396,7 +395,7 @@
         "client_id": "客户端 ID",
         "client_secret": "客户端密钥",
         "client_secret_rotate": "轮换客户端密钥",
-        "client_secret_hint_new": "静态存储时使用 AES-256-GCM 加密，并绑定租户 AAD。",
+        "client_secret_hint_new": "加密存储（AES-256-GCM），并且仅与您的组织绑定。",
         "client_secret_hint_rotate": "留空以保留现有密钥。粘贴新值以轮换密钥。",
         "redirect_uri": "重定向 URI",
         "redirect_uri_hint": "请在身份提供商中注册此 URL：{url}",
@@ -550,7 +549,7 @@
       "agents": "智能体",
       "pipeline": "流水线",
       "byokTitle": "最后一步：选择智能体访问大语言模型的方式",
-      "byokSubtitle": "有两种选择，两者都对数据进行租户隔离并记录审计日志。",
+      "byokSubtitle": "有两种选择。无论哪一种，您的数据都与其他客户的数据分开保存，所做的操作会记录在案。",
       "byokCloudTitle": "☁ 云端 BYOK（所有套餐）",
       "byokCloudDesc": "Anthropic、OpenAI、Gemini、Mistral、Groq、OpenRouter",
       "byokSelfTitle": "⚡ 自托管本地模型 — 需要配置",
@@ -802,7 +801,7 @@
       "stripeBlocked": "无法显示订阅详情：此服务器的出站连接规则阻止了对 Stripe 的请求。您的订阅本身没有变化。",
       "paymentFailed": "上次付款未成功。请在购买套餐的地方检查付款方式。",
       "paymentBoughtAt": "通过 {source} 购买。",
-      "paymentReturns": "付款成功之前没有生效的套餐。付款成功后套餐会恢复。",
+      "paymentReturns": "目前没有生效的套餐。付款成功后套餐会恢复。",
       "noActivePlan": "没有生效的套餐",
       "portalUnavailable": "账单门户暂时无法使用，请稍后再试。",
       "manageBilling": "管理账单",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — 公开预览",
       "releaseDate": "2026年5月",
       "items": [
-        "租户自有 BYOK 和已配置的本地路由在没有合格路由时会拒绝执行。",
+        "如果通过您自己的 AI 密钥或您配置的本地模型没有可用的路径，请求将被拒绝。",
         "通过离线 JWT 许可证实现流水线导出 DRM。",
         "支持 Google 和 GitHub OAuth 登录。",
         "部署安全加固：HMAC Webhook、账户锁定、CSP、HSTS。",
@@ -3640,7 +3639,7 @@
         "desc": "理解公司、智能体、流水线、运行、决策和已记录的活动。",
         "blocks": {
           "0": {
-            "text": "公司在经过身份验证的工作区中组织目标、智能体和流水线。智能体承担角色，流水线安排工作顺序，运行是该流水线的一次执行。同一账户或租户可包含多家公司。"
+            "text": "公司在经过身份验证的工作区中组织目标、智能体和流水线。智能体承担角色，流水线安排工作顺序，运行是该流水线的一次执行。同一账户或组织可包含多家公司。"
           },
           "1": {
             "text": "九种构建模块"
@@ -3664,7 +3663,7 @@
             "text": "活动和步骤记录有助于理解状态、输出、可用成本数据和决策摘要。缺失数据表示未知，而不是零。请求记录不能证明外部操作已完成。请保留重要输出，并在重试结果不明的工作前与外部系统核对。"
           },
           "8": {
-            "text": "仅有公司名称或本地模型端点，不能证明存在独立租户、操作系统沙箱或完全离线的数据路径。"
+            "text": "仅有公司名称或本地模型地址，并不会形成独立的组织、计算机上的隔离区域或完全离线的数据路径。"
           }
         }
       },

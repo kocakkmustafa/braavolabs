@@ -41,8 +41,7 @@
         "desc": "Cron zamanlama, BullMQ tabanlı kuyruklar ve adım bazında geri alma yeteneğine sahip çok adımlı iş akışları."
       },
       "governance": {
-        "title": "Yönetişim Motoru",
-        "desc": "Maliyet anomali tespiti, döngü engelleme, spam koruması, marka güvenliği filtreleri. Bütçe aşımlarında kesin durdurma."
+        "title": "Yönetişim Motoru"
       },
       "analytics": {
         "title": "Analitik ve CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Client secret'i yenile",
-        "client_secret_hint_new": "AES-256-GCM ile şifrelenmiş olarak, tenant'a bağlı AAD ile depolanır.",
+        "client_secret_hint_new": "Şifrelenmiş olarak saklanır (AES-256-GCM) ve yalnız kuruluşunuza bağlıdır.",
         "client_secret_hint_rotate": "Mevcut sırrı korumak için boş bırakın. Yeni bir değer yapıştırarak yenileyebilirsiniz.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Bu URL'yi IdP'ye kaydedin: {url}",
@@ -742,7 +741,7 @@
         "spent_so_far": "Bu ay {days} günde harcanan",
         "projected_to_eom": "Ay sonu projeksiyonu: {amount} (ortalama {daily}/gün)",
         "of_budget": "bütçenin tahmin edilen kısmı",
-        "over_budget_warning": "Bütçe aşıldı. Sınırı yükseltene ya da yeni ay başlayana kadar harcamalara otomatik onay verilmez.",
+        "over_budget_warning": "Bütçe aşıldı. Harcama onayı otomatik verileri, üst limiti yükseltene veya yeni ay başlayana kadar engelli.",
         "monthly_budget_usd": "Aylık bütçe (USD)",
         "save": "Kaydet",
         "clear": "Temizle",
@@ -800,9 +799,9 @@
       "viaSource": "· {source} üzerinden",
       "planUnavailable": "Planınız şu anda gösterilemiyor.",
       "stripeBlocked": "Abonelik ayrıntıları gösterilemiyor: bu sunucunun giden bağlantı kuralları Stripe isteğini engelledi. Aboneliğinizde bir değişiklik olmadı.",
-      "paymentFailed": "Son ödeme alınamadı. Planın satın alındığı yerdeki ödeme yöntemini kontrol et.",
+      "paymentFailed": "Son ödeme alınamadı. Planı satın aldığınız yerdeki ödeme yöntemini kontrol edin.",
       "paymentBoughtAt": "{source} üzerinden satın alındı.",
-      "paymentReturns": "Ödeme alınana kadar etkin bir plan yok. Alınınca plan geri gelir.",
+      "paymentReturns": "Şu anda etkin bir planınız yok. Ödeme alınınca planınız geri gelir.",
       "noActivePlan": "Etkin plan yok",
       "portalUnavailable": "Faturalandırma portalı şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
       "manageBilling": "Faturalamayı Yönet",
@@ -1404,13 +1403,13 @@
       }
     },
     "firstRun": {
-      "title": "İlk çalıştırman",
-      "body": "Henüz hiçbir şey çalışmadı. {workspace} içindeki “{pipeline}” iş akışını bir kez başlat ve ne çıkacağını gör.",
-      "noInstruction": "Henüz talimatı yok: {names}. Yine de başlatabilirsin; talimat yoksa ne yapılacağını yalnızca rol ve görev belirler.",
+      "title": "İlk çalıştırmanız",
+      "body": "Henüz hiçbir şey çalışmadı. {workspace} içindeki “{pipeline}” iş akışını bir kez başlatın ve ne sonuç vereceğini görün.",
+      "noInstruction": "Henüz talimatı yok: {names}. Yine de başlatabilirsiniz; talimat yoksa ne yapılacağını yalnızca rol ve görev belirler.",
       "start": "İlk çalıştırmayı başlat",
       "starting": "Başlatılıyor…",
       "steps": "{total} adımdan {done} tanesi bitti",
-      "unread": "Çalıştırma şu anda okunamadı."
+      "unread": "Çalıştırma bilgisi şu anda alınamadı."
     },
     "companyNew": {
       "errDescribe": "Devam etmeden önce lütfen şirket fikrinizi açıklayın.",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Açık önizleme",
       "releaseDate": "Mayıs 2026",
       "items": [
-        "Tenant'a ait BYOK ve yapılandırılmış yerel yönlendirme, uygun yol yoksa istek güvenli biçimde reddedilir.",
+        "Kendi yapay zekâ anahtarınız ya da ayarladığınız yerel model için uygun bir yol bulunamazsa istek çalıştırılmaz.",
         "Çevrimdışı JWT lisanslarıyla pipeline dışa aktarma DRM.",
         "Google + GitHub OAuth ile giriş.",
         "Sertleştirilmiş deploy: HMAC webhook, hesap kilidi, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Şirketleri, ajanları, iş hatlarını, çalıştırmaları, kararları ve kayıtlı etkinlikleri anlayın.",
         "blocks": {
           "0": {
-            "text": "Bir şirket, kimlik doğrulamalı çalışma alanınızda hedefi, ajanları ve iş hatlarını gruplar. Ajan bir rolü üstlenir; iş hattı işleri sıralar; çalıştırma bu iş hattının tek bir yürütmesidir. Aynı hesaba veya kuruluşa birden fazla şirket bağlı olabilir."
+            "text": "Bir şirket, giriş yaptığınız çalışma alanında bir hedefi, ajanları ve iş akışlarını bir araya getirir. Ajan bir rolü üstlenir; iş akışı işleri sıraya koyar; çalıştırma, iş akışının bir defalık yürütülmesidir. Aynı hesaba ya da kuruluşa birden fazla şirket bağlı olabilir."
           },
           "1": {
             "text": "Dokuz yapı taşı"
@@ -3664,7 +3663,7 @@
             "text": "Etkinlik ve adım kayıtları; durumu, çıktıları, mevcut maliyet verilerini ve karar özetlerini anlamaya yardımcı olur. Eksik veri sıfır değil, bilinmeyendir. Kaydedilmiş bir istek, harici etkisinin tamamlandığını kanıtlamaz. Önemli çıktıları koruyun ve sonucu belirsiz işi yinelemeden önce harici sistemlerle mutabakat yapın."
           },
           "8": {
-            "text": "Bir şirket adı veya tek başına yerel model uç noktası; ayrı kuruluş, işletim sistemi korumalı alanı veya tamamen çevrimdışı veri yolu oluşturmaz."
+            "text": "Tek başına bir şirket adı ya da yerel model adresi; ayrı bir kuruluş, bilgisayarda yalıtılmış bir alan veya tamamen çevrimdışı bir veri yolu oluşturmaz."
           }
         }
       },

@@ -41,8 +41,7 @@
         "desc": "Mehrstufige Workflows mit Cron-Scheduling, BullMQ-basierten Queues und Rollback auf Step-Ebene."
       },
       "governance": {
-        "title": "Governance-Engine",
-        "desc": "Kostenanomalie-Erkennung, Loop-Schutz, Spam-Schutz, Markensicherheitsfilter. Harte Stopps bei Budgetüberschreitungen."
+        "title": "Governance-Engine"
       },
       "analytics": {
         "title": "Analytics & CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client Secret",
         "client_secret_rotate": "Client Secret rotieren",
-        "client_secret_hint_new": "Verschlüsselt mit AES-256-GCM ruhend gespeichert, mit Tenant-gebundener AAD.",
+        "client_secret_hint_new": "Verschlüsselt gespeichert (AES-256-GCM) und an deine Organisation gebunden.",
         "client_secret_hint_rotate": "Leer lassen, um das bestehende Secret zu behalten. Neuen Wert einfügen zum Rotieren.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Registriere diese URL beim IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agenten",
       "pipeline": "Pipeline",
       "byokTitle": "Ein letzter Schritt — wähle, wie deine Agenten auf ein LLM zugreifen",
-      "byokSubtitle": "Du hast zwei Optionen. Beide halten deine Daten tenant-isoliert und audit-protokolliert.",
+      "byokSubtitle": "Du hast zwei Optionen. In beiden Fällen bleiben deine Daten von den Daten anderer Kunden getrennt, und was geschieht, wird protokolliert.",
       "byokCloudTitle": "☁ Cloud BYOK (jeder Plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Selbst gehostetes lokales Modell — Konfiguration erforderlich",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Abodetails können nicht angezeigt werden: Die Regeln dieses Servers für ausgehende Verbindungen haben die Anfrage an Stripe blockiert. Dein Abo selbst ist unverändert.",
       "paymentFailed": "Die letzte Zahlung ist fehlgeschlagen. Bitte die Zahlungsmethode dort prüfen, wo der Tarif gekauft wurde.",
       "paymentBoughtAt": "Gekauft über {source}.",
-      "paymentReturns": "Bis die Zahlung eingeht, ist kein Tarif aktiv. Danach kommt er zurück.",
+      "paymentReturns": "Zurzeit ist kein Tarif aktiv. Er kommt zurück, sobald die Zahlung eingeht.",
       "noActivePlan": "Kein aktiver Tarif",
       "portalUnavailable": "Das Abrechnungsportal ist derzeit nicht verfügbar. Bitte versuche es später erneut.",
       "manageBilling": "Abrechnung verwalten",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Öffentliche Preview",
       "releaseDate": "Mai 2026",
       "items": [
-        "Mandanteneigenes BYOK und konfigurierte lokale Routen schlagen ohne geeignete Route sicher fehl.",
+        "Gibt es über deinen eigenen KI-Schlüssel oder dein eingerichtetes lokales Modell keinen nutzbaren Weg, wird die Anfrage abgelehnt.",
         "Pipeline-Export-DRM mit Offline-JWT-Lizenzen.",
         "Google- + GitHub-OAuth-Anmeldung.",
         "Gehärteter Deploy: HMAC-Webhooks, Account-Lockout, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Lerne Unternehmen, Agenten, Pipelines, Läufe, Entscheidungen und aufgezeichnete Aktivitäten kennen.",
         "blocks": {
           "0": {
-            "text": "Ein Unternehmen bündelt ein Ziel, Agenten und Pipelines im Arbeitsbereich deines angemeldeten Kontos. Ein Agent übernimmt eine Rolle; eine Pipeline legt die Reihenfolge der Arbeit fest; ein Lauf ist eine einzelne Ausführung dieser Pipeline. Mehrere Unternehmen können zu demselben Konto oder Mandanten gehören."
+            "text": "Ein Unternehmen bündelt ein Ziel, Agenten und Pipelines im Arbeitsbereich deines angemeldeten Kontos. Ein Agent übernimmt eine Rolle; eine Pipeline legt die Reihenfolge der Arbeit fest; ein Lauf ist eine einzelne Ausführung dieser Pipeline. Mehrere Unternehmen können zu demselben Konto oder derselben Organisation gehören."
           },
           "1": {
             "text": "Neun Bausteine"
@@ -3664,7 +3663,7 @@
             "text": "Aktivitäts- und Schrittaufzeichnungen helfen, Status, Ergebnisse, verfügbare Kostendaten und Entscheidungszusammenfassungen zu verstehen. Fehlende Daten sind unbekannt, nicht null. Eine aufgezeichnete Anfrage beweist nicht, dass ihre externe Wirkung abgeschlossen ist. Bewahre wichtige Ergebnisse auf und gleiche externe Systeme ab, bevor du Arbeit mit ungewissem Ausgang erneut versuchst."
           },
           "8": {
-            "text": "Ein Unternehmensname oder ein lokaler Modellendpunkt allein schafft weder einen getrennten Mandanten noch eine Sandbox des Betriebssystems oder einen vollständig netzunabhängigen Datenpfad."
+            "text": "Ein Unternehmensname oder die Adresse eines lokalen Modells allein schafft weder eine getrennte Organisation noch einen abgeschotteten Bereich auf deinem Computer oder einen vollständig netzunabhängigen Weg für deine Daten."
           }
         }
       },

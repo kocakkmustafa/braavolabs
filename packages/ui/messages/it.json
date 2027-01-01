@@ -41,8 +41,7 @@
         "desc": "Flussi di lavoro a più passaggi con pianificazione cron, code basate su BullMQ e possibilità di rollback per singolo passaggio."
       },
       "governance": {
-        "title": "Motore di governance",
-        "desc": "Rilevamento delle anomalie di costo, prevenzione dei cicli, protezione dallo spam e filtri per la sicurezza del brand. Arresti obbligatori quando il budget viene superato."
+        "title": "Motore di governance"
       },
       "analytics": {
         "title": "Analisi e CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Segreto client",
         "client_secret_rotate": "Ruota segreto client",
-        "client_secret_hint_new": "Archiviato con cifratura AES-256-GCM a riposo e AAD associati al tenant.",
+        "client_secret_hint_new": "Conservato cifrato (AES-256-GCM) e legato alla tua organizzazione.",
         "client_secret_hint_rotate": "Lascia vuoto per mantenere il segreto esistente. Incolla un nuovo valore per ruotarlo.",
         "redirect_uri": "URI di reindirizzamento",
         "redirect_uri_hint": "Registra questo URL nell’IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agenti",
       "pipeline": "Pipeline",
       "byokTitle": "Un ultimo passaggio: scegli come i tuoi agenti accedono a un LLM",
-      "byokSubtitle": "Hai due opzioni. Entrambe mantengono i dati isolati per tenant e registrati nel log di audit.",
+      "byokSubtitle": "Hai due opzioni. In entrambi i casi i tuoi dati restano separati da quelli degli altri clienti e ciò che accade viene registrato.",
       "byokCloudTitle": "☁ BYOK cloud (qualsiasi piano)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modello locale self-hosted — configurazione richiesta",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Impossibile mostrare i dettagli dell'abbonamento: le regole per le connessioni in uscita di questo server hanno bloccato la richiesta a Stripe. Il tuo abbonamento non è cambiato.",
       "paymentFailed": "L’ultimo pagamento non è andato a buon fine. Controlla il metodo di pagamento dove è stato acquistato il piano.",
       "paymentBoughtAt": "Acquistato tramite {source}.",
-      "paymentReturns": "Finché il pagamento non va a buon fine, nessun piano è attivo. Poi il piano torna.",
+      "paymentReturns": "Al momento nessun piano è attivo. Torna appena il pagamento va a buon fine.",
       "noActivePlan": "Nessun piano attivo",
       "portalUnavailable": "Il portale di fatturazione non è disponibile al momento. Riprova più tardi.",
       "manageBilling": "Gestisci fatturazione",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Anteprima pubblica",
       "releaseDate": "Maggio 2026",
       "items": [
-        "BYOK del tenant e routing locale configurato bloccano l’esecuzione quando non esiste un percorso idoneo.",
+        "Se non esiste un percorso utilizzabile tramite la tua chiave IA o il modello locale che hai configurato, la richiesta viene rifiutata.",
         "DRM per l’esportazione delle pipeline con licenze JWT offline.",
         "Accesso OAuth con Google e GitHub.",
         "Distribuzione rafforzata: webhook HMAC, blocco dell’account, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Comprendi aziende, agenti, pipeline, esecuzioni, decisioni e attività registrate.",
         "blocks": {
           "0": {
-            "text": "Un’azienda raggruppa un obiettivo, agenti e pipeline nello spazio di lavoro autenticato. Un agente svolge un ruolo; una pipeline ordina il lavoro; un’esecuzione è una singola attuazione di quella pipeline. Più aziende possono appartenere allo stesso account o tenant."
+            "text": "Un’azienda raggruppa un obiettivo, agenti e pipeline nello spazio di lavoro autenticato. Un agente svolge un ruolo; una pipeline ordina il lavoro; un’esecuzione è una singola attuazione di quella pipeline. Più aziende possono appartenere allo stesso account o alla stessa organizzazione."
           },
           "1": {
             "text": "Nove elementi costitutivi"
@@ -3664,7 +3663,7 @@
             "text": "I registri delle attività e dei passi aiutano a capire stato, risultati, costi disponibili e riepiloghi delle decisioni. I dati mancanti sono sconosciuti, non zero. Una richiesta registrata non dimostra che il suo effetto esterno sia completato. Conserva i risultati importanti e riconcilia i sistemi esterni prima di riprovare un lavoro dall’esito incerto."
           },
           "8": {
-            "text": "Il nome di un’azienda o un endpoint di modello locale, da soli, non stabiliscono un tenant separato, una sandbox del sistema operativo o un percorso dati completamente offline."
+            "text": "Il nome di un’azienda o l’indirizzo di un modello locale, da soli, non creano un’organizzazione separata, un’area isolata sul tuo computer né un percorso completamente offline per i tuoi dati."
           }
         }
       },

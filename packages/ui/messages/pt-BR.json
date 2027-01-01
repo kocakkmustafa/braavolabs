@@ -41,8 +41,7 @@
         "desc": "Fluxos de trabalho em várias etapas, com agendamento cron, filas com BullMQ e reversão por etapa."
       },
       "governance": {
-        "title": "Mecanismo de governança",
-        "desc": "Detecção de anomalias de custo, prevenção de ciclos, proteção contra spam e filtros de segurança da marca. Interrupções quando o orçamento é excedido."
+        "title": "Mecanismo de governança"
       },
       "analytics": {
         "title": "Análises e CRM",
@@ -396,7 +395,7 @@
         "client_id": "ID do cliente",
         "client_secret": "Segredo do cliente",
         "client_secret_rotate": "Trocar segredo do cliente",
-        "client_secret_hint_new": "Armazenado com criptografia AES-256-GCM e AAD vinculado ao tenant.",
+        "client_secret_hint_new": "Armazenado com criptografia (AES-256-GCM) e vinculado à sua organização.",
         "client_secret_hint_rotate": "Deixe em branco para manter o segredo existente. Cole um novo valor para trocá-lo.",
         "redirect_uri": "URI de redirecionamento",
         "redirect_uri_hint": "Registre esta URL no IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agentes",
       "pipeline": "Pipeline",
       "byokTitle": "Última etapa — escolha como seus agentes acessam um LLM",
-      "byokSubtitle": "Você tem duas opções. Ambas mantêm o isolamento dos dados por tenant e os registros de auditoria.",
+      "byokSubtitle": "Você tem duas opções. Nos dois casos, seus dados ficam separados dos de outros clientes e o que acontece é registrado.",
       "byokCloudTitle": "☁ BYOK na nuvem (qualquer plano)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modelo local em infraestrutura própria — requer configuração",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Não é possível mostrar os detalhes da assinatura: as regras de conexões de saída deste servidor bloquearam a solicitação ao Stripe. Sua assinatura não mudou.",
       "paymentFailed": "O último pagamento não foi concluído. Verifique a forma de pagamento onde o plano foi comprado.",
       "paymentBoughtAt": "Comprado por meio de {source}.",
-      "paymentReturns": "Nenhum plano fica ativo até o pagamento ser concluído. Depois ele volta.",
+      "paymentReturns": "Nenhum plano está ativo no momento. Ele volta quando o pagamento for concluído.",
       "noActivePlan": "Nenhum plano ativo",
       "portalUnavailable": "O portal de cobrança está indisponível no momento. Tente novamente mais tarde.",
       "manageBilling": "Gerenciar cobrança",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Prévia pública",
       "releaseDate": "Maio de 2026",
       "items": [
-        "BYOK do tenant e roteamento local configurado bloqueiam a execução quando não há uma rota elegível.",
+        "Se não houver um caminho utilizável pela sua própria chave de IA ou pelo modelo local que você configurou, a solicitação é recusada.",
         "DRM para exportação de pipelines com licenças JWT offline.",
         "Login OAuth com Google e GitHub.",
         "Implantação reforçada: webhooks HMAC, bloqueio de contas, CSP e HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Entenda empresas, agentes, pipelines, execuções, decisões e atividades registradas.",
         "blocks": {
           "0": {
-            "text": "Uma empresa reúne um objetivo, agentes e pipelines no espaço de trabalho em que você entrou. Um agente desempenha uma função; um pipeline organiza o trabalho; uma execução é uma realização desse pipeline. Várias empresas podem pertencer à mesma conta ou ao mesmo tenant."
+            "text": "Uma empresa reúne um objetivo, agentes e pipelines no espaço de trabalho em que você entrou. Um agente desempenha uma função; um pipeline organiza o trabalho; uma execução é uma realização desse pipeline. Várias empresas podem pertencer à mesma conta ou organização."
           },
           "1": {
             "text": "Nove componentes básicos"
@@ -3664,7 +3663,7 @@
             "text": "Os registros de atividades e etapas ajudam a entender o estado, os resultados, os dados de custo disponíveis e os resumos de decisões. Dados ausentes são desconhecidos, não zero. Uma solicitação registrada não comprova que seu efeito externo foi concluído. Preserve resultados importantes e confira os sistemas externos antes de repetir um trabalho com resultado incerto."
           },
           "8": {
-            "text": "Um nome de empresa ou um endpoint de modelo local, por si só, não estabelece um tenant separado, um sandbox do sistema operacional nem um caminho de dados totalmente offline."
+            "text": "Um nome de empresa ou o endereço de um modelo local, por si só, não cria uma organização separada, uma área isolada no seu computador nem um caminho totalmente offline para os seus dados."
           }
         }
       },

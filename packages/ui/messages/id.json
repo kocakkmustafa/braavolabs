@@ -41,8 +41,7 @@
         "desc": "Alur kerja bertahap dengan penjadwalan cron, antrean berbasis BullMQ, dan kemampuan rollback per langkah."
       },
       "governance": {
-        "title": "Mesin tata kelola",
-        "desc": "Deteksi anomali biaya, pencegahan perulangan, perlindungan spam, dan filter keamanan merek. Penghentian wajib saat anggaran terlampaui."
+        "title": "Mesin tata kelola"
       },
       "analytics": {
         "title": "Analitik dan CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Rahasia klien",
         "client_secret_rotate": "Rotasi rahasia klien",
-        "client_secret_hint_new": "Disimpan dengan enkripsi AES-256-GCM saat tersimpan dan AAD yang terikat tenant.",
+        "client_secret_hint_new": "Disimpan terenkripsi (AES-256-GCM) dan terikat pada organisasi Anda.",
         "client_secret_hint_rotate": "Biarkan kosong untuk mempertahankan rahasia yang ada. Tempel nilai baru untuk merotasinya.",
         "redirect_uri": "URI pengalihan",
         "redirect_uri_hint": "Daftarkan URL ini di IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agen",
       "pipeline": "Pipeline",
       "byokTitle": "Satu langkah terakhir — pilih cara agen Anda mengakses LLM",
-      "byokSubtitle": "Ada dua pilihan. Keduanya menjaga data tetap terisolasi per tenant dan dicatat dalam log audit.",
+      "byokSubtitle": "Ada dua pilihan. Pada keduanya, data Anda dipisahkan dari data pelanggan lain dan apa yang terjadi dicatat.",
       "byokCloudTitle": "☁ BYOK cloud (semua paket)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Model lokal self-hosted — perlu konfigurasi",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Detail langganan tidak dapat ditampilkan: aturan koneksi keluar server ini memblokir permintaan ke Stripe. Langganan Anda sendiri tidak berubah.",
       "paymentFailed": "Pembayaran terakhir tidak berhasil. Periksa metode pembayaran di tempat paket dibeli.",
       "paymentBoughtAt": "Dibeli melalui {source}.",
-      "paymentReturns": "Tidak ada paket yang aktif sampai pembayaran berhasil. Setelah itu paket kembali.",
+      "paymentReturns": "Saat ini tidak ada paket yang aktif. Paket kembali setelah pembayaran berhasil.",
       "noActivePlan": "Tidak ada paket aktif",
       "portalUnavailable": "Portal penagihan sedang tidak tersedia. Silakan coba lagi nanti.",
       "manageBilling": "Kelola penagihan",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Pratinjau publik",
       "releaseDate": "Mei 2026",
       "items": [
-        "BYOK milik tenant dan perutean lokal yang dikonfigurasi menolak eksekusi jika tidak ada rute yang memenuhi syarat.",
+        "Jika tidak ada jalur yang bisa dipakai lewat kunci AI Anda sendiri atau model lokal yang Anda atur, permintaan ditolak.",
         "DRM ekspor pipeline dengan lisensi JWT offline.",
         "Masuk OAuth Google dan GitHub.",
         "Penerapan yang diperkuat: webhook HMAC, penguncian akun, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Pahami perusahaan, agen, pipeline, eksekusi, keputusan, dan aktivitas yang tercatat.",
         "blocks": {
           "0": {
-            "text": "Perusahaan mengelompokkan tujuan, agen, dan pipeline di ruang kerja terautentikasi. Agen menjalankan peran; pipeline mengatur urutan kerja; eksekusi adalah satu pelaksanaan pipeline tersebut. Beberapa perusahaan dapat berada dalam akun atau tenant yang sama."
+            "text": "Perusahaan mengelompokkan tujuan, agen, dan pipeline di ruang kerja terautentikasi. Agen menjalankan peran; pipeline mengatur urutan kerja; eksekusi adalah satu pelaksanaan pipeline tersebut. Beberapa perusahaan dapat berada dalam akun atau organisasi yang sama."
           },
           "1": {
             "text": "Sembilan komponen dasar"
@@ -3664,7 +3663,7 @@
             "text": "Catatan aktivitas dan langkah membantu menjelaskan status, hasil, data biaya yang tersedia, dan ringkasan keputusan. Data yang hilang tidak diketahui, bukan nol. Permintaan yang tercatat bukan bukti bahwa efek eksternalnya selesai. Simpan hasil penting dan cocokkan sistem eksternal sebelum mengulangi pekerjaan yang hasilnya belum pasti."
           },
           "8": {
-            "text": "Nama perusahaan atau endpoint model lokal saja tidak membentuk tenant terpisah, sandbox sistem operasi, atau jalur data yang sepenuhnya offline."
+            "text": "Nama perusahaan atau alamat model lokal saja tidak membentuk organisasi terpisah, area terisolasi di komputer Anda, atau jalur data yang sepenuhnya offline."
           }
         }
       },

@@ -41,8 +41,7 @@
         "desc": "Wieloetapowe przepływy pracy z harmonogramem cron, kolejkami opartymi na BullMQ i możliwością wycofania pojedynczego kroku."
       },
       "governance": {
-        "title": "Silnik zarządzania",
-        "desc": "Wykrywanie anomalii kosztów, zapobieganie pętlom, ochrona przed spamem i filtry bezpieczeństwa marki. Twarde zatrzymanie po przekroczeniu budżetu."
+        "title": "Silnik zarządzania"
       },
       "analytics": {
         "title": "Analityka i CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Sekret klienta",
         "client_secret_rotate": "Zmień sekret klienta",
-        "client_secret_hint_new": "Przechowywane z szyfrowaniem AES-256-GCM i AAD powiązanymi z tenantem.",
+        "client_secret_hint_new": "Przechowywane w postaci zaszyfrowanej (AES-256-GCM) i powiązane z Twoją organizacją.",
         "client_secret_hint_rotate": "Pozostaw puste, aby zachować obecny sekret. Wklej nową wartość, aby go zmienić.",
         "redirect_uri": "URI przekierowania",
         "redirect_uri_hint": "Zarejestruj ten URL w IdP: {url}",
@@ -550,7 +549,7 @@
       "agents": "Agenci",
       "pipeline": "Pipeline",
       "byokTitle": "Ostatni krok — wybierz sposób dostępu agentów do LLM",
-      "byokSubtitle": "Masz dwie opcje. Obie zapewniają izolację danych według tenantów i zapis w dzienniku audytu.",
+      "byokSubtitle": "Masz dwie opcje. W obu przypadkach Twoje dane są oddzielone od danych innych klientów, a to, co się dzieje, jest zapisywane.",
       "byokCloudTitle": "☁ BYOK w chmurze (dowolny plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Lokalny model self-hosted — wymagana konfiguracja",
@@ -802,7 +801,7 @@
       "stripeBlocked": "Nie można wyświetlić szczegółów subskrypcji: reguły połączeń wychodzących tego serwera zablokowały żądanie do Stripe. Sama subskrypcja się nie zmieniła.",
       "paymentFailed": "Ostatnia płatność nie powiodła się. Sprawdź metodę płatności tam, gdzie kupiono plan.",
       "paymentBoughtAt": "Kupiono przez {source}.",
-      "paymentReturns": "Dopóki płatność się nie powiedzie, żaden plan nie jest aktywny. Potem plan wraca.",
+      "paymentReturns": "W tej chwili żaden plan nie jest aktywny. Wróci, gdy płatność się powiedzie.",
       "noActivePlan": "Brak aktywnego planu",
       "portalUnavailable": "Portal rozliczeń jest obecnie niedostępny. Spróbuj ponownie później.",
       "manageBilling": "Zarządzaj rozliczeniami",
@@ -2456,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Publiczny podgląd",
       "releaseDate": "Maj 2026",
       "items": [
-        "BYOK należący do tenanta i skonfigurowany routing lokalny blokują wykonanie, gdy brak odpowiedniej trasy.",
+        "Jeśli przez Twój własny klucz AI ani skonfigurowany przez Ciebie model lokalny nie ma użytecznej drogi, żądanie zostaje odrzucone.",
         "DRM eksportu pipeline’ów z licencjami JWT offline.",
         "Logowanie OAuth przez Google i GitHub.",
         "Wzmocnione wdrożenie: webhooki HMAC, blokada konta, CSP, HSTS.",
@@ -3640,7 +3639,7 @@
         "desc": "Poznaj firmy, agentów, pipeline’y, uruchomienia, decyzje i zapisane działania.",
         "blocks": {
           "0": {
-            "text": "Firma grupuje cel, agentów i pipeline’y w uwierzytelnionym obszarze roboczym. Agent realizuje rolę, pipeline porządkuje pracę, a uruchomienie to jedno wykonanie tego pipeline’u. Wiele firm może należeć do jednego konta lub tenanta."
+            "text": "Firma grupuje cel, agentów i pipeline’y w uwierzytelnionym obszarze roboczym. Agent realizuje rolę, pipeline porządkuje pracę, a uruchomienie to jedno wykonanie tego pipeline’u. Wiele firm może należeć do jednego konta lub jednej organizacji."
           },
           "1": {
             "text": "Dziewięć elementów składowych"
@@ -3664,7 +3663,7 @@
             "text": "Zapisy aktywności i kroków pomagają wyjaśnić stan, wyniki, dostępne koszty i podsumowania decyzji. Brakujące dane są nieznane, a nie zerowe. Zapisane żądanie nie dowodzi zakończenia jego zewnętrznego skutku. Zachowaj ważne wyniki i uzgodnij stan systemów zewnętrznych przed ponowieniem niepewnej pracy."
           },
           "8": {
-            "text": "Sama nazwa firmy ani lokalny endpoint modelu nie tworzą oddzielnego tenanta, piaskownicy systemu operacyjnego ani w pełni offline ścieżki danych."
+            "text": "Sama nazwa firmy ani adres lokalnego modelu nie tworzą oddzielnej organizacji, odizolowanego miejsca na Twoim komputerze ani w pełni odłączonej od sieci drogi Twoich danych."
           }
         }
       },
