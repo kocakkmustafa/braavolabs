@@ -804,7 +804,7 @@ export default function CompanyDetailPage() {
 
       {/* ── Memory tab ── */}
       {tab === "memory" && (
-        <AgentMemory companyId={company.id}><div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16 }}>
+        <AgentMemory companyId={company.id}><div data-testid="memory-board" className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {/* Candidate */}
           <div className="bv-glass bv-panel" style={{ borderRadius: 16 }}>
             <div className="bv-panel-head">
