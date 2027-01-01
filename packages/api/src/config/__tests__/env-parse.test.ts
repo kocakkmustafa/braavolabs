@@ -113,20 +113,20 @@ describe("env parse (zod 4)", () => {
   });
 });
 
-it("BRA-298 requires explicit API opt-in and defaults off in compose", async () => {
-  for (const value of ["", "1", "TRUE", "false", "true"]) {
-    expect((await loadEnv({ IAP_SILENT_RESTORE_ENABLED: value })).IAP_SILENT_RESTORE_ENABLED).toBe(value === "true");
-  }
-  const compose = readFileSync(join(__dirname, "../../../../../ENV/compose.prod.yaml"), "utf8");
-  expect(compose).toContain("IAP_SILENT_RESTORE_ENABLED: ${IAP_SILENT_RESTORE_ENABLED:-false}");
-});
-
 it("the switch that ends the access of an unpaid plan: a mistyped value stops the boot, compose passes it to api and worker, off", async () => {
   for (const value of ["", "false", "true"]) expect((await loadEnv({ NO_PAYMENT_GRACE: value })).NO_PAYMENT_GRACE).toBe(value);
   for (const value of ["1", "TRUE"]) await expect(loadEnv({ NO_PAYMENT_GRACE: value })).rejects.toThrow();
   const root = join(__dirname, "../../../../..");
   expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").split("NO_PAYMENT_GRACE: ${NO_PAYMENT_GRACE:-false}")).toHaveLength(3);
   expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^NO_PAYMENT_GRACE=false$/m);
+});
+
+it("BRA-298 requires explicit API opt-in and defaults off in compose", async () => {
+  for (const value of ["", "1", "TRUE", "false", "true"]) {
+    expect((await loadEnv({ IAP_SILENT_RESTORE_ENABLED: value })).IAP_SILENT_RESTORE_ENABLED).toBe(value === "true");
+  }
+  const compose = readFileSync(join(__dirname, "../../../../../ENV/compose.prod.yaml"), "utf8");
+  expect(compose).toContain("IAP_SILENT_RESTORE_ENABLED: ${IAP_SILENT_RESTORE_ENABLED:-false}");
 });
 
 it("the switch that compares a purchase with its account: a mistyped value stops the boot, compose passes it, off", async () => {
