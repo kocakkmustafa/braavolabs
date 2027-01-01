@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { localClaudeEnv, withoutSignIn } from "../local-claude-env";
+import { LOCAL_CLAUDE_ARGS, localClaudeEnv, withoutSignIn } from "../local-claude-env";
 
 const fill = (names: readonly string[], value = "invented-value") => Object.fromEntries(names.map(name => [name, value]));
 const passed = (names: readonly string[], more: Record<string, string> = {}, platform: NodeJS.Platform = "linux") =>
@@ -14,6 +14,14 @@ const CLOUDS = [
   ["CLAUDE_CODE_USE_VERTEX", ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUD_ML_REGION", "VERTEX_REGION_CLAUDE_HAIKU_5_5"]],
   ["CLAUDE_CODE_USE_FOUNDRY", ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "IDENTITY_ENDPOINT", "IDENTITY_HEADER", "MSI_SECRET"]],
 ] as const;
+
+it("the local claude program is started without its built-in tools, and a file named in a text stays a name", () => {
+  const after = (name: string) => LOCAL_CLAUDE_ARGS[LOCAL_CLAUDE_ARGS.indexOf(name) + 1]!;
+  expect(after("--tools")).toBe("");
+  expect(JSON.parse(after("--settings"))).toEqual({
+    permissions: { deny: ["Read"] }, env: { CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" },
+  });
+});
 
 describe("the environment of the local claude program", () => {
   it("of all settings of the server only the time zone and the sign-in go along", () => {
@@ -82,7 +90,18 @@ describe("the output of the local claude program", () => {
     expect(withoutSignIn("platform invented-1 Bearer invented-2 invented-2", env)).toBe("platform [REDACTED] [REDACTED] [REDACTED]");
   });
 
-  it("leaves everything else: other variables, short and empty values", () => {
+  it.each(["HTTPS_PROXY", "http_proxy", "ALL_PROXY", "ANTHROPIC_BASE_URL", "ANTHROPIC_BEDROCK_BASE_URL"])("does not hold the password in the address of %s", (name) => {
+    const hidden = (address: string, text: string) => withoutSignIn(text, { [name]: address });
+    expect(hidden("http://someone:invented%2F1@proxy.example:8080", "someone invented%2F1 invented/1 proxy.example")).toBe("someone [REDACTED] [REDACTED] proxy.example");
+    expect(hidden("http://in:ven@ted1@proxy.example", "ven@ted1")).toBe("[REDACTED]");
+    expect(hidden("http://invented-1@proxy.example/a@b", "invented-1 a@b")).toBe("[REDACTED] a@b");
+    expect(hidden("someone:invented-1@proxy.example:8080", "invented-1")).toBe("[REDACTED]");
+    expect(hidden("http://someone:invented%1@proxy.example", "invented%1")).toBe("[REDACTED]");
+    expect(hidden("http://proxy.example:8080/way@home", "http://proxy.example:8080/way@home")).toBe("http://proxy.example:8080/way@home");
+  });
+
+  it("leaves everything else: other variables, short and empty values, and the words local model servers take for a key", () => {
+    expect(withoutSignIn("ollama lmstudio", { ANTHROPIC_AUTH_TOKEN: "ollama", ANTHROPIC_API_KEY: "lmstudio" })).toBe("ollama lmstudio");
     const text = "/home/someone invented-value 12345";
     expect(withoutSignIn(text, { HOME: "/home/someone", ANTHROPIC_BASE_URL: "invented-value", ANTHROPIC_API_KEY: "12345", ANTHROPIC_AUTH_TOKEN: "" })).toBe(text);
   });

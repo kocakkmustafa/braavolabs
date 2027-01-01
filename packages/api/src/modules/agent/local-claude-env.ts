@@ -1,8 +1,17 @@
+const LOCAL_CLAUDE_SETTINGS = {
+  // `@name` in a text stays text. Two ways, because the variables depend on the version of the program; given on the command line,
+  // both stand above the settings file of the account.
+  permissions: { deny: ["Read"] },
+  env: { CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CODE_DISABLE_ATTACHMENTS: "1" },
+};
+
 /**
  * How the local `claude` program is started (LLM_PROVIDER=local): one prompt on stdin, one JSON answer, and none of its built-in
  * tools. An agent acts only through the tools of the platform, which are checked and recorded there.
  */
-export const LOCAL_CLAUDE_ARGS: readonly string[] = ["-p", "-", "--output-format", "json", "--tools", ""];
+export const LOCAL_CLAUDE_ARGS: readonly string[] = [
+  "-p", "-", "--output-format", "json", "--tools", "", "--settings", JSON.stringify(LOCAL_CLAUDE_SETTINGS),
+];
 
 /**
  * Its environment: what it needs to run and to sign in, chosen by name.
@@ -110,11 +119,23 @@ export function localClaudeEnv(source: Env = process.env, platform: NodeJS.Platf
   return Object.fromEntries(Object.entries(source).filter((entry): entry is [string, string] => entry[1] !== undefined && passes(nameOf(entry[0]), entry[1])));
 }
 
-/** Shorter values are not looked for: they would cut into unrelated text. */
+/** Shorter values are not looked for: they would cut into unrelated text. The same holds for what local model servers tell people to enter as a key. */
 const MIN_LENGTH = 6;
+const PLACEHOLDERS = ["ollama", "lmstudio"];
+
+/** The password (or the one name) before the `@` of an address, as written and decoded. */
+function addressPassword(value: string): string[] {
+  const password = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^:/?#\s]*:)?([^/?#\s]+)@/i.exec(value.trim())?.[1];
+  if (!password) return [];
+  try {
+    return [password, decodeURIComponent(password)];
+  } catch {
+    return [password];
+  }
+}
 
 /**
- * What the program wrote, without the values it signed in with: its answer and its error text are stored with the run and read by
+ * What the program wrote, without the values it signed in with and the passwords in its addresses: its answer and its error text are stored with the run and read by
  * the next turn. `env` is what it was started with. Works on the raw output, so each value is also looked for as JSON writes it.
  */
 export function withoutSignIn(text: string, env: Env): string {
@@ -124,8 +145,11 @@ export function withoutSignIn(text: string, env: Env): string {
     .map(line => line.slice(line.indexOf(":") + 1).trim()).flatMap(part => [part, part.split(/\s+/).at(-1)!]);
   const values = Object.entries(env).flatMap(([key, value]) => {
     const name = key.toUpperCase();
-    return !value ? [] : secret.has(name) ? [value.trim()] : name === "ANTHROPIC_CUSTOM_HEADERS" ? headers(value) : [];
+    if (!value) return [];
+    if (secret.has(name)) return [value.trim()];
+    if (name === "ANTHROPIC_CUSTOM_HEADERS") return headers(value);
+    return /(?:_PROXY|_URL)$/.test(name) ? addressPassword(value) : [];
   });
-  return values.flatMap(value => [value, JSON.stringify(value).slice(1, -1)]).filter(value => value.length >= MIN_LENGTH)
+  return values.flatMap(value => [value, JSON.stringify(value).slice(1, -1)]).filter(value => value.length >= MIN_LENGTH && !PLACEHOLDERS.includes(value))
     .sort((a, b) => b.length - a.length).reduce((rest, value) => rest.replaceAll(value, () => "[REDACTED]"), text);
 }

@@ -2,7 +2,8 @@
 
 With `LLM_PROVIDER=local` the server starts the `claude` program (Claude Code) for agents and for the company builder. It is
 started without its built-in tools (`--tools ""`, Claude Code 2.1 or later): an agent acts only through the tools of the platform, with
-their approvals and their record. The MCP servers of the account it runs under stay known to it; one of their tools runs only where
+their approvals and their record. `@name` in a text stays text: the program opens no file for it, and it does not read a `CLAUDE.md` in
+the folder the server runs in (the one in `~/.claude` stays). The MCP servers of the account it runs under stay known to it; one of their tools runs only where
 `permissions.allow` in `~/.claude/settings.json` names it.
 
 ## What it gets from the environment
@@ -23,7 +24,7 @@ It gets the variables it needs to run and to sign in, chosen by name. Every othe
 Not passed although the name begins with `CLAUDE_`: what a running session sets for its own children (`CLAUDE_CODE_SESSION_ID` and the
 others in `NOT`), `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`, and `CLAUDE_MODEL`, which is a setting of the server.
 
-If the program repeats a value it signed in with, in its answer or its error text, `[REDACTED]` stands in its place before the
+If the program repeats a value it signed in with, or the password in the address of a proxy or service, in its answer or its error text, `[REDACTED]` stands in its place before the
 server reads, stores or logs it. A value that the program itself shortens, splits or encodes is not recognised.
 
 ## The program needs another variable

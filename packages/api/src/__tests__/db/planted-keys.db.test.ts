@@ -157,8 +157,9 @@ process.stdout.write(JSON.stringify({ result, total_cost_usd: 0, usage: { input_
     prompts = seen.map(turn => turn.stdin);
     expect(seen).toHaveLength(how === "fails" ? 1 : 2);
     for (const { args, env } of seen) {
-      // None of the built-in tools of the program.
+      // None of the built-in tools of the program, and no file by its name in a text.
       expect(args[args.indexOf("--tools") + 1]).toBe("");
+      expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toMatchObject({ permissions: { deny: ["Read"] } });
       expect(env).toMatchObject({ PATH: folder, ANTHROPIC_API_KEY: keys.signIn });
       expect(Object.keys(env).filter(name => [...SERVER_ONLY, "DATABASE_URL", "JWT_SECRET", "ENCRYPTION_KEY"].includes(name))).toEqual([]);
     }
