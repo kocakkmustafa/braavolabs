@@ -2,7 +2,7 @@ import { registerSpendStoreContract } from "../../modules/spend-cap/__tests__/st
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, waitOutMonthEnd } from "./db-harness";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { reserve, resolveHold, scopes, type Call, type Balances, type SpendStore } from "../../modules/spend-cap/reservation";
 import type { Admission } from "../../lib/spend-store";
@@ -155,6 +155,7 @@ describe.skipIf(!hasTestDb)("the end of a month", () => {
 });
 
 describe.skipIf(!hasTestDb)("AJS-03 monthly thresholds", () => {
+  waitOutMonthEnd();
   it("rejects stale or mismatched scope authority before inserting a hold", async () => {
     const f = await setup();
     try {
@@ -222,6 +223,7 @@ describe.skipIf(!hasTestDb)("AJS-03 monthly thresholds", () => {
 });
 
 describe.skipIf(!hasTestDb)("MAL-01 PostgreSQL store", () => {
+  waitOutMonthEnd();
   registerSpendStoreContract(setup);
   it.each(["turn", "agent_message"] as const)("G07 serializes the last %s, rollback and restart", async kind => {
     const f = await setup();
