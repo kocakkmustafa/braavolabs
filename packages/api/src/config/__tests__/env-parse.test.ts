@@ -130,6 +130,12 @@ it("the switch for the mark as free: a mistyped value stops the boot, compose pa
   expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^FREE_CONNECTOR_MARK=false$/m);
 });
 
+it("the switch for words with a rejection: a mistyped value stops the boot, compose passes it to the api, off", async () => {
+  expect((await loadEnv({})).ARTIFACT_REVIEW_WORDS).toBeUndefined();
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ ARTIFACT_REVIEW_WORDS: value })).ARTIFACT_REVIEW_WORDS).toBe(value);
+  for (const value of ["1", "0", "TRUE"]) await expect(loadEnv({ ARTIFACT_REVIEW_WORDS: value })).rejects.toThrow();
+});
+
 it("the switch that compares a purchase with its account: a mistyped value stops the boot, compose passes it, off", async () => {
   for (const value of ["", "false", "true"]) expect((await loadEnv({ IAP_ACCOUNT_TOKEN_CHECK: value })).IAP_ACCOUNT_TOKEN_CHECK).toBe(value);
   for (const value of ["1", "TRUE"]) await expect(loadEnv({ IAP_ACCOUNT_TOKEN_CHECK: value })).rejects.toThrow();

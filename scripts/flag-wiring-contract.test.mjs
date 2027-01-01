@@ -130,6 +130,7 @@ const API_FLAGS = [
   "WATCH_REPLY",
   "COMPUTER_TARGET",
   "ARTIFACT_REVIEW",
+  "ARTIFACT_REVIEW_WORDS",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.

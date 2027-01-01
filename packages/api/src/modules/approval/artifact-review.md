@@ -12,11 +12,11 @@ answers the same `403 {"error":"denied"}`, `Cache-Control: private, no-store`, 1
 
 | Route | Side | Body | Answer |
 |---|---|---|---|
-| `/publish` | computer | `{pipelineId, replaces, draft:{kind, sessionId, revision, digest, text}}` | `{approvalId}` |
+| `/publish` | computer | `{pipelineId, replaces, version?, draft:{kind, sessionId, revision, digest, text}}` | `{approvalId}` |
 | `/abort` | computer | `{revision, approvalId?}` | `{aborted:true}` |
-| `/outcome` | computer | `{approvalId, draft?:{revision, digest, sessionId}}` | the closed outcome |
+| `/outcome` | computer | `{approvalId, version?, draft?:{revision, digest, sessionId}}` | the closed outcome |
 | `/pending` | phone | `{}` | `{serverNowMs, review}`; `review` is null or the fields to sign, never the text |
-| `/preview` | phone | `{approvalId}` | the complete text and the fields to sign |
+| `/preview` | phone | `{approvalId, version?}` | the complete text and the fields to sign |
 | `/decide` | phone | `{approvalId, confirmation}` | the receipt |
 
 - `kind` is `PLAN` or `SPEC`; `text` is 1 to 32768 characters; `digest` is its SHA-256; text with signs that turn the writing direction is refused, because the phone never shows it; `draft.sessionId` is the computer's own
@@ -37,3 +37,34 @@ answers the same `403 {"error":"denied"}`, `Cache-Control: private, no-store`, 1
   `draft`; all three values must match what was published. Revoking the publishing session (sign-out, password change) ends that;
   running out does not.
 - `lock_artifact_review` and `artifact_decision_audited` answer only the pairing role.
+
+## Version 2: words with a rejection
+
+Switch: `ARTIFACT_REVIEW_WORDS=true` beside `ARTIFACT_REVIEW` (default off). It needs the migration `20270101120000_artifact_draft_words`
+and the grants script run again; with it on, start-up refuses a pairing role that may not write the two columns.
+
+Version 2 is **a rejection with words and nothing else**. An approval, a rejection without words and a withdrawn review are version 1
+everywhere, byte for byte as above, also between two clients that know version 2. Nobody is asked for words that nobody will read:
+
+1. The computer adds `version: "artifact-review.v2"` to `/publish`: it can show words.
+2. The phone adds the same field to `/preview`: it can sign them. The answer has `version: "artifact-review.v2"` only when phone, computer
+   and switch agree, and is otherwise the version 1 answer. Only then does the phone offer a field for words.
+3. `/decide` takes `confirmation: {version: "artifact-review.v2", complete: true, revision, digest, decision: "REJECTED", words, envelope}`.
+   The envelope is `braavo.signed-approval` with `version: 2`; its payload has one field more, `wordsDigest`, and the signed array begins
+   with `"braavo.signed-approval",2,"ES256"` and ends with `"REJECTED",wordsDigest`. The receipt has `version: 2` and `wordsDigest`.
+4. The computer adds `version: "artifact-review.v2"` to `/outcome`. The answer to a rejection with words then has that version and two
+   fields more, `words` and `wordsDigest`. Show the words only when their SHA-256 is `wordsDigest`, and as the words of the person.
+
+A client may always name version 2 to a server that has this page; one with the switch off answers in version 1. An older server refuses the
+field. Clients are released after the server.
+
+- **Words.** 1 to 1000 characters (Unicode code points), not only blanks. Refused: half pairs, signs that turn the writing direction, and
+  every control character except tab and line feed. They are sent exactly as signed: no trimming, no normalising afterwards. `wordsDigest` is
+  the SHA-256 of their UTF-8 bytes in lower-case hex. An outcome with words can have about 4,500 bytes.
+- **Once.** The transaction that answers `/outcome` with the words erases them. Asked again, `words` is null and `wordsDigest` still says
+  that there were some. A computer that does not name version 2 takes nothing away.
+- **Kept** for five minutes after the decision at most, by the database clock. After that `words` is null even where nothing has erased them
+  yet; a timer, the person's next publish and the hourly sweep erase them, also with both switches off. They go with the account.
+  The digest stays, like the digest of the draft. No log, audit line, trace or error report carries the words.
+- **Vectors:** `__tests__/artifact-review-vectors.json` holds version 1, version 2 and the allowed and refused words. Both clients copy
+  it unchanged.

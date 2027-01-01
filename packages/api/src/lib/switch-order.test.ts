@@ -57,6 +57,11 @@ describe("switches that only work together", () => {
     expect(switchOrderNotes({ FREE_CONNECTOR_MARK: "true", PROVIDER_SPEND_CAP: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);
   });
 
+  it("says that words with a rejection need the review they belong to", () => {
+    expect(switchOrderNotes({ ARTIFACT_REVIEW_WORDS: "true" })).toEqual([expect.stringMatching(/^ARTIFACT_REVIEW_WORDS is on and ARTIFACT_REVIEW is off: /)]);
+    expect(switchOrderNotes({ ARTIFACT_REVIEW_WORDS: "true", ARTIFACT_REVIEW: "true" })).toEqual([]);
+  });
+
   it("says that the local model at a limit needs the limit", () => {
     expect(switchOrderNotes({ SPEND_CAP_LOCAL_FALLBACK: "true" })).toEqual([expect.stringMatching(/^SPEND_CAP_LOCAL_FALLBACK is on and PROVIDER_SPEND_CAP is off: /)]);
     expect(switchOrderNotes({ SPEND_CAP_LOCAL_FALLBACK: "true", PROVIDER_SPEND_CAP: "true", EXACT_ACTION_APPROVAL: "true" })).toEqual([]);

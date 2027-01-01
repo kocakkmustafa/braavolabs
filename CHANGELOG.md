@@ -132,6 +132,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
   `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
 
+- **Words with the rejection of a plan or spec.** A person who rejects a draft on the phone can say why, in up to 1000
+  characters. The phone signs their SHA-256 with the decision (contract `artifact-review.v2`), the computer that sent the draft
+  reads them once, and they are erased as they are read or five minutes after the decision. Every other answer and every older
+  client stays with version 1. Behind `ARTIFACT_REVIEW_WORDS` (OFF). One migration. See
+  `packages/api/src/modules/approval/artifact-review.md`.
+
 - **A switch lets every connector call ask.** With `CONNECTOR_CALLS_ALWAYS_ASK` each call of a tool that comes from a
   connector opens an approval, at every autonomy level, and only an administrator puts a further connector tool on an agent;
   tools an agent already lists stay. Turn it on after `EXACT_ACTION_APPROVAL`, same value on api and worker. OFF by default.

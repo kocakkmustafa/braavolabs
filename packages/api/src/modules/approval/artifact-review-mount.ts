@@ -3,7 +3,7 @@ import { Router, type Request, type Response } from "express";
 import type { Prisma } from "@prisma/client";
 import { signedApproval } from "@braavo/core";
 import { z } from "zod";
-import { artifactReview, auditReview, reviewTtlMs } from "../../lib/artifact-review";
+import { artifactReview, auditReview, eraseLeftWords, reviewTtlMs, reviewWordsEnabled } from "../../lib/artifact-review";
 import { memberCompany } from "../../lib/company-scope";
 import { prisma, tenantTx } from "../../lib/db";
 import { pairingAuthority, type AuthorityTransaction } from "../../lib/device-credential-store";
@@ -16,7 +16,7 @@ import { bindPairingRequest } from "../auth/pairing-sessions";
 import type { Scope } from "../device-pairing/contract";
 import { takePairingHandle } from "../device-pairing/handle";
 import { draftAnchorPrefix } from "../run/anchor-run";
-import { artifactReviewRouter } from "./artifact-review-router";
+import { artifactReviewRouter, knows } from "./artifact-review-router";
 import { artifactReviewTransport, type ClearedDraftProducer } from "./artifact-review-transport";
 import { grantClockIn } from "./grant-clock";
 import { approvalsWait } from "./wait-switch";
@@ -38,7 +38,7 @@ export const dailyPublishings = 2_000;
 // The phone shows no text with half pairs or signs that turn the writing direction: such a draft could never be signed.
 const unshowable = /[\uD800-\uDFFF\u0000\u202A-\u202E\u2066-\u2069]/u;
 const publishBody = z.strictObject({
-  pipelineId: z.string().min(1).max(200), replaces: uuid.nullable(),
+  pipelineId: z.string().min(1).max(200), replaces: uuid.nullable(), version: knows,
   draft: z.strictObject({ kind: z.enum(["PLAN", "SPEC"]), sessionId: z.string().regex(/^[A-Za-z0-9_:-]{1,200}$/), revision: uuid,
     digest: z.string().regex(/^[0-9a-f]{64}$/), text: z.string().min(1).max(32768).refine(text => !!text.trim() && !unshowable.test(text)) })
     .refine(({ digest, text }) => digest === createHash("sha256").update(text, "utf8").digest("hex")), // before a run is made for it
@@ -56,7 +56,7 @@ const erase = () => ({ abortedAt: new Date(), clearedText: null }); // the datab
 /** The live draft of this run, held against a replacement until the caller's transaction ends. */
 const storedDraft: ClearedDraftProducer = async (tx, run) => {
   const [row] = await tx.$queryRaw<unknown[]>`
-    SELECT kind, draft_session_id AS "sessionId", revision::text AS revision, digest, cleared_text AS text FROM artifact_drafts
+    SELECT kind, draft_session_id AS "sessionId", revision::text AS revision, digest, cleared_text AS text, takes_words AS "takesWords" FROM artifact_drafts
     WHERE run_id = ${run.runId} AND tenant_id = ${run.tenantId} AND user_id = ${run.userId} AND session_id = ${run.sessionId}
       AND aborted_at IS NULL FOR SHARE`;
   return row;
@@ -81,6 +81,7 @@ async function sweep({ tenantId, userId }: Pick<Scope, "tenantId" | "userId">) {
       const now = await grantClockIn(tx);
       await tx.artifactDraft.updateMany({ data: erase(),
         where: { tenantId, userId, abortedAt: null, clearedAt: { lte: new Date(now.getTime() - reviewTtlMs) } } });
+      await eraseLeftWords(tx, { tenantId, userId });
       // Closed, so that the computer reads "nobody signed" and not "unknown" for ever.
       for (const row of await tx.artifactReview.findMany({ where: { tenantId, userId, closedAt: null, expiresAt: { lte: now } } })) {
         const { count } = await tx.artifactReview.updateMany({ where: { id: row.id, tenantId, closedAt: null }, data: { decision: "INVALIDATED", closedAt: now } });
@@ -147,7 +148,7 @@ async function roomFor(tx: Tx, { tenantId, userId }: Scope, { kind, sessionId: d
 }
 
 async function publish(origin: Scope, body: unknown) {
-  const { pipelineId, replaces, draft } = publishBody.parse(body);
+  const { pipelineId, replaces, version, draft } = publishBody.parse(body);
   const { tenantId, userId, sessionId } = origin;
   await sweep(origin);
   const phone = await transaction(async tx => await roomFor(tx, origin, draft) ? linked(tx, origin, { sessionId }) : null);
@@ -166,7 +167,8 @@ async function publish(origin: Scope, body: unknown) {
       // Runs under the run lock, in the transaction that writes the review: both are stored, or neither.
       async currentClearedDraft(tx) {
         await tx.artifactDraft.updateMany({ where: { tenantId, userId, runId, sessionId, abortedAt: null }, data: erase() });
-        await tx.artifactDraft.create({ select: { id: true }, data: { ...rest, tenantId, userId, runId, sessionId, draftSessionId, clearedText } });
+        await tx.artifactDraft.create({ select: { id: true }, data: { ...rest, tenantId, userId, runId, sessionId, draftSessionId, clearedText,
+          takesWords: version !== undefined && reviewWordsEnabled() } });
         return storedDraft(tx, run);
       },
     }).publish(replaces);
@@ -245,6 +247,9 @@ export function artifactReviewMount() {
   route("/pending", "phone", pending);
 
   const transport = artifactReviewTransport(transaction, storedDraft);
-  r.use(artifactReviewRouter(transaction, signedApproval, transport.verified, transport, closeAnchor));
+  r.use(artifactReviewRouter(transaction, signedApproval, transport.verified, transport, (scope, runId) => {
+    sweepLater(scope); // words with this answer end like a text nobody read
+    return closeAnchor(scope, runId);
+  }));
   return r;
 }
