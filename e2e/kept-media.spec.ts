@@ -110,6 +110,7 @@ for (const { name, url } of PAGES) {
         await open(page, url, { theme, step: "Step".repeat(60), calls: [...CALLS, call("generate_video", "vid2"), call("generate_image", "pic2")], files: { vid2: { status: 409, code: "MEDIA_NOT_READY" } } });
         await file(page, 3).getByRole("button").click();
         await expect(file(page, 3)).toContainText("still being made");
+        await expect(file(page, 3).getByRole("button", { name: "Look again" })).toBeVisible();
         await expect(file(page, 4)).toContainText("not kept here any more");
         const over = await list(page).evaluate((box) => {
           const edge = box.getBoundingClientRect();

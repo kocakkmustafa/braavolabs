@@ -101,7 +101,7 @@ async function fetchOne(row: Row): Promise<void> {
 /** One look at every video that is due, one after the other: each can be as large as `VIDEO_MAX_BYTES`. */
 export async function fetchFinishedVideos(): Promise<void> {
   const due = await runWithoutTenant("cron:kept-video", async () => await prisma.mediaAsset.findMany({
-    where: { mime: { startsWith: VIDEO_WAITING, lte: waitingUntil(Date.now()) }, expiresAt: { gt: new Date() } },
+    where: { mime: { startsWith: VIDEO_WAITING, lte: waitingUntil(Date.now()) } },
     orderBy: { mime: "asc" }, take: PER_PASS,
     select: { id: true, tenantId: true, companyId: true, mime: true, bytes: true, createdAt: true },
   }));

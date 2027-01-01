@@ -6,7 +6,7 @@ import express from "express";
 import jwt from "jsonwebtoken";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "../../../__tests__/db/db-harness";
 
 bindEnvToTestDb();
 
@@ -132,7 +132,14 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a video an agent sta
 
   it("two servers at the same moment fetch it once", async () => {
     const id = await started();
-    await Promise.all([kept.fetchFinishedVideos(), kept.fetchFinishedVideos(), kept.fetchFinishedVideos()]);
+    // All three have read the row as due before the first can claim it: the row is held that long.
+    let passes: Promise<void>[] = [];
+    await db.$transaction(async tx => {
+      await tx.mediaAsset.update({ where: { id }, data: { sizeBytes: 1 } });
+      passes = [kept.fetchFinishedVideos(), kept.fetchFinishedVideos(), kept.fetchFinishedVideos()];
+      await new Promise(done => setTimeout(done, 500));
+    });
+    await Promise.all(passes);
     expect(asked).toHaveLength(1);
     expect(download).toHaveBeenCalledOnce();
     expect((await row(id)).mime).toBe("video/mp4");
@@ -230,6 +237,24 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a video an agent sta
     expect(asked.map(a => a.url)).toEqual(["https://api.dev.runwayml.com/v1/tasks/task-1"]);
     expect((await row(without)).mime).toMatch(/^application\/x-video-waiting/);
     expect((await row(fine)).mime).toBe("video/mp4");
+  });
+
+  it("one that cannot be written does not hold up the next, and is tried again", async () => {
+    const stuck = await started();
+    await set(stuck, { mime: `application/x-video-waiting;next=${Date.now() - 5000}` });
+    const fine = await started();
+    const fn = `media_no_write_${randomUUID().replaceAll("-", "")}`;
+    await changeSchema(db, `CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no write'; END $$`,
+      `CREATE TRIGGER ${fn} BEFORE UPDATE ON media_assets FOR EACH ROW WHEN (OLD.id = '${stuck}') EXECUTE FUNCTION ${fn}()`);
+    try {
+      await kept.fetchFinishedVideos();
+      expect((await row(fine)).mime).toBe("video/mp4");
+      expect((await row(stuck)).mime).toMatch(/^application\/x-video-waiting/);
+    } finally {
+      await changeSchema(db, `DROP FUNCTION ${fn}() CASCADE`);
+    }
+    await kept.fetchFinishedVideos();
+    expect((await row(stuck)).mime).toBe("video/mp4");
   });
 
   it("waits only for a task with a plain id, and only for a company of the workspace", async () => {

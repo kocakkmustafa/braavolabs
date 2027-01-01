@@ -3,6 +3,7 @@
  * gizli anahtar sızmaz, kırpma.
  */
 import { describe, it, expect } from "vitest";
+import { extractArtifactFromInput } from "../artifact";
 import { deriveApprovalDetails, credentialShaped, withApprovalDetails, MAX_DETAIL_ITEMS, MAX_DETAIL_STRING } from "../details";
 
 const NULLS = { risk: null, permissions: null, dataTransfer: null, reversible: null };
@@ -401,5 +402,13 @@ describe("dataTransferStructured sınırları (BRA-UX-API-07 nit)", () => {
     const d = deriveApprovalDetails("SPEND", { toolName: "sk-live-abcdef", input: { a: 1 } });
     expect(d.dataTransfer).toBeNull();
     expect("dataTransferStructured" in d).toBe(false);
+  });
+});
+
+describe("the kept picture or video on a card", () => {
+  it("is named by its id, only where the input holds a plain one, and never counts as shown", () => {
+    const of = (mediaId: unknown) => extractArtifactFromInput({ content: "Our news", mediaId });
+    expect(of("cm1picture")).toMatchObject({ mediaId: "cm1picture", shows: ["content"] });
+    for (const odd of ["../users/me", "a b", "", "x".repeat(65), 7, null, { id: "a" }]) expect(of(odd), String(odd)).not.toHaveProperty("mediaId");
   });
 });
