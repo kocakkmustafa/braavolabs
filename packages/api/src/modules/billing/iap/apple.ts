@@ -49,6 +49,8 @@ export interface VerifiedReceipt {
    * (`verifyAppleReceipt(..., { verifySignature: true })`); every other caller gets exactly the object it always got.
    */
   bundleId?: string;
+  /** The product that runs. Present only when the caller takes an answer about any product (`anyProduct`). */
+  productId?: string;
   /** The account token the purchase carries, as the store gives it back (purchase-account.ts). Absent = it carries none. */
   accountToken?: string;
   /**
@@ -73,6 +75,8 @@ export interface VerifyAppleReceiptOptions {
   timeoutMs?: number;
   /** Verify the x5c chain and signature of the signed transaction/renewal blobs (verifyAppleJws) instead of only decoding them. */
   verifySignature?: boolean;
+  /** Answer also when the chain goes on with another product, and name it (`productId`); without it that is a 400. */
+  anyProduct?: boolean;
 }
 
 const PRODUCTION_BASE = "https://api.storekit.itunes.apple.com";
@@ -170,6 +174,8 @@ interface AppleTransactionPayload {
   environment?: string;
   appAccountToken?: string;
   inAppOwnershipType?: string;
+  /** When the App Store refunded it or took it back. */
+  revocationDate?: number;
   multiSeatInfo?: { invitationManagement?: string } | null;
 }
 
@@ -257,6 +263,49 @@ export async function verifyOwnedAppleSubscription(
   };
 }
 
+/** One payment in the customer's history: whom it names, and whether the App Store gave it back. */
+export interface AppleHistoryPeriod { accountToken?: string; refunded: boolean }
+
+/** 20 payments a page, the last changed first: far more than a chain has within the time that is asked about. */
+const HISTORY_MAX_PAGES = 5;
+
+/**
+ * The payments of a chain whose paid time ends at `expiresAt`, as the App Store signs them now. The subscription answer
+ * names only what runs last; an earlier payment, and whether it was given back, stands only here. Null: not told, or
+ * not all of it was read.
+ */
+export async function readAppleHistory(asked: {
+  originalTransactionId: string; productId: string; expiresAt: Date; storeEnvironment?: StoreEnvironment;
+}): Promise<AppleHistoryPeriod[] | null> {
+  const { originalTransactionId, productId, expiresAt, storeEnvironment = "production" } = asked;
+  const base = storeEnvironment === "production" ? PRODUCTION_BASE : SANDBOX_BASE;
+  const query = new URLSearchParams({ productType: "AUTO_RENEWABLE", productId, sort: "DESCENDING" });
+  const found: AppleHistoryPeriod[] = [];
+  for (let page = 0; page < HISTORY_MAX_PAGES; page++) {
+    const res = await fetch(`${base}/inApps/v2/history/${encodeURIComponent(originalTransactionId)}?${query}`, {
+      headers: { Authorization: `Bearer ${signAppStoreJwt()}` }, signal: AbortSignal.timeout(10_000),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new AppError(502, `Apple history lookup failed: ${res.status}`);
+    const body = await res.json() as { signedTransactions?: string[]; hasMore?: boolean; revision?: string };
+    for (const signed of body.signedTransactions ?? []) {
+      let tx: AppleTransactionPayload;
+      try {
+        tx = await verifyAppleJws(signed) as unknown as AppleTransactionPayload;
+      } catch {
+        throw new AppError(502, "Apple response signature could not be verified");
+      }
+      if (tx.originalTransactionId !== originalTransactionId || tx.bundleId !== env.APPLE_BUNDLE_ID || tx.productId !== productId
+        || tx.expiresDate !== expiresAt.getTime() || appleStoreEnvironment(tx.environment, "sandbox") !== storeEnvironment) continue;
+      found.push({ refunded: tx.revocationDate != null, ...carriedToken(tx.appAccountToken) });
+    }
+    if (!body.hasMore) return found;
+    if (!body.revision) return null;
+    query.set("revision", body.revision);
+  }
+  return null;
+}
+
 export async function verifyAppleReceipt(
   receipt: string,
   productId: string,
@@ -311,7 +360,7 @@ export async function verifyAppleReceipt(
       renewal = decodeJws(last.signedRenewalInfo) as unknown as AppleRenewalPayload;
     }
 
-    if (tx.productId !== productId) {
+    if (tx.productId !== productId && !options.anyProduct) {
       throw new AppError(
         400,
         `Receipt productId (${tx.productId}) does not match requested productId (${productId})`,
@@ -339,6 +388,7 @@ export async function verifyAppleReceipt(
       storeEnvironment: appleStoreEnvironment(tx.environment, answeringBase),
       ...carriedToken(tx.appAccountToken),
       ...(options.verifySignature && typeof tx.bundleId === "string" ? { bundleId: tx.bundleId } : {}),
+      ...(options.anyProduct ? { productId: tx.productId } : {}),
     };
   }
 

@@ -9,7 +9,7 @@
  * Family Sharing) is treated as if the switch were off.
  */
 import crypto from "node:crypto";
-import type { VerifiedReceipt } from "./apple";
+import type { AppleHistoryPeriod, VerifiedReceipt } from "./apple";
 
 export const accountTokenCheck = (): boolean => process.env.IAP_ACCOUNT_TOKEN_CHECK === "true";
 
@@ -41,20 +41,14 @@ interface Reader {
   };
 }
 
+type Owner = { tenantId: string; subscriptionId: string };
+
 /**
- * The store reports on a purchase this workspace has: what runs now was bought for somebody outside it (one store
- * account, two Braavo accounts), so it gives this workspace nothing. Whoever is a member counts, and whoever once handed
- * this purchase in: a buyer may delete their account while the workspace keeps what it pays for. Only what would GIVE a
- * right is asked about; an end, a refund or a pause is always taken as the store reports it.
+ * The token names somebody outside the workspace that has this purchase. Whoever is a member counts, and whoever once
+ * handed this purchase in: a buyer may delete their account while the workspace keeps what it pays for.
  */
-export async function runsForAnotherWorkspace(
-  db: Reader,
-  owner: { tenantId: string; subscriptionId: string },
-  verified: VerifiedReceipt,
-): Promise<boolean> {
-  const { accountToken: token, status } = verified;
-  if (!accountTokenCheck() || token === undefined || (status !== "active" && status !== "in_grace_period")) return false;
-  const { tenantId, subscriptionId } = owner;
+export async function isForAnotherWorkspace(db: Reader, { tenantId, subscriptionId }: Owner, token: string | undefined): Promise<boolean> {
+  if (!accountTokenCheck() || token === undefined) return false;
   const members = await db.user.findMany({ where: { tenantId }, select: { id: true } });
   // A workspace always has a member. None in sight means that they cannot be read here, and that decides nothing.
   if (members.length === 0) throw new Error("Members of the workspace are not visible");
@@ -63,6 +57,30 @@ export async function runsForAnotherWorkspace(
     where: { tenantId, action: "billing.iap.verified", resourceId: subscriptionId }, distinct: ["actor"], select: { actor: true },
   });
   return !buyers.some(({ actor }) => names(token, tenantId, actor));
+}
+
+/**
+ * The store reports on a purchase this workspace has: what runs now was bought for somebody outside it (one store
+ * account, two Braavo accounts), so it gives this workspace nothing. Only what would GIVE a right is asked about here:
+ * an end or a pause is taken as the store reports it, except that an App Store chain is one row for all its purchases, so
+ * there the end of somebody else's never ends a paid time of this workspace that the history shows (`ownPaidTime`).
+ */
+export const runsForAnotherWorkspace = async (db: Reader, owner: Owner, verified: VerifiedReceipt): Promise<boolean> =>
+  (verified.status === "active" || verified.status === "in_grace_period") && isForAnotherWorkspace(db, owner, verified.accountToken);
+
+/**
+ * What the App Store's history says about the paid time this workspace has in such a chain. A payment that names somebody
+ * else is not looked at. Seats bought later are payments of their own with the same end, so the time is given back only
+ * when all of them are. Null: the history does not tell.
+ */
+export async function ownPaidTime(db: Reader, owner: Owner, history: AppleHistoryPeriod[] | null): Promise<"paid" | "refunded" | null> {
+  let own = 0;
+  for (const { accountToken, refunded } of history ?? []) {
+    if (await isForAnotherWorkspace(db, owner, accountToken)) continue;
+    if (!refunded) return "paid";
+    own += 1;
+  }
+  return own > 0 ? "refunded" : null;
 }
 
 /**
