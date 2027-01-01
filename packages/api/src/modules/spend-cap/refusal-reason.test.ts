@@ -85,8 +85,8 @@ describe("every refusal text has a code, read from the sources", () => {
   });
 
   it("an end that the run itself wrote", () => {
-    const own = everyLiteral.filter(text => /^(?:Run budget exhausted|Run timed out after|Run crashed and|Run failed for|The run was stopped\.$|The run changed while this step)/.test(text));
-    expect(new Set(own).size).toBeGreaterThanOrEqual(8);
+    const own = everyLiteral.filter(text => /^(?:Run budget exhausted|Run timed out after|Run crashed and|Run failed for|The run was stopped\.$|The run changed while this step|The spending limit of this step is)/.test(text));
+    expect(new Set(own).size).toBeGreaterThanOrEqual(9);
     expect(unmapped(own)).toEqual([]);
     expect(read("services/team-model-policy.ts")).toContain("Team model policy denied dispatch");
     expect(read("modules/run/router.ts")).toContain("; step rerun refused (scope_stop_engaged)");

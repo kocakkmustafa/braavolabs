@@ -202,6 +202,7 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
       return runId;
     };
     const goOn = async (runId: string) => { await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } }); await pass(runId); return look(runId); };
+    const capAt = (budgetUsdCap: number, config: object = { cheapModel: CHEAP }) => db.agent.update({ where: { id: agentId }, data: { modelModeConfig: { ...config, budgetUsdCap } } });
     const after = (nth: number) => (n: number): Reply | undefined => n > nth ? { text: GOOD } : undefined;
 
     it.each([["on", "true", "on", "true"], ["on", "true", "off", ""], ["off", "false", "on", "true"], ["off", "false", "off", ""]])(
@@ -268,12 +269,53 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
       expect(step.modeDetail).toMatchObject({ escalated: true, attempts: [{ actualModel: CHEAP }, { actualModel: STRONG }] });
     }, LONG);
 
+    it.each([["on", "true"], ["off", "false"]])("the second model asked a person and the agent's own cap is used up by then, spend limits %s: the record names it, and the step says that its work stays done", async (_a, cap) => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      sent = 0;
+      const runId = await begin({ ...CASCADE, tools: [ASKS] }, null);
+      wire.answer = (_body, nth) => nth === 2 ? { tool: ASKS } : undefined;
+      await pass(runId);
+      await db.approval.updateMany({ where: { runId, status: "PENDING" }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
+      await capAt(Number((await look(runId)).step.costUsd));
+      const { step } = await goOn(runId);
+      expect([asked(), sent, step.status, (step.output as { content: string }).content], String(step.error)).toEqual([[CHEAP, STRONG], 1, "COMPLETED", LOW]);
+      const detail = step.modeDetail as { cheapCostUsd: number; strongCostUsd: number };
+      expect(detail).toMatchObject({ escalated: true, escalation: "skipped_budget_cap", attempts: [{ role: "cheap", model: CHEAP }, { role: "strong", model: STRONG }] });
+      expect(detail.strongCostUsd).toBeGreaterThan(0);
+      expect(detail.cheapCostUsd + detail.strongCostUsd).toBeCloseTo(Number(step.costUsd), 6);
+      expect(step.reasoning).toContain("What that model already did stays done.");
+    }, LONG);
+
+    it.each([["on", "true", 50], ["off", "false", 50], ["on", "true", null], ["off", "false", null]] as const)(
+      "the compared models were all exchanged and the agent's own cap is used up by then, spend limits %s (%s), run limit %s: the step stops at the limit and says so", async (_a, cap, budget) => {
+        vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+        const runId = await pausedAt([1], { model: STRONG, modelMode: "COMPARE", modelModeConfig: { compareModels: [CHEAP, STRONG] } }, () => undefined, budget);
+        await capAt(0.00001, { compareModels: ["deepseek-v4-flash", UNLISTED] });
+        const { run, step } = await goOn(runId);
+        expect([asked(), run.status, step.status]).toEqual([[CHEAP], "FAILED", "FAILED"]);
+        expect(step.error).toBe("The spending limit of this step is used up. The next model was not asked.");
+        expect(step.output).toEqual(kept(CHEAP));
+        expect(Number(step.costUsd)).toBeGreaterThan(0);
+      }, LONG);
+
+    it("the compared models were all exchanged and the new one fails: the answer from before the pause stays with the failed step", async () => {
+      const runId = await pausedAt([1], { model: STRONG, modelMode: "COMPARE", modelModeConfig: { compareModels: [CHEAP, STRONG] } }, nth => nth > 1 ? { status: 500 } : undefined);
+      await db.agent.update({ where: { id: agentId }, data: { modelModeConfig: { compareModels: ["deepseek-v4-flash", UNLISTED] } } });
+      const { step } = await goOn(runId);
+      expect([step.status, step.output]).toEqual(["FAILED", kept(CHEAP, true)]);
+    }, LONG);
+
     it("while the first model works with a tool: that one goes on, and then the second is asked", async () => {
       vi.stubEnv("RUN_TOOL_LOOP", "true");
       const runId = await pausedAt([1], { ...CASCADE, tools: [TOOL] }, nth => nth === 1 ? { tool: TOOL } : nth === 3 ? { text: GOOD } : undefined);
-      const { step, held } = await goOn(runId);
+      const { step, held, holds } = await goOn(runId);
       expect([asked(), step.status], String(step.error)).toEqual([[CHEAP, CHEAP, STRONG], "COMPLETED"]);
       expect(held).toEqual([[CHEAP, "settled"], [CHEAP, "settled"], [STRONG, "settled"]]);
+      // Both calls of the first model stand in the record of the step, the one before the pause too.
+      const { cheapCostUsd, strongCostUsd } = step.modeDetail as { cheapCostUsd: number; strongCostUsd: number };
+      expect(cheapCostUsd).toBeCloseTo((Number(holds[0]!.actual) + Number(holds[1]!.actual)) / 1e6, 5);
+      expect(cheapCostUsd + strongCostUsd).toBeCloseTo(Number(step.costUsd), 6);
     }, LONG);
 
     it("the second model fails after that: the first answer stays with the failed step", async () => {

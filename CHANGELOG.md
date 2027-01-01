@@ -40,8 +40,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 - **A step that asks several models goes on with the model it was at.** When the run is paused, or waits for an approval, between
   or in the models of a CASCADE or COMPARE step, the step keeps the answers it has and asks only the models that are left; each
-  model is paid once. The record of the step names every model with its own cost, and this holds with and without
-  `PROVIDER_SPEND_CAP`. No migration.
+  model is paid once. The record of the step names every model with its own cost. A step whose own limit is used up stops there and
+  says so. This holds with and without `PROVIDER_SPEND_CAP`. No migration.
 
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the

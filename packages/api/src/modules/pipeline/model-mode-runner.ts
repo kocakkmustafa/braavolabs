@@ -22,6 +22,7 @@ import {
 } from "@ai-company-os/core";
 import type { AgentLoopResult, runAgentLoop } from "../agent/claude";
 import { keepAnswer } from "./stopped-answer";
+import { triedBefore } from "../spend-cap/refusal-reason";
 import { keepEarlier, resultOfEarlier, type EarlierAnswer, type EarlierModels } from "./earlier-models";
 import { computeHeuristicConfidence } from "../research/cascade.service";
 import { parseAutoSelectionEnabled, parseCompanyModelMode } from "../company/model-mode-settings";
@@ -32,9 +33,14 @@ import { priceForModel } from "../../lib/modelPricing";
 /** Ek denemenin başlayabilmesi için koşu bütçesinin en az bu oranı kalmış olmalı (tur sonu denetimi → taşma payı). */
 const MIN_ATTEMPT_BUDGET_FRACTION = 0.05;
 
+const answerOf = (run: AgentLoopResult, asked: string) => ({ text: run.finalContent ?? "", provider: clip(run.provider), model: clip(run.model ?? asked) });
 /** An answer that is paid for goes along with the error that ends the step. Under the spend limits also with their refusal. */
-const handOver = (err: unknown, earlier: AgentLoopResult, asked: string) => keepAnswer(err,
-  { text: earlier.finalContent ?? "", provider: clip(earlier.provider), model: clip(earlier.model ?? asked) }, process.env.PROVIDER_SPEND_CAP === "true");
+const handOver = (err: unknown, earlier: AgentLoopResult, asked: string) => keepAnswer(err, answerOf(earlier, asked), process.env.PROVIDER_SPEND_CAP === "true");
+
+/** Nothing is left under the agent's own limit, and there is no answer that could be the result: a loop with an empty budget would end with no text at all. */
+export const STEP_LIMIT_USED = "The spending limit of this step is used up. The next model was not asked.";
+/** Said by a step that ends with the first answer although the further model had begun. */
+const BEGUN_LEFT = "A further model had begun as well, but the spending limit of this step is used up, so this is the answer of the model before it. What that model already did stays done.";
 
 type LoopParams = Parameters<typeof runAgentLoop>[0];
 export type ModeLoopParams = Omit<LoopParams, "model">;
@@ -74,6 +80,8 @@ export interface ModelModeRunResult {
   /** Fiilen uygulanan kip. */
   modelMode: ModelMode;
   modeDetail: Record<string, unknown>;
+  /** What the reader of the step has to know beside the answer. */
+  note?: string;
 }
 
 /** `reason`: why no further model is begun. `ofRun`: what is left of the run is the limit, not the agent's own cap. */
@@ -104,6 +112,9 @@ function bestOf(candidates: Candidate[]) {
   }
   return best;
 }
+
+/** Also of the models that are not compared any more: an answer that is paid for goes along with the error that ends the step. */
+const bestBefore = (before: readonly EarlierAnswer[]) => bestOf(before.map((a) => candidate(a.asked, resultOfEarlier(a), a.costUsd)));
 
 /** modeDetail model adı alanları: ≤200 karakter, string değilse null. */
 function clip(v: unknown): string | null {
@@ -167,15 +178,23 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
 
   // MAL-01: with no customer task budget (+Infinity) the first leg would run uncapped; the agent's own
   // budgetUsdCap still bounds it (a finite run budget keeps the previous first-leg behaviour).
+  const prior = Math.max(0, opts.priorSpentUsd ?? 0);
   const firstLeg: Partial<ModeLoopParams> = !Number.isFinite(loopParams.budgetUsd ?? Infinity) && config.budgetUsdCap !== undefined
-    ? { budgetUsd: Math.max(0, config.budgetUsdCap - Math.max(0, opts.priorSpentUsd ?? 0)) } : {};
+    ? { budgetUsd: Math.max(0, config.budgetUsdCap - prior) } : {};
 
   if (effective.mode === "CASCADE") return runCascade();
   return runCompare();
 
+  /** The best of the answers from before the pause goes along; a retry of the run starts the step anew. */
+  function limitUsed(before: readonly EarlierAnswer[] = []): Error {
+    const best = bestBefore(before);
+    const err = triedBefore(new Error(STEP_LIMIT_USED));
+    return best ? keepAnswer(err, answerOf(best.run, best.model), true) : err;
+  }
+
   /** Sonraki denemeye verilebilecek bütçe: min(koşu kalanı, cap - harcanan). <=0 ise deneme atlanır. */
   function allowance(legSpent: number): Allowance {
-    const spent = legSpent + Math.max(0, opts.priorSpentUsd ?? 0);
+    const spent = legSpent + prior;
     // The first loop already received a share net of previous steps, paused legs and replay.
     const remaining = Math.min(runBudgetUsd - spent, (loopParams.budgetUsd ?? Infinity) - legSpent);
     const capLeft = config.budgetUsdCap !== undefined ? config.budgetUsdCap - spent : Infinity;
@@ -190,26 +209,26 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
   }
 
   /** What a further model of the same step gets: what is left, and the turn it begins with (none without the spend limits, nothing counts turns then). */
-  function goesOn(earlier: AgentLoopResult, allow: Allowance, kept: EarlierModels): Partial<ModeLoopParams> {
+  function goesOn(earlier: AgentLoopResult, allow: Allowance, kept: EarlierModels, legSpent: number): Partial<ModeLoopParams> {
     const gov = loopParams.govContext;
     return {
       budgetUsd: allow.usd,
       // An answer from before a pause names none: the loop asks the checkpoint then.
       ...(earlier.nextStepTurn === undefined ? {} : { stepTurn: earlier.nextStepTurn }),
-      ...(gov ? { govContext: { ...gov, onCheckpoint: withEarlier(kept),
+      ...(gov ? { govContext: { ...gov, onCheckpoint: withEarlier(kept, prior + legSpent),
         // A refusal names the limit of the run only where nothing narrower is the limit.
         ...(gov.runLimit && allow.ofRun ? { runLimit: { ...gov.runLimit, stepUsd: allow.usd } } : {}) } } : {}),
     };
   }
 
   /** Every checkpoint of a further model carries the answers before it, and whether that model has begun. */
-  function withEarlier(kept: EarlierModels): NonNullable<NonNullable<ModeLoopParams["govContext"]>["onCheckpoint"]> {
+  function withEarlier(kept: EarlierModels, stepUsd: number): NonNullable<NonNullable<ModeLoopParams["govContext"]>["onCheckpoint"]> {
     const startedWith = new Set(loopParams.resumeMessages ?? []);
     let begun = kept.begun !== undefined;
     return (checkpoint) => {
       begun ||= checkpoint.messages.some((m) => m.role === "assistant" && !startedWith.has(m));
       return { ...checkpoint, earlierModels: { mode: kept.mode, answers: kept.answers,
-        ...(begun ? { begun: { costUsd: (kept.begun?.costUsd ?? 0) + checkpoint.costSoFarUsd } } : {}) } };
+        ...(begun ? { begun: kept.begun ?? { stepUsd } } : {}) } };
     };
   }
 
@@ -219,8 +238,10 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const cheapModel = answered?.asked ?? config.cheapModel ?? deriveCheapModel(agent.model);
     if (!cheapModel) return direct({ fallback: "no_cheap_model" });
     const threshold = config.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
+    if (!answered && firstLeg.budgetUsd === 0) throw limitUsed();
     const cheap = answered ? resultOfEarlier(answered) : await runLoop({ ...loopParams, ...firstLeg, model: cheapModel });
-    const cheapCostUsd = answered?.costUsd ?? cheap.totalCostUsd;
+    // No answer is kept yet: what the step spent before the pause was the first model's. With answers of another mode it was theirs.
+    const cheapCostUsd = answered?.costUsd ?? (opts.earlier ? 0 : prior) + cheap.totalCostUsd;
     const confidence = confidenceOf(cheap);
     const cheapAttempt = {
       role: "cheap",
@@ -258,14 +279,20 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     // Sağlayıcı istenen ucuz modeli sessizce başka modele çevirdiyse ucuz/güçlü ayrımı anlamsız.
     if (cheap.model && cheap.model !== cheapModel) return stay("skipped_provider_mismatch");
     const allow = allowance(cheap.totalCostUsd);
-    if (allow.reason && !(begun && allow.usd > 0)) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
+    const begunCostUsd = begun ? Math.max(0, prior - begun.stepUsd) : 0;
+    if (allow.reason && !(begun && allow.usd > 0)) {
+      const stayed = stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
+      if (!begun) return stayed;
+      return { ...stayed, note: BEGUN_LEFT, modeDetail: { ...stayed.modeDetail, escalated: true, strongCostUsd: begunCostUsd,
+        attempts: [cheapAttempt, { role: "strong", model: clip(strongModel), actualModel: null, actualProvider: null, costUsd: begunCostUsd, confidence: null }] } };
+    }
 
-    const kept: EarlierModels = before ?? { mode: "CASCADE", answers: [keepEarlier(cheapModel, cheap)] };
-    const strong = await runLoop({ ...loopParams, ...goesOn(cheap, allow, kept), model: strongModel }).catch((err: unknown) => {
+    const kept: EarlierModels = before ?? { mode: "CASCADE", answers: [keepEarlier(cheapModel, cheap, cheapCostUsd)] };
+    const strong = await runLoop({ ...loopParams, ...goesOn(cheap, allow, kept, cheap.totalCostUsd), model: strongModel }).catch((err: unknown) => {
       // The first answer is paid for: a Stop, a fault or a refusal at the second model must not lose it.
       throw handOver(err, cheap, cheapModel);
     });
-    const strongCostUsd = (begun?.costUsd ?? 0) + strong.totalCostUsd;
+    const strongCostUsd = begunCostUsd + strong.totalCostUsd;
     const merged: AgentLoopResult = {
       ...strong,
       totalCostUsd: cheap.totalCostUsd + strong.totalCostUsd,
@@ -321,16 +348,17 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       let leg = firstLeg;
       if (last) {
         const allow = allowance(spent);
-        // The first one is always asked, as long as there is no answer to choose.
+        // As long as there is no answer to choose, the first one is asked with a small rest too.
         if (allow.reason && (bestOf(candidates) || models.some(keptFor))) {
           candidates.push({ model: clip(model) as string, provider: null, actualModel: null, actualProvider: null, costUsd: 0, confidence: null, selected: false, skipped: allow.reason });
           continue;
         }
-        leg = goesOn(last, allow, { mode: "COMPARE", answers: [...answers] });
-      }
+        if (allow.usd <= 0) throw limitUsed(before);
+        leg = goesOn(last, allow, { mode: "COMPARE", answers: [...answers] }, spent);
+      } else if (firstLeg.budgetUsd === 0) throw limitUsed();
       const run: AgentLoopResult = await runLoop({ ...toolless, ...leg, toolNames: [], model })
         .catch((err: unknown) => {
-          const best = bestOf(candidates);
+          const best = bestOf(candidates) ?? bestBefore(before);
           throw best ? handOver(err, best.run, best.model) : err;
         });
       last = run;

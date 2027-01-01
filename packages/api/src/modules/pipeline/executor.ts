@@ -1200,6 +1200,7 @@ export async function executeStep(
     }
     const without = await wentWithout();
     if (without) reasoning = `${reasoning} ${without}`.trim();
+    if (modeRun.note) reasoning = `${reasoning} ${modeRun.note}`.trim();
     const atLimit = await localFallbackNote({ tenantId: run.pipeline.company.tenantId, runId, runStepId: runStep.id });
     if (atLimit) reasoning = `${reasoning} ${atLimit}`.trim();
 

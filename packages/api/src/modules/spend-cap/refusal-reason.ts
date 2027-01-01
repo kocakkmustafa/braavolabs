@@ -115,6 +115,7 @@ const RULES: readonly Rule[] = [
   [/^Invalid budget: /, "BUDGET_INVALID"],
   [/^Run budget exhausted(?: before step execution| before paid replay|; step rerun refused)$/, "RUN_BUDGET_EXHAUSTED"],
   [/^Run budget exhausted after paid replay$/, "RUN_BUDGET_EXHAUSTED_AFTER_ACTION"],
+  [/^The spending limit of this step is used up\. The next model was not asked\.$/, "CALL_NOT_SENT"],
   [/^Run cost \$([\d.]+) exceeds (\d+)% of budget \(\$([\d.]+)\)$/, "RUN_COST_SHARE",
     m => ({ costUsd: Number(m[1]), percent: Number(m[2]), budgetUsd: Number(m[3]) })],
   [/^(\d+) consecutive step failures detected$/, "STEP_FAILURES", m => ({ count: Number(m[1]) })],

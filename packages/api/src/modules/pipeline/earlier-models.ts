@@ -24,8 +24,8 @@ export interface EarlierAnswer {
 export interface EarlierModels {
   mode: "CASCADE" | "COMPARE";
   answers: EarlierAnswer[];
-  /** The model after them has answered a turn already. What its saved turns cost. */
-  begun?: { costUsd: number };
+  /** The model after them has answered a turn already. `stepUsd`: what the step had spent when it began; all since then is its own. */
+  begun?: { stepUsd: number };
 }
 
 const text = (v: unknown): v is string => typeof v === "string";
@@ -43,7 +43,7 @@ function isAnswer(v: unknown): v is EarlierAnswer {
 export function readEarlierModels(transcript: unknown): EarlierModels | null {
   const saved = (transcript as { earlierModels?: Partial<EarlierModels> | null } | null | undefined)?.earlierModels;
   if (!saved || (saved.mode !== "CASCADE" && saved.mode !== "COMPARE") || !Array.isArray(saved.answers) || saved.answers.length === 0 ||
-      !saved.answers.every(isAnswer) || !optional(saved.begun, b => amount((b as { costUsd?: unknown } | null)?.costUsd))) return null;
+      !saved.answers.every(isAnswer) || !optional(saved.begun, b => amount((b as { stepUsd?: unknown } | null)?.stepUsd))) return null;
   return saved as EarlierModels;
 }
 
@@ -51,10 +51,11 @@ export function readEarlierModels(transcript: unknown): EarlierModels | null {
 export const unpricedEarlier = (transcript: unknown): number =>
   (readEarlierModels(transcript)?.answers ?? []).reduce((sum, a) => sum + (a.unpriced ?? 0), 0);
 
-export function keepEarlier(asked: string, run: AgentLoopResult): EarlierAnswer {
+/** `costUsd`: all its legs, when an earlier one is not in the result. */
+export function keepEarlier(asked: string, run: AgentLoopResult, costUsd = run.totalCostUsd): EarlierAnswer {
   return {
     asked, text: run.finalContent ?? "", stopReason: run.turns[run.turns.length - 1]?.stopReason ?? "",
-    costUsd: run.totalCostUsd, inputTokens: run.totalInputTokens, outputTokens: run.totalOutputTokens,
+    costUsd, inputTokens: run.totalInputTokens, outputTokens: run.totalOutputTokens,
     ...(run.provider ? { provider: run.provider } : {}), ...(run.model ? { model: run.model } : {}),
     ...(run.unknownModel ? { unknownModel: run.unknownModel } : {}), ...(run.unpricedTurns ? { unpriced: run.unpricedTurns } : {}),
   };
