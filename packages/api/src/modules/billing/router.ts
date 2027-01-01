@@ -18,8 +18,9 @@ import { ordinaryRuns } from "../run/anchor-run";
 import { Prisma } from "@prisma/client";
 import { computeSpendForecast } from "./forecast";
 import { computeTenantSavings } from "./savings.service";
-import { getEffectivePlan, recordEntitlementEvent } from "./entitlement-ledger.service";
+import { appendEntitlementEvent, getEffectivePlan, recordEntitlementEvent } from "./entitlement-ledger.service";
 import { idDigest } from "./log-digest";
+import { asksForThePeriod, noPaymentGrace, unpaidPeriodEnd } from "./payment-grace";
 import {
   mapStripeSubscriptionUpdated,
   mapStripeSubscriptionDeleted,
@@ -529,7 +530,19 @@ stripeWebhookRouter.post(
             const paidBack = async () => teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
               await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, stripePeriodStart(subscription)));
             const before = await paidBack();
-            if (!before) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            // NO_PAYMENT_GRACE: an unpaid change within a period leaves the plan and the time that are paid; only whether it
+            // renews is taken over. Without an answer about the invoice this fails, and Stripe repeats the event.
+            const paidAllTheSame = update.type === "grace" && noPaymentGrace() && typeof subscription.latest_invoice === "string"
+              && !asksForThePeriod((await getInvoiceChange(config, subscription.latest_invoice)).reason);
+            // What was found out is written down first: the "grace" row alone ends nothing (foldStream).
+            if (update.type === "grace" && noPaymentGrace() && !paidAllTheSame) {
+              await appendEntitlementEvent({ tenantId: tenant.id, ...update, type: "period_unpaid", sourceEventId: `${event.id}:period` });
+            }
+            if (!before && !paidAllTheSame) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            // A first row would end a plan from before the ledger, so this one only follows another.
+            if (paidAllTheSame && await prisma.entitlementEvent.count({ where: { tenantId: tenant.id, source: "stripe", streamId: update.streamId } })) {
+              await recordEntitlementEvent({ tenantId: tenant.id, ...update, type: "auto_renew" });
+            }
             // The refund may arrive while this event is written, or between two deliveries of it. Each side writes first
             // and looks for the other one afterwards, so at least one of them sees both.
             if (before || await paidBack()) {
@@ -644,6 +657,23 @@ stripeWebhookRouter.post(
               },
             });
             logger.warn({ tenantDigest: idDigest(tenant.id), invoiceId: invoice.id }, "Stripe payment failed");
+            // For a later NO_PAYMENT_GRACE: this payment was for the period itself. One row a period, only beside others of the
+            // subscription (a first row would end a plan from before the ledger). It decides no plan while the switch is off,
+            // so a failure here does not fail the event.
+            const end = unpaidPeriodEnd(invoice);
+            if (end && typeof invoice.subscription === "string") {
+              const stream = { tenantId: tenant.id, source: "stripe" as const, streamId: invoice.subscription as string };
+              try {
+                if (await prisma.entitlementEvent.count({ where: stream })) {
+                  await appendEntitlementEvent({
+                    ...stream, sourceEventId: `${stream.streamId}:unpaid:${end.getTime()}`, sourceTimestamp: new Date(event.created * 1000),
+                    type: "period_unpaid", planTier: null, expiresAt: end, autoRenew: true,
+                  });
+                }
+              } catch (err) {
+                logger.warn({ err, tenantDigest: idDigest(tenant.id), stripeEventId: event.id }, "Stripe webhook: unpaid period not noted");
+              }
+            }
           }
           break;
         }

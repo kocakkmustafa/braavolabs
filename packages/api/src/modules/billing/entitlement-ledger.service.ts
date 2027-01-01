@@ -34,6 +34,7 @@ import { env } from "../../config/env";
 import { assertGoogleLineage, googleLineageStore } from "./iap/google-lineage";
 import type { StoreEnvironment } from "./store-environment";
 import { countedRows } from "./test-purchases";
+import { noPaymentGrace } from "./payment-grace";
 import { iapLedgerStreamId } from "./entitlement-mapping";
 import {
   foldStream,
@@ -169,7 +170,7 @@ function projectRows(tenantId: string, rows: readonly EntitlementRow[], now: Dat
   }
 
   const streamStates = [...byStream.values()]
-    .map((events) => foldStream(events))
+    .map((events) => foldStream(events, noPaymentGrace()))
     .filter((state): state is StreamState => state !== null);
   const winner = combineStreams(streamStates, now);
   const resolved = resolveEntitlement(winner, now);

@@ -2,6 +2,7 @@ import { tenantTx } from "../../../lib/db";
 import { unnamedPlan } from "../../team-seats/store";
 import { iapLedgerStreamId } from "../entitlement-mapping";
 import type { EntitlementSource } from "../entitlement-reducer";
+import { noPaymentGrace } from "../payment-grace";
 import { refusesTestTeam } from "../test-purchases";
 import { webSubscriptionOver } from "../web-subscription-over";
 import { env } from "../../../config/env";
@@ -38,8 +39,10 @@ type MobileRow = {
 /**
  * Google and Apple both report a purchase whose payment failed as ended while it still renews. One we still have as active
  * after its end renews too: the store has just not told us yet.
+ * With NO_PAYMENT_GRACE a purchase in the store's grace is such a one too: no plan now, and it comes back with the money.
  */
-const mayRenew = (m: MobileRow, now: Date) => (m.status === "expired" || m.status === "active") && m.autoRenew
+const unpaid = (m: MobileRow) => m.status === "in_grace_period" && noPaymentGrace();
+const mayRenew = (m: MobileRow, now: Date) => (m.status === "expired" || m.status === "active" || unpaid(m)) && m.autoRenew
   && m.expiresAt.getTime() > now.getTime() - RETRY_WINDOW_MS;
 
 /**
@@ -83,8 +86,10 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   const toldOver = new Set((await Promise.all(doubtful.map(async m => await appleSaysOver(tenantId, m) ? [m.id] : []))).flat());
 
   const renews = (m: MobileRow) => mayRenew(m, now) && !toldOver.has(m.id);
-  const over = (m: MobileRow) => m.status !== "in_grace_period" && !(m.status === "active" && m.expiresAt > now) && !renews(m);
-  const retries = mobile.filter(m => renews(m) && m.expiresAt <= now && !refusesTestTeam(tenantId, m.storeEnvironment));
+  const runs = (m: MobileRow) => (m.status === "in_grace_period" && !unpaid(m)) || (m.status === "active" && m.expiresAt > now);
+  const over = (m: MobileRow) => !runs(m) && !renews(m);
+  // Google moves the end of an unpaid purchase forward while it tries again.
+  const retries = mobile.filter(m => renews(m) && (m.expiresAt <= now || unpaid(m)) && !refusesTestTeam(tenantId, m.storeEnvironment));
   const paused = mobile.filter(m => m.provider === "google" && m.status === "paused" && m.expiresAt.getTime() > now.getTime() - PAUSE_WINDOW_MS
     && !refusesTestTeam(tenantId, m.storeEnvironment));
   const holdEnds = [...retries.map(m => m.expiresAt.getTime() + RETRY_WINDOW_MS), ...paused.map(m => m.expiresAt.getTime() + PAUSE_WINDOW_MS)];
@@ -94,7 +99,7 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   const boughtAndOver = unnamed && rows.length === 0 && mobile.every(over)
     && (tenant.stripeSubscriptionId === null ? mobile.length > 0 : await webSubscriptionOver(tenant));
   return {
-    storePlanRuns: mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now)) && !refusesTestTeam(tenantId, m.storeEnvironment)),
+    storePlanRuns: mobile.some(m => runs(m) && !refusesTestTeam(tenantId, m.storeEnvironment)),
     unrecordedPlan: unnamed && !boughtAndOver,
     storePlanPaused: paused.length ? "google" : null,
     paymentRetry: (retries[0]?.provider as "apple" | "google" | undefined) ?? null,
