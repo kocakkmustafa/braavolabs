@@ -1347,6 +1347,34 @@
       "dealPipeline": "Deal-Pipeline",
       "back": "Zurück"
     },
+    "outreachPaused": {
+      "title": "Angehaltene E-Mail-Sequenzen",
+      "help": "Diese Kontakte erhalten keine weiteren E-Mails aus der Sequenz.",
+      "step": "Schritt {n}",
+      "since": "angehalten am {when}",
+      "noName": "Kontakt ohne Namen",
+      "resume": "Erneut starten",
+      "starting": "Wird gestartet…",
+      "resumeHelp": "Nach dem erneuten Start kann die nächste E-Mail sofort hinausgehen.",
+      "notNow": "Ein erneuter Start ist möglich, sobald der E-Mail-Versand eingeschaltet ist.",
+      "started": "Die Sequenz für {name} wurde erneut gestartet.",
+      "gone": "Die Sequenz für {name} ist nicht mehr angehalten.",
+      "failed": "Die Sequenz konnte nicht erneut gestartet werden.",
+      "loadFailed": "Die angehaltenen E-Mail-Sequenzen konnten nicht geladen werden.",
+      "retry": "Erneut versuchen",
+      "more": "Mehr anzeigen",
+      "reason": {
+        "job_lost": "Die nächste E-Mail war mehr als einen Tag verspätet und wurde deshalb zurückgehalten.",
+        "delivery_uncertain": "Es ist nicht sicher, ob die letzte E-Mail gesendet wurde. Deshalb geht nichts weiter hinaus.",
+        "consent_not_recorded": "Es ist nicht festgehalten, dass dieser Kontakt E-Mails zugestimmt hat.",
+        "contact_without_email": "Der Kontakt hat keine E-Mail-Adresse.",
+        "address_changed": "Die Adresse des Kontakts hat sich seit der Zustimmung zu E-Mails geändert.",
+        "company_not_active": "Das Unternehmen war nicht aktiv.",
+        "steps_unreadable": "Die Schritte der Sequenz konnten nicht gelesen werden.",
+        "account_closed": "Im Arbeitsbereich gab es kein offenes Konto.",
+        "unknown": "Es wurde kein Grund festgehalten."
+      }
+    },
     "companyNew": {
       "errDescribe": "Bitte beschreibe deine Unternehmensidee, bevor du fortfährst.",
       "specReady": "Deine Unternehmensspezifikation ist fertig! Sieh sie dir unten an.",
