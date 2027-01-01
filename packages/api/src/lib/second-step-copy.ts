@@ -5,7 +5,7 @@ export const SECOND_STEP_REQUIRED = "SECOND_STEP_REQUIRED";
 
 const COPY: Record<NotificationLocale, string> = {
   en: "Enter the code from your authenticator app to sign in. If there is no field for it here, update the app.",
-  tr: "Giriş yapmak için doğrulama uygulamandaki kodu gir. Burada kod alanı yoksa uygulamayı güncelle.",
+  tr: "Giriş yapmak için doğrulama uygulamanızdaki kodu girin. Burada kod alanı yoksa uygulamayı güncelleyin.",
   "es-419": "Ingresa el código de tu aplicación de autenticación para iniciar sesión. Si aquí no hay un campo para escribirlo, actualiza la aplicación.",
   "pt-BR": "Digite o código do seu aplicativo autenticador para entrar. Se não houver um campo para ele aqui, atualize o aplicativo.",
   de: "Gib zum Anmelden den Code aus deiner Authenticator-App ein. Gibt es hier kein Feld dafür, aktualisiere die App.",

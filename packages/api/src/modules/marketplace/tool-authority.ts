@@ -274,7 +274,7 @@ async function pinRunTool(scope: RunScope, toolName: string): Promise<{ ref: str
     if (!step?.agentId || step.run.mcpActor?.tenantId !== tenantId || !accountId || accountId !== step.run.ownerUserId) throw unavailable();
     const install = await tx.tenantConnector.findFirst({
       where: { tenantId, ...(parsed.installationId ? { id: parsed.installationId, profile: { not: "default" } } : { profile: "default" }), connector: { slug: parsed.slug }, isEnabled: true, revokedAt: null },
-      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, markedFree: true, connector: { select: { name: true, authMethod: true } } },
+      select: { id: true, profile: true, cachedToolsManifest: true, spendCapUsd: true, markedFree: true, costReported: true, connector: { select: { name: true, authMethod: true } } },
     });
     // OAuth refresh can rotate credentials during dispatch. No implicit rebind.
     if (!install || install.connector.authMethod === "OAUTH2") throw unavailable();

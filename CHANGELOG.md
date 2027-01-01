@@ -38,6 +38,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
 
+- **One way to write an address.** A header in which a proxy passes the original address on is written to the
+  request log up to the path. The error for an address that cannot be read says `Invalid URL`, without the
+  address. No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a
@@ -48,6 +52,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `RELAY_QUEUE_FULL` to a new one, and an instruction that expires while no computer is connected is
   reported (behind `RELAY_COMMAND_RECEIPTS`, OFF). No migration.
 
+- **A decision made elsewhere wakes the phone.** With `LOCK_STATUS_WAKE` an approval that is decided or closed (on the
+  web, the command line, another phone or Telegram, by a stop, a new try or the outside program that asked) sends the
+  iPhones of the workspace a background push with no text, data or count, so that the app reads its lock screen numbers
+  again. Only to people who get approval pushes. OFF by default. No migration.
+
 - **Approvals, schedules and mail sequences follow the agent they belong to.** With `APPROVALS_WAIT` a
   yes to a waiting step is for the agent as it was then: after a change of its instructions, tools or
   model the card asks again. A schedule that works on a member's computer keeps the agents its owner
@@ -56,11 +65,20 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   uncertain counts as unanswered. Behind switches that are OFF, except the two ways to unsubscribe, which are always
   open and now put every address of the contact on the list. No migration.
 
+- **The local assistant program gets the variables it needs, chosen by name.** With `LLM_PROVIDER=local` the `claude`
+  program is started with its system, proxy, sign-in and own settings; cloud credentials go along only while that cloud is
+  chosen. Another variable it should have belongs into `env` in `~/.claude/settings.json`. It runs without its built-in tools
+  (Claude Code 2.1 or later), so an agent acts through the tools of the platform; `@name` in a text stays text. In what the program answers, `[REDACTED]`
+  stands for a value it signs in with. See `docs/local-claude-environment.md`. No migration.
+
 - **Deleting an account ends its web subscription.** When the last member deletes the account, the
   subscription is ended at the payment provider at once, without a further charge or a refund. The
   deletion does not wait for a provider that is away: the order is stored with it and tried again until
   the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
+
+- **German says “du”.** The German version of the web addresses you with “du” outside the legal texts, and a test
+  keeps it so, for the mails and notifications of the server too. No migration.
 
 - **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
@@ -68,6 +86,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 - **The request log writes the path.** The address of a request, the page it came from and the address an answer sends
   on to stand in the API's log up to their path; method, status, time and the other fields stay. No migration.
+
+- **Web checkout has a switch.** `POST /billing/checkout` sells a plan only while `WEB_CHECKOUT` is `true`. OFF by
+  default: it answers `409 WEB_CHECKOUT_OFF` and creates nothing at the payment provider. The customer portal, the
+  payment notices and existing web subscriptions do not depend on it. The box that says where a plan is bought links
+  to the pricing page for a signed-in person too. No migration.
 
 - **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
   that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
@@ -91,6 +114,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
+- **White space at the end of the database address is ignored.** The API drops it from `DATABASE_URL`. No migration.
 
 - **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
   roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
@@ -172,6 +197,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   used only with that mark, and the step says which tools were left out. Connecting again, other tools after a refresh
   or a first cost end the mark. Behind `FREE_CONNECTOR_MARK` (OFF). One migration. See
   `packages/api/src/modules/marketplace/connector-spend.md`.
+
+- **A noted cost always wins over the mark as free.** When an administrator marks a connector in the same moment in which a
+  cost of it is noted, the cost stays noted and the mark does not stand, whichever comes first. A connector with a noted
+  cost and without a limit of its own is closed for the list of tools, the call and the pinned path. Behind
+  `FREE_CONNECTOR_MARK` (OFF). No migration.
 
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the

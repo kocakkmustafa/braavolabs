@@ -153,7 +153,7 @@ it.each(cases)("%s", async (_name, remote, answer) => {
     let qrText = "", challengeHash = "", paired: () => void;
     const ready = new Promise<void>(resolve => { paired = resolve; });
     const person = async (signal: AbortSignal, screen: string): Promise<string> => {
-      if (screen === "PAIR / LINK / LIST / CANCEL") return "PAIR";
+      if (screen.split("\n").at(-1) === "PAIR / LINK / LIST / CANCEL") return "PAIR"; // a sentence may stand above the choices
       const qr = /BRAAVO-PAIR\|1\|[a-f0-9]{64}/.exec(screen);
       if (qr) {
         qrText = qr[0];

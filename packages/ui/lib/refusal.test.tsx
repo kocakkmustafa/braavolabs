@@ -86,8 +86,8 @@ describe("a refusal in words", () => {
     expect(messages("en").surface.refusal.costWaiting).toContain("was refused");
     expect(messages("tr").surface.refusal.costWaiting).toContain("reddedildi");
   });
-  it("two older sentences speak politely", () => {
-    expect(messages("de").surface.error.stopped).toContain("versuchen Sie es");
+  it("two older sentences keep one form of address", () => {
+    expect(messages("de").surface.error.stopped).toContain("versuche es");
     expect(messages("tr").surface.error.planUnchecked).toMatch(/deneyin ya da desteğe yazın\.$/);
   });
 

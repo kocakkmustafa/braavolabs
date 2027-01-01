@@ -13,6 +13,7 @@ import { scopeSchema, type Scope } from "../device-pairing/contract";
 import { clickTool, needsReadableScreen, screenShows } from "../run/effect-review";
 import { isBudgetRefusal } from "../spend-cap/run-budget";
 import { CONFIRM_MS } from "./jobs";
+import { wakeAfterClose } from "../../lib/lock-wake";
 
 const id = scopeSchema.shape.userId;
 const telegramId = z.string().regex(/^[1-9][0-9]{0,15}$/).refine(value => Number.isSafeInteger(Number(value)));
@@ -143,6 +144,7 @@ export async function telegramGate(source: TelegramAuthority, updateId: string, 
         .catch(() => null);
       if (!applied) logger.warn({ approvalId: answer.approvalId }, "phone site permission not applied");
     }
+    if (answer && signer) wakeAfterClose(signer.tenantId);
     // BIL-05, as in phoneDecision: decided, so the picture is of no more use. The answer does not wait for it.
     if (answer && signer && clicked) {
       void import("../agent/approval-frame-store").then(({ dropFrame }) => dropFrame(signer.tenantId, answer.approvalId)).catch(() => undefined);

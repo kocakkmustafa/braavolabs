@@ -1,3 +1,5 @@
+import { wakeAfterClose } from "../../lib/lock-wake";
+
 // The undecided approvals that hold a run (BRA-P0-05), without site permission
 // questions (BRA-474 ONY-06 d): those ask whether an agent may read a site and
 // say nothing about the run, so an open or lapsed one never keeps it waiting.
@@ -45,10 +47,11 @@ export async function openInputGateIds(
 
 /**
  * After approvals were closed (stop, scope stop, expiry, replaced): the run a site
- * question's copy on the phone waits on ends with it. Other approvals are ignored.
+ * question's copy on the phone waits on ends with it, and the phones are woken (lib/lock-wake.ts).
  * Call after the commit, in the tenant's context. Never throws.
  */
 export async function endQuestions(tenantId: string, closed: ReadonlyArray<{ type: string; metadata: unknown }>) {
+  if (closed.length) wakeAfterClose(tenantId);
   const questions = closed.filter(isPermissionQuestion);
   if (!questions.length) return;
   const { permissionQuestion, withdrawPhoneQuestion } = await import("./site-permission-request");

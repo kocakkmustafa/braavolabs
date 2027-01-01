@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { UI } from "./ports";
+import { asWideAsTheWindow } from "./webkit-scrollbars";
 
 const DELETION = "/legal/account-deletion";
 const LOCALES = ["en", "tr", "es", "de", "fr", "ar"] as const;
@@ -131,7 +132,8 @@ async function chrome(page: Page, locale: string, path: string, width: number) {
  await expect(toc).toHaveCount(1);
  await expect(toc).toHaveAttribute("aria-label", copy.onThisPage);
  await expect(toc.locator("p.bv-micro")).toHaveText(copy.onThisPage);
- if (width === 1110 || (width === 768 && path !== "/gdpr")) await expect(toc).toBeVisible();
+ const seen = await page.evaluate(() => `innerWidth ${innerWidth}, clientWidth ${document.documentElement.clientWidth}, md ${matchMedia("(min-width: 768px)").matches}`);
+ if (width === 1110 || (width === 768 && path !== "/gdpr")) await expect(toc, `contents list at ${width}: ${seen}`).toBeVisible();
  else await expect(toc).toBeHidden();
  const section = firstSection(messages, path);
  const permalink = page.locator("article h2 a").first();
@@ -325,6 +327,7 @@ async function termsJump(page: Page, locale: string, documents: string[]) {
 }
 
 test.use({deviceScaleFactor: 1, serviceWorkers: "block"});
+test.beforeEach(async ({page, browserName, isMobile}) => asWideAsTheWindow(page, browserName, isMobile));
 for (const locale of LOCALES) for (const path of PATHS) {
  test(`legal navigation ${locale} ${path}: three widths, two motions, real document semantics`, async ({context, page}, testInfo) => {
   const source = identity(locale);

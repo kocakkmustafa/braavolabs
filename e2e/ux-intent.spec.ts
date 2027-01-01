@@ -98,7 +98,7 @@ test.describe("bayrak KAPALI: /start eski ekranla birebir", () => {
     const calls = await mockApi(page);
     await page.goto(`${UI}/start`);
     const main = page.locator("#main-content main"); // kabuğun <main id="main-content"> içindeki sayfa <main>'i
-    const box = page.getByLabel("Ne yapılmasını istiyorsun?");
+    const box = page.getByLabel("Ne yapılmasını istiyorsunuz?");
     await box.fill("Müşteri e-postalarını özetle ve taslak olarak kaydet");
     await expect(page.getByRole("button", { name: "Plan öner" })).toBeEnabled(); // şirketler yüklendi
     await box.fill("");
@@ -158,12 +158,12 @@ for (const { vp, size, scheme } of COMBOS) {
       const calls = await mockApi(page);
       await page.goto(`${UI_LAB}/start`);
       await expect(page.getByRole("heading", { name: "Başla", level: 1 })).toBeVisible();
-      await expect(page.getByLabel("Ne yapmak istiyorsun?")).toBeVisible();
+      await expect(page.getByLabel("Ne yapmak istiyorsunuz?")).toBeVisible();
       await expect(bar(page).getByRole("radio", { name: "Sohbet" })).toHaveAttribute("aria-checked", "true");
       await expect(bar(page).getByRole("button", { name: "Sohbet başlat" })).toBeDisabled();
       await shot("01-bos");
 
-      await page.getByLabel("Ne yapmak istiyorsun?").fill(JOB_TEXT);
+      await page.getByLabel("Ne yapmak istiyorsunuz?").fill(JOB_TEXT);
       await expect(bar(page).getByRole("radio", { name: "İş" })).toHaveAttribute("aria-checked", "true");
       await shot("02-anladigim-is");
       await bar(page).getByRole("button", { name: "Planla" }).click();
@@ -189,7 +189,7 @@ for (const { vp, size, scheme } of COMBOS) {
       await prepare(page, scheme);
       const calls = await mockApi(page);
       await page.goto(`${UI_LAB}/start`);
-      await page.getByLabel("Ne yapmak istiyorsun?").fill("merhaba");
+      await page.getByLabel("Ne yapmak istiyorsunuz?").fill("merhaba");
       await bar(page).getByRole("button", { name: "Sohbet başlat" }).click();
       const info = page.getByTestId("intent-chat-unavailable");
       await expect(info).toContainText("Sohbet henüz yok");
@@ -207,9 +207,9 @@ for (const { vp, size, scheme } of COMBOS) {
       await prepare(page, scheme);
       const calls = await mockApi(page);
       await page.goto(`${UI_LAB}/start`);
-      await page.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
+      await page.getByLabel("Ne yapmak istiyorsunuz?").fill(AGENT_TEXT);
       await expect(bar(page).getByRole("radio", { name: "Ajan" })).toHaveAttribute("aria-checked", "true");
-      await page.getByLabel("Ne yapmak istiyorsun?").press("Enter"); // Enter yolu da ajanı KAYDETMEZ, yalnız ilk kartı açar
+      await page.getByLabel("Ne yapmak istiyorsunuz?").press("Enter"); // Enter yolu da ajanı KAYDETMEZ, yalnız ilk kartı açar
       const confirm = page.getByTestId("intent-agent-confirm");
       await expect(confirm).toContainText("Taslak hiçbir şey kaydetmez");
       expect(calls.filter((c) => c.path.includes("/agents/compose")), "çubuk tek başına istek göndermemeli").toHaveLength(0);
@@ -234,7 +234,7 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await prepare(page, "dark");
     await mockApi(page, { plan: PLAN_HIGH, startStatus: 422, startBody: { error: "high_risk_start_unsupported" } });
     await page.goto(`${UI_LAB}/start`);
-    await page.getByLabel("Ne yapmak istiyorsun?").fill("Ekibe duyuru gönder ve Slack'e yaz hemen");
+    await page.getByLabel("Ne yapmak istiyorsunuz?").fill("Ekibe duyuru gönder ve Slack'e yaz hemen");
     await bar(page).getByRole("button", { name: "Planla" }).click();
     const card = page.getByTestId("intent-plan-card");
     await expect(card).toContainText("onay gerekli, yüksek risk");
@@ -250,12 +250,12 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await page.goto(`${UI_LAB}/start`);
     const select = page.getByLabel("Çalışma alanı");
     await expect(select).toBeVisible();
-    await page.getByLabel("Ne yapmak istiyorsun?").fill(JOB_TEXT);
+    await page.getByLabel("Ne yapmak istiyorsunuz?").fill(JOB_TEXT);
     await bar(page).getByRole("button", { name: "Planla" }).click();
     await expect(page.getByRole("alert").filter({ hasText: "Önce bir çalışma alanı seç" })).toBeVisible();
     expect(calls.filter((c) => c.path === "/jobs/plan")).toHaveLength(0);
     await select.selectOption("c2");
-    await page.getByLabel("Ne yapmak istiyorsun?").fill(JOB_TEXT);
+    await page.getByLabel("Ne yapmak istiyorsunuz?").fill(JOB_TEXT);
     await bar(page).getByRole("button", { name: "Planla" }).click();
     await expect(page.getByTestId("intent-plan-card")).toBeVisible();
     expect(calls.find((c) => c.path === "/jobs/plan")?.body).toEqual({ message: JOB_TEXT, workspaceId: "c2" });
@@ -265,7 +265,7 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await prepare(page, "dark");
     const calls = await mockApi(page);
     await page.goto(`${UI_LAB}/start`);
-    await page.getByLabel("Ne yapmak istiyorsun?").fill("satış");
+    await page.getByLabel("Ne yapmak istiyorsunuz?").fill("satış");
     await bar(page).getByRole("radio", { name: "Ajan" }).click();
     await bar(page).getByRole("button", { name: "Ajan iste" }).click();
     const confirm = page.getByTestId("intent-agent-confirm");
@@ -277,10 +277,10 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await prepare(page2, "dark");
     await mockApi(page2, { companies: [] });
     await page2.goto(`${UI_LAB}/start`);
-    await expect(page2.getByText("Önce bir şirket oluştur.").first()).toBeVisible();
-    await page2.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
-    await page2.getByLabel("Ne yapmak istiyorsun?").press("Enter");
-    await expect(page2.getByRole("alert").filter({ hasText: "Önce bir şirket oluştur" })).toBeVisible();
+    await expect(page2.getByText("Önce bir şirket oluşturun.").first()).toBeVisible();
+    await page2.getByLabel("Ne yapmak istiyorsunuz?").fill(AGENT_TEXT);
+    await page2.getByLabel("Ne yapmak istiyorsunuz?").press("Enter");
+    await expect(page2.getByRole("alert").filter({ hasText: "Önce bir şirket oluşturun" })).toBeVisible();
     await expect(page2.getByTestId("intent-agent-confirm")).toHaveCount(0);
   });
 
@@ -288,8 +288,8 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await prepare(page, "dark");
     const calls = await mockApi(page, { composeAbort: true });
     await page.goto(`${UI_LAB}/start`);
-    await page.getByLabel("Ne yapmak istiyorsun?").fill(AGENT_TEXT);
-    await page.getByLabel("Ne yapmak istiyorsun?").press("Enter");
+    await page.getByLabel("Ne yapmak istiyorsunuz?").fill(AGENT_TEXT);
+    await page.getByLabel("Ne yapmak istiyorsunuz?").press("Enter");
     await page.getByTestId("intent-agent-confirm").getByRole("button", { name: "Taslak", exact: true }).click();
     await page.getByTestId("intent-agent-draft").getByRole("button", { name: "Oluştur", exact: true }).click();
     await expect(page.getByTestId("intent-agent-maybe-saved")).toContainText("zaten kaydedilmiş olabilir");
@@ -320,7 +320,7 @@ test.describe("bayrak AÇIK: kenar durumlar", () => {
     await prepare(page, "dark");
     const calls = await mockApi(page);
     await page.goto(`${UI_LAB}/start`);
-    const box = page.getByLabel("Ne yapmak istiyorsun?");
+    const box = page.getByLabel("Ne yapmak istiyorsunuz?");
     await box.press("Enter");
     expect(calls.filter((c) => c.path.startsWith("/jobs/"))).toHaveLength(0);
     await box.fill(JOB_TEXT);

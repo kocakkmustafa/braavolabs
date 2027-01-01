@@ -59,7 +59,7 @@ describe("per-device push rendering", () => {
     await notifyUser("owner-A", "approval", { title: "t", body: "b", quiet: true, data: { kind: "approval", id: "a1" },
       localized: { title: "push.waitingTitle", body: "push.waitingBody", parameters: { count: 3 } } });
     vi.unstubAllEnvs();
-    expect(messagesAt()).toEqual([{ to: "synthetic-a", title: "Onaylar seni bekliyor", body: "Kararını bekleyen onay sayısı: 3",
+    expect(messagesAt()).toEqual([{ to: "synthetic-a", title: "Onaylar sizi bekliyor", body: "Kararınızı bekleyen onay sayısı: 3",
       data: { kind: "approval", id: "a1", v: 1 }, priority: "default", channelId: "approvals" }]);
   });
 

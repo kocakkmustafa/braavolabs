@@ -459,6 +459,7 @@ describe("closedWithoutMark (FREE_CONNECTOR_MARK)", () => {
     expect(closedWithoutMark({}, 0, on)).toBe(true);
     expect(closedWithoutMark(free, 0, on)).toBe(false);
     expect(closedWithoutMark(free, 0.000001, on)).toBe(true);
+    expect(closedWithoutMark({ ...free, costReported: true }, 0, on)).toBe(true); // a report the total does not hold
     expect(closedWithoutMark(free, Number.POSITIVE_INFINITY, on)).toBe(true); // an amount nobody can read
     expect(closedWithoutMark({ spendCapUsd: "4.00", markedFree: false }, 9, on)).toBe(false);
     expect(closedWithoutMark({ spendCapUsd: "0", markedFree: false }, 0, on)).toBe(true);

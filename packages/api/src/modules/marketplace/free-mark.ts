@@ -80,8 +80,10 @@ export async function setFreeMark(actor: { tenantId: string; userId: string }, i
 export async function noteConnectorCost(tenantId: string, installId: string, connectorSlug: string, costUsd: number): Promise<void> {
   await tenantTx(async tx => {
     const where = { id: installId, tenantId };
-    const { count } = await tx.tenantConnector.updateMany({ where: { ...where, markedFree: true }, data: { markedFree: false, costReported: true } });
-    if (count === 0) return void await tx.tenantConnector.updateMany({ where: { ...where, costReported: false }, data: { costReported: true } });
+    // The note first: it holds the row, and setFreeMark asks for a row without one. So a mark of the same moment is either refused or ended here.
+    await tx.tenantConnector.updateMany({ where: { ...where, costReported: false }, data: { costReported: true } });
+    const { count } = await tx.tenantConnector.updateMany({ where: { ...where, markedFree: true }, data: { markedFree: false } });
+    if (count === 0) return;
     await tx.activityLog.create({ data: {
       tenantId, actor: "system", action: "marketplace.free_mark", resource: "tenant_connector", resourceId: installId,
       // null: something was reported that no amount can be read from.

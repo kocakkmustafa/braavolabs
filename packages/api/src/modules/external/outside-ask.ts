@@ -25,6 +25,7 @@ import { GRANTS_KEY } from "../webhook/intake-source";
 import { credentialView } from "../webhook/credential-store";
 import { controlBinding } from "./webhook";
 import { OUTSIDE_ASK, describeAsk, outsideAskOf, shownLabel, shownText, type StoredAsk, WITHDRAWN } from "./outside-ask-text";
+import { wakeAfterClose } from "../../lib/lock-wake";
 
 type Tx = Prisma.TransactionClient;
 
@@ -243,7 +244,8 @@ export async function answer(f: Flow, request: string): Promise<Asked> {
 
 /** Takes an open ask back. One that is decided or over keeps its state. */
 export async function withdraw(f: Flow, request: string): Promise<AskState> {
-  return tenantTx(async (tx) => {
+  let closedNow = false;
+  const state = await tenantTx(async (tx) => {
     const first = await findAsk(tx, f, request);
     if (!first) throw new AppError(404, "Unknown request");
     // Approval first, then run: the order of the decision and of /stop.
@@ -266,8 +268,11 @@ export async function withdraw(f: Flow, request: string): Promise<AskState> {
       tenantId: f.tenantId, actor: "system", action: "approval.withdrawn", resource: "approval", resourceId: row.id,
       details: { runId: row.runId, outside: true, connectionId: f.connectionId },
     } });
+    closedNow = true;
     return stateOf({ ...row, status: "REJECTED", decidedAt: now, metadata }, request, now);
   });
+  if (closedNow) wakeAfterClose(f.tenantId);
+  return state;
 }
 
 /** Is the connection still the one that asked? A row from before the switch does not say how it stood. */
