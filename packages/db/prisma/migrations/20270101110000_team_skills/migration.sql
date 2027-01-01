@@ -10,7 +10,7 @@ CREATE TABLE team_skills (
   tenant_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   name TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
+  version BIGINT NOT NULL DEFAULT 1,
   description TEXT NOT NULL,
   content TEXT NOT NULL,
   sha256 TEXT NOT NULL,

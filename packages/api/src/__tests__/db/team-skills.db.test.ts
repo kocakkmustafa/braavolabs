@@ -210,11 +210,11 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("skill texts a compan
 
   it("two people at the same moment: one of them is stored, the other one looks again", async () => {
     for (const round of ["a new name", "a replacement"]) {
-      const before = (await rows())[0]?.version ?? 0;
+      const before = Number((await rows())[0]?.version ?? 0);
       const [a, b] = [(await preview(admin, text("weekly-note", `A ${round}`))).body, (await preview(owner, text("weekly-note", `B ${round}`))).body];
       const out = await Promise.all([confirm(admin, a), confirm(owner, b), confirm(admin, a), confirm(owner, b)]);
       expect(out.map((o) => o.status).sort(), round).toEqual([201, 409, 409, 409]);
-      expect((await rows()).map((r) => r.version), round).toEqual([before + 1]);
+      expect((await rows()).map((r) => Number(r.version)), round).toEqual([before + 1]);
     }
     expect(await log()).toHaveLength(2);
   });

@@ -39,7 +39,7 @@ type Tx = Prisma.TransactionClient;
 const listed = { name: true, version: true, description: true, sha256: true, sharedAt: true, author: { select: { name: true } } } satisfies Prisma.TeamSkillSelect;
 type Listed = Prisma.TeamSkillGetPayload<{ select: typeof listed }>;
 /** The author by name only, and not at all once the account is gone. */
-const shown = ({ author, ...row }: Listed) => ({ ...row, author: author?.name ?? null });
+const shown = ({ author, version, ...row }: Listed) => ({ ...row, version: Number(version), author: author?.name ?? null });
 
 /** Only a name that a stored text can have is looked for. */
 const named = (name: string) => { if (!NAME_RE.test(name)) throw notFound(); return name; };
@@ -169,7 +169,7 @@ export async function shareSkill(actor: Actor, body: unknown) {
     const { id, ...row } = before
       ? await tx.teamSkill.update({ where: { companyId_name: { companyId, name }, tenantId }, data: { ...data, version: { increment: 1 } }, select: { id: true, ...listed } })
       : await tx.teamSkill.create({ data: { tenantId, companyId, name, ...data }, select: { id: true, ...listed } });
-    await audit(tx, actor, now, before ? "replaced" : "shared", id, { companyId, name, version: row.version, sha256: row.sha256 });
+    await audit(tx, actor, now, before ? "replaced" : "shared", id, { companyId, name, version: Number(row.version), sha256: row.sha256 });
     return { version, companyId, skill: shown(row) };
   });
 }
@@ -183,7 +183,7 @@ export async function removeSkill(actor: Actor, name: string, body: unknown) {
     const row = await tx.teamSkill.findFirst({ where: { tenantId, companyId, name: named(name) }, select: { id: true, version: true, sha256: true } });
     if (!row) throw notFound();
     if ((await tx.teamSkill.deleteMany({ where: { id: row.id, tenantId, companyId, sha256: seen } })).count !== 1) throw changed();
-    await audit(tx, actor, now, "removed", row.id, { companyId, name, version: row.version, sha256: seen });
+    await audit(tx, actor, now, "removed", row.id, { companyId, name, version: Number(row.version), sha256: seen });
     return { version, companyId, name, removed: true as const };
   });
 }

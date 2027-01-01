@@ -3767,7 +3767,7 @@ model TeamSkill {
   tenantId    String   @map("tenant_id")
   companyId   String   @map("company_id")
   name        String
-  version     Int      @default(1)
+  version     BigInt   @default(1)
   description String
   content     String
   sha256      String
