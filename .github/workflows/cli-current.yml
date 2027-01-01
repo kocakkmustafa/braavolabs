@@ -1,0 +1,130 @@
+name: Newest command line
+
+# CI tests the server with the command line at one fixed commit. This run takes the newest one instead, once a day, so that
+# a change on either side that no longer fits the other is seen the next morning. It uses no secret and publishes nothing.
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/cli-current.yml
+
+env:
+  NODE_VERSION: "24.22.0"
+
+# A newer push to a pull request replaces its unfinished run. Runs on main and scheduled runs are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  cli-current:
+    name: Server with the newest command line
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: aicos
+          POSTGRES_PASSWORD: aicos_ci
+          POSTGRES_DB: aicos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run migrations
+        env:
+          DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+        run: pnpm --filter @ai-company-os/db exec prisma migrate deploy
+      - name: Generate Prisma Client
+        run: pnpm --filter @ai-company-os/db exec prisma generate
+      - name: Build deps for DB tests
+        run: |
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
+          pnpm --filter @ai-company-os/memory build
+          pnpm --filter @ai-company-os/integrations build
+          pnpm --filter @ai-company-os/connector-sdk build
+      # Same as in ci.yml: no package script of the command line runs, and the step stands above the one that makes a password.
+      - name: Check out the newest CLI
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kocakkmustafa/braavolabs-cli
+          ref: main
+          path: .braavo-cli
+          persist-credentials: false
+      - name: Install and build the CLI (frozen lockfile, no scripts)
+        working-directory: .braavo-cli
+        run: |
+          git log -1 --format='command line: %H %cI' | tee -a "$GITHUB_STEP_SUMMARY"
+          pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts
+          node node_modules/typescript/bin/tsc -p tsconfig.build.json
+      - name: Provision disposable restricted pairing executor
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+        run: |
+          set -euo pipefail
+          PAIR_PW="$(openssl rand -hex 20)"
+          echo "::add-mask::$PAIR_PW"
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/pairing-role-setup.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/paired-delivery-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/watch-decision-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/telegram-gate-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/artifact-review-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/phone-installation-grants.sql
+          echo "ALTER ROLE aicos_pairing LOGIN PASSWORD '$PAIR_PW'" | psql "$OWNER_URL" -X -v ON_ERROR_STOP=1
+          echo "TEST_PAIRING_DATABASE_URL=postgresql://aicos_pairing:$PAIR_PW@localhost:5432/aicos_ci?schema=public" >> "$GITHUB_ENV"
+      # Every database test that reads the command line, found by the variable it reads: a new one is taken up by itself.
+      - name: Database tests that run the command line
+        env:
+          TEST_DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+          REQUIRE_DB_TESTS: "1"
+          DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+          REDIS_URL: "redis://localhost:6379"
+          TEST_REDIS_URL: "redis://localhost:6379"
+          BRAAVO_CLI_DIR: ${{ github.workspace }}/.braavo-cli
+          BRAAVO_CLI_DIST: ${{ github.workspace }}/.braavo-cli/dist
+          JWT_SECRET: "ci-test-jwt-secret-must-be-at-least-32-characters-long-xx"  # gitleaks:allow
+          ENCRYPTION_KEY: "ci-test-encryption-key-32-chars-minimum-aabbccddeeff00"  # gitleaks:allow
+          NODE_ENV: "test"
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(cd packages/api && grep -rlE 'BRAAVO_CLI_DI(R|ST)' src --include='*.db.test.ts' | sort)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::no test that runs the command line was found"; exit 1; }
+          printf '%s\n' "${files[@]}"
+          pnpm --filter @ai-company-os/api exec vitest run "${files[@]}" --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/cli-current.json"
+      - name: DB test count gate (newest command line)
+        run: node scripts/require-db-test-count.mjs "$RUNNER_TEMP/cli-current.json"
