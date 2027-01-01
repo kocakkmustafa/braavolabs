@@ -1093,7 +1093,7 @@
         "loadFailed": "No se pudo cargar la lista de personas. Cierra el editor y vuelve a abrirlo.",
         "pill": "Revisores: {count}",
         "errorNotAllowed": "Un revisor elegido ya no puede aprobar en esta empresa. Edita los pasos y reemplázalo.",
-        "errorRequester": "Tú respondes por las ejecuciones de este flujo, así que no puede revisarlas. Elige a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
+        "errorRequester": "Tú respondes por las ejecuciones de este flujo, así que no puedes revisarlas. Elige a otra persona. Si se inicia a mano, otra persona puede iniciarlo.",
         "errorUnconfirmed": "Confirma primero tu propia dirección de correo. Sin eso no puedes iniciar un flujo con revisores.",
         "errorChanged": "No se guardó. Los pasos cambiaron mientras tanto. Vuelve a cargar la página y repite tu cambio."
       }
@@ -4639,7 +4639,7 @@
     "ma571fa84edbc": "Convertido",
     "m48fa986d975f": "Recompensas",
     "maabffdc5b99f": "{count, plural, one {# agente} other {# agentes}}",
-    "m4b89a821f42b": "{value0} pipelines",
+    "m4b89a821f42b": "{value0} pipeline",
     "madc0d2e17f7e": "Capt.",
     "mb5d24bc5498c": "Ventas",
     "madf7dfd9a03b": "Oper.",

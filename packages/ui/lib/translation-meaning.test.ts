@@ -92,7 +92,9 @@ const says: [string, string, RegExp][] = [
   ["uiCopy.m39a7ff600af8", "id", /^Kata sandi dibuat$/],
   ["uiCopy.m42d9b00b4a1c", "hi", /इनसे सहमत/],
   ["runtime.m4b89a821f42b", "ar", /^\{value0\} /],
-  ["runtime.m4b89a821f42b", "es-419", /^\{value0\} /],
+  // The count on an idea card is one.
+  ["runtime.m4b89a821f42b", "es-419", /^\{value0\} pipeline$/],
+  ["app.pipelineDetail.reviewers.errorRequester", "es-419", /no puedes revisarlas/],
 ];
 
 const stopNameKeys = [
