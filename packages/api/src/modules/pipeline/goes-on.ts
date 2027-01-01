@@ -3,6 +3,7 @@ import { prisma } from "../../lib/db";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
 import { steerText, timesInTurns } from "../agent/steer-text";
 import { ownRunStep } from "../run/own-run-step";
+import { hasAnswer } from "../run/waiting-repeat";
 import { askedInLastTurn, ownedWrite } from "../run/run-owner";
 import { buildApprovalPauseMarker, isFreshResumeClaim, readApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "./approval-resume";
 
@@ -25,7 +26,7 @@ export type LastAttempt =
   | { kind: "failed"; rowId: string; reason: string };
 
 /** The messages themselves say whether a turn is in them: a leg can begin with the turns of an earlier one and a counter of zero. */
-const hasTurn = (transcript: unknown): boolean => readCheckpointMessages(transcript)?.some((m) => m.role === "assistant") ?? false;
+const hasTurn = hasAnswer;
 
 /** Same queue job (the id before the `#attempt`): its earlier delivery made the claim. */
 const sameJob = (a: string | undefined, b: string | undefined) => !!a && !!b && a.replace(/#[^#]*$/, "") === b.replace(/#[^#]*$/, "");

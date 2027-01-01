@@ -61,7 +61,9 @@ import { createStepCostTail, writeStepCostFloor } from "./step-cost";
 import { createModelCosts, type ModelCosts } from "./model-cost";
 import { currentRunOwner } from "../run/owner-context";
 import { ownRunStep } from "../run/own-run-step";
+import { runWithTenant } from "../../lib/tenant-context";
 import type { RerunStand } from "../run/rerun-stand";
+import { endRepeatOfStoppedRun, hasAnswer, NOT_BEGUN, RUN_CANCELLED, RUN_STOPPED } from "../run/waiting-repeat";
 import { asksInTurns, hearAgain, lastAttempt, type LastAttempt } from "./goes-on";
 import { outsideActionSaved, ownedWrite, stillOwnsRun } from "../run/run-owner";
 import type { ComputerOutcome } from "../run/executor-worker";
@@ -796,6 +798,20 @@ export async function executeStep(
       throw err;
     }
   };
+  /** After a repeated step was parked: what its result says instead when the run was stopped for good meanwhile. */
+  const endedAfterPark = async (): Promise<Partial<StepExecutionResult>> => {
+    if (!delivery.rerunOf) return {};
+    const tenantId = run.pipeline.company.tenantId;
+    try {
+      const error = await runWithTenant(tenantId, () => tenantTx((tx) => endRepeatOfStoppedRun(tx, { tenantId, runId, stepId: runStep.id })));
+      if (!error) return {};
+      await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error });
+      return { status: "FAILED", reasoning: `Step failed: ${error}` };
+    } catch (endErr) {
+      logger.warn({ runId, runStepId: runStep.id, err: endErr }, "step rerun: the run could not be read after the park (non-fatal)");
+      return {};
+    }
+  };
   // Failure and cut costs are raise-only. Do this while we still hold the claim,
   // since after changing status even a matching timestamp no longer proves ownership.
   const flushExitCost = () => writeStepCostFloor(
@@ -1356,6 +1372,7 @@ export async function executeStep(
         costUsd: safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd,
         priorPortionUsd: carriedCostUsd,
         toolCallIds: [],
+        ...await endedAfterPark(),
       };
     }
 
@@ -1369,7 +1386,10 @@ export async function executeStep(
     const cutByCancel = !!delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
       (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
         .catch(() => null))?.status === "CANCELLED";
-    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange && !cutByCancel) {
+    // Cut before the model answered once: a run that goes on does the step on a new row, so this one is put aside and does not wait.
+    const notBegun = !!delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId && !cutByStop && !cutByChange &&
+      !cutByCancel && await prisma.runStep.findFirst({ where: owned, select: { transcript: true } }).then((row) => !!row && !hasAnswer(row.transcript), () => false);
+    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange && !cutByCancel && !notBegun) {
       const interruptNote = stopParked
         ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
         : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -1435,15 +1455,16 @@ export async function executeStep(
         costUsd: repark ? safeCost(err.costSoFarUsd) + replayUsd() + carriedCostUsd : replayUsd() + liveUsd + carriedCostUsd,
         priorPortionUsd: carriedCostUsd,
         toolCallIds: [],
+        ...await endedAfterPark(),
       };
     }
 
-    const errorMsg = cutByCancel ? "The run was cancelled." : cutByChange ? "The run changed while this step was being repeated."
-      : cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
+    const errorMsg = notBegun ? NOT_BEGUN : cutByCancel ? RUN_CANCELLED : cutByChange ? "The run changed while this step was being repeated."
+      : cutByStop ? RUN_STOPPED : err instanceof Error ? err.message : String(err);
 
     // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A
     // FAILED row newer than their retry would end it at once (goes-on.ts), so this attempt is put aside like one that was rolled back.
-    const startedAgain = !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || !!rerunClaim || process.env.RUN_TASK_EFFECTS === "true") &&
+    const startedAgain = notBegun || !!delivery.rerunStand && !hasOrderedReview(stepDef) && (!!toolGuard || !!rerunClaim || process.env.RUN_TASK_EFFECTS === "true") &&
       ["RUNNING", "PAUSED", "WAITING_APPROVAL"].includes((await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
         .catch(() => null))?.status ?? "");
     await flushExitCost();
@@ -1475,7 +1496,7 @@ export async function executeStep(
         );
     }
 
-    const said = cutByChange || cutByStop || cutByCancel ? null
+    const said = cutByChange || cutByStop || cutByCancel || notBegun ? null
       : await markThrown({ tenantId: run.pipeline.company.tenantId, resource: "run", resourceId: runId, stepId: runStep.id }, err);
     await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...(said ? { errorReason: said } : {}), ...spendStopEventFields(errorMsg) });
 

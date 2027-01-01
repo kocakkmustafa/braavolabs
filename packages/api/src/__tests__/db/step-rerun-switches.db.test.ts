@@ -31,8 +31,9 @@ vi.mock("../../lib/ssrf", async original => ({
 }));
 /** One moment each, used once: right before and right after a reservation, and before the loop reads its saved turns. */
 const at = vi.hoisted(() => ({ beforeReserve: undefined as Hook, reserved: undefined as Hook, chain: undefined as Hook,
+  /** Between a step's last look at its run and the write that parks or ends it. */ exit: undefined as Hook,
   /** Each time the tool journal is asked whether a call may start; stays until the test takes it away. */ journal: undefined as Hook }));
-const once = async (moment: "beforeReserve" | "reserved" | "chain") => { const hook = at[moment]; at[moment] = undefined; await hook?.(); };
+const once = async (moment: "beforeReserve" | "reserved" | "chain" | "exit") => { const hook = at[moment]; at[moment] = undefined; await hook?.(); };
 vi.mock("../../lib/run-loop-store", async original => {
   const real = await original<typeof import("../../lib/run-loop-store")>();
   return { ...real,
@@ -58,6 +59,14 @@ vi.mock("../../services/provider-chain", async original => {
     await once("chain");
     return chain;
   } };
+});
+vi.mock("../../modules/pipeline/step-cost", async original => {
+  const real = await original<typeof import("../../modules/pipeline/step-cost")>();
+  return { ...real, writeStepCostFloor: async (...args: Parameters<typeof real.writeStepCostFloor>) => { await once("exit"); return real.writeStepCostFloor(...args); } };
+});
+vi.mock("../../modules/pipeline/approved-calls", async original => {
+  const real = await original<typeof import("../../modules/pipeline/approved-calls")>();
+  return { ...real, approvedNotDone: async (...args: Parameters<typeof real.approvedNotDone>) => { await once("exit"); return real.approvedNotDone(...args); } };
 });
 vi.mock("../../modules/pipeline/runner", () => ({ enqueueRun: vi.fn() }));
 vi.mock("../../services/push", () => ({ notifyUser: vi.fn(), notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
@@ -85,13 +94,15 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     const app = express();
     app.use(express.json());
     app.use("/runs", runRouter);
+    app.use("/runs/governance", (await import("../../modules/governance/router")).governanceRouter);
+    app.use("/runs/approvals", (await import("../../modules/approval/router")).approvalRouter);
     app.use(errorHandler);
     await new Promise<void>(done => { server = app.listen(0, "127.0.0.1", done); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/runs`;
   });
   beforeEach(() => {
     wire.sent = []; wire.turns = []; wire.during = undefined;
-    at.beforeReserve = at.reserved = at.chain = at.journal = undefined;
+    at.beforeReserve = at.reserved = at.chain = at.journal = at.exit = undefined;
     act.mockReset().mockResolvedValue({ ok: true });
   });
   afterEach(() => { vi.unstubAllEnvs(); wire.refuse = false; });
@@ -120,9 +131,9 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     await db.run.update({ where: { id: runId }, data: { ownerUserId: userId, completedAt: ended ? new Date("2026-12-01T10:00:00.123Z") : null } });
     const old = ended ? await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "s", status: "FAILED", reasoning: "seed",
       error: "old", startedAt: new Date("2026-12-01T09:59:00Z"), completedAt: new Date("2026-12-01T10:00:00Z"), createdAt: new Date("2026-12-01T09:59:00Z") } }) : null;
-    const post = async (path: string) => {
+    const post = async (path: string, send: unknown = {}) => {
       const res = await fetch(`${base}/${path}`, { method: "POST", headers: { "content-type": "application/json",
-        authorization: `Bearer ${jwt.sign({ userId, tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" })}` }, body: "{}" });
+        authorization: `Bearer ${jwt.sign({ userId, tenantId, role: "ADMIN" }, process.env.JWT_SECRET!, { expiresIn: "10m" })}` }, body: JSON.stringify(send) });
       return { status: res.status, body: await res.json() as Record<string, any> };
     };
     const { executeStep } = await import("../../modules/pipeline/executor");
@@ -325,14 +336,6 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(act).not.toHaveBeenCalled();
     }, 30_000);
 
-    it("on a run that is PAUSED: no turn", async () => {
-      on(EFFECTS, LOOP);
-      const s = await setup();
-      await s.set({ status: "PAUSED", state: null });
-      expect((await s.rerun()).body.status).toBe("INTERRUPTED");
-      expect(wire.sent).toHaveLength(0);
-    }, 30_000);
-
     it("on a run that is CANCELLED: refused, no turn and no new row", async () => {
       on(EFFECTS, LOOP);
       const s = await setup();
@@ -369,6 +372,220 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       await runUntouched(s, before);
     }, 30_000);
 
+  });
+
+  describe("its attempt on a run that is paused or stopped leaves nothing waiting", () => {
+    const EXACT = "EXACT_ACTION_APPROVAL", OWNER = "RUN_SINGLE_OWNER", DUAL = "JOB_STATE_DUAL_WRITE";
+    const switches: [string, string[]][] = [["no switch", []], ["the tool loop", [LOOP]], ["the spend cap", [CAP]], ["a run owner", [OWNER]],
+      ["most of them", [EFFECTS, LOOP, CAP, EXACT, OWNER, DUAL]]];
+    /** A run at work with one step that failed; a person repeats that step while the rest goes on. */
+    const atWork = async () => { const s = await setup(); await s.set({ status: "RUNNING", state: null, completedAt: null }); return s; };
+    const states = async (s: Setup) => (await s.steps()).map(r => [r.status, r.error]);
+    const CANCELLED = ["FAILED", "The run was cancelled."], STOPPED = ["FAILED", "The run was stopped."];
+
+    it.each(switches)("a paused run: refused, nothing is written and no model is asked (%s)", async (_what, names) => {
+      on(...names);
+      const s = await atWork();
+      expect((await s.post(`${s.runId}/pause`)).status).toBe(200);
+      const before = await s.run();
+      expect(await s.rerun()).toMatchObject({ status: 409, body: { code: "step_rerun_run_paused" } });
+      expect(wire.sent).toHaveLength(0);
+      expect(await s.steps()).toEqual([]);
+      const { ownerFence: _f, ownerUntil: _u, ...rest } = await s.run();
+      expect(before).toMatchObject(rest);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: s.old!.id } })).toEqual(s.old);
+    }, 30_000);
+
+    it("after the resume it is done: by the run when the attempt was rolled back, else repeated once the run has ended", async () => {
+      const s = await atWork();
+      await s.post(`${s.runId}/pause`);
+      expect((await s.rerun()).status).toBe(409);
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      expect(await s.work()).toMatchObject({ status: "FAILED" });
+      await s.set({ status: "FAILED", state: null, completedAt: new Date() });
+      expect(await s.rerun()).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+
+      const r = await atWork();
+      await db.runStep.update({ where: { id: r.old!.id }, data: { status: "ROLLED_BACK" } });
+      await r.post(`${r.runId}/pause`);
+      expect((await r.rerun()).status).toBe(409);
+      expect((await r.post(`${r.runId}/resume`)).status).toBe(200);
+      expect(await r.work()).toMatchObject({ status: "COMPLETED" });
+    }, 30_000);
+
+    it.each(switches)("paused after the request read the run: put aside without a model call, and the resumed run does the step (%s)", async (_what, names) => {
+      on(...names);
+      const s = await atWork();
+      at.chain = async () => expect((await s.post(`${s.runId}/pause`)).status).toBe(200);
+      expect((await s.rerun()).body).toMatchObject({ status: "FAILED", reasoning: expect.stringContaining("nothing was done") });
+      expect(at.chain).toBeUndefined();
+      expect(wire.sent).toHaveLength(0);
+      expect((await s.steps()).map(r => [r.status, r.completedAt !== null])).toEqual([["ROLLED_BACK", true]]);
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect((await s.steps()).map(r => r.status)).toEqual(["ROLLED_BACK", "COMPLETED"]);
+    }, 30_000);
+
+    it("the run waits for another step's approval, with the tool loop on: put aside as well", async () => {
+      on(LOOP);
+      const s = await atWork();
+      await s.set({ status: "WAITING_APPROVAL", state: null });
+      expect((await s.rerun()).body.status).toBe("FAILED");
+      expect(wire.sent).toHaveLength(0);
+      await s.set({ status: "RUNNING", state: null });
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect((await s.steps()).map(r => r.status)).toEqual(["ROLLED_BACK", "COMPLETED"]);
+    }, 30_000);
+
+    /** The attempt is parked by a pause after the model's first answer. */
+    const parked = async () => {
+      const s = await atWork();
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; expect((await s.post(`${s.runId}/pause`)).status).toBe(200); };
+      expect((await s.rerun()).body.status).toBe("INTERRUPTED");
+      expect((await s.steps()).map(r => r.status)).toEqual(["PENDING"]);
+      return s;
+    };
+
+    it.each(switches)("paused after the model's first answer: it waits for the resume and goes on, on its own row (%s)", async (_what, names) => {
+      on(...names);
+      const s = await parked();
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      if (act.mock.calls.length === 0) wire.turns = [['{"to":"a"}']];
+      expect(await s.work()).toMatchObject({ status: "COMPLETED" });
+      expect(act).toHaveBeenCalledTimes(1);
+      expect(await states(s)).toEqual([["COMPLETED", null]]);
+    }, 30_000);
+
+    it.each(switches)("stopped while it waits for the resume: it ends with the run (%s)", async (_what, names) => {
+      on(...names);
+      const s = await parked();
+      const cost = (await s.steps())[0].costUsd;
+      expect((await s.post(`${s.runId}/stop`)).body).toMatchObject({ status: "CANCELLED" });
+      expect(await states(s)).toEqual([CANCELLED]);
+      const [row] = await s.steps();
+      expect([row.reasoning, row.completedAt !== null, row.costUsd]).toEqual(["Step failed: The run was cancelled.", true, cost]);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: s.old!.id } })).toEqual(s.old);
+    }, 30_000);
+
+    it("a hard stop ends it too, and the step can be repeated again", async () => {
+      const s = await parked();
+      expect((await s.post(`governance/hard-stop/${s.runId}`)).status).toBe(200);
+      expect(await states(s)).toEqual([STOPPED]);
+      const [row] = await s.steps();
+      expect((await s.post(`steps/${row.id}/rerun`)).body.status).toBe("COMPLETED");
+    }, 30_000);
+
+    it.each([["a stop", CANCELLED], ["a refusal", CANCELLED], ["a hard stop", STOPPED]])("waiting for an approval of its own: %s of the run ends it", async (how, end) => {
+      on(EXACT);
+      const s = await atWork();
+      wire.turns = [['!{"to":"b"}']];
+      expect((await s.rerun()).body.status).toBe("INTERRUPTED");
+      expect((await s.steps()).map(r => r.status)).toEqual(["PENDING"]);
+      const card = await db.approval.findFirstOrThrow({ where: { runId: s.runId, status: "PENDING" } });
+      const res = how === "a stop" ? await s.post(`${s.runId}/stop`) : how === "a hard stop" ? await s.post(`governance/hard-stop/${s.runId}`)
+        : await s.post(`approvals/${card.id}/decide`, { decision: "REJECTED" });
+      expect(res).toMatchObject({ status: 200 });
+      expect((await s.run()).status).toBe(how === "a hard stop" ? "FAILED" : "CANCELLED");
+      expect(await states(s)).toEqual([end]);
+      expect(act).not.toHaveBeenCalled();
+    }, 30_000);
+
+    it.each([["stop", "a pause", CANCELLED], ["hard stop", "a pause", STOPPED], ["stop", "an approval", CANCELLED], ["hard stop", "an approval", STOPPED]])(
+      "a %s between its last look at the run and the moment it is parked for %s: it does not wait", async (how, why, end) => {
+      if (why === "an approval") on(EXACT);
+      const s = await atWork();
+      wire.turns = [[why === "an approval" ? '!{"to":"b"}' : '{"to":"a"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        if (why === "a pause") await s.post(`${s.runId}/pause`);
+        at.exit = async () => expect((await s.post(how === "stop" ? `${s.runId}/stop` : `governance/hard-stop/${s.runId}`)).status).toBe(200);
+      };
+      const { body } = await s.rerun();
+      expect(at.exit).toBeUndefined();
+      expect(await states(s)).toEqual([end]);
+      expect(body).toMatchObject({ status: "FAILED", reasoning: `Step failed: ${end[1]}` });
+    }, 30_000);
+
+    it("only the waiting attempt of a repeated step of this account's run is ended", async () => {
+      const s = await atWork(), other = await atWork();
+      const row = (runId: string, stepIndex: number, name: string, status: "PENDING" | "COMPLETED", createdAt = new Date()) =>
+        db.runStep.create({ data: { runId, stepIndex, name, status, reasoning: "seed", createdAt } });
+      const repeated = await row(s.runId, 0, "s", "PENDING");
+      const same = [
+        await row(s.runId, 1, "s", "PENDING"), await row(s.runId, 0, "t", "PENDING"), await row(s.runId, 0, "s", "COMPLETED"),
+        await row(s.runId, 0, "s", "PENDING", new Date("2026-11-01T00:00:00Z")), await row(other.runId, 0, "s", "PENDING"),
+      ];
+      const { endWaitingRepeats, RUN_CANCELLED } = await import("../../modules/run/waiting-repeat");
+      await endWaitingRepeats(db, other.tenantId, s.runId, RUN_CANCELLED);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: repeated.id } })).toEqual(repeated);
+      expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: repeated.id } })).toMatchObject({ status: "FAILED", error: RUN_CANCELLED });
+      for (const r of same) expect(await db.runStep.findUniqueOrThrow({ where: { id: r.id } })).toEqual(r);
+    }, 30_000);
+
+    it("a stop that is being written while the attempt is parked ends it as well", async () => {
+      const s = await atWork();
+      let stop: Promise<unknown> | undefined;
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        await s.post(`${s.runId}/pause`);
+        // Written, seen by nobody yet, and committed only after the park.
+        at.exit = () => new Promise<void>((written) => {
+          stop = db.$transaction(async (tx) => {
+            await tx.run.update({ where: { id: s.runId }, data: { status: "CANCELLED", completedAt: new Date() } });
+            written();
+            await new Promise((ok) => setTimeout(ok, 700));
+          });
+        });
+      };
+      expect((await s.rerun()).body.status).toBe("FAILED");
+      await stop;
+      expect(await states(s)).toEqual([CANCELLED]);
+    }, 30_000);
+
+    it("a run that failed in the same moment without a stop can be retried, so its attempt is kept", async () => {
+      const s = await atWork();
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => {
+        wire.during = undefined;
+        await s.post(`${s.runId}/pause`);
+        at.exit = () => s.set({ status: "FAILED", state: null, completedAt: new Date() });
+      };
+      expect((await s.rerun()).body.status).toBe("INTERRUPTED");
+      expect(at.exit).toBeUndefined();
+      expect(await states(s)).toEqual([["PENDING", null]]);
+    }, 30_000);
+
+    it("an offer to another provider before the first answer keeps the attempt it is about; a stop of the run ends it", async () => {
+      const s = await atWork();
+      at.chain = async () => db.handoffLedger.create({ data: { tenantId: s.tenantId, runId: s.runId, runStepId: (await s.steps())[0].id, stepIndex: 0,
+        fromProvider: "CEREBRAS", fromModel: "gpt-oss-120b", reason: "MANUAL" } });
+      expect((await s.rerun()).body).toMatchObject({ status: "INTERRUPTED" });
+      expect(at.chain).toBeUndefined();
+      expect(wire.sent).toHaveLength(0);
+      expect(await states(s)).toEqual([["PENDING", null]]);
+      expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
+      expect(await states(s)).toEqual([CANCELLED]);
+    }, 30_000);
+
+    it("a step that was parked in its first attempt stays as it is when the run is stopped", async () => {
+      const s = await setup("RUNNING");
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; await s.post(`${s.runId}/pause`); };
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      const before = await s.steps();
+      expect(before.map(r => r.status)).toEqual(["PENDING"]);
+      expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
+      expect(await s.steps()).toEqual(before);
+      // nor does a second attempt that waits beside it count as a repeated one
+      const two = await setup("RUNNING");
+      for (const at of ["2026-12-01T10:00:00Z", "2026-12-01T10:01:00Z"]) await db.runStep.create({ data: { runId: two.runId, stepIndex: 0, name: "s",
+        status: "PENDING", reasoning: "seed", createdAt: new Date(at) } });
+      expect((await two.post(`${two.runId}/stop`)).status).toBe(200);
+      expect((await two.steps()).map(r => r.status)).toEqual(["PENDING", "PENDING"]);
+    }, 30_000);
   });
 
   describe("under the spend cap", () => {

@@ -52,6 +52,7 @@ import {
 } from "./job-state";
 import { isReceiptOutcome, writeReceipt, type ReceiptClient } from "./receipt";
 import { ownerWhere } from "./owner-context";
+import { endWaitingRepeats, RUN_CANCELLED, type StepClient } from "./waiting-repeat";
 import { logger } from "../../lib/logger";
 
 /** Only the literal string "true" enables dual write; anything else (or unset) is off. */
@@ -211,6 +212,9 @@ export async function transitionRun(
 
   const res = await tx.run.updateMany({ where, data });
   if (res.count !== 1) return { ok: false, reason: "lost_race", from, to };
+
+  // A cancelled run never goes on, so an attempt to repeat one of its steps does not wait for it.
+  if (to === "CANCELLED") await endWaitingRepeats(tx as StepClient, opts.tenantId, runId, RUN_CANCELLED);
 
   // BRA-P0-04c: makbuz YALNIZ bayrak açıkken, geçişi kazanan çağrıda ve terminal
   // sonuçta yazılır. Hata geçişi geri almaz (yutulur + uyarı); aşağıya bakın.

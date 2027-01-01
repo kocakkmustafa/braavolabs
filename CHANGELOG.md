@@ -124,6 +124,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   step_rerun_run_cancelled`: no model is asked and no step record is added. A run that is cancelled while a step is
   being repeated ends that attempt as `FAILED` ("The run was cancelled."). Other runs are as before. No migration.
 
+- **Paused runs and a repeated step.** `POST /runs/steps/:id/rerun` on a step of a paused run answers `409
+  step_rerun_run_paused`: no model is asked and no step record is added. A run that is paused while a step is being
+  repeated goes on with that attempt after the resume; before the first answer of the model the attempt is set to
+  `ROLLED_BACK` and the resumed run begins the step. A stop, a refused approval or a hard stop of the run also ends the
+  waiting attempt of a repeated step, as `FAILED`. No migration.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that
