@@ -137,3 +137,12 @@ it("the switch that compares a purchase with its account: a mistyped value stops
   expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8")).toContain("IAP_ACCOUNT_TOKEN_CHECK: ${IAP_ACCOUNT_TOKEN_CHECK:-false}");
   expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^IAP_ACCOUNT_TOKEN_CHECK=false$/m);
 });
+
+it("the switch that lets every connector call ask: a mistyped value stops the boot, compose passes it to api and worker, off", async () => {
+  expect((await loadEnv({})).CONNECTOR_CALLS_ALWAYS_ASK).toBeUndefined();
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ CONNECTOR_CALLS_ALWAYS_ASK: value })).CONNECTOR_CALLS_ALWAYS_ASK).toBe(value);
+  for (const value of ["1", "0", "TRUE", "yes"]) await expect(loadEnv({ CONNECTOR_CALLS_ALWAYS_ASK: value })).rejects.toThrow();
+  const root = join(__dirname, "../../../../..");
+  expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").match(/^ {6}CONNECTOR_CALLS_ALWAYS_ASK: \$\{CONNECTOR_CALLS_ALWAYS_ASK:-false\}$/gm)).toHaveLength(2);
+  expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^CONNECTOR_CALLS_ALWAYS_ASK=false$/m);
+});

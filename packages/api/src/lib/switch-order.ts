@@ -20,6 +20,10 @@ const PAIRS: ReadonlyArray<{ on: string; needs: string; or?: string; effect: str
     effect: "a connector tool is given to a run and every call to it is refused, because it cannot be asked for",
   },
   {
+    on: "CONNECTOR_CALLS_ALWAYS_ASK", needs: "EXACT_ACTION_APPROVAL",
+    effect: "an approved connector call is asked for again instead of being carried out",
+  },
+  {
     on: "SPEND_CAP_LOCAL_FALLBACK", needs: "PROVIDER_SPEND_CAP",
     effect: "it changes nothing: without the cap no limit refuses a model call",
   },
