@@ -37,6 +37,7 @@ import { requireStepApproval } from "./step-approval";
 import { holdForMilestone } from "./milestone-park";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "./stage-approval";
 import { runStepWithModelMode } from "./model-mode-runner";
+import { readEarlierModels, type EarlierModels } from "./earlier-models";
 import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
@@ -178,6 +179,8 @@ type PausedStepClaim =
       approvalViews: PausedApprovalView[];
       approvalIds: string[];
       priorCostUsd: number;
+      /** The answers of the models this step asked before the one it was paused at. */
+      earlier: EarlierModels | null;
       /** BRA-227 PR-3 r4 P2: the stored paused-leg cost was negative / not a number (`safeCost` made it 0; the paid-call budget treats it as unknown) */
       priorCostUnreadable: boolean;
       /** the `startedAt` this claim wrote: the CAS key of the re-park write (teyit r4 B-5), so only the CURRENT claimant parks the row again */
@@ -358,18 +361,22 @@ async function claimPausedStepRow(
     const a = byId.get(id);
     return a ? [{ id: a.id, status: a.status, type: a.type, toolName: toolNameOfApproval(a.metadata) }] : [];
   });
+  const earlier = readEarlierModels(row.transcript);
+  // Paused before this model was asked anything: it starts from the prompt of the step, as it would have without the pause.
+  const fresh = earlier !== null && marker.approvalIds.length === 0 && !messages.some((m) => m.role === "assistant");
   const guidance = buildApprovalResumeGuidance(approvalViews, marker.approvalIds.length === 0,
     only !== null && marker.approvalIds.length === 0 && asksInTurns(messages))
     + (messages.some((m) => m.refused === "later") ? " A result above that says the action was not started is not finished: if it is still needed, call it again with exactly the same input." : "");
   return {
     kind: "resume",
     rowId: row.id,
-    resumeMessages: [...messages, { role: "user", content: guidance }],
+    resumeMessages: fresh ? messages : [...messages, { role: "user", content: guidance }],
     // BRA-227 PR-2b-1 (R): the pieces executeStep needs to let the executor run the approved calls BEFORE the model is asked
     checkpointMessages: messages,
     approvalViews,
     approvalIds: marker.approvalIds,
     priorCostUsd: safeCost(row.costUsd),
+    earlier,
     priorCostUnreadable: priorCostUnreadable(row.costUsd),
     claimedAt,
     takenOver: takenOver !== null,
@@ -1117,6 +1124,7 @@ export async function executeStep(
       runBudgetUsd: modelAllowanceMicros(run.budgetUsd, (run as { jobBudget?: unknown }).jobBudget) / 1_000_000,
       // a resumed step's paused leg(s) already spent part of it: the CASCADE strong attempt gets only what is left (0 otherwise)
       priorSpentUsd: priorCostUsd + replayUsd(),
+      ...(resumed?.earlier ? { earlier: resumed.earlier } : {}),
       ...(takeover ? { forceDirectReason: "takeover" } : {}),
       loopParams: {
         systemPrompt: agent.systemPrompt,

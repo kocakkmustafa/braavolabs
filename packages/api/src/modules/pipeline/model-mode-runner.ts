@@ -22,6 +22,7 @@ import {
 } from "@ai-company-os/core";
 import type { AgentLoopResult, runAgentLoop } from "../agent/claude";
 import { keepAnswer } from "./stopped-answer";
+import { keepEarlier, resultOfEarlier, type EarlierAnswer, type EarlierModels } from "./earlier-models";
 import { computeHeuristicConfidence } from "../research/cascade.service";
 import { parseAutoSelectionEnabled, parseCompanyModelMode } from "../company/model-mode-settings";
 import { PROVIDER_MODELS, LOCAL_PROVIDERS, isModelCompatibleWithProvider, type AIProviderType } from "../../services/ai-client";
@@ -62,6 +63,8 @@ export interface RunStepWithModelModeOptions {
    * `budgetUsdCap` karşısında, ucuz denemenin harcamasıyla birlikte "harcanan"a sayılır; güçlü deneme yalnız kalanı alır.
    */
   priorSpentUsd?: number;
+  /** The step goes on after a pause: the answers its checkpoint carries. They belong to the legs in `priorSpentUsd`. */
+  earlier?: EarlierModels | null;
   /** true ise kip DIRECT'e zorlanır (takeover: aiConfigOverride/resumeMessages). */
   forceDirectReason?: string;
 }
@@ -73,7 +76,7 @@ export interface ModelModeRunResult {
   modeDetail: Record<string, unknown>;
 }
 
-/** `reason`: why no further model is tried. `ofRun`: what is left of the run is the limit, not the agent's own cap. */
+/** `reason`: why no further model is begun. `ofRun`: what is left of the run is the limit, not the agent's own cap. */
 type Allowance = { usd: number; ofRun?: boolean; reason?: "budget" | "budget_cap" };
 
 interface Candidate {
@@ -87,6 +90,11 @@ interface Candidate {
   skipped?: string;
   run?: AgentLoopResult;
 }
+
+const candidate = (model: string, run: AgentLoopResult, costUsd: number): Candidate => ({
+  model: clip(model) as string, provider: clip(run.provider), actualModel: clip(run.model), actualProvider: clip(run.provider),
+  costUsd, confidence: confidenceOf(run), selected: false, run,
+});
 
 /** The candidate with the highest confidence; of two with the same one, the earlier. */
 function bestOf(candidates: Candidate[]) {
@@ -175,34 +183,51 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     // harcar (kural #8: >%20 aşım). Bu yüzden koşu bütçesinin %5'inin altı "yetersiz" sayılır.
     // No customer task budget (+Infinity, MAL-01): no fraction floor.
     const floor = Number.isFinite(runBudgetUsd) ? runBudgetUsd * MIN_ATTEMPT_BUDGET_FRACTION : 0;
-    if (capLeft <= 0 || capLeft < floor) return { usd: capLeft, reason: "budget_cap" };
-    if (remaining <= 0 || remaining < floor) return { usd: remaining, reason: "budget" };
-    return { usd: Math.min(remaining, capLeft), ofRun: remaining <= capLeft };
+    const left = { usd: Math.min(remaining, capLeft), ofRun: remaining <= capLeft };
+    if (capLeft <= 0 || capLeft < floor) return { ...left, reason: "budget_cap" };
+    if (remaining <= 0 || remaining < floor) return { ...left, reason: "budget" };
+    return left;
   }
 
   /** What a further model of the same step gets: what is left, and the turn it begins with (none without the spend limits, nothing counts turns then). */
-  function goesOn(earlier: AgentLoopResult, allow: Allowance): Partial<ModeLoopParams> {
+  function goesOn(earlier: AgentLoopResult, allow: Allowance, kept: EarlierModels): Partial<ModeLoopParams> {
     const gov = loopParams.govContext;
     return {
       budgetUsd: allow.usd,
+      // An answer from before a pause names none: the loop asks the checkpoint then.
       ...(earlier.nextStepTurn === undefined ? {} : { stepTurn: earlier.nextStepTurn }),
-      // A refusal names the limit of the run only where nothing narrower is the limit.
-      ...(gov?.runLimit && allow.ofRun ? { govContext: { ...gov, runLimit: { ...gov.runLimit, stepUsd: allow.usd } } } : {}),
+      ...(gov ? { govContext: { ...gov, onCheckpoint: withEarlier(kept),
+        // A refusal names the limit of the run only where nothing narrower is the limit.
+        ...(gov.runLimit && allow.ofRun ? { runLimit: { ...gov.runLimit, stepUsd: allow.usd } } : {}) } } : {}),
+    };
+  }
+
+  /** Every checkpoint of a further model carries the answers before it, and whether that model has begun. */
+  function withEarlier(kept: EarlierModels): NonNullable<NonNullable<ModeLoopParams["govContext"]>["onCheckpoint"]> {
+    const startedWith = new Set(loopParams.resumeMessages ?? []);
+    let begun = kept.begun !== undefined;
+    return (checkpoint) => {
+      begun ||= checkpoint.messages.some((m) => m.role === "assistant" && !startedWith.has(m));
+      return { ...checkpoint, earlierModels: { mode: kept.mode, answers: kept.answers,
+        ...(begun ? { begun: { costUsd: (kept.begun?.costUsd ?? 0) + checkpoint.costSoFarUsd } } : {}) } };
     };
   }
 
   async function runCascade(): Promise<ModelModeRunResult> {
-    const cheapModel = config.cheapModel ?? deriveCheapModel(agent.model);
+    const before = opts.earlier?.mode === "CASCADE" ? opts.earlier : undefined;
+    const answered = before?.answers[0];
+    const cheapModel = answered?.asked ?? config.cheapModel ?? deriveCheapModel(agent.model);
     if (!cheapModel) return direct({ fallback: "no_cheap_model" });
     const threshold = config.confidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-    const cheap = await runLoop({ ...loopParams, ...firstLeg, model: cheapModel });
+    const cheap = answered ? resultOfEarlier(answered) : await runLoop({ ...loopParams, ...firstLeg, model: cheapModel });
+    const cheapCostUsd = answered?.costUsd ?? cheap.totalCostUsd;
     const confidence = confidenceOf(cheap);
     const cheapAttempt = {
       role: "cheap",
       model: clip(cheapModel),
       actualModel: clip(cheap.model),
       actualProvider: clip(cheap.provider),
-      costUsd: cheap.totalCostUsd,
+      costUsd: cheapCostUsd,
       confidence,
     };
     const detail: Record<string, unknown> = {
@@ -213,7 +238,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       strongModel: clip(strongModel),
       threshold,
       confidence,
-      cheapCostUsd: cheap.totalCostUsd,
+      cheapCostUsd,
     };
     // A derived cheap model is nobody's choice: name the agent's own, if that one is not listed and did not work either.
     const { unknownModel, ...known } = cheap;
@@ -226,17 +251,21 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
       modeDetail: { ...detail, escalated: false, escalation, attempts: [cheapAttempt] },
     });
 
-    if (confidence >= threshold) return stay("not_needed");
+    // The further model has begun before the pause: that choice stands, its work is not thrown away for the first answer.
+    const begun = before?.begun;
+    if (!begun && confidence >= threshold) return stay("not_needed");
     if (usedTools(cheap)) return stay("skipped_tools_used");
     // Sağlayıcı istenen ucuz modeli sessizce başka modele çevirdiyse ucuz/güçlü ayrımı anlamsız.
     if (cheap.model && cheap.model !== cheapModel) return stay("skipped_provider_mismatch");
     const allow = allowance(cheap.totalCostUsd);
-    if (allow.reason) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
+    if (allow.reason && !(begun && allow.usd > 0)) return stay(allow.reason === "budget_cap" ? "skipped_budget_cap" : "skipped_budget");
 
-    const strong = await runLoop({ ...loopParams, ...goesOn(cheap, allow), model: strongModel }).catch((err: unknown) => {
+    const kept: EarlierModels = before ?? { mode: "CASCADE", answers: [keepEarlier(cheapModel, cheap)] };
+    const strong = await runLoop({ ...loopParams, ...goesOn(cheap, allow, kept), model: strongModel }).catch((err: unknown) => {
       // The first answer is paid for: a Stop, a fault or a refusal at the second model must not lose it.
       throw handOver(err, cheap, cheapModel);
     });
+    const strongCostUsd = (begun?.costUsd ?? 0) + strong.totalCostUsd;
     const merged: AgentLoopResult = {
       ...strong,
       totalCostUsd: cheap.totalCostUsd + strong.totalCostUsd,
@@ -251,7 +280,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
         ...detail,
         escalated: true,
         escalation: "low_confidence",
-        strongCostUsd: strong.totalCostUsd,
+        strongCostUsd,
         attempts: [
           cheapAttempt,
           {
@@ -259,7 +288,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
             model: clip(strongModel),
             actualModel: clip(strong.model),
             actualProvider: clip(strong.provider),
-            costUsd: strong.totalCostUsd,
+            costUsd: strongCostUsd,
             confidence: confidenceOf(strong),
           },
         ],
@@ -277,9 +306,18 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
     const { extraTools: _drop, ...toolless } = loopParams;
     void _drop;
     const candidates: Candidate[] = [];
+    const before = opts.earlier?.mode === "COMPARE" ? opts.earlier.answers : [];
+    const answers: EarlierAnswer[] = [];
     let spent = 0;
     let last: AgentLoopResult | undefined;
     for (const model of models) {
+      const answered = before.find((a) => a.asked === model);
+      if (answered) {
+        last = resultOfEarlier(answered);
+        answers.push(answered);
+        candidates.push(candidate(model, last, answered.costUsd));
+        continue;
+      }
       let leg = firstLeg;
       if (last) {
         const allow = allowance(spent);
@@ -287,7 +325,7 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
           candidates.push({ model: clip(model) as string, provider: null, actualModel: null, actualProvider: null, costUsd: 0, confidence: null, selected: false, skipped: allow.reason });
           continue;
         }
-        leg = goesOn(last, allow);
+        leg = goesOn(last, allow, { mode: "COMPARE", answers: [...answers] });
       }
       const run: AgentLoopResult = await runLoop({ ...toolless, ...leg, toolNames: [], model })
         .catch((err: unknown) => {
@@ -295,17 +333,9 @@ export async function runStepWithModelMode(opts: RunStepWithModelModeOptions): P
           throw best ? handOver(err, best.run, best.model) : err;
         });
       last = run;
+      answers.push(keepEarlier(model, run));
       spent += run.totalCostUsd;
-      candidates.push({
-        model: clip(model) as string,
-        provider: clip(run.provider),
-        actualModel: clip(run.model),
-        actualProvider: clip(run.provider),
-        costUsd: run.totalCostUsd,
-        confidence: confidenceOf(run),
-        selected: false,
-        run,
-      });
+      candidates.push(candidate(model, run, run.totalCostUsd));
     }
 
     // İlk aday her zaman çalışır; sonuç tanımsız olamaz.

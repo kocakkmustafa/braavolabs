@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "@prisma/client";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, decider, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
 
 bindEnvToTestDb();
 type Body = { model: string; messages: { role: string; content: string }[] };
@@ -41,7 +41,7 @@ const GOOD = `## Reasoning\nThe numbers were added up.\n\n## Result\n${"The answ
 const CHEAP = "deepseek-flash", STRONG = "deepseek-v4-pro";
 /** Compatible with the provider, in no price list. */
 const UNLISTED = "deepseek-v4-pro-trial";
-const TOOL = "two_model_note";
+const TOOL = "two_model_note", ASKS = "two_model_send";
 const CASCADE = { model: STRONG, modelMode: "CASCADE", modelModeConfig: { cheapModel: CHEAP } };
 const kept = (model: string, failed?: true) => ({ stoppedAnswer: { text: LOW, provider: "DEEPSEEK", model, ...(failed ? { failed } : {}) } });
 
@@ -49,6 +49,7 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
   let db: PrismaClient;
   let seed: Seed;
   let agentId: string;
+  let sent = 0;
   beforeAll(async () => {
     db = makeClient();
     seed = await seedTenant(db, "twomodel");
@@ -59,6 +60,8 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
     await db.userAIConfig.create({ data: { tenantId, provider: "DEEPSEEK", model: CHEAP, isDefault: true, encryptedApiKey: encryptForTenant(randomUUID(), tenantId) } });
     const { registerTool } = await import("../../modules/agent/registry");
     registerTool({ name: TOOL, description: "Take a note (test)", inputSchema: { type: "object", properties: {} }, handler: async () => ({ ok: true }), meta: { requiresApproval: false } });
+    registerTool({ name: ASKS, description: "Send it (test)", inputSchema: { type: "object", properties: {} }, handler: async () => { sent++; return { ok: true }; },
+      meta: { requiresApproval: true, riskLevel: "high", moneyTouching: true } });
     (await import("../../modules/pipeline/runner")).initPipelineRunner();
   }, LONG);
   afterAll(async () => { await dropTenants(db, [seed.tenantId]); await db.$disconnect(); });
@@ -187,38 +190,136 @@ describe.skipIf(!hasTestDb)("a step that asks a second model, spend limits on (r
     }, LONG);
   });
 
-  it("paused between the models with the tool guard on: the step is taken up again on its own row and no turn is sent twice", async () => {
-    vi.stubEnv("RUN_TOOL_LOOP", "true");
-    let runId = "";
-    wire.answer = async (_body, nth) => {
-      if (nth === 1) await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
-      return nth > 1 ? { text: GOOD } : undefined;
+  describe("the run is paused, and goes on later", () => {
+    /** Pauses the run while the nth call of it is under way; `reply` is what that call and the others answer. */
+    const pausedAt = async (nths: number[], agent: object, reply: (nth: number) => Reply | undefined, budgetUsd?: number | null) => {
+      const runId = await begin(agent, budgetUsd);
+      wire.answer = async (_body, nth) => {
+        if (nths.includes(nth)) await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
+        return reply(nth);
+      };
+      await pass(runId);
+      return runId;
     };
-    runId = await begin(CASCADE);
-    await pass(runId);
-    expect(await look(runId)).toMatchObject({ run: { status: "PAUSED" }, step: { status: "PENDING", transcript: { turn: 1 } }, held: [[CHEAP, "settled"]] });
-    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
-    await pass(runId);
-    const { run, step, holds } = await look(runId);
-    expect([run.status, step.status, run.steps.length], String(step.error)).toEqual(["COMPLETED", "COMPLETED", 1]);
-    expect(holds.every(r => r.state === "settled")).toBe(true);
-    expect(holds).toHaveLength(wire.asked.length);
-  }, LONG);
+    const goOn = async (runId: string) => { await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } }); await pass(runId); return look(runId); };
+    const after = (nth: number) => (n: number): Reply | undefined => n > nth ? { text: GOOD } : undefined;
 
-  it("a step that was taken up again asks the second model too", async () => {
-    vi.stubEnv("RUN_TOOL_LOOP", "true");
-    let runId = "";
-    wire.answer = async (_body, nth) => {
-      if (nth === 1) { await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } }); return { tool: TOOL }; }
-      return nth === 3 ? { text: GOOD } : undefined;
-    };
-    runId = await begin({ ...CASCADE, tools: [TOOL] });
-    await pass(runId);
-    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    it.each([["on", "true", "on", "true"], ["on", "true", "off", ""], ["off", "false", "on", "true"], ["off", "false", "off", ""]])(
+      "between the models, spend limits %s (%s), tool guard %s (%s): the first answer is kept and only the second model is asked", async (_a, cap, _b, guard) => {
+        vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+        vi.stubEnv("RUN_TOOL_LOOP", guard);
+        const expected = (...models: string[]) => cap === "true" ? models.map(m => [m, "settled"]) : [];
+        const runId = await pausedAt([1], CASCADE, after(1));
+        const waiting = await look(runId);
+        expect([waiting.run.status, waiting.step.status, waiting.held, asked()]).toEqual(["PAUSED", "PENDING", expected(CHEAP), [CHEAP]]);
+        const { run, step, held, paid } = await goOn(runId);
+        expect(asked()).toEqual([CHEAP, STRONG]);
+        expect([run.status, step.status, run.steps.length], String(step.error)).toEqual(["COMPLETED", "COMPLETED", 1]);
+        expect(held).toEqual(expected(CHEAP, STRONG));
+        // The second model starts from the prompt of the step, as it does without a pause.
+        expect(wire.asked[1]!.messages).toEqual(wire.asked[0]!.messages);
+        expect(step).toMatchObject({ modelMode: "CASCADE", output: { content: GOOD, model: STRONG }, transcript: null, promptTokens: 2000, completionTokens: 2000,
+          modeDetail: { escalated: true, attempts: [{ role: "cheap", actualModel: CHEAP }, { role: "strong", actualModel: STRONG }] } });
+        const { cheapCostUsd, strongCostUsd } = step.modeDetail as { cheapCostUsd: number; strongCostUsd: number };
+        expect(cheapCostUsd).toBeGreaterThan(0);
+        expect(Number(step.costUsd)).toBeCloseTo(cheapCostUsd + strongCostUsd, 6);
+        expect(Number(run.costUsd)).toBeCloseTo(Number(step.costUsd), 6);
+        if (cap === "true") expect(Number(step.costUsd)).toBeCloseTo(paid, 6);
+      }, LONG);
+
+    it("twice before the second model was asked: the first one is still asked once", async () => {
+      const runId = await pausedAt([1], CASCADE, after(1));
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      const mode = await import("../../modules/pipeline/model-mode-runner");
+      const real = mode.runStepWithModelMode;
+      const again = vi.spyOn(mode, "runStepWithModelMode").mockImplementationOnce(async (o) => {
+        await runWithoutTenant("test", () => db.run.update({ where: { id: runId }, data: { status: "PAUSED" } }));
+        return real(o);
+      });
+      try { expect((await goOn(runId)).step.status).toBe("PENDING"); } finally { again.mockRestore(); }
+      const { step, held } = await goOn(runId);
+      expect([asked(), step.status], String(step.error)).toEqual([[CHEAP, STRONG], "COMPLETED"]);
+      expect(held).toEqual([[CHEAP, "settled"], [STRONG, "settled"]]);
+    }, LONG);
+
+    it.each([["on", "true"], ["off", "false"]])("while the second model works with a tool, spend limits %s: it goes on, and the first model is not asked again", async (_a, cap) => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+      const runId = await pausedAt([2], { ...CASCADE, tools: [TOOL] }, nth => nth === 2 ? { tool: TOOL } : nth > 2 ? { text: GOOD } : undefined);
+      const { run, step } = await goOn(runId);
+      expect([asked(), step.status, run.steps.length], String(step.error)).toEqual([[CHEAP, STRONG, STRONG], "COMPLETED", 1]);
+      expect(wire.asked[2]!.messages.map(m => m.role).slice(0, wire.asked[1]!.messages.length + 2)).toEqual([...wire.asked[1]!.messages.map(m => m.role), "assistant", "tool"]);
+      const detail = step.modeDetail as { cheapCostUsd: number; strongCostUsd: number };
+      expect(Number(step.costUsd)).toBeCloseTo(detail.cheapCostUsd + detail.strongCostUsd, 6);
+    }, LONG);
+
+    it.each([["on", "true"], ["off", "false"]])("the second model asks a person, spend limits %s: after the yes it goes on, and the first model is not asked again", async (_a, cap) => {
+      vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+      vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+      sent = 0;
+      const runId = await begin({ ...CASCADE, tools: [ASKS] });
+      wire.answer = (_body, nth) => nth === 2 ? { tool: ASKS } : nth > 2 ? { text: GOOD } : undefined;
+      await pass(runId);
+      const waiting = await look(runId);
+      expect([asked(), waiting.run.status, waiting.step.status, sent]).toEqual([[CHEAP, STRONG], "WAITING_APPROVAL", "PENDING", 0]);
+      await db.approval.updateMany({ where: { runId, status: "PENDING" }, data: { status: "APPROVED", decidedBy: await decider(db, seed), decidedAt: new Date() } });
+      const { run, step } = await goOn(runId);
+      expect([asked(), sent, step.status, run.steps.length], String(step.error)).toEqual([[CHEAP, STRONG, STRONG], 1, "COMPLETED", 1]);
+      expect(step.modeDetail).toMatchObject({ escalated: true, attempts: [{ actualModel: CHEAP }, { actualModel: STRONG }] });
+    }, LONG);
+
+    it("while the first model works with a tool: that one goes on, and then the second is asked", async () => {
+      vi.stubEnv("RUN_TOOL_LOOP", "true");
+      const runId = await pausedAt([1], { ...CASCADE, tools: [TOOL] }, nth => nth === 1 ? { tool: TOOL } : nth === 3 ? { text: GOOD } : undefined);
+      const { step, held } = await goOn(runId);
+      expect([asked(), step.status], String(step.error)).toEqual([[CHEAP, CHEAP, STRONG], "COMPLETED"]);
+      expect(held).toEqual([[CHEAP, "settled"], [CHEAP, "settled"], [STRONG, "settled"]]);
+    }, LONG);
+
+    it("the second model fails after that: the first answer stays with the failed step", async () => {
+      const runId = await pausedAt([1], CASCADE, nth => nth > 1 ? { status: 500 } : undefined);
+      const { step } = await goOn(runId);
+      expect([asked(), step.status, step.output]).toEqual([[CHEAP, STRONG], "FAILED", kept(CHEAP, true)]);
+    }, LONG);
+
+    it("a first model without a list price: its answer is kept, and the second model is asked", async () => {
+      const runId = await pausedAt([1], { ...CASCADE, modelModeConfig: { cheapModel: UNLISTED } }, after(1), null);
+      const { step, held } = await goOn(runId);
+      expect([asked(), step.status], String(step.error)).toEqual([[UNLISTED, STRONG], "COMPLETED"]);
+      expect(held).toEqual([[STRONG, "settled"]]);
+    }, LONG);
+
+    it("a call of unknown price that no kept answer stands for still ends the step, with the first answer", async () => {
+      const runId = await pausedAt([1], { ...CASCADE, modelModeConfig: { cheapModel: UNLISTED } }, after(1), null);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "system", resource: "run", resourceId: runId, action: "model.cost.unknown",
+        details: { runStepId: (await look(runId)).step.id } } });
+      const { step } = await goOn(runId);
+      expect([asked(), step.status]).toEqual([[UNLISTED], "FAILED"]);
+      expect(step.error).toContain("unverified checkpoint");
+      expect(step.output).toMatchObject(kept(UNLISTED));
+    }, LONG);
+
+    it("between compared models: each one is asked once, and an answer from before the pause can win", async () => {
+      const agent = { model: STRONG, modelMode: "COMPARE", modelModeConfig: { compareModels: [CHEAP, UNLISTED, STRONG] } };
+      const runId = await pausedAt([2], agent, nth => nth === 2 ? { text: GOOD } : undefined, null);
+      const { run, step, held } = await goOn(runId);
+      expect([asked(), step.status], String(step.error)).toEqual([[CHEAP, UNLISTED, STRONG], "COMPLETED"]);
+      expect(held).toEqual([[CHEAP, "settled"], [STRONG, "settled"]]);
+      expect(step).toMatchObject({ output: { content: GOOD, model: UNLISTED, turns: 1 }, promptTokens: 3000 });
+      const { candidates } = step.modeDetail as { candidates: { model: string; selected: boolean; costUsd: number }[] };
+      expect(candidates.map(c => [c.model, c.selected])).toEqual([[CHEAP, false], [UNLISTED, true], [STRONG, false]]);
+      expect(Number(step.costUsd)).toBeCloseTo(candidates.reduce((sum, c) => sum + c.costUsd, 0), 6);
+      expect(Number(run.costUsd)).toBeCloseTo(Number(step.costUsd), 6);
+    }, LONG);
+  });
+
+  it.each([["on", "true", "PENDING"], ["off", "", "FAILED"]])("the run ended between the models, tool guard %s: nothing is sent, and the first answer does not say that a further model failed", async (_a, guard, status) => {
+    vi.stubEnv("RUN_TOOL_LOOP", guard);
+    const runId = await begin(CASCADE);
+    wire.answer = async () => { await db.run.update({ where: { id: runId }, data: { status: "FAILED", error: "stopped", completedAt: new Date() } }); return undefined; };
     await pass(runId);
     const { step, held } = await look(runId);
-    expect([asked(), step.status], String(step.error)).toEqual([[CHEAP, CHEAP, STRONG], "COMPLETED"]);
-    expect(held).toEqual([[CHEAP, "settled"], [CHEAP, "settled"], [STRONG, "settled"]]);
+    expect([asked(), held, step.status]).toEqual([[CHEAP], [[CHEAP, "settled"]], status]);
+    expect(step.output).toEqual(kept(CHEAP));
   }, LONG);
 
   describe("several models are compared", () => {

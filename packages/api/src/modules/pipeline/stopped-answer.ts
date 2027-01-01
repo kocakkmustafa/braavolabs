@@ -55,8 +55,9 @@ function isRefusal(err: unknown): err is Error {
   const reason = thrownReason(err);
   return reason ? reason.code !== "RUN_WAITS" : isSpendBlocked(err);
 }
-/** Not certain that nothing was sent. A limit (`limit` of SpendBlocked) is checked before the send, whatever its words are. */
-const mayBeSent = (err: Error) => !(err as { limit?: unknown }).limit && thrownReason(err)?.code === "SPEND_OUTCOME_UNKNOWN";
+/** Not certain that nothing was sent. A limit (`limit` of SpendBlocked) is checked before the send, whatever its words are, and so is
+ * whether the run is still at work (`runOver`). */
+const mayBeSent = (err: Error) => !(err as { limit?: unknown }).limit && !(err as { runOver?: unknown }).runOver && thrownReason(err)?.code === "SPEND_OUTCOME_UNKNOWN";
 
 /** Gives the error back. An empty answer, and every error that is neither a Stop nor a fault, stays as it was.
  * `refusals`: one that is refused keeps the answer too; `failed` then only where it is not certain that nothing was sent. */

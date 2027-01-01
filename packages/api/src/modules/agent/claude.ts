@@ -3,6 +3,7 @@ import { teamDispatch, TeamModelDenied } from "../../services/team-model-policy"
 import { refuseStoppedWork } from "../governance/stopped-work";
 import { ScopeStopError } from "../pipeline/scope-stop-guard";
 import { standsFor } from "../pipeline/stopped-answer";
+import type { EarlierModels } from "../pipeline/earlier-models";
 import { memberKeyLink, memberKeysOn, memberSendConfig, refuseIfMemberBound } from "../../services/member-key-route";
 import { withMemberPayer } from "../../lib/member-key-scope";
 import { requireSignedModels, type SignedModels } from "../pipeline/ordered-review-content";
@@ -129,7 +130,8 @@ export interface AgentGovContext {
   /** Shared only by the manager and its workers. A fast approval decision may
    * restore RUNNING before the opening turn finishes persisting its results. */
   approvalStop?: { status: string | null };
-  /** Keep the last full manager turn for the PENDING write even if the live write fails. */
+  /** Keep the last full manager turn for the PENDING write even if the live write fails. A step that asks several models adds the
+   * answers that came before (pipeline/model-mode-runner.ts). */
   onCheckpoint?: (checkpoint: TranscriptCheckpoint, finalContent?: string) => TranscriptCheckpoint;
   /**
    * BRA-227 PR-1: set by the sequential executor ONLY while EXACT_ACTION_APPROVAL is ON. A turn in which a tool call
@@ -323,6 +325,8 @@ export interface AgentLoopResult {
   servedBy?: ProviderChainSource;
   /** Under PROVIDER_SPEND_CAP: the first turn of this step that no reservation of this loop or of an earlier one has used (`stepTurn` of the next loop). */
   nextStepTurn?: number;
+  /** Under PROVIDER_SPEND_CAP: how many answered calls of this loop have no list price. They are on record without a hold. */
+  unpricedTurns?: number;
 }
 
 /**
@@ -669,6 +673,8 @@ export interface TranscriptCheckpoint {
    * detect prompt drift between the leaving and the taking provider. */
   systemPromptHash: string;
   truncated: boolean;
+  /** A step that asks several models: the answers before the model these messages belong to (pipeline/earlier-models.ts). */
+  earlierModels?: EarlierModels;
 }
 
 /** Cut the transcript down to the first user message + the last `keepTurns`
@@ -1585,6 +1591,7 @@ async function runProviderAgentLoopInner(
     }) : 0;
   // Only a turn that was held uses its number up: one of a local model or of unknown price left nothing in the ledger.
   let nextStepTurn = turnBase;
+  let unpricedTurns = 0;
   // While a turn is under way: the messages before the steering it took in, which only its answer uses.
   let beforeSteering: ChatMessage[] | null = null;
   const buildCheckpoint = (): TranscriptCheckpoint =>
@@ -1900,6 +1907,7 @@ async function runProviderAgentLoopInner(
 
     if (govContext && unpriced) {
       // Unknown price on the customer's own key: record usage with an unknown cost (never zero).
+      unpricedTurns++;
       await recordUnknownCost(govContext, { provider: callConfig.provider, model: result.model || callConfig.model,
         inputTokens: result.usageIncomplete ? null : result.inputTokens, outputTokens: result.usageIncomplete ? null : result.outputTokens });
     }
@@ -2092,6 +2100,7 @@ async function runProviderAgentLoopInner(
     ...(chosen && !chosenRan && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
     ...(counted ? { nextStepTurn } : {}),
+    ...(unpricedTurns ? { unpricedTurns } : {}),
   };
 }
 

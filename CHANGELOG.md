@@ -38,6 +38,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   why and keeps the answer that came before, and a run limit that does not cover the further model is named with the amount
   that is enough. A COMPARE step keeps its best answer so far when a later model fails, with or without the limit. No migration.
 
+- **A step that asks several models goes on with the model it was at.** When the run is paused, or waits for an approval, between
+  or in the models of a CASCADE or COMPARE step, the step keeps the answers it has and asks only the models that are left; each
+  model is paid once. The record of the step names every model with its own cost, and this holds with and without
+  `PROVIDER_SPEND_CAP`. No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a

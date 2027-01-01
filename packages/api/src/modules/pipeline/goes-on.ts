@@ -4,6 +4,7 @@ import { approvalIdFromPauseError } from "../agent/approval-pause";
 import { steerText, timesInTurns } from "../agent/steer-text";
 import { ownRunStep } from "../run/own-run-step";
 import { askedInLastTurn, ownedWrite } from "../run/run-owner";
+import { readEarlierModels } from "./earlier-models";
 import { buildApprovalPauseMarker, isFreshResumeClaim, readApprovalPauseMarker, readCheckpointMessages, readResumeClaim } from "./approval-resume";
 
 /** The handoff this step goes on under: the row it left is not a leg of it. */
@@ -24,8 +25,10 @@ export type LastAttempt =
   /** The step failed in this round of the run and nobody started the run again since: it stays failed. */
   | { kind: "failed"; rowId: string; reason: string };
 
-/** The messages themselves say whether a turn is in them: a leg can begin with the turns of an earlier one and a counter of zero. */
-const hasTurn = (transcript: unknown): boolean => readCheckpointMessages(transcript)?.some((m) => m.role === "assistant") ?? false;
+/** The messages themselves say whether a turn is in them: a leg can begin with the turns of an earlier one and a counter of zero. The
+ * answer of an earlier model of the step is none of its messages, but a turn that was paid for. */
+const hasTurn = (transcript: unknown): boolean =>
+  (readCheckpointMessages(transcript)?.some((m) => m.role === "assistant") ?? false) || readEarlierModels(transcript) !== null;
 
 /** Same queue job (the id before the `#attempt`): its earlier delivery made the claim. */
 const sameJob = (a: string | undefined, b: string | undefined) => !!a && !!b && a.replace(/#[^#]*$/, "") === b.replace(/#[^#]*$/, "");

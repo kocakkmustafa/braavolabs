@@ -226,6 +226,10 @@ is closed in code, B is a second net only.
   zero or from its checkpoint, where a used turn is refused. When a further model is
   refused or fails, the step fails with that reason and keeps the answer that was
   paid for (`../pipeline/stopped-answer.ts`).
+- **Paused between or in its models** the step goes on with the model it was at. The checkpoint of a further model carries the
+  answers before it (`transcript.earlierModels`, `../pipeline/earlier-models.ts`), with the limits off too, so no finished model is
+  asked and paid again. An answer without a list price is accounted for there: it does not stop the resume, any other such call does.
+  The kept answers belong to one mode; when the agent's mode was changed meanwhile, the step follows the new one.
 - **Ambiguous failures** (`lib/hold-settlement.ts`): an hourly sweep (with
   the cap flag off it looks every hour and sweeps only while a hold is open) settles an open tenant-key hold older than 24 h at its
   own maximum, the pre-call worst case the gateway approved, recorded as
@@ -626,7 +630,8 @@ budgets.
    not metered; with `PROVIDER_SPEND_CAP=true` they stay refused (409).
 6. **Flag-on regressions (fail closed)**: a governed error does not fail over
    to the next link or downgrade to prompt tools; a step with an
-   answered turn of unknown price breaks the settled-prefix check on resume (turns
+   answered turn of unknown price breaks the settled-prefix check on resume (not the finished answer of an
+   earlier model of the step, which the checkpoint carries; turns
    sent while the cap was off do not: the saved checkpoint stands beyond them,
    unless the cap had given a reservation of that same turn back); RUN_LOOP_BUDGET counts only
    priced turns; image content would break the byte bound (text only today);

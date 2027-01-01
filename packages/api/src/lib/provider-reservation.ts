@@ -8,6 +8,7 @@ import { tenantTx } from "./db";
 import { spendStore, type Admission } from "./spend-store";
 import { mayWork, type RerunStand } from "../modules/run/rerun-stand";
 import { loopRefusal, spendStopScope } from "../modules/spend-cap/spend-stop";
+import { unpricedEarlier } from "../modules/pipeline/earlier-models";
 import { samePricedModel, validBound, type CallBound } from "../modules/spend-cap/route-policy";
 
 /** Activity marker: the provider answered a call with another provider or model than approved. */
@@ -19,6 +20,8 @@ export const TURN_WITHOUT_HOLD = "model.turn.local";
 export type SpendLimit = Scope | "step";
 
 export class SpendBlocked extends Error {
+  /** This call was not sent, because its run is not at work any more. The words alone ("forbidden") leave that open. */
+  runOver?: true;
   /**
    * `limit`: set only for a call of a governed step that a limit of the customer does not cover; the step may then go on with a
    * local model (MAL-05), because there the person sees the switch. Every other refusal leaves it out.
@@ -34,9 +37,10 @@ export class SpendWaits extends SpendBlocked {
   constructor(readonly runStatus: "PAUSED" | "WAITING_APPROVAL") { super("the run waits"); }
 }
 
-type Claim = { tenantId: string; runId: string; runStepId: string; companyId?: string; claimStartedAt?: Date };
+type Claim = { tenantId: string; runId: string; runStepId: string; companyId?: string; claimStartedAt?: Date; rerun?: RerunStand };
 
-/** The refusal of a step that may not spend now: `blocked`, unless its run only waits and the step is still this worker's. */
+/** The refusal of a step that may not spend now and has sent nothing: `blocked`, unless its run only waits and the step is still this
+ * worker's. A run that is over is noted on it. */
 async function refusal(claim: Claim, blocked: SpendBlocked): Promise<SpendBlocked> {
   const { tenantId, runId, runStepId: id, companyId, claimStartedAt } = claim;
   try {
@@ -45,10 +49,12 @@ async function refusal(claim: Claim, blocked: SpendBlocked): Promise<SpendBlocke
       const step = await tx.runStep.findFirst({
         where: { id, runId, status: "RUNNING", startedAt: claimStartedAt,
           run: { pipeline: { companyId, company: { tenantId, status: "ACTIVE" } } } },
-        select: { run: { select: { status: true } } },
+        select: { run: { select: { status: true, completedAt: true } } },
       });
       const status = step?.run.status;
-      return !fence?.halted && (status === "PAUSED" || status === "WAITING_APPROVAL") ? new SpendWaits(status) : blocked;
+      if (!fence?.halted && (status === "PAUSED" || status === "WAITING_APPROVAL")) return new SpendWaits(status);
+      if (step && !mayWork(claim.rerun, step.run)) blocked.runOver = true;
+      return blocked;
     }));
   } catch { return blocked; }
 }
@@ -170,7 +176,7 @@ async function settledPrefix(
     const step = await tx.runStep.findFirst({ where: { id: stepId, runId, run: { pipeline: { company: { tenantId } } } }, select: { transcript: true } });
     const saved = (step?.transcript as { turn?: unknown } | null)?.turn;
     // A call of unknown price has no row either, and what it cost is on no other record.
-    if (typeof saved !== "number" || ungoverned >= saved || await unpricedEnded(tx, tenantId, runId, stepId)) return false;
+    if (typeof saved !== "number" || ungoverned >= saved || await unpricedEnded(tx, tenantId, runId, stepId, step?.transcript)) return false;
     if (returned.length) {
       const wentLocal = new Set((await tx.activityLog.findMany({ where: { tenantId, resource: "run", resourceId: runId, action: TURN_WITHOUT_HOLD,
         details: { path: ["runStepId"], equals: stepId } }, select: { details: true } }))
@@ -203,19 +209,20 @@ export async function noteLocalTurn(claim: Claim, turn: number): Promise<void> {
 
 /**
  * A request of unknown price that was answered, or that ended the step. One that failed on the company's key is on record
- * too (`stepContinues`): the loop itself goes on after it with the next send, and so may a resume.
+ * too (`stepContinues`): the loop itself goes on after it with the next send, and so may a resume. An answer of an earlier model
+ * that the checkpoint (`transcript`) carries is not asked for again, so its call is accounted for.
  */
-async function unpricedEnded(tx: Prisma.TransactionClient, tenantId: string, runId: string, stepId: string) {
+async function unpricedEnded(tx: Prisma.TransactionClient, tenantId: string, runId: string, stepId: string, transcript: unknown) {
   const step = { details: { path: ["runStepId"], equals: stepId } };
   const count = (...and: Prisma.ActivityLogWhereInput[]) => tx.activityLog.count({
     where: { tenantId, resource: "run", resourceId: runId, action: "model.cost.unknown", AND: [step, ...and] } });
-  return await count() > await count({ details: { path: ["stepContinues"], equals: true } });
+  return await count() > await count({ details: { path: ["stepContinues"], equals: true } }) + unpricedEarlier(transcript);
 }
 
 // Only a persisted, settled checkpoint of a previous claim can advance
 // the attempt sequence. An old, truncated or modified prompt is not a counter.
 // Turn 0 (paused before the first request) counts only while the step has no hold at all
-// and no request of unknown price on record: such a request is sent without a hold.
+// and no other request of unknown price on record: such a request is sent without a hold.
 export async function resumedTurnBase(scope: {
   tenantId: string; runId: string; runStepId: string; claimStartedAt?: Date; rerun?: RerunStand;
 }) {
@@ -235,7 +242,7 @@ export async function resumedTurnBase(scope: {
     if (!step?.agentId || !mayWork(rerun, step.run) || typeof turn !== "number" || !Number.isSafeInteger(turn) || turn < 0 ||
         !await settledPrefix(tx, { tenantId, runId, stepId, agentId: step.agentId,
           projectId: step.run.pipelineId, companyId: step.run.pipeline.companyId }, turn, claimStartedAt, claimStartedAt) ||
-        (turn === 0 && await unpricedEnded(tx, tenantId, runId, stepId))) {
+        (turn === 0 && await unpricedEnded(tx, tenantId, runId, stepId, step.transcript))) {
       return null;
     }
     return turn;
