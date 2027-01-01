@@ -61,6 +61,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
 
+- **The request log writes the path.** The address of a request, the page it came from and the address an answer sends
+  on to stand in the API's log up to their path; method, status, time and the other fields stay. No migration.
+
 - **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
   that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
 

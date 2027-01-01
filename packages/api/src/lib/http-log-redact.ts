@@ -94,3 +94,26 @@ export const httpLogRedact = {
   paths: [...logRedactPaths, ...httpSpecificPaths],
   censor: "[REDACTED]",
 };
+
+/** An address up to its path: nothing from the first "?" or "#" on. */
+const upToPath = (address: unknown) => address === undefined ? undefined : String(address).replace(/[?#][\s\S]*$/, "");
+
+/** A copy of the headers (the request and the response keep theirs) in which the named ones hold an address up to its path. */
+function addressHeaders(headers: unknown, names: readonly string[]): unknown {
+  if (typeof headers !== "object" || headers === null) return headers;
+  return Object.fromEntries(Object.entries(headers).map(([name, value]) =>
+    [name, names.includes(name.toLowerCase()) ? upToPath(value) : value]));
+}
+
+/**
+ * The request log writes the path. pino-http hands over what its standard serializers made of the request and the
+ * response; every other field stays as it is, and the masks above still apply to the result.
+ */
+export const httpLogSerializers = {
+  req({ query: _query, ...req }: Record<string, unknown>) {
+    return { ...req, url: upToPath(req.url), headers: addressHeaders(req.headers, ["referer", "referrer"]) };
+  },
+  res(res: Record<string, unknown>) {
+    return { ...res, headers: addressHeaders(res.headers, ["location", "content-location"]) };
+  },
+};
