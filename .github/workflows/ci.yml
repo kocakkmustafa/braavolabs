@@ -310,7 +310,7 @@ jobs:
     name: DB Migration Check
     runs-on: ubuntu-latest
     # The two passes over all database tests took 17 to 24 minutes on 2027-01-01.
-    timeout-minutes: 35
+    timeout-minutes: 30
     needs: lint-and-typecheck
     services:
       postgres:
