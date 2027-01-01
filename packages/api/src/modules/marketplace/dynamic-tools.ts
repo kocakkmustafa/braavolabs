@@ -26,7 +26,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { decrypt } from "../../lib/encryption";
-import { isDeniedBeforeSend } from "../../lib/egress-rules";
+import { deniedBeforeSend, isDeniedBeforeSend } from "../../lib/egress-rules";
 import { isMcpRecovery } from "../../lib/mcp-recovery";
 import { callTool, type McpTool } from "../../lib/mcp";
 import { credentialSecrets, scrubSecrets } from "../../lib/mcp-auth";
@@ -37,9 +37,10 @@ import { connectorAad, checkConnectorCallAllowed, isToolInScope, pinAudienceIfUn
 import { logger } from "../../lib/logger";
 import { ensureFreshCredentials, OAuthRefreshError } from "./oauth-refresh";
 import {
-  cappedConnectorCallsEnabled, connectorBill, connectorCallCeilingUsd, connectorReportedCost, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
+  cappedConnectorCallsEnabled, closedWithoutMark, connectorBill, connectorCallCeilingUsd, connectorReportedCost, freeMarkAsked, mcpSpendParityEnabled, pricedConnectorMeta, reportedConnectorCostUsd,
   ungovernedConnectorRefusal,
 } from "./connector-spend";
+import { endFreeMark } from "./free-mark";
 import { connectorSpentUsd, livePrice, readConnectorSpend, recordConnectorCost } from "./connector-spend-store";
 
 const TOOL_PREFIX = "mcp_";
@@ -78,31 +79,38 @@ export function parseConnectorToolName(toolName: string): { slug: string; remote
   return { slug: rest.slice(0, sepIdx), remoteName: rest.slice(sepIdx + 1) };
 }
 
-export async function listConnectorToolsForTenant(tenantId: string): Promise<ToolDefinition[]> {
+/** `unmarked` takes the names of the tools that are left out because their connector has no cap and is not marked as free. */
+export async function listConnectorToolsForTenant(tenantId: string, unmarked: string[] = []): Promise<ToolDefinition[]> {
   const installs = await prisma.tenantConnector.findMany({
     where: { tenantId, isEnabled: true },
     include: { connector: true },
   });
   const tools: ToolDefinition[] = [];
   const parity = mcpSpendParityEnabled();
-  const spend = parity ? await readConnectorSpend(tenantId, installs.map(i => i.id)) : new Map();
+  const spend = parity || freeMarkAsked() ? await readConnectorSpend(tenantId, installs.map(i => i.id)) : new Map();
   for (const install of installs) {
     const installationId = install.profile && install.profile !== "default" ? install.id : undefined;
     // ENT-06: a priced install's tools are governed paid tools (connector-spend.ts); flag off: unchanged.
-    const spentUsd = parity ? connectorSpentUsd(spend, install.id) : 0;
+    const spentUsd = parity || freeMarkAsked() ? connectorSpentUsd(spend, install.id) : 0;
+    const closed = closedWithoutMark(install, spentUsd);
     const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
     // Where the governed paid path does not exist, a priced tool is not offered at all (no card for a call that cannot run).
     // Not offered either once the install's cap is reached (no card for a call the cap check would refuse after its estimate
     // was already reserved).
     if (ceiling !== null && (ungovernedConnectorRefusal() || ceiling <= 0)) continue;
     // An unpriced install that has already spent money (e.g. its auto-cap was cleared by a reinstall) stays off until it is priced.
-    if (parity && ceiling === null && spentUsd > 0) continue;
+    if (parity && ceiling === null && spentUsd > 0 && !closed) continue;
     const price = ceiling === null ? null : livePrice(tenantId, install.id, ceiling);
     const manifest = (install.cachedToolsManifest ?? []) as unknown as McpTool[];
     for (const tool of manifest) {
       // SEC-BRA-03b: out-of-scope tools are never shown to the agent
       // (execution is also refused by checkConnectorCallAllowed).
       if (!isToolInScope(install.scopes, tool.name)) continue;
+      const name = makeConnectorToolName(install.connector.slug, tool.name, installationId);
+      if (closed) {
+        unmarked.push(name);
+        continue;
+      }
       // D-005 (E5/T4): DERIVE the risk meta from the remote tool's name +
       // description instead of the old blanket `low / no-approval`. A remote
       // delete/send/charge tool must NOT slip past the approval gate once it
@@ -110,7 +118,7 @@ export async function listConnectorToolsForTenant(tenantId: string): Promise<Too
       // approval; money verbs → moneyTouching (gated at every autonomy).
       const riskMeta = deriveConnectorToolMeta(tool.name, tool.description, tool.inputSchema);
       tools.push({
-        name: makeConnectorToolName(install.connector.slug, tool.name, installationId),
+        name,
         description:
           `[${install.connector.name}${installationId ? " / " + install.profile : ""}] ${tool.description ?? ""}`.trim().slice(0, 1000),
         inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
@@ -176,7 +184,11 @@ export async function executeMcpTool(
   // failure, after it an unknown outcome, so the executor's spend record settles it like any other paid tool.
   const parity = mcpSpendParityEnabled();
   // Read only where a rule needs it.
-  const spentUsd = parity || install.spendCapUsd ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id]), install.id) : 0;
+  const spentUsd = parity || install.spendCapUsd || freeMarkAsked() ? connectorSpentUsd(await readConnectorSpend(tenantId, [install.id]), install.id) : 0;
+  // Offered before the mark was asked for or taken away. Thrown, so the call reads as failed and not as done; nothing was sent.
+  if (closedWithoutMark(install, spentUsd)) {
+    throw deniedBeforeSend(new AppError(409, `Connector "${connectorSlug}" has no spend cap and is not marked as free; the action was not run`));
+  }
   const ceiling = parity ? connectorCallCeilingUsd(install, spentUsd) : null;
   const priced = ceiling !== null;
   const refuse = (error: string) => (priced ? { status: "FAILED", error } : { error });
@@ -260,6 +272,7 @@ export async function executeMcpTool(
     if (cost > 0) {
       await recordConnectorCost(tenantId, install.id, cost);
       if (parity && !priced) await capUnpricedSpend(tenantId, install.id, connectorSlug, remoteToolName, cost);
+      if (install.markedFree) await endFreeMark(tenantId, install.id, connectorSlug, cost);
     }
     const scrubbed = scrubSecrets(result, secrets) as typeof result;
     if (!priced) return scrubbed;
