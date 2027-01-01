@@ -1,12 +1,10 @@
 name: Newest command line
 
-# CI tests the server with the command line at one fixed commit. This run takes the newest one instead, once a day and when
-# it is started by hand, so that a change on either side that no longer fits the other is seen. It uses no secret, writes no cache and
+# CI tests the server with the command line at one fixed commit. This run takes the newest one instead, when it is started by
+# hand, so that a change on either side that no longer fits the other is seen. It uses no secret, writes no cache and
 # publishes nothing.
 
 on:
-  schedule:
-    - cron: "41 4 * * *"
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -16,7 +14,7 @@ on:
 env:
   NODE_VERSION: "24.22.0"
 
-# A newer push to a pull request replaces its unfinished run. Scheduled runs and runs started by hand are never cancelled.
+# A newer push to a pull request replaces its unfinished run. Runs started by hand are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
