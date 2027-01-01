@@ -70,13 +70,14 @@ function bindsSystemScope(): boolean {
  */
 export function withoutJit(url: string): string {
   const off = "-c%20jit%3Doff";
-  const start = url.indexOf("?");
-  if (start === -1) return `${url}?options=${off}`;
-  const query = url.slice(start + 1);
+  const address = url.trimEnd();
+  const start = address.indexOf("?");
+  if (start === -1) return `${address}?options=${off}`;
+  const query = address.slice(start + 1);
   const withOff = /(^|&)options=/.test(query)
     ? query.replace(/(^|&)(options=[^&]*)/g, `$1$2%20${off}`)
     : `${query}${query ? "&" : ""}options=${off}`;
-  return `${url.slice(0, start)}?${withOff}`;
+  return `${address.slice(0, start)}?${withOff}`;
 }
 
 // Many unit tests mock `env` without a URL; then Prisma reads DATABASE_URL itself.
