@@ -231,6 +231,7 @@ const NOT_PASSED = [
   "MEMORY_IN_PROMPT",
   "MEMORY_ROLE_LIMIT",
   "TEAM_SKILLS",
+  "WEB_CHECKOUT", // no plan is sold on the web; compose passes it when that is decided, and then the name moves into API_FLAGS
   "OUTBOUND_EMAIL_ENABLED",
   "OUTREACH_SEQUENCES_ENABLED",
   "VOICE_AGENT_ENABLED",

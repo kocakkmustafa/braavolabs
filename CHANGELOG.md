@@ -62,12 +62,20 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   the end is confirmed, also for a customer of the workspace that was never recorded. `DELETE /users/me` also answers `subscriptionCancellation` (`NONE`, `ENDED`,
   `PENDING`). One migration. See `docs/runbooks/subscription-end.md`.
 
+- **German says “du”.** The German version of the web addresses you with “du” outside the legal texts, and a test
+  keeps it so, for the mails and notifications of the server too. No migration.
+
 - **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
 
 - **The request log writes the path.** The address of a request, the page it came from and the address an answer sends
   on to stand in the API's log up to their path; method, status, time and the other fields stay. No migration.
+
+- **Web checkout has a switch.** `POST /billing/checkout` sells a plan only while `WEB_CHECKOUT` is `true`. OFF by
+  default: it answers `409 WEB_CHECKOUT_OFF` and creates nothing at the payment provider. The customer portal, the
+  payment notices and existing web subscriptions do not depend on it. The box that says where a plan is bought links
+  to the pricing page for a signed-in person too. No migration.
 
 - **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
   that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
