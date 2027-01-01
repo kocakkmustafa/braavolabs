@@ -16,7 +16,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import pinoHttp from "pino-http";
-import { httpLogRedact } from "./lib/http-log-redact";
+import { httpLogRedact, httpLogSerializers } from "./lib/http-log-redact";
 import { env } from "./config/env";
 import { createCorsOptions } from "./lib/cors";
 import { generationCallerGate } from "./modules/media/generation-caller";
@@ -224,6 +224,8 @@ app.use(pinoHttp({
   // serializer or customProps ever adds the body. Headers (authorization,
   // cookies, signatures) are the live risk. See lib/http-log-redact.ts.
   redact: httpLogRedact,
+  // Addresses are written up to their path.
+  serializers: httpLogSerializers,
 }));
 
 // Webhook routers MUST be mounted BEFORE the global JSON parser. They sign
