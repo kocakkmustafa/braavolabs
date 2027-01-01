@@ -419,6 +419,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     expect(await send(p, older, await signWords(p, (await previewV2(p, older)).body))).toEqual(denied);
     const newer = (await publishV2(p, draft("A newer computer"), older)).body.approvalId;
     expect([await version(newer, true), await version(newer, false)]).toEqual([v2, "artifact-review.v1"]);
+    expect(await call("preview", { approvalId: newer, version: "artifact-review.v3" }, p, p.phone.handle)).toEqual(denied);
     const { body } = await previewV2(p, newer);
     expect({ ...body, version: "artifact-review.v1" }).toEqual((await call("preview", { approvalId: newer }, p, p.phone.handle)).body);
     // Without words: signed, received and read back as version 1, also between two that know version 2.
@@ -429,7 +430,6 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     const yes = (await publishV2(p, draft("Approved"))).body.approvalId;
     expect((await send(p, yes, await sign(p, (await previewV2(p, yes)).body, "APPROVED"))).status).toBe(200);
     expect((await outcomeV2(p, yes)).body).toMatchObject({ version: "artifact-review.v1", decision: "APPROVED" });
-    expect((await call("preview", { approvalId: newer, version: "artifact-review.v3" }, p, p.phone.handle))).toEqual(denied);
   });
 
   it("refuses words that are not the signed ones, with an approval, too long or unshowable, and leaves the review open", async () => {
@@ -443,6 +443,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     const bad: [string, object][] = [
       ["changed words", { ...good, words: words + "." }],
       ["a changed digest", { ...good, words: "other", envelope: { ...good.envelope, payload: { ...good.envelope.payload, wordsDigest: sha("other") } } }],
+      ["words that were not signed", await signWords(p, preview, words, {}, "other")],
       ["no words", { ...good, words: undefined }],
       ["an approval", { ...good, decision: "APPROVED" }],
       ["an approval signed as one", { ...(await sign(p, preview, "APPROVED")), version: v2, words }],

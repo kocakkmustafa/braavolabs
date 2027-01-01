@@ -172,10 +172,11 @@ export function artifactReview(
     });
   }
 
+  // `words` were looked at by the route (reviewWords). Their protocol signs nothing but a rejection.
   async function decide(id: string, decision: Decision["decision"], envelope: unknown,
     confirmed: { complete: true; revision: string; digest: string }, words?: string) {
     const withWords = words !== undefined;
-    if (withWords && (!reviewWordsEnabled() || decision !== "REJECTED" || !reviewWords.safeParse(words).success)) return null;
+    if (withWords && !reviewWordsEnabled()) return null;
     const signed = withWords ? { wordsDigest: createHash("sha256").update(words, "utf8").digest("hex") } : {};
     return locked(async (tx, now, key, row) => {
       if (!row?.reviewedAt || row.id !== id || row.expiresAt <= now) return null;

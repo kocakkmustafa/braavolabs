@@ -42,6 +42,8 @@ SELECT is(pg_temp.draft(2, ', takes_words, words', ', true, ''early'''), 'ERR:P0
 SELECT is(pg_temp.draft(2, ', takes_words, words_digest', format(', true, %L', repeat('a', 64))), 'ERR:P0001', 'nor with a digest of words');
 SELECT is(pg_temp.draft(2, ', takes_words', ', true'), 'ok', 'it says that its computer takes them');
 SELECT is(pg_temp.o('update artifact_drafts set takes_words = false where aborted_at is null'), 'ERR:P0001', 'that never changes');
+SELECT is(pg_temp.o('update artifact_drafts set takes_words = false, aborted_at = now(), cleared_text = null where aborted_at is null'), 'ERR:P0001', 'not with its end either');
+SELECT is(pg_temp.o('update artifact_drafts set cleared_text = ''other'' where aborted_at is null'), 'ERR:P0001', 'nor does its text');
 SELECT is(pg_temp.close(2, 'no'), 'ERR:P0001', 'no words before the decision');
 SELECT is(pg_temp.decided(2, 'APPROVED'), 'ok', 'an approval');
 SELECT is(pg_temp.close(2, 'yes'), 'ERR:P0001', 'no words with an approval');
@@ -56,6 +58,7 @@ SELECT is(pg_temp.o('update artifact_drafts set aborted_at = now(), cleared_text
 SELECT is(pg_temp.draft(4, ', takes_words', ', true'), 'ok', 'the next draft');
 SELECT is(pg_temp.decided(4, 'REJECTED'), 'ok', 'rejected');
 SELECT is(pg_temp.close(4, 'split it', pg_temp.sha('other')), 'ERR:P0001', 'words that are not the signed ones are refused');
+SELECT is(pg_temp.close(4, NULL, pg_temp.sha('split it')), 'ERR:P0001', 'nor their digest alone');
 SELECT is(pg_temp.close(4, E' \n'), 'ERR:P0001', 'blank words too');
 SELECT is(pg_temp.close(4, repeat('ğ', 1001)), 'ERR:23514', 'and more than 1000 characters');
 SELECT is(pg_temp.close(4, repeat('ğ', 1000)), 'ok', '1000 are stored, with the rejection');

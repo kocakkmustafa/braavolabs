@@ -47,11 +47,12 @@ BEGIN
     RAISE EXCEPTION 'immutable artifact draft';
   END IF;
   IF NEW.words IS NOT NULL OR NEW.words_digest IS NOT NULL THEN
-    -- Only with the rejection of exactly this revision, which the same transaction wrote.
+    -- Only with the rejection of exactly this revision, which the same transaction wrote. One without the other is refused too:
+    -- the digest of no words is NULL.
     PERFORM 1 FROM public.artifact_reviews r
       WHERE r.revision = NEW.revision::text AND r.tenant_id = NEW.tenant_id AND r.user_id = NEW.user_id
         AND r.run_id = NEW.run_id AND r.decision = 'REJECTED';
-    IF NOT FOUND OR NOT NEW.takes_words OR NEW.words IS NULL OR NEW.words !~ '[^[:space:]]'
+    IF NOT FOUND OR NOT NEW.takes_words OR NEW.words !~ '[^[:space:]]'
        OR NEW.words_digest IS DISTINCT FROM encode(sha256(convert_to(NEW.words, 'UTF8')), 'hex') THEN
       RAISE EXCEPTION 'invalid artifact words';
     END IF;
