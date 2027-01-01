@@ -799,6 +799,10 @@
       "viaSource": "· 通过 {source}",
       "planUnavailable": "暂时无法显示您的套餐。",
       "stripeBlocked": "无法显示订阅详情：此服务器的出站连接规则阻止了对 Stripe 的请求。您的订阅本身没有变化。",
+      "paymentFailed": "上次付款未成功。请在购买套餐的地方检查付款方式。",
+      "paymentBoughtAt": "通过 {source} 购买。",
+      "paymentReturns": "付款成功之前没有生效的套餐。付款成功后套餐会恢复。",
+      "noActivePlan": "没有生效的套餐",
       "portalUnavailable": "账单门户暂时无法使用，请稍后再试。",
       "manageBilling": "管理账单",
       "meterRuns": "本月运行次数",
@@ -1397,6 +1401,15 @@
         "account_closed": "该工作区当时没有有效的账户。",
         "unknown": "没有记录原因。"
       }
+    },
+    "firstRun": {
+      "title": "您的首次运行",
+      "body": "还没有运行过任何内容。启动一次 {workspace} 中的“{pipeline}”，看看结果如何。",
+      "noInstruction": "尚无指令：{names}。您仍然可以启动；没有指令时，只能依据角色和任务行事。",
+      "start": "启动首次运行",
+      "starting": "正在启动…",
+      "steps": "已完成 {done}/{total}",
+      "unread": "暂时无法读取此次运行。"
     },
     "companyNew": {
       "errDescribe": "请先描述您的公司构想再继续。",

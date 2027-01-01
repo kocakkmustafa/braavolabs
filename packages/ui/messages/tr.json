@@ -799,6 +799,10 @@
       "viaSource": "· {source} üzerinden",
       "planUnavailable": "Planınız şu anda gösterilemiyor.",
       "stripeBlocked": "Abonelik ayrıntıları gösterilemiyor: bu sunucunun giden bağlantı kuralları Stripe isteğini engelledi. Aboneliğinizde bir değişiklik olmadı.",
+      "paymentFailed": "Son ödeme alınamadı. Planın satın alındığı yerdeki ödeme yöntemini kontrol et.",
+      "paymentBoughtAt": "{source} üzerinden satın alındı.",
+      "paymentReturns": "Ödeme alınana kadar etkin bir plan yok. Alınınca plan geri gelir.",
+      "noActivePlan": "Etkin plan yok",
       "portalUnavailable": "Faturalandırma portalı şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
       "manageBilling": "Faturalamayı Yönet",
       "meterRuns": "Bu Ayki Çalıştırmalar",
@@ -1397,6 +1401,15 @@
         "account_closed": "Çalışma alanında açık hesap yoktu.",
         "unknown": "Neden kaydedilmemiş."
       }
+    },
+    "firstRun": {
+      "title": "İlk çalıştırman",
+      "body": "Henüz hiçbir şey çalışmadı. {workspace} içindeki “{pipeline}” iş akışını bir kez başlat ve ne çıkacağını gör.",
+      "noInstruction": "Henüz talimatı yok: {names}. Yine de başlatabilirsin; talimat yoksa ne yapılacağını yalnızca rol ve görev belirler.",
+      "start": "İlk çalıştırmayı başlat",
+      "starting": "Başlatılıyor…",
+      "steps": "{total} adımdan {done} tanesi bitti",
+      "unread": "Çalıştırma şu anda okunamadı."
     },
     "companyNew": {
       "errDescribe": "Devam etmeden önce lütfen şirket fikrinizi açıklayın.",

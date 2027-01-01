@@ -799,6 +799,10 @@
       "viaSource": "· {source}経由",
       "planUnavailable": "現在、プランを表示できません。",
       "stripeBlocked": "サブスクリプションの詳細を表示できません。このサーバーの外部接続ルールにより、Stripe へのリクエストがブロックされました。サブスクリプション自体に変更はありません。",
+      "paymentFailed": "前回のお支払いが完了しませんでした。プランを購入した場所でお支払い方法をご確認ください。",
+      "paymentBoughtAt": "{source}で購入。",
+      "paymentReturns": "お支払いが完了するまで、有効なプランはありません。完了するとプランが戻ります。",
+      "noActivePlan": "有効なプランなし",
       "portalUnavailable": "現在、お支払いポータルをご利用いただけません。しばらくしてからもう一度お試しください。",
       "manageBilling": "お支払いを管理",
       "meterRuns": "今月の実行数",
@@ -1397,6 +1401,15 @@
         "account_closed": "ワークスペースに有効なアカウントがありませんでした。",
         "unknown": "理由は記録されていません。"
       }
+    },
+    "firstRun": {
+      "title": "最初の実行",
+      "body": "まだ何も実行されていません。{workspace}の「{pipeline}」を一度開始して、結果を確かめましょう。",
+      "noInstruction": "指示がまだありません: {names}。このまま開始することもできます。指示がない場合は、役割とタスクだけが手がかりになります。",
+      "start": "最初の実行を開始",
+      "starting": "開始しています…",
+      "steps": "{total} 件中 {done} 件完了",
+      "unread": "現在、実行を読み取れませんでした。"
     },
     "companyNew": {
       "errDescribe": "企業のアイデアを説明してから進んでください。",

@@ -156,6 +156,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
 
+- **A failed payment and the first run are said on the web.** The billing page and the billing settings say that the last
+  payment did not go through, where the plan was bought and, while the plan is off, that it comes back with the payment;
+  the app is not offered for a second plan meanwhile. The end of onboarding and of the company wizard offers the first
+  run, names the agents of that run that have no instruction yet (it can be started all the same) and then shows its
+  state, finished steps and cost, or Unknown. Starting asks for the cost limit as everywhere else. No migration.
+
 - **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
   with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for

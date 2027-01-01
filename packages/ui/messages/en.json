@@ -799,6 +799,10 @@
       "viaSource": "· via {source}",
       "planUnavailable": "Your plan can't be shown right now.",
       "stripeBlocked": "Subscription details can't be shown: this server's outbound rules blocked the request to Stripe. Your subscription itself has not changed.",
+      "paymentFailed": "The last payment did not go through. Check the payment method where the plan was bought.",
+      "paymentBoughtAt": "Bought through {source}.",
+      "paymentReturns": "No plan is active until the payment goes through. Then it comes back.",
+      "noActivePlan": "No active plan",
       "portalUnavailable": "Billing portal is unavailable right now. Please try again later.",
       "manageBilling": "Manage Billing",
       "meterRuns": "Runs This Month",
@@ -1397,6 +1401,15 @@
         "account_closed": "The workspace had no open account.",
         "unknown": "No reason was recorded."
       }
+    },
+    "firstRun": {
+      "title": "Your first run",
+      "body": "Nothing has run yet. Start “{pipeline}” in {workspace} once and see what comes back.",
+      "noInstruction": "No instruction yet: {names}. You can start anyway; without one, only the role and the task say what to do.",
+      "start": "Start the first run",
+      "starting": "Starting…",
+      "steps": "{done} of {total} finished",
+      "unread": "The run could not be read just now."
     },
     "companyNew": {
       "errDescribe": "Please describe your company idea before continuing.",
