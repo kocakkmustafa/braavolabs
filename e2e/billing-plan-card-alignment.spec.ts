@@ -87,6 +87,29 @@ test("no subscription: plan card + Subscribe-in-the-app box share the left colum
   await shot(page, testInfo, "billing-abonesiz-1280");
 });
 
+for (const [locale, label] of [["en", "Pricing"], ["tr", "Fiyatlandırma"], ["ar", "الأسعار"]] as const) {
+  test(`no subscription (${locale}): the page says where a plan is bought, links to the pricing page and offers no payment`, async ({ page }, testInfo) => {
+    await stub(page, "none");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: locale, url: UI }]);
+    await page.setViewportSize(PHONE);
+    const asked: string[] = [];
+    page.on("request", (r) => asked.push(new URL(r.url()).pathname));
+    await page.goto(`${UI}/billing`);
+    const box = page.getByTestId("app-subscribe-box");
+    await expect(box).toContainText("App Store");
+    await expect(box.getByRole("button")).toHaveCount(0);
+    await expect(page.getByText("Stripe")).toHaveCount(0);
+    await box.scrollIntoViewIfNeeded();
+    await expectNoSidewaysScroll(page, locale);
+    await shot(page, testInfo, `billing-where-to-buy-${locale}-390`);
+    const price = (await box.textContent())!.match(/\d+[.,]\d\d/)![0];
+    await box.getByRole("link", { name: label, exact: true }).click();
+    await expect(page).toHaveURL(/\/pricing$/);
+    await expect(page.getByTestId("app-subscribe-box")).toContainText(price);
+    expect(asked.filter((path) => path.includes("/billing/checkout"))).toEqual([]);
+  });
+}
+
 /** Attach a screenshot to the report; with E2E_SHOT_DIR set it is also written there under a stable name (for the human review). */
 async function shot(page: Page, testInfo: import("@playwright/test").TestInfo, name: string) {
   const body = await page.screenshot();

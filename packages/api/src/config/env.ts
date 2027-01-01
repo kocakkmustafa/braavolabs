@@ -80,6 +80,9 @@ const envShape = z.object({
   STRIPE_BUSINESS_YEARLY_PRICE_ID: z.string().optional(),
   STRIPE_ENTERPRISE_PRICE_ID: z.string().optional(),
   STRIPE_ENTERPRISE_YEARLY_PRICE_ID: z.string().optional(),
+  // Only "true" lets POST /billing/checkout sell a plan (modules/billing/router.ts). Default OFF; read from process.env per
+  // request, declared here so a mistyped value stops the boot.
+  WEB_CHECKOUT: z.enum(["true", "false", ""]).optional(),
   // Number of trusted reverse-proxy hops between the client and Express.
   //   0 → no proxy (dev)
   //   1 → nginx only (prod default)

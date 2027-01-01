@@ -47,6 +47,12 @@ describe("env parse (zod 4)", () => {
     for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ EGRESS_RULES_ENFORCE: bad })).rejects.toThrow();
   });
 
+  it("accepts only true, false or empty for WEB_CHECKOUT; not set is off", async () => {
+    expect((await loadEnv({})).WEB_CHECKOUT).toBeUndefined();
+    for (const WEB_CHECKOUT of ["true", "false", ""]) expect((await loadEnv({ WEB_CHECKOUT })).WEB_CHECKOUT).toBe(WEB_CHECKOUT);
+    for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ WEB_CHECKOUT: bad })).rejects.toThrow();
+  });
+
   it("does not start with Team seats on and no date for purchases without a seat number (EK4-04)", async () => {
     const day = { TEAM_SINGLE_SEAT_SINCE: "2027-01-15" };
     await expect(loadEnv({ TEAM_SEATS: "true", TEAM_SINGLE_SEAT_SINCE: "" })).rejects.toThrow(/TEAM_SINGLE_SEAT_SINCE/);

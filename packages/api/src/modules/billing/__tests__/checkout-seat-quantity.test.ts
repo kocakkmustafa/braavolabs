@@ -110,6 +110,7 @@ async function invoke(body: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+  vi.stubEnv("WEB_CHECKOUT", "true");
   vi.clearAllMocks();
   db.tenantFindUnique.mockResolvedValue({
     id: "tenant-1",

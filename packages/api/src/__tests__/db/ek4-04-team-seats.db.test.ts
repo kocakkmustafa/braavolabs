@@ -163,6 +163,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("EK4-04 Team seats, whole path (Postgre
   }, 120_000);
   beforeEach(() => {
     vi.stubEnv("TEAM_SEATS", "true");
+    vi.stubEnv("WEB_CHECKOUT", "true");
     vi.stubEnv("TEAM_SEAT_MONTHLY_USD", "");
     vi.stubEnv("TEAM_SINGLE_SEAT_SINCE", "");
     vi.stubEnv("TEAM_SEATS_REVIEW_TENANTS", "");

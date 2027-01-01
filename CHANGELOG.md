@@ -69,6 +69,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **The request log writes the path.** The address of a request, the page it came from and the address an answer sends
   on to stand in the API's log up to their path; method, status, time and the other fields stay. No migration.
 
+- **Web checkout has a switch.** `POST /billing/checkout` sells a plan only while `WEB_CHECKOUT` is `true`. OFF by
+  default: it answers `409 WEB_CHECKOUT_OFF` and creates nothing at the payment provider. The customer portal, the
+  payment notices and existing web subscriptions do not depend on it. The box that says where a plan is bought links
+  to the pricing page for a signed-in person too. No migration.
+
 - **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
   that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
 
