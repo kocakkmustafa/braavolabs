@@ -817,6 +817,9 @@ export const api = {
     apiFetch<any>(`/companies/${companyId}/agents`, { method: "POST", body: JSON.stringify(data), token }),
   updateAgent: (token: string, companyId: string, agentId: string, data: Record<string, unknown>) =>
     apiFetch<any>(`/companies/${companyId}/agents/${agentId}`, { method: "PATCH", body: JSON.stringify(data), token }),
+  /** KOD-10: the models that may read finished results; 404 while the server switch is off. */
+  secondReaders: (token: string, companyId: string) =>
+    apiFetch<{ models: import("./second-read").ReaderModel[] }>(`/companies/${companyId}/second-readers`, { token }),
   deleteAgent: (token: string, companyId: string, agentId: string) =>
     apiFetch<{ success: boolean }>(`/companies/${companyId}/agents/${agentId}`, { method: "DELETE", token }),
   // BRA-UX-05g — "Taslak → Oluştur" (BRA-UX-API-03). Taslak ucu KAYIT YAZMAZ; confirm taslağı kaydeder (LLM çağrısı yok).

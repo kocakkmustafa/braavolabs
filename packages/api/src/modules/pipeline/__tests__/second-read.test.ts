@@ -10,7 +10,8 @@ vi.mock("../../spend-cap/run-cost-consent", () => ({ costConsentRefusal: async (
 import { HandoffInterrupt } from "../../agent/claude";
 import { ResumeClaimError } from "../../agent/resume-claim";
 import { SpendBlocked } from "../../../lib/provider-reservation";
-import { delegatedReading, parseVerdict, readResult, stepWithReading, type ReadInput } from "../second-read";
+import { parseVerdict, readResult, type ReadInput } from "../second-read";
+import { delegatedReading, stepWithReading } from "../second-read-view";
 import { keepReader, linkFor, onlyReader, readerOf, sameModel, withoutReader } from "../second-read-choice";
 
 const link = (provider: string, model: string) => ({ provider, source: "byok-fallback", config: { provider, model } });

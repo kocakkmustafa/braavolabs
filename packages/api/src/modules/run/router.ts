@@ -48,7 +48,7 @@ import { isStepApprovalGateEnabled, resolveStepByIdentity, stepRequiresApproval 
 import { isOrderedReviewGateEnabled } from "../pipeline/ordered-review";
 import { hasOrderedReview } from "../pipeline/ordered-review-signer";
 import { milestoneWaitedFor } from "../pipeline/milestone-park";
-import { runReadings, stepWithReading } from "../pipeline/second-read";
+import { runReadings, stepWithReading } from "../pipeline/second-read-view";
 import { onlyReader } from "../pipeline/second-read-choice";
 import { STAGE_NOT_APPROVED, stageNeedsApproval } from "../pipeline/stage-approval";
 import { transitionRun, isJobStateDualWriteEnabled, currentJobState, type TransitionOutcome } from "./transition";

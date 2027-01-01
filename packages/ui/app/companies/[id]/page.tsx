@@ -30,6 +30,7 @@ import CompanySummaryCard from "../../../components/companies/CompanySummaryCard
 import AgentMemory from "../../../components/memory/AgentMemory";
 import PausedSequences from "../../../components/outreach/PausedSequences";
 import DraftPreview from "../../../components/agents/DraftPreview";
+import AgentReader from "../../../components/agents/AgentReader";
 import { canSendAgain, classifyAgentFailure, mayBeSaved, parseConfirmResponse, parseDraftResponse, type DraftResult } from "../../../lib/ux-agents/agents";
 import PilotEntryCard from "../../../components/companies/PilotEntryCard";
 import { captureAuthSession, isAuthSessionCurrent, useAppStore } from "../../../lib/store";
@@ -699,6 +700,10 @@ export default function CompanyDetailPage() {
                           {t("app.autonomy.moneyNote")}
                         </p>
                       </div>
+                      {company.secondRead && (
+                        <AgentReader companyId={company.id} agent={a}
+                          onSaved={(modelModeConfig) => setCompany((c: any) => c ? { ...c, agents: c.agents?.map((one: any) => (one.id === a.id ? { ...one, modelModeConfig } : one)) } : c)} />
+                      )}
                     </div>
                   )}
                 </div>

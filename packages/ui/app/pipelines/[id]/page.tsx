@@ -38,6 +38,8 @@ import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
 import { ReviewersPill, StepReviewers } from "../../../components/pipelines/StepReviewers";
 import { reviewerFailureKey, type ReviewerChoice } from "../../../lib/step-reviewers";
+import { ReaderFields, ReaderPill } from "../../../components/pipelines/SecondReader";
+import { readerFailureKey, readerIn, setReader, type ReaderModel } from "../../../lib/second-read";
 import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "../../../lib/stage-gates";
 
 // React Flow measures the DOM, so load the canvas client-only — never during
@@ -97,6 +99,8 @@ interface PipelineDetail {
   stageGates?: boolean;
   /** EKP-08: the server runs steps with named reviewers; absent while its switch is off. */
   stepReviewers?: boolean;
+  /** KOD-10: this server lets a second model read the finished steps. */
+  secondRead?: boolean;
   /** EKP-08: sent back with the steps, so that an older copy does not remove what somebody saved since. */
   stepsRevision?: string;
   /** KOD-02: a job for the person's own computer: only the phone starts it. Absent while the server switch is off. */
@@ -156,6 +160,8 @@ export default function PipelineDetailPage() {
   /** EKP-08: undefined while it loads, null when it could not be read. */
   const [reviewers, setReviewers] = useState<ReviewerChoice | null | undefined>(undefined);
   const reviewersAsked = useRef(0);
+  /** KOD-10: the models that may read a finished step; undefined while it loads, null when it could not be read. */
+  const [readers, setReaders] = useState<ReaderModel[] | null | undefined>(undefined);
   const stepsRead = useRef<string | undefined>(undefined);
   const [savingSteps, setSavingSteps] = useState(false);
   const [stepsErr, setStepsErr] = useState<string | null>(null);
@@ -204,8 +210,10 @@ export default function PipelineDetailPage() {
     return () => { cancelled = true; };
   }, [token, pipelineId, pipeline?.steps?.length, pipeline?.pipelineType]);
 
-  /** EKP-08: a refusal about the reviewers says what to do; everything else as before. */
+  /** EKP-08, KOD-10: a refusal about the reviewers or the second model says what to do; everything else as before. */
   const failureText = (e: unknown, fallback: string) => {
+    const reader = readerFailureKey(e);
+    if (reader) return t(`app.secondRead.error.${reader}`);
     const key = reviewerFailureKey(e);
     return key ? t(`app.pipelineDetail.reviewers.${key}`) : describeFailure(e, fallback);
   };
@@ -271,6 +279,10 @@ export default function PipelineDetailPage() {
       api.pipelineReviewers(token, pipelineId).then(take, () => take(null));
     }
     const companyId = pipeline.company?.id;
+    if (pipeline.secondRead && companyId) {
+      setReaders(undefined);
+      api.secondReaders(token, companyId).then((answer) => setReaders(answer.models), () => setReaders(null));
+    }
     if (companyId) {
       try { setAgents(await api.listAgents(token, companyId)); } catch { setAgents([]); }
     }
@@ -860,6 +872,7 @@ export default function PipelineDetailPage() {
                       </button>
                       {pipeline.stageGates && <StageGateFields draft={stepDraft} index={i} onChange={setStepDraft} />}
                       {pipeline.stepReviewers && <StepReviewers draft={stepDraft} index={i} choice={reviewers} onChange={setStepDraft} />}
+                      {pipeline.secondRead && <ReaderFields value={readerIn(s.config)} models={readers} none={t("app.secondRead.choice.fromAgent")} onChange={(next) => setStepDraft((d) => setReader(d, i, next))} />}
                     </div>
                   ))}
                 </fieldset>
@@ -1025,13 +1038,13 @@ export default function PipelineDetailPage() {
                               }}
                             >
                               {stage.steps.map((s, j) => (
-                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
+                                <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} reader={pipeline.secondRead} />
                               ))}
                             </div>
                           )}
 
                           {!parallel && stage.steps.map((s, j) => (
-                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} />
+                            <StepRow key={`${stage.order}-${j}`} step={s} gates={pipeline.stageGates} reviewers={pipeline.stepReviewers} reader={pipeline.secondRead} />
                           ))}
                         </li>
                       );
@@ -1515,7 +1528,7 @@ function RevisionHistoryModal({
 }
 
 /** Single step row used in the sequential stage list. */
-function StepRow({ step, gates, reviewers }: { step: PipelineStep; gates?: boolean; reviewers?: boolean }) {
+function StepRow({ step, gates, reviewers, reader }: { step: PipelineStep; gates?: boolean; reviewers?: boolean; reader?: boolean }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 4 }}>
       <span
@@ -1539,6 +1552,7 @@ function StepRow({ step, gates, reviewers }: { step: PipelineStep; gates?: boole
       </div>
       {gates && hasGate(step.config, "milestone") && <GatePill kind="milestone" />}
       {reviewers && <ReviewersPill config={step.config} />}
+      {reader && <ReaderPill config={step.config} />}
     </div>
   );
 }

@@ -2192,6 +2192,53 @@
       "srSummary": "{title}. File: {files}. Tes: {tests}.",
       "stale": "Gagal memperbarui; menampilkan data terakhir yang diketahui."
     },
+    "secondRead": {
+      "ok": "Model kedua: baik",
+      "risky": "Model kedua: berisiko",
+      "notRead": "Model kedua: tidak dibaca",
+      "by": "Dibaca oleh {model}",
+      "opinion": "Ini pendapat model kedua. Pendapat ini tidak membuktikan dan tidak menyetujui apa pun.",
+      "why": {
+        "no_room": "Batas eksekusi tidak menyisakan ruang untuk panggilan ini.",
+        "price_unknown": "Harga model ini tidak diketahui, sehingga batas tidak dapat mencakup panggilan ini.",
+        "not_allowed": "Aturan langkah atau tim ini tidak mengizinkan panggilan ini.",
+        "no_model": "Tidak ada penyedia terhubung yang menyediakan model ini.",
+        "same_model": "Model ini sendiri yang menulis hasilnya.",
+        "stays_local": "Hasil dibuat di komputer Anda sendiri dan tidak dikirim ke penyedia.",
+        "no_text": "Langkah ini tidak memiliki teks untuk dibaca.",
+        "too_long": "Hasilnya terlalu panjang untuk dibaca sekaligus.",
+        "run_stopped": "Eksekusi dihentikan atau dijeda sebelum hasilnya dibaca.",
+        "no_answer": "Model tidak memberi jawaban.",
+        "unreadable": "Jawabannya tidak dalam bentuk yang disepakati.",
+        "interrupted": "Pembacaan terputus. Tidak ada pembayaran kedua.",
+        "delegated": "Seorang manajer memberikan tugas ini kepada agen. Hasil seperti ini belum dibaca.",
+        "other": "Hasilnya tidak dibaca."
+      },
+      "run": {
+        "risky": "Model kedua merasa ragu. Langkah selesai yang dinilainya berisiko: {count}",
+        "waits": "Dijeda: model kedua menilai sebuah langkah yang selesai berisiko. Baca alasannya di samping langkah, lalu lanjutkan atau hentikan eksekusi."
+      },
+      "choice": {
+        "label": "Model kedua yang membaca hasil",
+        "fromAgent": "Seperti yang diatur pada agen",
+        "none": "Tanpa model kedua",
+        "wait": "Jika jawabannya “berisiko”, eksekusi menunggu saya",
+        "note": "Setelah sebuah langkah selesai, model ini menerima tugas dan hasilnya lalu menjawab “baik” atau “berisiko” beserta alasannya. Ini satu panggilan berbayar tambahan dalam batas eksekusi. Model hanya melihat teks, bukan file atau tindakan. Jawabannya adalah pendapat, bukan bukti dan bukan persetujuan.",
+        "empty": "Belum ada model yang dapat dipilih. Hubungkan penyedia di pengaturan terlebih dahulu.",
+        "loadFailed": "Daftar model tidak dapat dimuat. Muat ulang halaman dan coba lagi.",
+        "unpriced": "{model} (harga tidak diketahui)",
+        "pill": "Model kedua: {model}",
+        "saved": "Model kedua telah disimpan."
+      },
+      "error": {
+        "same": "Model kedua adalah model yang mengerjakan tugasnya. Pilih yang lain.",
+        "notServed": "Tidak ada penyedia terhubung yang menyediakan model kedua. Pilih yang lain.",
+        "invalid": "Nama model kedua tidak dapat digunakan. Pilih satu dari daftar.",
+        "step": "Model kedua tidak dapat membaca langkah ini: langkah ini memiliki peninjau, berjalan di komputer, atau termasuk alur kerja yang dipimpin manajer. Hapus model kedua.",
+        "notAllowed": "Aturan tim tidak mengizinkan model kedua ini. Pilih yang lain.",
+        "forbidden": "Hanya administrator yang boleh memilih model kedua."
+      }
+    },
     "agents": {
       "title": "Agen",
       "new": "Agen baru",

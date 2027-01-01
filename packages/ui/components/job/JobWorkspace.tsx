@@ -21,10 +21,11 @@ import ComputerSteps from "../runs/ComputerSteps";
 import KeptMedia from "../runs/KeptMedia";
 import RunPlace from "../RunPlace";
 import { WaitingForLine } from "../pipelines/StageGates";
+import { SecondReadRun } from "../runs/SecondRead";
 import RunMemoryAsk, { RunMemorySign } from "../memory/RunMemoryAsk";
 import JobModes, { type JobAct } from "./JobModes";
 
-type Load = { status: "loading" } | { status: "error" } | { status: "notFound" } | { status: "ready"; run: InboxRun; answer: object; costConsent?: unknown; waitingFor?: unknown };
+type Load = { status: "loading" } | { status: "error" } | { status: "notFound" } | { status: "ready"; run: InboxRun; answer: object; costConsent?: unknown; waitingFor?: unknown; secondRead?: unknown };
 const POLL_MS = 10_000;
 const muted = { color: "var(--color-on-surface-variant)", fontSize: 13 } as const;
 const btn = {
@@ -55,7 +56,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
       const raw = await api.getRun(token, runId);
       const run = toJobRun(raw);
       if (my !== seq.current) return;
-      if (run) { readyFor.current = run.id; setLoad({ status: "ready", run, answer: raw, costConsent: raw?.costConsent, waitingFor: raw?.waitingFor }); }
+      if (run) { readyFor.current = run.id; setLoad({ status: "ready", run, answer: raw, costConsent: raw?.costConsent, waitingFor: raw?.waitingFor, secondRead: raw?.secondRead }); }
       else if (!silent) setLoad({ status: "notFound" });
     } catch (e) {
       if (my !== seq.current) return;
@@ -128,6 +129,7 @@ export default function JobWorkspace({ codeChange = false }: { codeChange?: bool
             {load.status === "ready" && <RunPlace run={load.answer} detail />}
             {load.status === "ready" && <RunCostConsentLine value={load.costConsent} />}
             {load.status === "ready" && <WaitingForLine value={load.waitingFor} />}
+            {load.status === "ready" && <SecondReadRun value={load.secondRead} status={load.run.status} />}
           </header>
           <JobModes codeChange={codeChange} codeHeadingLevel={2} run={run} token={token} t={t} locale={locale} rtl={rtl} busy={busy} message={message} onAction={(a) => void act(a)} onSteer={steer}
             extraLinks={<Link href={`/runs/${encodeURIComponent(run.id)}?view=classic`} style={{ ...muted, alignSelf: "center", textDecoration: "underline" }}>{t("app.workspace.classic")}</Link>} />

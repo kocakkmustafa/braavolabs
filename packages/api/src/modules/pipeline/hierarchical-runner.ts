@@ -17,7 +17,7 @@ import { agentEffort } from "../../services/reasoning-effort";
 import { Prisma, type Pipeline } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { fenceForeignData, fenceManagerTask, isEmptyInput, startedByMember, type RunOrigin } from "./foreign-data";
-import { delegatedReading } from "./second-read";
+import { delegatedReading } from "./second-read-view";
 import { logger } from "../../lib/logger";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { currentRunOwner } from "../run/owner-context";

@@ -2192,6 +2192,53 @@
       "srSummary": "{title}. Files: {files}. Tests: {tests}.",
       "stale": "Couldn't refresh; showing the last known data."
     },
+    "secondRead": {
+      "ok": "Second model: ok",
+      "risky": "Second model: risky",
+      "notRead": "Second model: not read",
+      "by": "Read by {model}",
+      "opinion": "This is the opinion of a second model. It proves nothing and approves nothing.",
+      "why": {
+        "no_room": "The limit of the run leaves no room for this call.",
+        "price_unknown": "The price of this model is not known, so the limits could not cover the call.",
+        "not_allowed": "The rules for this step or this team do not allow the call.",
+        "no_model": "No connected provider serves this model.",
+        "same_model": "This model wrote the result itself.",
+        "stays_local": "The result was made on your own computer and is not sent to a provider.",
+        "no_text": "The step has no text to read.",
+        "too_long": "The result is too long to be read in one piece.",
+        "run_stopped": "The run was stopped or paused before the result was read.",
+        "no_answer": "The model gave no answer.",
+        "unreadable": "The answer was not in the agreed form.",
+        "interrupted": "The reading was cut off. It is not paid for a second time.",
+        "delegated": "A manager gave this task to the agent. Such results are not read yet.",
+        "other": "The result was not read."
+      },
+      "run": {
+        "risky": "A second model has doubts. Finished steps it called risky: {count}",
+        "waits": "Paused: a second model called a finished step risky. Read its reason beside the step, then resume or stop the run."
+      },
+      "choice": {
+        "label": "Second model that reads the result",
+        "fromAgent": "As set for the agent",
+        "none": "No second model",
+        "wait": "If it says “risky”, the run waits for me",
+        "note": "When a step is done, this model gets the task and the result and says “ok” or “risky” with a reason. It is one more paid call within the limits of the run. It sees only the text, no files and no actions. Its word is an opinion, no proof and no approval.",
+        "empty": "No model can be chosen yet. Connect a provider in the settings first.",
+        "loadFailed": "The list of models could not be loaded. Reload the page and try again.",
+        "unpriced": "{model} (price unknown)",
+        "pill": "Second model: {model}",
+        "saved": "The second model is saved."
+      },
+      "error": {
+        "same": "The second model is the one that does the work. Choose another one.",
+        "notServed": "No connected provider serves the second model. Choose another one.",
+        "invalid": "The name of the second model cannot be used. Choose one from the list.",
+        "step": "A second model cannot read this step: it has reviewers, runs on a computer or belongs to a workflow led by a manager. Take the second model away.",
+        "notAllowed": "The rules of the team do not allow this second model. Choose another one.",
+        "forbidden": "Only an administrator may choose a second model."
+      }
+    },
     "agents": {
       "title": "Agents",
       "new": "New agent",

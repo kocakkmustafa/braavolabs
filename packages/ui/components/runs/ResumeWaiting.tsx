@@ -5,10 +5,12 @@ import { useTranslations } from "next-intl";
 import { apiFetch } from "../../lib/api";
 import { useLocalizedFailure } from "../../lib/localized-error";
 import { isLimitLost } from "../../lib/run-cost/consent";
+import { runReadingOf } from "../../lib/second-read";
 
-/** The line "Resume the run when the check is done" stands on the page (AJS-09), so its button does too. */
-export const waitsForCheck = (run: { status?: string; waitingFor?: unknown }) =>
-  run.status?.toUpperCase() === "PAUSED" && (run.waitingFor as { kind?: unknown } | null | undefined)?.kind === "milestone";
+/** The page says "Resume the run when the check is done" (AJS-09), or the same about a second model's doubt (KOD-10): so its button is there too. */
+export const waitsForCheck = (run: { status?: string; waitingFor?: unknown; secondRead?: unknown }) =>
+  run.status?.toUpperCase() === "PAUSED"
+  && ((run.waitingFor as { kind?: unknown } | null | undefined)?.kind === "milestone" || runReadingOf(run.secondRead)?.waits === true);
 
 export default function ResumeWaiting({ runId, token, onResumed }: { runId: string; token: string; onResumed: () => Promise<void> }) {
   const t = useTranslations();

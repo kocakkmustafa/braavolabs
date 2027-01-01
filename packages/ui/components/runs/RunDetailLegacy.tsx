@@ -31,6 +31,7 @@ import { RunStepHeatmap } from "../RunStepHeatmap";
 import BrandMotion from "../BrandMotion";
 import { RunCostConsentLine } from "../cost/CostConsentDialog";
 import { WaitingForLine } from "../pipelines/StageGates";
+import { SecondReadNote, SecondReadRun } from "./SecondRead";
 import RunMemoryAsk, { RunMemorySign } from "../memory/RunMemoryAsk";
 import ResumeWaiting, { waitsForCheck } from "./ResumeWaiting";
 import { isLimitLost } from "../../lib/run-cost/consent";
@@ -56,6 +57,8 @@ interface RunDetail {
   costConsent?: unknown;
   /** AJS-09: what a paused run waits for; absent = nothing the server knows. */
   waitingFor?: unknown;
+  /** KOD-10: what a second model said about the finished steps (lib/second-read.ts). */
+  secondRead?: unknown;
   pipeline?: { id?: string; name?: string; company?: { name?: string } };
   steps?: Array<{
     id: string;
@@ -244,6 +247,7 @@ export default function RunDetailPage() {
                 <RunPlace run={run} detail />
                 <RunCostConsentLine value={run.costConsent} />
                 <WaitingForLine value={run.waitingFor} />
+                <SecondReadRun value={run.secondRead} status={run.status} />
                 {waitsForCheck(run) && (
                   <ResumeWaiting
                     runId={run.id}
@@ -586,6 +590,7 @@ interface StepNodeProps {
     error?: string | null;
     costUsd?: number | string | null;
     durationMs?: number;
+    secondRead?: unknown;
     toolCalls?: Array<{ id: string; toolName: string; status: string; durationMs?: number; error?: string | null; errorReason?: unknown }>;
   };
   idx: number;
@@ -709,6 +714,8 @@ const StepNode = forwardRef<HTMLLIElement, StepNodeProps>(function StepNode({ s,
             <RefusalText kind="note" text={s.reasoning} reason={s.noteReason} stepError={s.error} t={t} />
           </p>
         )}
+
+        <SecondReadNote value={s.secondRead} />
 
         {/* Tool calls */}
         {s.toolCalls && s.toolCalls.length > 0 && (

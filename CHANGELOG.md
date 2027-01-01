@@ -151,6 +151,14 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   community skill from the catalog, publisher verify/suspend. Migration
   `20261118300000_skill_registry` (additive). Needs `SKILL_REGISTRY_PRIVATE_KEY`
   (`pnpm --filter @ai-company-os/api skill-registry:keygen`) before deploy.
+- **A second model can read a finished step** (KOD-10). With `SECOND_MODEL_READ` a workflow step or an agent names
+  a second model and whether the run waits for a person. When the step is done that model gets the task and the
+  result and answers `ok` or `risky` with a reason; the web shows it beside the step as an opinion, never as a proof or
+  an approval. It is one more paid call inside the step's cap, the run's cap and every limit: where there is no room, or the
+  answer has another form, the step says "not read" and why. `GET /runs/:id` answers `secondRead` for a step and for the
+  run, `GET /companies/:id/second-readers` the models to choose from, and a save refuses the model that does the work
+  itself. OFF by default. No migration. See `packages/api/src/modules/pipeline/second-read.md`.
+
 - **The page of a run lists what its steps did on a computer** (BIL-08). `GET /runs/:id` answers `computerSteps` for a run whose
   steps asked for something on its owner's computer: for each the kind (click, text, keys, scroll, look, open), the app, the
   length of a text and how it ended. The text itself, keys, points and pictures are not in it. The three pages of a run show it as "On the

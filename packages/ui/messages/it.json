@@ -2192,6 +2192,53 @@
       "srSummary": "{title}. File: {files}. Test: {tests}.",
       "stale": "Aggiornamento non riuscito; vengono mostrati gli ultimi dati noti."
     },
+    "secondRead": {
+      "ok": "Secondo modello: va bene",
+      "risky": "Secondo modello: rischioso",
+      "notRead": "Secondo modello: non letto",
+      "by": "Letto da {model}",
+      "opinion": "È il parere di un secondo modello. Non prova nulla e non approva nulla.",
+      "why": {
+        "no_room": "Il limite dell’esecuzione non lascia spazio per questa chiamata.",
+        "price_unknown": "Il prezzo di questo modello non è noto, quindi i limiti non potevano coprire la chiamata.",
+        "not_allowed": "Le regole di questo passaggio o di questo team non consentono la chiamata.",
+        "no_model": "Nessun fornitore collegato offre questo modello.",
+        "same_model": "Questo modello ha scritto il risultato.",
+        "stays_local": "Il risultato è stato creato sul tuo computer e non viene inviato a un fornitore.",
+        "no_text": "Il passaggio non ha testo da leggere.",
+        "too_long": "Il risultato è troppo lungo per essere letto in una volta.",
+        "run_stopped": "L’esecuzione è stata fermata o messa in pausa prima della lettura del risultato.",
+        "no_answer": "Il modello non ha risposto.",
+        "unreadable": "La risposta non aveva la forma concordata.",
+        "interrupted": "La lettura è stata interrotta. Non viene pagata una seconda volta.",
+        "delegated": "Un manager ha affidato questo compito all’agente. Questi risultati non vengono ancora letti.",
+        "other": "Il risultato non è stato letto."
+      },
+      "run": {
+        "risky": "Un secondo modello ha dei dubbi. Passaggi conclusi che ritiene rischiosi: {count}",
+        "waits": "In pausa: un secondo modello ritiene rischioso un passaggio concluso. Leggi il motivo accanto al passaggio, poi riprendi o ferma l’esecuzione."
+      },
+      "choice": {
+        "label": "Secondo modello che legge il risultato",
+        "fromAgent": "Come impostato per l’agente",
+        "none": "Nessun secondo modello",
+        "wait": "Se dice “rischioso”, l’esecuzione mi aspetta",
+        "note": "Quando un passaggio è concluso, questo modello riceve il compito e il risultato e risponde “va bene” o “rischioso” con un motivo. È una chiamata a pagamento in più, entro i limiti dell’esecuzione. Vede solo il testo, non i file né le azioni. La sua risposta è un parere, non una prova né un’approvazione.",
+        "empty": "Non è ancora possibile scegliere un modello. Collega prima un fornitore nelle impostazioni.",
+        "loadFailed": "Impossibile caricare l’elenco dei modelli. Ricarica la pagina e riprova.",
+        "unpriced": "{model} (prezzo sconosciuto)",
+        "pill": "Secondo modello: {model}",
+        "saved": "Il secondo modello è salvato."
+      },
+      "error": {
+        "same": "Il secondo modello è quello che svolge il lavoro. Scegline un altro.",
+        "notServed": "Nessun fornitore collegato offre il secondo modello. Scegline un altro.",
+        "invalid": "Il nome del secondo modello non è utilizzabile. Scegline uno dall’elenco.",
+        "step": "Un secondo modello non può leggere questo passaggio: ha dei revisori, viene eseguito su un computer o fa parte di un flusso guidato da un manager. Rimuovi il secondo modello.",
+        "notAllowed": "Le regole del team non consentono questo secondo modello. Scegline un altro.",
+        "forbidden": "Solo un amministratore può scegliere un secondo modello."
+      }
+    },
     "agents": {
       "title": "Agenti",
       "new": "Nuovo agente",

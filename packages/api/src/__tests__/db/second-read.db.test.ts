@@ -333,6 +333,11 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         await pass(runId);
         await tick();
         expect(await count()).toBe(before + 1);
+        // It waited for a reading once, went on, and was paused by a person since: that is no wait for a reading.
+        await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
+        await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "user", action: "run.pause", resource: "run", resourceId: runId } });
+        const { waitingForReader } = await import("../../modules/pipeline/second-read-view");
+        expect(await waitingForReader(seed.tenantId, seed.pipelineId)).toBeNull();
       } finally {
         await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "MANUAL", schedule: null } });
         await db.run.updateMany({ where: { tenantId: seed.tenantId, trigger: "scheduled" }, data: { status: "CANCELLED" } });

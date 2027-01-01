@@ -42,7 +42,7 @@ import { beatRun, forgetBeat } from "../run/heartbeat";
 import { isHierarchicalPipeline } from "../run/retry";
 import { recoverOrEnd, refuseWithCards, tellHeld } from "../run/ended-cards";
 import { holdForMilestone, waitingForMilestone } from "./milestone-park";
-import { waitingForReader } from "./second-read";
+import { waitingForReader } from "./second-read-view";
 import { passStageApproval, stageNeedsApproval } from "./stage-approval";
 import { PENDING_MAX_AGE_MS } from "../run/pending-sweeper";
 import { jobStaleAfterMs } from "../run/job-bucket-query";

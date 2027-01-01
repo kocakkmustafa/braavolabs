@@ -16,6 +16,7 @@ import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
 import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
+import { SecondReadNote, SecondReadRun } from "../../../../../components/runs/SecondRead";
 import RunMemoryAsk, { RunMemorySign } from "../../../../../components/memory/RunMemoryAsk";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
@@ -44,6 +45,8 @@ interface RunStep {
   noteReason?: unknown;
   startedAt: string | null;
   completedAt: string | null;
+  /** KOD-10: what a second model said about the result (lib/second-read.ts). */
+  secondRead?: unknown;
   toolCalls: Array<{
     id: string;
     toolName: string;
@@ -68,6 +71,7 @@ interface RunDetail {
   costConsent?: unknown;
   /** AJS-09: what a paused run waits for; absent = nothing the server knows. */
   waitingFor?: unknown;
+  secondRead?: unknown;
   createdAt: string;
   completedAt: string | null;
   steps: RunStep[];
@@ -309,6 +313,7 @@ export default function RunDetailPage() {
           <RunPlace run={run} detail />
           <RunCostConsentLine value={run.costConsent} />
           <WaitingForLine value={run.waitingFor} />
+          <SecondReadRun value={run.secondRead} status={run.status} />
         </div>
 
         <div className="bv-page-head-actions">
@@ -576,6 +581,7 @@ export default function RunDetailPage() {
 
                       {/* Outside the header button: it can be long, and it was paid for */}
                       <StoppedAnswerText step={step} live={isLive} t={t} />
+                      {step.secondRead != null && <div style={{ padding: "0 16px 14px" }}><SecondReadNote value={step.secondRead} /></div>}
 
                       {/* Expanded detail */}
                       {isExpanded && (
