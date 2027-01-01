@@ -181,11 +181,12 @@ async function deliver(
   }
 }
 
-async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
+/** `"wake"`: nothing to see, hear or read; it only wakes the iPhone app (`wakePhones`). */
+async function dispatch(devices: NotificationDevice[], payload: NotifyPayload | "wake") {
   // BRA-P1-08-N2: data is the versioned deep-link contract (only kind + ids,
   // `v: 1` added; legacy field names kept for older mobile builds).
-  const { data: linkData, dropped } = deepLinkDataFor(payload.data);
-  if (dropped.length) logger.warn({ kind: payload.data.kind, dropped }, "Push deep-link fields dropped by contract");
+  const link = payload === "wake" ? undefined : deepLinkDataFor(payload.data);
+  if (payload !== "wake" && link?.dropped.length) logger.warn({ kind: payload.data.kind, dropped: link.dropped }, "Push deep-link fields dropped by contract");
   for (let i = 0; i < devices.length; i += MAX_BATCH) {
     let batch = devices.slice(i, i + MAX_BATCH);
     const owners = new Set(batch.filter(d => d.checkActivity).map(d => d.userId));
@@ -196,14 +197,17 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
     }
     if (!batch.length) continue;
     await deliver(batch, async (live, _tx, attempt) => {
-      const messages = live.map(d => ({
+      const messages = live.map(d => payload === "wake"
+        // Ordinary priority, as Apple asks for a background push.
+        ? { to: d.pushToken, priority: "normal" as const, ...lockWake() }
+        : ({
         to: d.pushToken, ...(payload.quiet ? {} : { sound: "default" as const }),
         title: payload.localized ? notificationText(d.locale, payload.localized.title, payload.localized.parameters) : payload.title,
         body: payload.localized?.body ? notificationText(d.locale, payload.localized.body, payload.localized.parameters) : payload.body,
-        data: linkData, ...(payload.badge !== undefined ? { badge: payload.badge } : {}),
+        data: link!.data, ...(payload.badge !== undefined ? { badge: payload.badge } : {}),
         priority: !payload.quiet && (payload.data.kind === "approval" || payload.data.kind === "risk") ? "high" as const : "default" as const,
         ...(payload.data.kind === "approval" && !payload.quiet ? lockWake() : {}),
-        ...("question" in linkData ? { categoryId: REPLY_CATEGORY } : {}),
+        ...("question" in link!.data ? { categoryId: REPLY_CATEGORY } : {}),
         channelId: payload.data.kind === "approval" ? "approvals" : payload.data.kind === "risk" ? "risks" : "default",
       }));
       attempt();
@@ -224,6 +228,21 @@ async function dispatch(devices: NotificationDevice[], payload: NotifyPayload) {
       return dead;
     });
   }
+}
+
+/**
+ * A push with no text, data or count that only wakes the iPhone app (`lib/lock-wake.ts`, which holds the switch), so that
+ * it reads its lock screen counts again. Goes to the people who get approval pushes.
+ */
+export async function wakePhones(tenantId: string): Promise<void> {
+  const users = await prisma.user.findMany({ where: { tenantId }, select: { id: true } });
+  const devices: PushDevice[] = [];
+  for (const u of users) devices.push(...await devicesForUserKind(u.id, "approval"));
+  if (!devices.length) return;
+  const iphones = new Set((await prisma.device.findMany({
+    where: { id: { in: devices.map(d => d.id) }, platform: "ios" }, select: { id: true },
+  })).map(d => d.id));
+  await dispatch(devices.filter(d => iphones.has(d.id)), "wake");
 }
 
 // No caller-supplied address, text or deep link. A ticket confirms acceptance only.
