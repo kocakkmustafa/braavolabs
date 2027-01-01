@@ -1,0 +1,346 @@
+/**
+ * NO_PAYMENT_GRACE: a plan runs exactly as long as it is paid (modules/billing/payment-grace.ts). Real routes and PostgreSQL
+ * (owner and aicos_app). Google and Apple are fakes behind `fetch`, Stripe's reads are replaced; invented data, no provider is called.
+ */
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import express from "express";
+import jwt from "jsonwebtoken";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient } from "./db-harness";
+
+bindEnvToTestDb();
+const DAY = 86_400_000;
+const INDIVIDUAL = "com.braavolabs.individual.monthly";
+const TEAM = "com.braavolabs.team.monthly";
+const APP = "com.example.plan";
+const stripe = vi.hoisted(() => ({ reasons: {} as Record<string, string | null>, asked: 0, running: false }));
+vi.mock("@ai-company-os/integrations", async (original) => ({
+  ...await original<typeof import("@ai-company-os/integrations")>(),
+  getInvoiceChange: async (_config: unknown, id: string) => {
+    stripe.asked += 1;
+    if (!(id in stripe.reasons)) throw new Error("no answer");
+    return { reason: stripe.reasons[id], subscriptionId: null, lines: [] };
+  },
+  askSubscription: async () => stripe.running ? { state: "found", subscription: { id: "sub_x", status: "past_due", current_period_end: 1, cancel_at_period_end: false } } : { state: "none" },
+  createCustomer: async () => `cus_${randomUUID()}`,
+  createCheckoutSession: async () => "https://checkout.example.invalid",
+}));
+vi.mock("../../modules/billing/iap/jws", async (original) => ({
+  ...await original<typeof import("../../modules/billing/iap/jws")>(),
+  verifyAppleJws: async (jws: string) => JSON.parse(Buffer.from(jws.split(".")[1]!, "base64url").toString()),
+}));
+vi.mock("google-auth-library", () => ({
+  JWT: class { transporter = { interceptors: { request: { add: () => undefined } } }; async getAccessToken() { return { token: randomUUID() }; } },
+  OAuth2Client: class {
+    transporter = { interceptors: { request: { add: () => undefined } } };
+    async verifyIdToken() { return { getPayload: () => ({ email: "push@example.invalid", email_verified: true }) }; }
+  },
+}));
+
+type Store = "apple" | "google";
+
+describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a plan runs as long as it is paid (Postgres)", () => {
+  const db = hasTestDb ? makeClient() : (null as never);
+  const tenants: string[] = [];
+  const prices = { INDIVIDUAL: `price_${randomUUID()}`, TEAM: `price_${randomUUID()}` };
+  /** What the store says about a purchase. `ends`: the end of the paid time; in grace Google names the end of its extension instead. */
+  interface Said { state: "active" | "grace" | "hold"; ends: number; productId?: string }
+  const store = new Map<string, Said>();
+  const GRACE_ENDS = Date.now() + 5 * DAY;
+  const signed = (payload: object) => `e30.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${"A".repeat(86)}`;
+  const transaction = (id: string, s: Said) => signed({ originalTransactionId: id, bundleId: APP, productId: s.productId ?? INDIVIDUAL,
+    environment: "Production", originalPurchaseDate: Date.now() - 90 * DAY, expiresDate: s.ends });
+  const renewal = (id: string, s: Said) => signed({ originalTransactionId: id, productId: s.productId ?? INDIVIDUAL, environment: "Production",
+    autoRenewStatus: 1, ...(s.state === "grace" ? { gracePeriodExpiresDate: GRACE_ENDS } : {}) });
+  function answer(url: string, init?: RequestInit): Response {
+    if (url.startsWith("https://api.storekit")) {
+      const id = decodeURIComponent(url.split("/subscriptions/")[1] ?? "");
+      const s = store.get(id);
+      if (!s || url.includes("sandbox")) return new Response("{}", { status: 404 });
+      return Response.json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: id,
+        status: { active: 1, hold: 3, grace: 4 }[s.state], signedTransactionInfo: transaction(id, s), signedRenewalInfo: renewal(id, s) }] }] });
+    }
+    if (init?.method === "POST") return new Response("{}");
+    const s = store.get(decodeURIComponent(url.split("/tokens/")[1] ?? ""));
+    if (!s) return new Response("{}", { status: 410 });
+    return Response.json({
+      subscriptionState: `SUBSCRIPTION_STATE_${{ active: "ACTIVE", hold: "ON_HOLD", grace: "IN_GRACE_PERIOD" }[s.state]}`,
+      startTime: new Date(Date.now() - 40 * DAY).toISOString(), acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+      lineItems: [{ productId: s.productId ?? INDIVIDUAL, expiryTime: new Date(s.state === "grace" ? GRACE_ENDS : s.ends).toISOString(), autoRenewingPlan: { autoRenewEnabled: true } }],
+    });
+  }
+
+  let server: Server;
+  let base = "";
+  let ledger: typeof import("../../modules/billing/entitlement-ledger.service");
+  let context: typeof import("../../lib/tenant-context");
+  let sweeper: typeof import("../../modules/billing/iap/reverify-sweeper");
+  beforeAll(async () => {
+    for (const [name, value] of Object.entries({
+      REDIS_URL: process.env.TEST_REDIS_URL!, JWT_SECRET: randomUUID(), GOOGLE_PLAY_PACKAGE_NAME: APP, APPLE_BUNDLE_ID: APP, APPLE_KEY_ID: "K1", APPLE_ISSUER_ID: randomUUID(),
+      GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: Buffer.from(JSON.stringify({ client_email: "x@example.invalid", private_key: randomUUID() })).toString("base64"),
+      GOOGLE_PUBSUB_AUDIENCE: "https://example.invalid", GOOGLE_PUBSUB_SA_EMAIL: "push@example.invalid",
+      APPLE_PRIVATE_KEY: generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      STRIPE_SECRET_KEY: randomUUID(), STRIPE_WEBHOOK_SECRET: randomUUID(), STRIPE_CREATOR_PRICE_ID: prices.INDIVIDUAL, STRIPE_PRO_PRICE_ID: prices.TEAM,
+    })) vi.stubEnv(name, value);
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) =>
+      /^https:\/\/(api\.storekit|androidpublisher)/.test(String(url)) ? answer(String(url), init) : real(url, init));
+    ledger = await import("../../modules/billing/entitlement-ledger.service");
+    context = await import("../../lib/tenant-context");
+    sweeper = await import("../../modules/billing/iap/reverify-sweeper");
+    const { billingRouter, stripeWebhookRouter } = await import("../../modules/billing/router");
+    const { iapRouter } = await import("../../modules/billing/iap/router");
+    const { errorHandler } = await import("../../middleware/error");
+    const app = express();
+    app.use("/webhooks", stripeWebhookRouter);
+    app.use(express.json());
+    app.use("/billing/iap", iapRouter);
+    app.use("/billing", billingRouter);
+    app.use(errorHandler);
+    await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }, 120_000);
+  beforeEach(async () => {
+    await (await import("../../lib/redis")).redis.del("rl:iap:webhook:127.0.0.1");
+    for (const [name, value] of Object.entries({ NO_PAYMENT_GRACE: "true", TEAM_SEATS: "", TEAM_SINGLE_SEAT_SINCE: "", IAP_ACCOUNT_TOKEN_CHECK: "" })) vi.stubEnv(name, value);
+    store.clear();
+    Object.assign(stripe, { reasons: { in_cycle: "subscription_cycle", in_change: "subscription_update", in_unnamed: null }, asked: 0, running: false });
+  });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    server?.closeAllConnections();
+    if (server) await new Promise<void>((done) => server.close(() => done()));
+    (await import("../../lib/redis")).redis.disconnect();
+    await dropTenants(db, tenants);
+    await db.$disconnect();
+  });
+
+  async function workspace() {
+    const [tenantId, userId] = [randomUUID(), randomUUID()];
+    tenants.push(tenantId);
+    await db.tenant.create({ data: { id: tenantId, name: "plan", slug: tenantId, plan: "FREE", stripeCustomerId: `cus_${tenantId}` } });
+    await db.user.create({ data: { id: userId, tenantId, role: "OWNER", email: `${userId}@example.invalid`, emailVerifiedAt: new Date() } });
+    const session = jwt.sign({ userId, tenantId, role: "OWNER" }, process.env.JWT_SECRET!, { expiresIn: "10m" });
+    const call = async (method: string, path: string, body?: object) => {
+      const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${session}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, body: await res.json() as Record<string, any> };
+    };
+    return {
+      tenantId, call,
+      handIn: (provider: Store, receipt: string, productId = INDIVIDUAL) => call("POST", "/billing/iap/verify", { provider, receipt, productId }),
+      says: async () => (await call("GET", "/billing/iap/entitlement")).body,
+      /** What every limit of the plan asks, here and in the worker. */
+      plan: () => context.runWithTenant(tenantId, () => ledger.getEffectivePlan(tenantId, null)),
+      events: async () => (await db.entitlementEvent.findMany({ where: { tenantId }, orderBy: [{ sourceTimestamp: "asc" }, { createdAt: "asc" }] })).map(e => e.type),
+      /** The paid time passes: the end we have on record lies `days` back. */
+      passes: async (days: number) => {
+        const expiresAt = new Date(Date.now() - days * DAY);
+        await db.entitlementEvent.updateMany({ where: { tenantId }, data: { expiresAt } });
+        await db.mobileSubscription.updateMany({ where: { tenantId }, data: { expiresAt } });
+      },
+    };
+  }
+  const purchase = (s: Said) => { const id = randomBytes(12).toString("hex"); store.set(id, s); return id; };
+  const push = async (path: string, body: object) => {
+    const res = await fetch(base + path, { method: "POST", headers: { authorization: "Bearer push", "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect(await res.json()).toMatchObject({ ok: true });
+  };
+  /** The store reports on a purchase as it is now. */
+  const report = (provider: Store, id: string) => provider === "google"
+    ? push("/billing/iap/google/notify", { message: { messageId: randomUUID(), publishTime: new Date().toISOString(), data: Buffer.from(JSON.stringify({ packageName: APP, subscriptionNotification: { notificationType: 6, purchaseToken: id } })).toString("base64") } })
+    : push("/billing/iap/apple/notify", { signedPayload: signed({ notificationType: "DID_FAIL_TO_RENEW", notificationUUID: randomUUID(), signedDate: Date.now(),
+      data: { bundleId: APP, environment: "Production", signedTransactionInfo: transaction(id, store.get(id)!), signedRenewalInfo: renewal(id, store.get(id)!) } }) });
+  const soon = () => Date.now() + 20 * DAY;
+
+  describe.each(["apple", "google"] as const)("%s", (provider) => {
+    async function unpaid(daysAgo = 1) {
+      const w = await workspace();
+      const id = purchase({ state: "active", ends: soon() });
+      expect(await w.handIn(provider, id)).toMatchObject({ status: 200, body: { outcome: "granted", effectiveTier: "INDIVIDUAL" } });
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      await w.passes(daysAgo);
+      store.set(id, { state: "grace", ends: Date.now() - daysAgo * DAY });
+      await report(provider, id);
+      return { w, id };
+    }
+
+    it("a failed renewal ends the plan at once, and the payment brings it back", async () => {
+      const { w, id } = await unpaid();
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+      expect((await db.tenant.findUnique({ where: { id: w.tenantId } }))!.plan).toBe("MANUAL_REVIEW");
+      const said = await w.says();
+      expect(said).toMatchObject({ hasActiveMobileSubscription: false, effectiveTier: null, status: "inactive", gracePeriodExpiresAt: null, hasManualReview: false, paymentRetry: provider });
+      expect(said).not.toHaveProperty("unrecordedPlan");
+      // Nobody is sold a second plan while the store may still collect the first.
+      expect(await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+      // Told once more, also after the store has given up its grace: nothing else.
+      await report(provider, id);
+      store.set(id, { state: "hold", ends: Date.now() - DAY });
+      await report(provider, id);
+      expect(await w.says()).toMatchObject({ effectiveTier: null, paymentRetry: provider });
+      const ends = soon();
+      store.set(id, { state: "active", ends });
+      await report(provider, id);
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "active", expiresAt: new Date(ends).toISOString(), autoRenew: true });
+    });
+
+    it("the payment brings it back from the grace itself too", async () => {
+      const { w, id } = await unpaid();
+      store.set(id, { state: "active", ends: soon() });
+      await report(provider, id);
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      expect(await w.events()).toEqual(["purchase", "grace", "renewal"]);
+    });
+
+    it("time that is paid is never cut", async () => {
+      const { w } = await unpaid(-2);
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      // No grace, and the end is that of the paid time.
+      expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "active", gracePeriodExpiresAt: null });
+      const ends = Date.parse((await w.says()).expiresAt);
+      expect(Math.abs(ends - Date.now() - 2 * DAY)).toBeLessThan(60_000);
+      expect(await context.runWithTenant(w.tenantId, () => ledger.getEffectivePlan(w.tenantId, null, { now: new Date(ends + 1) }))).toBe("MANUAL_REVIEW");
+    });
+
+    it("handed in while it is unpaid it gives nothing, and the phone hears so", async () => {
+      const w = await workspace();
+      const id = purchase({ state: "grace", ends: Date.now() - DAY });
+      const { status, body } = await w.handIn(provider, id);
+      expect({ status, body }).toMatchObject({ status: 200, body: { outcome: "inactive", receiptTier: null, effectiveTier: null, providerStatus: "inactive" } });
+      expect(body).not.toHaveProperty("reviewCaseId");
+      expect(await w.says()).toMatchObject({ effectiveTier: null, paymentRetry: provider });
+      store.set(id, { state: "active", ends: soon() });
+      expect(await w.handIn(provider, id)).toMatchObject({ body: { outcome: "granted", effectiveTier: "INDIVIDUAL" } });
+    });
+
+    it("switched off everything is as before, and the switch also holds for a retry that began earlier", async () => {
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      const { w, id } = await unpaid();
+      const before = { effectiveTier: "INDIVIDUAL", status: "in_grace_period", gracePeriodExpiresAt: new Date(GRACE_ENDS).toISOString() };
+      expect(await w.says()).toMatchObject(before);
+      expect(await w.handIn(provider, id)).toMatchObject({ body: { outcome: "granted", effectiveTier: "INDIVIDUAL", providerStatus: "in_grace_period" } });
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      expect([await w.plan(), (await w.says()).effectiveTier]).toEqual(["MANUAL_REVIEW", null]);
+      vi.stubEnv("NO_PAYMENT_GRACE", "");
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      expect(await w.says()).toMatchObject(before);
+    });
+
+    it("another plan that is paid stays", async () => {
+      const { w } = await unpaid();
+      const other = purchase({ state: "active", ends: soon() });
+      await w.handIn(provider === "apple" ? "google" : "apple", other);
+      expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "active" });
+    });
+  });
+
+  it("the check that runs by the clock ends it too, and takes the payment", async () => {
+    const w = await workspace();
+    const id = purchase({ state: "active", ends: soon() });
+    await w.handIn("apple", id);
+    await w.passes(1);
+    const sweep = () => context.runWithoutTenant("test:payment-grace", () => sweeper.sweepIapReverify({
+      enabled: true, dryRun: false, configured: true, tenantId: w.tenantId, claim: async () => true, pause: async () => undefined }));
+    store.set(id, { state: "grace", ends: Date.now() - DAY });
+    await sweep();
+    expect([await w.plan(), await w.events()]).toEqual(["MANUAL_REVIEW", ["purchase", "grace"]]);
+    store.set(id, { state: "active", ends: soon() });
+    await sweep();
+    expect(await w.plan()).toBe("INDIVIDUAL");
+  });
+
+  describe("stripe", () => {
+    const now = () => Math.floor(Date.now() / 1000);
+    async function says(w: { tenantId: string }, status: string, more: { invoice?: unknown; plan?: keyof typeof prices; ago?: number; quantity?: number } = {}) {
+      const payload = JSON.stringify({ id: `evt_${randomUUID()}`, object: "event", type: "customer.subscription.updated", livemode: false, created: now() - (more.ago ?? 0),
+        data: { object: { id: `sub_${w.tenantId}`, customer: `cus_${w.tenantId}`, status, cancel_at_period_end: false, latest_invoice: more.invoice,
+          // Stripe has begun the new period already when its payment fails.
+          current_period_start: now() - 3600, current_period_end: now() + 30 * 86_400,
+          items: { data: [{ id: "si_1", quantity: more.quantity ?? 1, price: { id: prices[more.plan ?? "INDIVIDUAL"] } }] } } } });
+      const v1 = createHmac("sha256", process.env.STRIPE_WEBHOOK_SECRET!).update(`${now()}.${payload}`).digest("hex");
+      return (await fetch(`${base}/webhooks/stripe`, { method: "POST", body: payload, headers: { "content-type": "application/json", "stripe-signature": `t=${now()},v1=${v1}` } })).status;
+    }
+
+    it.each([["in_cycle"], ["in_unnamed"], [undefined]])("a failed renewal ends the plan at once, and the payment brings it back: %s", async (invoice) => {
+      const w = await workspace();
+      expect(await says(w, "active", { ago: 100 })).toBe(200);
+      expect(await w.plan()).toBe("INDIVIDUAL");
+      expect(await says(w, "past_due", { invoice, ago: 50 })).toBe(200);
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+      expect(await w.says()).toMatchObject({ effectiveTier: null, status: "inactive" });
+      stripe.running = true;
+      expect(await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).toMatchObject({ status: 409, body: { code: "PLAN_ALREADY_PAID" } });
+      // Later attempts change nothing.
+      expect(await says(w, "past_due", { invoice, ago: 20 })).toBe(200);
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+      expect(await says(w, "active", { ago: 5 })).toBe(200);
+      expect(await w.plan()).toBe("INDIVIDUAL");
+    });
+
+    it("an unpaid change within the period leaves the plan that is paid", async () => {
+      const w = await workspace();
+      await says(w, "active", { ago: 100 });
+      expect(await says(w, "past_due", { invoice: "in_change", plan: "TEAM", ago: 50 })).toBe(200);
+      expect([await w.plan(), await w.events()]).toEqual(["INDIVIDUAL", ["renewal"]]);
+      // The next renewal is not paid either.
+      await says(w, "past_due", { invoice: "in_cycle", plan: "TEAM", ago: 20 });
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+      // A change does not bring it back.
+      await says(w, "past_due", { invoice: "in_change", plan: "TEAM", ago: 10 });
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+    });
+
+    it("without an answer about the invoice nothing is recorded and Stripe has to repeat the event", async () => {
+      const w = await workspace();
+      await says(w, "active", { ago: 100 });
+      expect(await says(w, "past_due", { invoice: "in_lost", ago: 50 })).toBe(500);
+      expect(await w.events()).toEqual(["renewal"]);
+    });
+
+    it("switched off the plan stays while Stripe tries again, and no invoice is asked for", async () => {
+      vi.stubEnv("NO_PAYMENT_GRACE", "false");
+      const w = await workspace();
+      await says(w, "active", { ago: 100 });
+      await says(w, "past_due", { invoice: "in_cycle", ago: 50 });
+      expect(await w.says()).toMatchObject({ effectiveTier: "INDIVIDUAL", status: "in_grace_period" });
+      expect(stripe.asked).toBe(0);
+      vi.stubEnv("NO_PAYMENT_GRACE", "true");
+      expect(await w.plan()).toBe("MANUAL_REVIEW");
+    });
+
+    it("the seats of a team rest and are all there again after the payment", async () => {
+      vi.stubEnv("TEAM_SEATS", "true");
+      const w = await workspace();
+      const seats = async () => (await w.call("GET", "/billing/seats")).body;
+      await says(w, "active", { plan: "TEAM", quantity: 2, ago: 100 });
+      const before = await seats();
+      expect(before).toMatchObject({ state: "team-active" });
+      await says(w, "past_due", { plan: "TEAM", quantity: 2, invoice: "in_cycle", ago: 50 });
+      stripe.running = true;
+      expect(await seats()).toMatchObject({ state: "not-team" });
+      await says(w, "active", { plan: "TEAM", quantity: 2, ago: 5 });
+      expect(await seats()).toEqual(before);
+    });
+  });
+
+  it("a team in the store: no seat works while it is unpaid, all are back with the payment", async () => {
+    vi.stubEnv("TEAM_SEATS", "true");
+    const w = await workspace();
+    const seats = async () => (await w.call("GET", "/billing/seats")).body;
+    const id = purchase({ state: "active", ends: soon(), productId: TEAM });
+    expect(await w.handIn("apple", id, TEAM)).toMatchObject({ body: { outcome: "granted", effectiveTier: "TEAM" } });
+    const before = await seats();
+    await w.passes(1);
+    store.set(id, { state: "grace", ends: Date.now() - DAY, productId: TEAM });
+    await report("apple", id);
+    expect(await seats()).toMatchObject({ state: "not-team" });
+    store.set(id, { state: "active", ends: soon(), productId: TEAM });
+    await report("apple", id);
+    expect((await seats()).state).toBe(before.state);
+  });
+});

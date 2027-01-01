@@ -105,6 +105,7 @@ const API_FLAGS = [
   "RUN_COST_CONSENT",
   "HOSTED_USAGE_METER",
   "IAP_ACCOUNT_TOKEN_CHECK",
+  "NO_PAYMENT_GRACE",
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_RECEIPT_USAGE",
@@ -185,6 +186,7 @@ const WORKER_FLAGS = [
   "SCHEDULE_FAILURE_POLICY",
   "SPEND_CAP_LOCAL_FALLBACK", // the limit is met where the step runs
   "TEAM_APPROVAL_DEFAULTS",
+  "NO_PAYMENT_GRACE", // the limits of a plan are asked in the worker too
   "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
   "WATCH_REPLY",

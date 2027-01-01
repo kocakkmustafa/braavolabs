@@ -207,6 +207,8 @@ services:
       IAP_DELIVERY_MAX_ATTEMPTS: ${IAP_DELIVERY_MAX_ATTEMPTS:-5}
       # A store purchase is compared with the account whose token it carries.
       IAP_ACCOUNT_TOKEN_CHECK: ${IAP_ACCOUNT_TOKEN_CHECK:-false}
+      # No access while a failed renewal is tried again. Same value on api and worker.
+      NO_PAYMENT_GRACE: ${NO_PAYMENT_GRACE:-false}
       # BRA-297a Apple re-verification sweeper: on by default in SHADOW mode (reads Apple,
       # decides, logs bucketed counts; writes no right and no row) and it stays there until
       # DRY_RUN is explicitly set to false (write mode needs its own approval).
@@ -610,6 +612,8 @@ services:
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
+      # Which plan a workspace has is asked here too.
+      NO_PAYMENT_GRACE: ${NO_PAYMENT_GRACE:-false}
       # EK4-04: which purchases give Team. Same values on api and worker.
       TEAM_SEATS: ${TEAM_SEATS:-false}
       TEAM_SINGLE_SEAT_SINCE: ${TEAM_SINGLE_SEAT_SINCE:-}

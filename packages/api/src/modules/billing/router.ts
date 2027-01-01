@@ -19,6 +19,7 @@ import { computeSpendForecast } from "./forecast";
 import { computeTenantSavings } from "./savings.service";
 import { getEffectivePlan, recordEntitlementEvent } from "./entitlement-ledger.service";
 import { idDigest } from "./log-digest";
+import { asksForThePeriod, noPaymentGrace } from "./payment-grace";
 import {
   mapStripeSubscriptionUpdated,
   mapStripeSubscriptionDeleted,
@@ -524,7 +525,11 @@ stripeWebhookRouter.post(
             const paidBack = async () => teamSeatsEnabled() && plan === "TEAM" && update.type === "renewal" &&
               await runWithTenant(tenant.id, () => teamPeriodPaidBack(tenant.id, update.streamId, stripePeriodStart(subscription)));
             const before = await paidBack();
-            if (!before) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
+            // NO_PAYMENT_GRACE: an unpaid change within a period leaves the plan and the time that are paid. Without an
+            // answer about the invoice this fails, and Stripe repeats the event.
+            const paidAllTheSame = update.type === "grace" && noPaymentGrace() && typeof subscription.latest_invoice === "string"
+              && !asksForThePeriod((await getInvoiceChange(config, subscription.latest_invoice)).reason);
+            if (!before && !paidAllTheSame) await recordEntitlementEvent({ tenantId: tenant.id, ...update });
             // The refund may arrive while this event is written, or between two deliveries of it. Each side writes first
             // and looks for the other one afterwards, so at least one of them sees both.
             if (before || await paidBack()) {

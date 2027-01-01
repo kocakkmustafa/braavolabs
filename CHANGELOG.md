@@ -33,6 +33,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
 
+- **A plan can run exactly as long as it is paid.** With `NO_PAYMENT_GRACE` a workspace has no plan while the
+  App Store, Google Play or Stripe tries a failed renewal again, and has it back with the payment; paid time is never
+  cut, and an unpaid change within a period leaves the plan as it was paid. `/billing/iap/entitlement` then says
+  `paymentRetry`, no second plan is sold meanwhile, and the seats of a team are kept for the return. OFF by default;
+  then nothing changes. No migration.
+
 - **Connections, runs, cards and relay commands: twelve small changes.** Deleting a connection also ends its
   sign-in. A chat reply that arrives while its run is paused or waits is written. A taken-over chat uses the
   model of the person who took it over. A change of the run limits is named as the reason a run stops, and a

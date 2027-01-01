@@ -94,6 +94,46 @@ describe("foldStream — single-stream lifecycle", () => {
     expect(state).toMatchObject({ status: "active", planTier: "INDIVIDUAL", expiresAt: T3 });
   });
 
+  describe("without a grace period (noGrace)", () => {
+    const paid = (source: EntitlementEvent["source"], expiresAt: Date | null) => ev({ id: "e1", type: "purchase", source, sourceTimestamp: T0, planTier: "TEAM", expiresAt });
+    const late = (source: EntitlementEvent["source"], sourceTimestamp: Date, more: Partial<EntitlementEvent> = {}) =>
+      ev({ id: "e2", type: "grace", source, sourceTimestamp, expiresAt: T3, ...more });
+
+    it.each(["apple", "google"] as const)("%s: the plan ends with the paid time, not with the extension the store names", (source) => {
+      const events = [paid(source, T1), late(source, T1, { planTier: "TEAM" })];
+      for (const order of [events, [...events].reverse(), [...events, events[1]!]]) {
+        const state = foldStream(order, true)!;
+        expect(state).toMatchObject({ status: "active", planTier: "TEAM", expiresAt: T1 });
+        expect(resolveEntitlement(state, new Date(T1.getTime() - 1))).toBe("TEAM");
+        expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+        expect(combineStreams([state], T1)).toBeNull();
+      }
+      expect(foldStream(events)).toMatchObject({ status: "in_grace_period", expiresAt: T3 });
+    });
+
+    it("stripe: the period on record is the unpaid one, so the plan ends with the failed payment", () => {
+      const state = foldStream([paid("stripe", T3), late("stripe", T1)], true)!;
+      expect(state).toMatchObject({ planTier: "TEAM", expiresAt: T1 });
+      expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+      // Time that was over before is not made longer by a later attempt.
+      expect(foldStream([paid("stripe", T1), late("stripe", T2)], true)!.expiresAt).toEqual(T1);
+    });
+
+    it.each(["apple", "google", "stripe"] as const)("%s: seen first while unpaid, or without a known end, nothing counts as paid", (source) => {
+      for (const before of [[], [paid(source, null)], [paid(source, T3), ev({ id: "e1b", type: "revoke", source, sourceTimestamp: T0 })]]) {
+        const state = foldStream([...before, late(source, T1, { planTier: "TEAM" })], true)!;
+        expect(state.expiresAt).toEqual(T1);
+        expect(resolveEntitlement(state, T1)).toBe("MANUAL_REVIEW");
+      }
+    });
+
+    it("the payment gives the plan back, and a later end is an end", () => {
+      const events = [paid("stripe", T3), late("stripe", T1), ev({ id: "e3", type: "renewal", sourceTimestamp: T2, planTier: "TEAM", expiresAt: T3 })];
+      expect(resolveEntitlement(foldStream(events, true), T2)).toBe("TEAM");
+      expect(foldStream([...events, ev({ id: "e4", type: "revoke", sourceTimestamp: T2 })], true)).toMatchObject({ status: "revoked", planTier: null });
+    });
+  });
+
   it("refund revokes entitlement IMMEDIATELY — planTier cleared, not just autoRenew", () => {
     const state = foldStream([
       ev({ id: "e1", type: "purchase", sourceTimestamp: T0, planTier: "INDIVIDUAL", expiresAt: T3 }),

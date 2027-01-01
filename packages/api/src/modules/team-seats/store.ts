@@ -16,6 +16,7 @@ import { prisma, tenantTx } from "../../lib/db";
 import { roleCan } from "../../lib/rbac";
 import { lockTenantRow } from "../billing/entitlement-ledger.service";
 import type { EntitlementSource } from "../billing/entitlement-reducer";
+import { noPaymentGrace } from "../billing/payment-grace";
 import { grantingTeamStreams, matchSeatEntitlement, payingStreams, teamSince, type SeatEntitlementMatch } from "./entitlement-match";
 import { iapLedgerStreamId } from "../billing/entitlement-mapping";
 import { refusesTestTeam } from "../billing/test-purchases";
@@ -154,8 +155,8 @@ export function unnamedPlan(
   // Workspaces that were free before the plans changed stand at MANUAL_REVIEW too; only legacyPlan tells them apart.
   const free = tenant.plan === "FREE" || (tenant.plan === "MANUAL_REVIEW" && (tenant.legacyPlan ?? "FREE") === "FREE");
   return (rows.length === 0 && !free)
-    // In grace the paid period is already over.
-    || mobile.some(m => (m.status === "in_grace_period" || (m.status === "active" && m.expiresAt > now))
+    // In grace the paid period is already over; with NO_PAYMENT_GRACE such a purchase pays for nothing now.
+    || mobile.some(m => ((m.status === "in_grace_period" && !noPaymentGrace()) || (m.status === "active" && m.expiresAt > now))
       && !rows.some(r => r.streamId === m.streamId) && !refusesTestTeam(tenantId, m.storeEnvironment));
 }
 
