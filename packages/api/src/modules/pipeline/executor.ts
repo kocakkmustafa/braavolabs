@@ -1364,7 +1364,12 @@ export async function executeStep(
     // The run a person repeated this step on was started again or ended anew: that run does the step itself, nobody goes on with this one.
     const cutByChange = !!delivery.rerunStand && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
       ["RUNNING", "FAILED", "COMPLETED"].includes(err.runStatus);
-    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange) {
+    // A repeated step of a run that was cancelled meanwhile: nobody goes on with it, so its attempt does not wait.
+    // The run is read anew: the tool journal reports its own stop as a pause.
+    const cutByCancel = !!delivery.rerunOf && err instanceof HandoffInterrupt && !err.handoffLedgerId &&
+      (await prisma.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId: run.pipeline.company.tenantId } } }, select: { status: true } })
+        .catch(() => null))?.status === "CANCELLED";
+    if (err instanceof HandoffInterrupt && !cutByStop && !cutByChange && !cutByCancel) {
       const interruptNote = stopParked
         ? "Interrupted at a turn boundary by the global Stop or an agent lock while the run waits for an approval — resumable from the persisted checkpoint."
         : "Interrupted at a turn boundary (pause/handoff) — resumable from the persisted checkpoint.";
@@ -1433,7 +1438,8 @@ export async function executeStep(
       };
     }
 
-    const errorMsg = cutByChange ? "The run changed while this step was being repeated." : cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
+    const errorMsg = cutByCancel ? "The run was cancelled." : cutByChange ? "The run changed while this step was being repeated."
+      : cutByStop ? "The run was stopped." : err instanceof Error ? err.message : String(err);
 
     // With the switches that let a rerun work on: a person started the run again meanwhile, and that run does the step itself. A
     // FAILED row newer than their retry would end it at once (goes-on.ts), so this attempt is put aside like one that was rolled back.
@@ -1469,7 +1475,7 @@ export async function executeStep(
         );
     }
 
-    const said = cutByChange || cutByStop ? null
+    const said = cutByChange || cutByStop || cutByCancel ? null
       : await markThrown({ tenantId: run.pipeline.company.tenantId, resource: "run", resourceId: runId, stepId: runStep.id }, err);
     await publishRunEvent(runId, { type: "STEP_FAILED", stepId: runStep.id, error: errorMsg, ...(said ? { errorReason: said } : {}), ...spendStopEventFields(errorMsg) });
 

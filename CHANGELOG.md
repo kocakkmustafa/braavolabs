@@ -120,6 +120,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   tools an agent already lists stay. Turn it on after `EXACT_ACTION_APPROVAL`, same value on api and worker. OFF by default.
   No migration.
 
+- **Cancelled runs and a repeated step.** `POST /runs/steps/:id/rerun` on a step of a cancelled run answers `409
+  step_rerun_run_cancelled`: no model is asked and no step record is added. A run that is cancelled while a step is
+  being repeated ends that attempt as `FAILED` ("The run was cancelled."). Other runs are as before. No migration.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that

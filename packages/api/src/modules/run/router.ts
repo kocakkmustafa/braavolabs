@@ -1509,6 +1509,10 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
     if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") {
       throw new AppError(400, "Only FAILED or ROLLED_BACK steps can be rerun");
     }
+    // A cancelled run is over for good (rerun-stand.ts): nothing is written and no model is asked.
+    if (step.run.status === "CANCELLED") {
+      throw new AppError(409, "This run was cancelled; start a new run to do the step again", undefined, "step_rerun_run_cancelled");
+    }
     await assertSeat(req.auth!.tenantId, req.auth!.userId); // EK4-04 (TEAM_SEATS): a rerun starts work like a run does
     // BIL-02, EK2-04: a rerun asks a model, and nobody approved that this text or command goes to one.
     if (isEffect(step.input) || (executorContractEnabled() && isRemoteExec(step.input))) {
