@@ -101,7 +101,7 @@ export default function FirstRun({ companyId }: { companyId?: string }) {
                 {summary.steps && <dt className="text-on-surface-variant">{t("runsList.colSteps")}</dt>}
                 {summary.steps && <dd>{t("firstRun.steps", summary.steps)}</dd>}
                 <dt className="text-on-surface-variant">{t("companyStatus.cost")}</dt>
-                <dd>{summary.costUsd === null ? t("runCost.unknown") : format.usd(summary.costUsd, 6)}</dd>
+                <dd>{summary.costUsd === null ? t("runCost.unknown") : summary.costPartial ? t("companyStatus.atLeast", { count: format.usd(summary.costUsd, 6) }) : format.usd(summary.costUsd, 6)}</dd>
               </dl>
             )}
             {unread && <p className="text-sm text-on-surface mt-2">{t("firstRun.unread")}</p>}
@@ -117,7 +117,6 @@ export default function FirstRun({ companyId }: { companyId?: string }) {
           {offer.unsaid.length > 0 && (
             <div data-testid="first-run-warning" className="mt-3 px-4 py-3 rounded-xl text-sm text-on-surface" style={{ border: "1px solid var(--bv-status-running)" }}>
               <p className="break-words">{t("firstRun.noInstruction", { names: new Intl.ListFormat(locale).format(offer.unsaid) })}</p>
-              <Link href={`/companies/${offer.companyId}`} className="inline-flex items-center min-h-11 underline">{t("firstRun.writeInstruction")}</Link>
             </div>
           )}
           {error && <p role="alert" className="text-sm text-error mt-3">{error}</p>}

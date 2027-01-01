@@ -1406,7 +1406,6 @@
       "title": "Twoje pierwsze uruchomienie",
       "body": "Nic jeszcze nie zostało uruchomione. Uruchom raz „{pipeline}” w {workspace} i zobacz, co z tego wyjdzie.",
       "noInstruction": "Jeszcze bez instrukcji: {names}. Mimo to możesz zacząć; bez niej tylko rola i zadanie mówią, co robić.",
-      "writeInstruction": "Napisz instrukcję",
       "start": "Rozpocznij pierwsze uruchomienie",
       "starting": "Uruchamianie…",
       "steps": "Ukończono {done} z {total}",

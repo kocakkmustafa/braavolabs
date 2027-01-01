@@ -11,7 +11,7 @@ const unsaid = (over: object) => firstRunOffer(company(over))?.unsaid;
 
 describe("what is offered before the first run", () => {
   it("is the oldest pipeline that can run without a computer", () => {
-    expect(firstRunOffer(company())).toEqual({ companyId: "co-1", workspace: "Acme", pipelineId: PIPELINE, pipeline: "Weekly", unsaid: [] });
+    expect(firstRunOffer(company())).toEqual({ workspace: "Acme", pipelineId: PIPELINE, pipeline: "Weekly", unsaid: [] });
     const older = (over: object) => pipe({ id: "old", createdAt: "2026-12-01T00:00:00Z", ...over });
     expect(firstRunOffer(company({ pipelines: [pipe(), older({})] }))?.pipelineId).toBe("old");
     for (const not of [{ enabled: false }, { steps: [] }, { steps: null }, { steps: [step("writer", { executionHost: "computer" })] }, { pipelineType: "HIERARCHICAL" }]) {
@@ -43,12 +43,12 @@ describe("what is offered before the first run", () => {
   });
 });
 
-const run = (over = {}) => ({ id: "run-1", status: "COMPLETED", costUsd: "0.0123", steps: [{ stepIndex: 0, status: "COMPLETED" }], pipeline: { steps: [step("a"), step("b")] }, ...over });
+const run = (over = {}) => ({ id: "run-1", status: "COMPLETED", costUsd: "0.0123", steps: [{ stepIndex: 0, status: "COMPLETED", costUsd: "0.0123" }], pipeline: { steps: [step("a"), step("b")] }, ...over });
 const summary = (over = {}) => firstRunSummary(run(over), "run-1");
 
 describe("the summary of the first run", () => {
   it("has the state, the finished steps of all, and the recorded cost", () => {
-    expect(summary()).toEqual({ status: "COMPLETED", ended: true, steps: { done: 1, total: 2 }, costUsd: 0.0123 });
+    expect(summary()).toEqual({ status: "COMPLETED", ended: true, steps: { done: 1, total: 2 }, costUsd: 0.0123, costPartial: false });
   });
   it("counts a step that was run again once, and only finished ones", () => {
     const steps = [{ stepIndex: 0, status: "FAILED" }, { stepIndex: 0, status: "COMPLETED" }, { stepIndex: 0, status: "COMPLETED" }, { stepIndex: 1, status: "RUNNING" }, { stepIndex: 2, status: "ROLLED_BACK" }];
@@ -60,6 +60,11 @@ describe("the summary of the first run", () => {
     for (const costUsd of [0, "0", "0.000000", null, undefined, "", " ", "x", -1, Number.NaN, {}, []]) expect(summary({ costUsd })?.costUsd).toBeNull();
     for (const status of ["PENDING", "RUNNING", "PAUSED", "WAITING_APPROVAL", "NEW"]) expect(summary({ status })).toMatchObject({ ended: false, costUsd: null });
     for (const status of ["FAILED", "CANCELLED"]) expect(summary({ status })).toMatchObject({ ended: true, costUsd: 0.0123 });
+  });
+  it("calls the amount a lower bound when a step that ran has none of its own", () => {
+    for (const costUsd of [0, "0", null, undefined])
+      for (const status of ["COMPLETED", "FAILED"]) expect(summary({ steps: [{ stepIndex: 0, status: "COMPLETED", costUsd: "0.0123" }, { stepIndex: 1, status, costUsd }] })?.costPartial).toBe(true);
+    expect(summary({ steps: [{ stepIndex: 0, status: "SKIPPED" }] })?.costPartial).toBe(false);
   });
   it("is nothing for an answer about something else", () => {
     for (const other of [null, [], {}, run({ id: "run-2" }), run({ status: 3 })]) expect(firstRunSummary(other, "run-1")).toBeNull();
@@ -88,7 +93,7 @@ describe("the card", () => {
     const h = await open({ company: silent });
     expect(h.text()).toContain("Start “Weekly” in Acme once");
     expect(h.text()).toContain(WARNING);
-    expect(h.all((n) => n.type === "a")[0].props.href).toBe("/companies/co-1");
+    expect(h.all((n) => n.type === "a")).toEqual([]);
     h.replies.push({ status: 201, body: { id: "run-1" } });
     await h.press("Start the first run", 2);
     expect(h.starts()).toEqual([{ method: "POST", path: `/pipelines/${PIPELINE}/run`, body: { input: {} } }]);
@@ -96,6 +101,10 @@ describe("the card", () => {
     expect(h.text()).not.toContain("No instruction yet");
     expect(h.all((n) => n.type === "a")[0].props.href).toBe("/runs/run-1");
     expect((h.document.activeElement as any).node?.type).toBe("h2");
+  });
+  it("says at least for a run whose steps do not all have a cost", async () => {
+    const h = await open({ runs: { runs: [{ id: "run-1" }], total: 1 }, run: run({ steps: [{ stepIndex: 0, status: "COMPLETED", costUsd: "0.0123" }, { stepIndex: 1, status: "COMPLETED", costUsd: "0" }] }) });
+    expect(h.text()).toMatch(/Cost\s+at least \$0\.0123/);
   });
   it("does not warn when every agent of the run has an instruction", async () => {
     const h = await open();

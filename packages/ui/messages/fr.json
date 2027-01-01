@@ -1406,7 +1406,6 @@
       "title": "Votre première exécution",
       "body": "Rien n’a encore été exécuté. Lancez « {pipeline} » dans {workspace} une fois et voyez ce qui en ressort.",
       "noInstruction": "Pas encore d’instructions : {names}. Vous pouvez lancer quand même ; sans elles, seuls le rôle et la tâche disent quoi faire.",
-      "writeInstruction": "Écrire les instructions",
       "start": "Lancer la première exécution",
       "starting": "Lancement…",
       "steps": "{done} sur {total} terminées",

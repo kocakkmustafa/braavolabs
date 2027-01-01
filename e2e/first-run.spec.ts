@@ -19,7 +19,7 @@ const pipeline = { id: "p1", name: "Weekly digest", enabled: true, pipelineType:
 const company = { id: "c1", name: "Example Co", slug: "example", status: "ACTIVE", createdAt: "2026-12-01T00:00:00Z",
   agents: [agent("a1", "Scout", ""), agent("a2", "Writer", "Write short.")], pipelines: [pipeline] };
 const run = (status: string, costUsd: string | null, done: number) => ({ id: "r1", status, costUsd, pipeline: { ...pipeline, company: { id: "c1", name: "Example Co" } },
-  steps: Array.from({ length: done }, (_, i) => ({ id: `s${i}`, stepIndex: i, status: "COMPLETED" })) });
+  steps: Array.from({ length: done }, (_, i) => ({ id: `s${i}`, stepIndex: i, status: "COMPLETED", costUsd: "0.005" })) });
 
 async function serve(page: Page, { runs = [run("RUNNING", "0", 1)], had = 0, team = company, theme = "dark", locale = "en" }: { runs?: unknown[]; had?: number; team?: object; theme?: string; locale?: string } = {}) {
   const api = { starts: [] as unknown[], left: [...runs], looks: 0 };
@@ -80,7 +80,7 @@ test("warns of an agent without an instruction, starts all the same, and sums th
   await page.goto(`${UI}/onboarding`);
   await expect(page.getByTestId("first-run-warning")).toContainText("No instruction yet: Scout.");
   await expect(card(page)).not.toContainText("Writer");
-  await expect(card(page).getByRole("link", { name: en.firstRun.writeInstruction })).toHaveAttribute("href", "/companies/c1");
+  await expect(card(page).getByTestId("first-run-warning").getByRole("link")).toHaveCount(0);
   await card(page).getByRole("button", { name: en.firstRun.start }).focus();
   await page.keyboard.press("Enter");
   await expect(value(page, "Status")).toHaveText("Running");

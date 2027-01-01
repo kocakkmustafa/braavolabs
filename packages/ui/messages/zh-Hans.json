@@ -1406,7 +1406,6 @@
       "title": "您的首次运行",
       "body": "还没有运行过任何内容。启动一次 {workspace} 中的“{pipeline}”，看看结果如何。",
       "noInstruction": "尚无指令：{names}。您仍然可以启动；没有指令时，只能依据角色和任务行事。",
-      "writeInstruction": "编写指令",
       "start": "启动首次运行",
       "starting": "正在启动…",
       "steps": "已完成 {done}/{total}",

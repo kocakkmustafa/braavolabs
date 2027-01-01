@@ -1406,7 +1406,6 @@
       "title": "İlk çalıştırman",
       "body": "Henüz hiçbir şey çalışmadı. {workspace} içindeki “{pipeline}” iş akışını bir kez başlat ve ne çıkacağını gör.",
       "noInstruction": "Henüz talimatı yok: {names}. Yine de başlatabilirsin; talimat yoksa ne yapılacağını yalnızca rol ve görev belirler.",
-      "writeInstruction": "Talimatı yaz",
       "start": "İlk çalıştırmayı başlat",
       "starting": "Başlatılıyor…",
       "steps": "{total} adımdan {done} tanesi bitti",

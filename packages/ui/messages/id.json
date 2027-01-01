@@ -1406,7 +1406,6 @@
       "title": "Eksekusi pertama Anda",
       "body": "Belum ada yang dijalankan. Mulai “{pipeline}” di {workspace} satu kali dan lihat hasilnya.",
       "noInstruction": "Belum ada instruksi: {names}. Anda tetap bisa memulai; tanpa instruksi, hanya peran dan tugas yang menentukan apa yang dilakukan.",
-      "writeInstruction": "Tulis instruksi",
       "start": "Mulai eksekusi pertama",
       "starting": "Memulai…",
       "steps": "{done} dari {total} selesai",

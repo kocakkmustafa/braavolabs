@@ -15,7 +15,6 @@ function stepAgent(agents: Row[], wanted: string): Row | undefined {
 }
 
 export interface FirstRunOffer {
-  companyId: string;
   workspace: string;
   pipelineId: string;
   pipeline: string;
@@ -35,7 +34,7 @@ export function firstRunOffer(company: unknown): FirstRunOffer | null {
   // A manager gives work to everybody else in the workspace.
   const used = pipeline.pipelineType === "HIERARCHICAL" ? all : rows(pipeline.steps).map((s) => text(s.agentRole) && stepAgent(all, text(s.agentRole)));
   return {
-    companyId: text(company.id), workspace: text(company.name), pipelineId: text(pipeline.id), pipeline: text(pipeline.name),
+    workspace: text(company.name), pipelineId: text(pipeline.id), pipeline: text(pipeline.name),
     unsaid: [...new Set(used)].flatMap((a) => (isRow(a) && typeof a.systemPrompt === "string" && !a.systemPrompt.trim() ? [text(a.name) || text(a.role)] : [])),
   };
 }
@@ -49,6 +48,8 @@ export interface FirstRunSummary {
   steps: { done: number; total: number } | null;
   /** null = unknown. Never 0: that is also what a run without a price shows. */
   costUsd: number | null;
+  /** A step that ran has no amount of its own, so the total may lack it. */
+  costPartial: boolean;
 }
 
 /** null = this is not a readable answer about the run that was asked for. */
@@ -65,5 +66,6 @@ export function firstRunSummary(run: unknown, runId: string): FirstRunSummary | 
     steps: Array.isArray(run.steps) && total ? { done: indexes(written.filter((s) => s.status === "COMPLETED")), total } : null,
     // While the run goes on, the recorded amount is not yet its cost.
     costUsd: ended && Number.isFinite(cost) && cost > 0 ? cost : null,
+    costPartial: written.some((s) => (s.status === "COMPLETED" || s.status === "FAILED") && !(Number(s.costUsd) > 0)),
   };
 }

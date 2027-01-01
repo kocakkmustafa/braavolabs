@@ -1406,7 +1406,6 @@
       "title": "Your first run",
       "body": "Nothing has run yet. Start “{pipeline}” in {workspace} once and see what comes back.",
       "noInstruction": "No instruction yet: {names}. You can start anyway; without one, only the role and the task say what to do.",
-      "writeInstruction": "Write the instruction",
       "start": "Start the first run",
       "starting": "Starting…",
       "steps": "{done} of {total} finished",

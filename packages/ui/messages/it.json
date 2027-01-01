@@ -1406,7 +1406,6 @@
       "title": "La tua prima esecuzione",
       "body": "Non è ancora stato eseguito nulla. Avvia «{pipeline}» in {workspace} una volta e guarda che cosa ne esce.",
       "noInstruction": "Ancora senza istruzioni: {names}. Puoi avviare comunque; senza istruzioni, solo il ruolo e il compito dicono che cosa fare.",
-      "writeInstruction": "Scrivi le istruzioni",
       "start": "Avvia la prima esecuzione",
       "starting": "Avvio…",
       "steps": "{done} di {total} completati",

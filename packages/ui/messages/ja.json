@@ -1406,7 +1406,6 @@
       "title": "最初の実行",
       "body": "まだ何も実行されていません。{workspace}の「{pipeline}」を一度開始して、結果を確かめましょう。",
       "noInstruction": "指示がまだありません: {names}。このまま開始することもできます。指示がない場合は、役割とタスクだけが手がかりになります。",
-      "writeInstruction": "指示を書く",
       "start": "最初の実行を開始",
       "starting": "開始しています…",
       "steps": "{total} 件中 {done} 件完了",

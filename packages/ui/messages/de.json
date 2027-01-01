@@ -1406,7 +1406,6 @@
       "title": "Der erste Lauf",
       "body": "Bisher ist nichts gelaufen. „{pipeline}“ in {workspace} einmal starten und sehen, was herauskommt.",
       "noInstruction": "Noch ohne Anweisung: {names}. Der Start ist trotzdem möglich; ohne Anweisung sagen nur Rolle und Aufgabe, was zu tun ist.",
-      "writeInstruction": "Anweisung schreiben",
       "start": "Ersten Lauf starten",
       "starting": "Wird gestartet…",
       "steps": "{done} von {total} abgeschlossen",
