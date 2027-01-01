@@ -346,6 +346,9 @@ const envShape = z.object({
   // ENT-06 d: connector costs are written to tenant_connector_spend only (modules/marketplace/connector-spend.md). Default OFF; turn
   // it on only when every process runs a release that reads that table.
   CONNECTOR_SPEND_TABLE: z.enum(["true", "false", ""]).optional(),
+  // Every call of a connector tool asks a person, at every autonomy level (modules/marketplace/connector-tool-risk.ts). Default OFF; belongs
+  // together with EXACT_ACTION_APPROVAL. Read from process.env per call, declared here so a mistyped value stops the boot.
+  CONNECTOR_CALLS_ALWAYS_ASK: z.enum(["true", "false", ""]).optional(),
   // MOB-07: relay commands v2 (modules/relay/relay-commands-v2.md). Default OFF; read from process.env per request,
   // declared here so a mistyped value stops the boot.
   RELAY_COMMAND_RECEIPTS: z.enum(["true", "false", ""]).optional(),

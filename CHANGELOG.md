@@ -112,6 +112,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   card hides are in it only as a keyed digest. Reviews that already wait keep their hash and stay valid. Behind
   `ORDERED_REVIEW_GATE`, OFF. No migration. See `docs/ordered-review.md`.
 
+- **A switch lets every connector call ask.** With `CONNECTOR_CALLS_ALWAYS_ASK` each call of a tool that comes from a
+  connector opens an approval, at every autonomy level, and only an administrator puts a further connector tool on an agent;
+  tools an agent already lists stay. Turn it on after `EXACT_ACTION_APPROVAL`, same value on api and worker. OFF by default.
+  No migration.
+
 - **Revision in the package policy preview (EK3-02, BRA-479).**
   `POST /export/:companyId/micro-app/policy` also returns `revision`: the
   authorization revision the verdict was read at, or `null` for a denial that
