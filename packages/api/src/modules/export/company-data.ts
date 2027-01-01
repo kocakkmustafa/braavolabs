@@ -62,8 +62,10 @@ async function rows(list: List, actor: Actor, companyId: string, state: Pick<Sta
     case "memory":
       return cut(await prisma.memoryItem.findMany({
         where: { AND: [until, from], company }, ...page,
-        select: { id: true, type: true, status: true, content: true, source: true, createdAt: true, updatedAt: true },
-      }), m => ({ id: m.id, type: m.type, status: m.status, content: maskText(m.content), source: text(m.source), createdAt: m.createdAt, updatedAt: m.updatedAt }));
+        select: { id: true, type: true, status: true, content: true, source: true, roleLimited: true, agentRoles: true, createdAt: true, updatedAt: true },
+      }), m => ({ id: m.id, type: m.type, status: m.status, content: maskText(m.content), source: text(m.source),
+        /** The agent roles that read it; null is every role. */
+        agentRoles: m.roleLimited ? m.agentRoles.map(maskText) : null, createdAt: m.createdAt, updatedAt: m.updatedAt }));
     case "contacts":
       return cut(await prisma.contact.findMany({
         where: { AND: [until, from], company }, ...page,

@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { sharedWithRole } from "@ai-company-os/memory";
 import { AppError } from "../../middleware/error";
 
 import { getToolCallContext } from "../../lib/tool-call-context";
@@ -75,14 +76,17 @@ export async function lockConsolidation(tx: Prisma.TransactionClient, actor: Act
 
 // Never accept an account or agent from tool arguments. #654 records the
 // initiator at INSERT. Recheck that same identity under the membership lock.
+// `share` is everything the agent of this step may read: every query of `work` on memory items spreads it, and a condition
+// of its own never uses the key AND.
+export type MemoryShare = { companyId: string; company: { tenantId: string }; AND: ReturnType<typeof sharedWithRole> };
 export function withMemoryTool<T>(
   companyId: string, tool: "recall_memory" | "knowledge_base_search" | "consolidate_memories",
-  work: (tx: Prisma.TransactionClient, tenantId: string, canReview: boolean) => Promise<T>,
+  work: (tx: Prisma.TransactionClient, tenantId: string, share: MemoryShare, canReview: boolean) => Promise<T>,
 ): Promise<T> {
   const ctx = getToolCallContext();
   const denied = new AppError(404, "Memory item not found");
   if (!ctx?.runId || !ctx.runStepId || !ctx.tenantId || companyId !== ctx.companyId) throw denied;
-  const { tenantId, runId } = ctx;
+  const { tenantId, runId, runStepId } = ctx;
   const execute = () => tenantTx(async tx => {
     if (currentTenantId() !== tenantId) throw denied;
     const actor = await tx.mcpRunActor.findFirst({ where: { tenantId, runId }, select: { userId: true } });
@@ -90,7 +94,12 @@ export function withMemoryTool<T>(
     const member = await lockMembership(tx, { tenantId, userId: actor.userId }, companyId, runId, "tool", tool);
     const canReview = member.role === "OWNER" && ["ADMIN", "OWNER"].includes(member.tenantRole);
     if (tool === "consolidate_memories" && !canReview) throw denied;
-    return work(tx, tenantId, canReview);
+    // The step and its agent are locked since lockMembership: the role stays what it is while `work` reads.
+    const step = await tx.runStep.findFirst({
+      where: { id: runStepId, runId, agent: { companyId, company: { tenantId } } }, select: { agent: { select: { role: true } } },
+    });
+    if (!step?.agent) throw denied;
+    return work(tx, tenantId, { companyId, company: { tenantId }, AND: sharedWithRole(step.agent.role) }, canReview);
   });
   const context = currentTenantContext();
   return context?.kind === "system" && context.reason === "worker:pipeline-runs"

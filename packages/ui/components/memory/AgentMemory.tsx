@@ -18,12 +18,12 @@ export default function AgentMemory({ companyId, children }: { companyId: string
     return () => leave.abort();
   }, [connection]);
   // An answer for another company or sign-in opens nothing here.
-  const { read, review, edit, recovery, capture } = open?.of === connection ? open.options : NO_OPTIONS;
+  const { read, review, edit, recovery, capture, roles } = open?.of === connection ? open.options : NO_OPTIONS;
   if (!open || (!read && !review && !capture)) return <>{children}</>;
   return (
     <div key={open.key} className="grid gap-4" style={{ maxWidth: 760 }}>
-      {read && <SavedMemory connection={connection} companyId={companyId} edit={edit} recovery={recovery} stamp={allowed} />}
-      {review && <MemoryCandidates connection={connection} companyId={companyId} stamp={written} onAllowed={() => setAllowed(n => n + 1)} />}
+      {read && <SavedMemory connection={connection} companyId={companyId} edit={edit} recovery={recovery} roles={roles} stamp={allowed} />}
+      {review && <MemoryCandidates connection={connection} companyId={companyId} roles={roles} stamp={written} onAllowed={() => setAllowed(n => n + 1)} />}
       {capture && <WriteMemory connection={connection} companyId={companyId} onWritten={() => setWritten(n => n + 1)} />}
     </div>
   );
