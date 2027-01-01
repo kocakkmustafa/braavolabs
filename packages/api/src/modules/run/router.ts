@@ -1608,6 +1608,11 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
       throw new AppError(409, "Step requires approval and its run is finished; use /runs/:id/retry (step_gate_requires_retry)");
     }
 
+    // A cancelled run is over for good (rerun-stand.ts): nothing is written and no model is asked.
+    if (step.run.status === "CANCELLED") {
+      throw new AppError(409, "This run was cancelled; start a new run to do the step again", undefined, "step_rerun_run_cancelled");
+    }
+
     // SOH-09 b: the digest ceiling the runner would apply, before the allowance below is read from the run.
     const digestRefusal = await bindDigestCeiling(step.run, req.auth!.tenantId);
     if (digestRefusal) throw new AppError(409, digestRefusal.error);
