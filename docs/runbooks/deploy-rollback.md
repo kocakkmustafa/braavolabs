@@ -399,6 +399,10 @@ package, nothing else, and no index is invalid. Otherwise: exit 68, journal `MIG
 | `database-state` | an older migration is missing, an unknown one is there, or the package has a gap | compare the record with the release (probe mode `rls-readout`); change nothing by hand before the cause is known |
 | `invalid-index` | an index build was stopped; a second try would pass over the broken index | `DROP INDEX CONCURRENTLY <name>` as the owner, then rerun |
 
+**Take a quiet hour.** A migration waits about 3 s for a lock. A transaction that stays open longer on a table it
+needs (a dump, a long job, a forgotten session) stops the run there, also in the middle of the package. Before the
+start, look twice, half a minute apart, that `pg_stat_activity` shows no transaction open for more than 3 s.
+
 **Way back.** Before the cutover nothing has to be undone: the old images run on, also on a schema that holds
 some or all of the new migrations. After it: section 3 (images back, schema stays). One migration stopped
 (lock not given, for example): those before it stay in; drop an invalid index first, then `prisma migrate
