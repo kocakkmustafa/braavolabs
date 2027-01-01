@@ -3,19 +3,20 @@
 // TEST_RUNTIME_DATABASE_URL is set). Synthetic rows only, no provider call.
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed } from "./db-harness";
+import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedRun, seedTenant, type Seed, waitOutMonthEnd } from "./db-harness";
 import { runWithTenant } from "../../lib/tenant-context";
 import { settledMicros } from "../../modules/spend-cap/route-policy";
 
 bindEnvToTestDb();
 const SOURCE = "a".repeat(32);
-const NOW = new Date();
-const MONTH = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
 const PRICE = settledMicros("deepseek-chat", 1000, 200)!;
 
 describe.skipIf(!hasTestDb)("EK2-02 d goal budget check", () => {
+  waitOutMonthEnd();
   let db: ReturnType<typeof makeClient>; let seed: Seed; let userId: string; let extra: string[];
+  let NOW: Date; let MONTH: Date; // of the test itself: the file may be loaded before the turn of a month and run after it
   beforeEach(async () => {
+    NOW = new Date(); MONTH = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1));
     process.env.PROVIDER_SPEND_CAP = "true";
     db = makeClient(); seed = await seedTenant(db, "ek202d"); extra = []; userId = randomUUID();
     await db.user.create({ data: { id: userId, tenantId: seed.tenantId, email: `${userId}@example.invalid`, role: "MEMBER" } });

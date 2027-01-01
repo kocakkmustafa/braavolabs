@@ -20,6 +20,7 @@
  * probe role and `SET LOCAL ROLE`s into it). Rows are tenant-scoped with random
  * ids and removed in `afterAll`, best effort.
  */
+import { beforeEach } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -249,3 +250,18 @@ export async function moveSeats(manager: { tenantId: string; userId: string }, .
     changes.map(([action, userId]) => ({ action, userId }))));
   if (result !== "applied" && result !== "unchanged") throw new Error(`Seats not changed: ${result}`);
 }
+
+/**
+ * No test of the calling `describe` starts in the last seconds of a UTC month: it waits until the month has turned. A test
+ * that begins before the turn and goes on after it books its money in one month and reads the limits in the next. The wait
+ * moves every clock alike (the process, Prisma and the database). Call it first inside `describe`, before other hooks.
+ */
+export function waitOutMonthEnd(): void {
+  beforeEach(async () => {
+    const now = new Date();
+    const left = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - now.getTime();
+    if (left < MONTH_END_MS) await new Promise((done) => setTimeout(done, left + 100));
+  });
+}
+/** Longer than any test of these files takes, shorter than the hook time limit. */
+const MONTH_END_MS = 15_000;
