@@ -233,3 +233,27 @@ test('an empty .env still gets its IMAGE_TAG (grep exit 1 is not an error)', () 
   assert.equal(readFileSync(env, 'utf8'), 'IMAGE_TAG=v1.2.3\n');
 });
 
+test('the .env it writes names only settings the compose files take, with every mail service', () => {
+  const sb = sandbox();
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+  assert.equal(r.status, 0, r.out);
+  const text = readFileSync(join(sb.install, '.env'), 'utf8');
+  const names = [...text.matchAll(/^([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]);
+  const file = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const compose = (file('../ENV/compose.yaml') + file('../ENV/compose.prod.yaml')).replace(/^\s*#.*$/gm, '');
+  // Set by the compose file itself or built into the web image: written for a start without these containers.
+  const ownStart = ['NODE_ENV', 'DATABASE_URL', 'REDIS_URL', 'NEXT_PUBLIC_API_URL'];
+  assert.deepEqual(names.filter((n) => !compose.includes(`\${${n}`)).sort(), [...ownStart].sort(), 'a name nobody reads promises a connection that never comes');
+  assert.deepEqual(names.filter((n) => /MAIL|SENDGRID/.test(n)).sort(), ['EMAIL_API_KEY', 'EMAIL_PROVIDER', 'SENDGRID_API_KEY', 'SENDGRID_FROM_EMAIL']);
+  assert.match(text, /^EMAIL_PROVIDER=$/m, 'empty: SendGrid, as before');
+  assert.match(text, /^SENDGRID_FROM_EMAIL=$/m, 'no address of ours is written into it');
+  for (const word of ['sendgrid', 'resend', 'postmark']) assert.match(text, new RegExp(`^# .*\\b${word}\\b`, 'mi'), word);
+});
+
+test('the last lines say how a changed .env takes effect: the containers are made again', () => {
+  const sb = sandbox();
+  const r = run(sb, { BRAAVOLABS_VERSION: 'v1.2.3' });
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /compose restart/, 'a restart keeps the old settings');
+  assert.match(r.out, new RegExp(`cd ${sb.install} && docker compose -f compose\\.yaml -f compose\\.prod\\.yaml up -d$`, 'm'));
+});

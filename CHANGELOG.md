@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
+  `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
+  without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
+  writes the settings of every mail service, no longer one that nothing reads, and says how a changed `.env` takes effect.
+  The sample files for nginx and Caddy write addresses into their logs without the query. The look before a deploy
+  compares its switches with v0.2.13. No migration.
+
 - **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
   App Store or Google Play returns with a purchase is compared with the workspace and the person: another
   account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic

@@ -187,6 +187,11 @@ services:
       # Sandbox, Xcode, LocalTesting). Production by default: a Sandbox/TestFlight notification is refused (200,
       # recorded). It does NOT limit the in-app /verify path. A typo stops the API at boot.
       APPLE_ASN_ACCEPTED_ENVIRONMENTS: ${APPLE_ASN_ACCEPTED_ENVIRONMENTS:-Production}
+      # What is checked of such a notification (.env.example). Source address: off, log or enforce, and log comes before
+      # enforce. The default is the word off, not false: the API starts with no other word.
+      APPLE_NOTIFY_SOURCE_IP_MODE: ${APPLE_NOTIFY_SOURCE_IP_MODE:-off}
+      APPLE_NOTIFY_MAX_AGE_HOURS: ${APPLE_NOTIFY_MAX_AGE_HOURS:-168}
+      APPLE_APP_APPLE_ID: ${APPLE_APP_APPLE_ID:-}
       APPLE_SHARED_SECRET: ${APPLE_SHARED_SECRET:-}
       GOOGLE_PLAY_PACKAGE_NAME: ${GOOGLE_PLAY_PACKAGE_NAME:-com.braavolabs.mobile}
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${GOOGLE_PLAY_SERVICE_ACCOUNT_JSON:-}
@@ -288,6 +293,7 @@ services:
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
       CAPPED_CONNECTOR_CALLS: ${CAPPED_CONNECTOR_CALLS:-false}
+      SPEND_CAP_LOCAL_FALLBACK: ${SPEND_CAP_LOCAL_FALLBACK:-false}
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       CONNECTOR_CALLS_ALWAYS_ASK: ${CONNECTOR_CALLS_ALWAYS_ASK:-false}
       DEPLOY_HEALTH_CORRELATION: ${DEPLOY_HEALTH_CORRELATION:-false}
@@ -612,6 +618,7 @@ services:
       COMPUTER_TARGET: ${COMPUTER_TARGET:-false}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       CAPPED_CONNECTOR_CALLS: ${CAPPED_CONNECTOR_CALLS:-false}
+      SPEND_CAP_LOCAL_FALLBACK: ${SPEND_CAP_LOCAL_FALLBACK:-false}
       CONNECTOR_SPEND_TABLE: ${CONNECTOR_SPEND_TABLE:-false}
       CONNECTOR_CALLS_ALWAYS_ASK: ${CONNECTOR_CALLS_ALWAYS_ASK:-false}
       EXTERNAL_RETRY_STOP: ${EXTERNAL_RETRY_STOP:-false}
