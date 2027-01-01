@@ -123,7 +123,7 @@
       "handoffIncomplete": "Onay kaydedildi; devir tamamlanamadı: {reason}. Çalıştırmayı kontrol edin.",
       "handoffNeedsAttention": "İlgilenilmesi gerekiyor",
       "title": "Bekleyen Onaylar",
-      "subtitle": "Ajanlarının onayınızı beklediği işlemleri inceleyin.",
+      "subtitle": "Ajanlarınızın onayınızı beklediği işlemleri inceleyin.",
       "emptyTitle": "Her şey temiz!",
       "emptyBody": "Bekleyen onay yok.",
       "unknownCompany": "Bilinmeyen Çalışma Alanı",
@@ -157,7 +157,7 @@
         "outsideTitle": "Dış bir program soruyor: {program}",
         "outsideBy": "Bu, bir ajanın adımı değil. {program} ({platform}) adlı dış programdan geliyor.",
         "outsideText": "Kendi sözleri, denetlenmedi",
-        "outsideEffect": "Burada bir şey olmaz. Program yanıtını okur ve kendi başına devam eder."
+        "outsideEffect": "Burada bir şey olmaz. Program yanıtınızı okur ve kendi başına devam eder."
       },
       "waiting": {
         "since": "{value} tarihinden beri bekliyor",
@@ -952,7 +952,7 @@
       "fixInEditor": "Pipeline düzenleyicide düzelt"
     },
     "computerScope": {
-      "seat": "Kaydedilmedi. Bir adımın bilgisayarını kullanmasına izin vermek için bu ekipte koltuğunuz olmalı. Çalışma alanı yöneticisinden koltuk isteyin.",
+      "seat": "Kaydedilmedi. Bir adımın bilgisayarınızı kullanmasına izin vermek için bu ekipte koltuğunuz olmalı. Çalışma alanı yöneticisinden koltuk isteyin.",
       "title": "Bilgisayarınızda işlemler",
       "note": "Bir adımın ajanının kendi bilgisayarınızda hangi uygulamalarda tıklama, metin, tuş ya da kaydırma isteyebileceğini yazın. Bu hiçbir şeyi onaylamaz: her işlem telefonunuzdaki onayınızı bekler.",
       "reads": "İzin verdiğiniz şey: bu adımın ve ajanının şu anki hâli",

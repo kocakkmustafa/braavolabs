@@ -32,7 +32,7 @@
     "push.automationSilentTitle": "Bir otomasyon durmuş olabilir",
     "push.automationSilentBody": "Beklenen sürede başarılı bir çalıştırma görülmedi.",
     "push.expiryBody": "Yanıt verme süresi sona erdi.",
-    "push.agentInputTitle": "Ajan yanıtına ihtiyaç duyuyor",
+    "push.agentInputTitle": "Ajan yanıtınıza ihtiyaç duyuyor",
     "push.computerWaitsTitle": "Bilgisayarınız gerekiyor",
     "push.computerWaitsBody": "Bu adım bilgisayarınızı kullanmak istiyor ama zamanında kimse yoktu. Hiçbir şey yapılmadı. Bilgisayarınızın başındayken “devam et” diye yanıtlayın: Ajan yeniden bakar ve yapacağı işi size tek tek sorar. Bilgisayar olmadan devam etmesini de söyleyebilirsiniz. Hayır derseniz bu çalışma biter.",
     "push.automationApprovalTitle": "Otomasyon kontrolü onay gerektiriyor",
