@@ -1347,6 +1347,34 @@
       "dealPipeline": "Satış Hattı",
       "back": "Geri"
     },
+    "outreachPaused": {
+      "title": "Duran e-posta dizileri",
+      "help": "Bu kişilere diziden artık e-posta gitmiyor.",
+      "step": "{n}. adım",
+      "since": "{when} tarihinde durdu",
+      "noName": "Adı olmayan kişi",
+      "resume": "Yeniden başlat",
+      "starting": "Başlatılıyor…",
+      "resumeHelp": "Yeniden başlatırsanız sıradaki e-posta hemen gidebilir.",
+      "notNow": "E-posta gönderimi açıldığında yeniden başlatılabilir.",
+      "started": "{name} için dizi yeniden başlatıldı.",
+      "gone": "{name} için dizi artık durmuyor.",
+      "failed": "Dizi yeniden başlatılamadı.",
+      "loadFailed": "Duran e-posta dizileri yüklenemedi.",
+      "retry": "Yeniden dene",
+      "more": "Daha fazla göster",
+      "reason": {
+        "job_lost": "Sıradaki e-posta bir günden fazla geciktiği için gönderilmedi.",
+        "delivery_uncertain": "Son e-postanın gidip gitmediği kesin değil, bu yüzden başka e-posta gönderilmiyor.",
+        "consent_not_recorded": "Bu kişinin e-posta almayı kabul ettiğine dair kayıt yok.",
+        "contact_without_email": "Kişinin e-posta adresi yok.",
+        "address_changed": "Kişi e-posta almayı kabul ettikten sonra adresi değişmiş.",
+        "company_not_active": "Şirket etkin değildi.",
+        "steps_unreadable": "Dizinin adımları okunamadı.",
+        "account_closed": "Çalışma alanında açık hesap yoktu.",
+        "unknown": "Neden kaydedilmemiş."
+      }
+    },
     "companyNew": {
       "errDescribe": "Devam etmeden önce lütfen şirket fikrinizi açıklayın.",
       "specReady": "Şirket spesifikasyonunuz hazır! Aşağıda inceleyin.",

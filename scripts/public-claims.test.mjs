@@ -791,8 +791,7 @@ test("nginx preserves raw request authority and rejects synthesized hosts", () =
   assert.ok((nginx.match(/proxy_set_header\s+X-Forwarded-Host\s+\$host;/g) ?? []).length >= 7);
 });
 
-test("the sample proxies keep the query of an address out of their logs", () => {
-  // A sign-in comes back with a code in the query, a mail link with a token. The API keeps both out of its own log.
+test("log format of the sample proxies: the path of a request, without query and referrer", () => {
   const nginx = read("ENV/nginx/braavolabs.conf").replace(/^\s*#.*$/gm, "");
   const format = nginx.match(/^log_format braavolabs_no_query ([\s\S]*?);$/m)?.[1] ?? "";
   assert.match(format, /\$request_method \$uri \$server_protocol/);
@@ -804,10 +803,10 @@ test("the sample proxies keep the query of an address out of their logs", () => 
     const own = server.slice(0, server.indexOf("\n}\n"));
     assert.deepEqual([...own.matchAll(/^\s+access_log ([^;]+);$/gm)].map((m) => m[1]),
       ["/var/log/nginx/access.log braavolabs_no_query", ...(own.includes("location = /health") ? ["off"] : [])], `server ${i + 1}: access log`);
-    // nginx writes the whole request line into an error message, and that text cannot be changed.
+    // Error log: only critical messages.
     assert.deepEqual([...own.matchAll(/^\s+error_log ([^;]+);$/gm)].map((m) => m[1]), ["/var/log/nginx/error.log crit"], `server ${i + 1}: error log`);
   }
-  // Caddy writes no access log unless a site asks for one, but it writes down a failed request with its address.
+  // Caddy: one log, no access log.
   const caddy = read("ENV/nginx/Caddyfile").replace(/^\s*#.*\n/gm, "");
   assert.deepEqual(caddy.match(/^\s*log\b.*$/gm), ["    log default {"], "one log, in the global options");
   assert.ok(caddy.indexOf("log default {") < caddy.indexOf("\n}\n"));
