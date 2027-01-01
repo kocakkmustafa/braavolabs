@@ -131,7 +131,8 @@ async function chrome(page: Page, locale: string, path: string, width: number) {
  await expect(toc).toHaveCount(1);
  await expect(toc).toHaveAttribute("aria-label", copy.onThisPage);
  await expect(toc.locator("p.bv-micro")).toHaveText(copy.onThisPage);
- if (width === 1110 || (width === 768 && path !== "/gdpr")) await expect(toc).toBeVisible();
+ const seen = await page.evaluate(() => `innerWidth ${innerWidth}, clientWidth ${document.documentElement.clientWidth}, md ${matchMedia("(min-width: 768px)").matches}`);
+ if (width === 1110 || (width === 768 && path !== "/gdpr")) await expect(toc, `contents list at ${width}: ${seen}`).toBeVisible();
  else await expect(toc).toBeHidden();
  const section = firstSection(messages, path);
  const permalink = page.locator("article h2 a").first();
