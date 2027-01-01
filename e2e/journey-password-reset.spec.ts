@@ -33,17 +33,9 @@ test("forgotten password: asked on screen, set through the link, signed in with 
   const fields = page.locator("form input[type=password]");
   await fields.nth(0).fill(nextPassword);
   await fields.nth(1).fill(nextPassword);
-  // TEMPORARY probe: what does the press reach?
-  page.on("console", (m) => { if (m.type() !== "debug") console.log(`probe console ${m.type()} ${m.text().slice(0, 200)}`); });
-  page.on("request", (r) => { if (/reset-password/.test(r.url())) console.log(`probe request ${r.method()} ${r.url().replace(/token=.*/, "token=…")}`); });
-  await page.evaluate(() => {
-    const where = (e: Event) => {
-      const t = e.target as HTMLElement, m = e as MouseEvent;
-      const r = document.querySelector("form button[type=submit]")?.getBoundingClientRect();
-      return `${t.tagName}.${String(t.className).slice(0, 60)} at ${Math.round(m.clientX)},${Math.round(m.clientY)} button y ${r ? `${r.top.toFixed(1)}..${r.bottom.toFixed(1)} x ${r.left.toFixed(1)}..${r.right.toFixed(1)}` : "gone"} scroll ${scrollY} font ${document.fonts.status}`;
-    };
-    for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "submit"]) addEventListener(t, (e) => console.log(`probe ${t} ${where(e)}`), true);
-  });
+  // Typing scrolls the field into view, smoothly. A press while the page still moves lands beside the button, which
+  // Safari's engine showed; a person presses once the page is still.
+  await page.waitForFunction(() => new Promise<boolean>((still) => { const at = scrollY; setTimeout(() => still(scrollY === at), 250); }));
   await page.locator("form button[type=submit]").click();
   await expect.poll(storedHash).toBe("");
   await snap(page, info, "2-password-set");
