@@ -37,7 +37,7 @@ function Choice({ view }: { view: Extract<RoleView, { state: "choosing" }> }) {
   </>;
 }
 
-/** `onUndecided` tells whether a choice is open, at once with every change. `closed`: none is opened now. */
+/** `onUndecided` tells whether a choice is open, at once with every change and when it goes. `closed`: none is opened now. */
 export function EntryRoles({ connection, companyId, id, closed, onUndecided }: {
   connection: MemoryConnection; companyId: string; id: string; closed?: boolean; onUndecided: (undecided: boolean) => void;
 }) {
@@ -52,7 +52,11 @@ export function EntryRoles({ connection, companyId, id, closed, onUndecided }: {
       tell.current(undecided(next));
     } });
     void setting.load();
-    return () => setting.dispose();
+    return () => {
+      setting.dispose();
+      // Left with the choice open: the next entry begins without one.
+      tell.current(false);
+    };
   }, [connection, companyId, id]);
   const title = useId();
   const kept = useKeptFocus<HTMLDivElement>(view);

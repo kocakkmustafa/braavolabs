@@ -103,6 +103,19 @@ describe("card", () => {
     expect(plain).toContain("From the start of the run");
     for (const text of ["Only the first", "Some values", "interrupted"]) expect(plain).not.toContain(text);
   });
+  it("draws no fingerprint beside a hidden value, also when one is sent", () => {
+    const hidden = { text: "abc", length: 3, cut: false, redacted: true, sha256: "b".repeat(64) };
+    const connector = view().connectors[0]!;
+    for (const over of [{ input: hidden }, { memory: [{ key: "facts", ...hidden }] }, { connectors: [{ ...connector, parameters: hidden }] }]) {
+      const html = card(over);
+      expect(html).toContain("Some values are hidden");
+      expect(html).not.toContain(hidden.sha256);
+    }
+    const all = card({ input: hidden, memory: [{ key: "facts", ...hidden }], connectors: [{ ...connector, parameters: hidden }] });
+    expect(all).not.toContain("Fingerprint");
+    // A value shown in full keeps its own.
+    expect(card({ input: { ...hidden, redacted: false }, memory: [], connectors: [] })).toContain(hidden.sha256);
+  });
   it("renders in every language without a missing text", () => {
     for (const locale of locales) {
       expect(card({}, locale)).toContain("publish");
