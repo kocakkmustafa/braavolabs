@@ -177,7 +177,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     expect((loopMock.mock.calls[0][0] as LoopArgs).resumeMessages).toBeUndefined();
     const rows = await steps(runId);
     expect(rows.filter((s) => s.status === "COMPLETED")).toHaveLength(1);
-    expect(rows.find((s) => s.id === stepId)).toMatchObject({ status: "PENDING", startedAt: null });
+    expect(rows.find((s) => s.id === stepId)).toMatchObject({ status: "ROLLED_BACK", startedAt: null });
   }, 60_000);
 
   it("a worker that died inside an outside action: the action is not repeated and the run says so", async () => {
@@ -262,7 +262,7 @@ dRedis("GUV-03: one owner per run (real PostgreSQL, two workers)", () => {
     const kept = rows.filter((s) => s.status === "COMPLETED");
     expect(kept).toHaveLength(1);
     expect(JSON.stringify(kept[0].output)).toContain("new owner");
-    expect(rows.filter((s) => s.status !== "COMPLETED").map((s) => s.status)).toEqual(["PENDING"]);
+    expect(rows.filter((s) => s.status !== "COMPLETED").map((s) => s.status)).toEqual(["ROLLED_BACK"]);
     expect(await db.activityLog.count({ where: { tenantId: seed.tenantId, resourceId: runId, action: "run.completed" } })).toBe(1);
   }, 60_000);
 

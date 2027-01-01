@@ -91,7 +91,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
   const run = (id: string) => db.run.findUniqueOrThrow({ where: { id }, include: { steps: { orderBy: { createdAt: "asc" } } } });
   const ended = (id: string) => until(async () => {
     const r = await run(id);
-    return ["FAILED", "COMPLETED", "CANCELLED"].includes(r.status) && r.steps.every(s => s.status !== "RUNNING") && r;
+    return ["FAILED", "COMPLETED", "CANCELLED"].includes(r.status) && r.steps.every(s => s.status !== "RUNNING" && (s.status !== "PENDING" || r.status !== "CANCELLED")) && r;
   }, "the end of the run");
   const refusals = (runId: string) => db.activityLog.findMany({ where: { tenantId: seed.tenantId, resourceId: runId, action: "governance.scope_stop" } });
   const pushes = (runId: string) => push.mock.calls.filter(([, kind, message]) => kind === "risk" && message.data?.id === runId).length;
@@ -176,7 +176,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     expect(over.status).toBe("CANCELLED");
     // The answer was already on its way: paid and recorded. Nothing after it.
     expect({ calls: wire.calls, ran }).toEqual({ calls: 1, ran: 0 });
-    expect(over.steps).toEqual([expect.objectContaining({ status: "PENDING", error: null })]);
+    expect(over.steps).toEqual([expect.objectContaining({ status: "FAILED", error: "The run was cancelled." })]);
     expect(await refusals(over.id)).toEqual([]);
     expect(pushes(over.id)).toBe(0);
   }, LONG);
@@ -476,7 +476,7 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("ONY-05 the whole path of a stop,
     }, LONG);
 
     it.each([
-      ["the run is cancelled by the Stop", () => engage(), "CANCELLED", "PENDING"],
+      ["the run is cancelled by the Stop", () => engage(), "CANCELLED", "FAILED"],
       ["the fan-out missed the run", () => latchOnly(), "FAILED", "FAILED"],
     ] as const)("%s: no second call, the first answer is handed over with the run", async (_name, stop, runStatus, stepStatus) => {
       let pressed = false;

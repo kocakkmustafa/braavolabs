@@ -282,7 +282,7 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
       await claimed(runId, (await rows(runId))[1], "m2");
       await again(runId);
       await pass(runId);
-      expect((await rows(runId)).map((r) => r.status)).toEqual(["PENDING", "PENDING", "COMPLETED"]);
+      expect((await rows(runId)).map((r) => r.status)).toEqual(["ROLLED_BACK", "ROLLED_BACK", "COMPLETED"]);
     });
 
     it("paused after an approval was asked in an earlier turn: the model is told that this call did not run", async () => {
@@ -366,7 +366,7 @@ describe.skipIf(!hasTestDb)("a step goes on from its saved turns (real PostgreSQ
       await pass(runId);
       expect(log).toEqual(["send"]);
       expect(loopMock.mock.calls.map(([p]) => (p as Loop).aiConfigOverride?.provider)).toEqual([undefined, "OLLAMA", "OLLAMA"]);
-      expect((await rows(runId)).map((r) => [r.id === left.id, r.status])).toEqual([[true, "PENDING"], [false, "COMPLETED"]]);
+      expect((await rows(runId)).map((r) => [r.id === left.id, r.status])).toEqual([[true, "ROLLED_BACK"], [false, "COMPLETED"]]);
       expect((await db.handoffLedger.findUniqueOrThrow({ where: { id: ledger.id } })).status).toBe("COMPLETED");
       expect(await status(runId)).toBe("COMPLETED");
     });
