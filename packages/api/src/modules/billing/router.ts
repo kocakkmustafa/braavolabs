@@ -12,6 +12,7 @@ import { systemScope } from "../../middleware/system-scope";
 import { prisma } from "../../lib/db";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
+import { SUBSCRIBE_IN_APP_COPY } from "../../lib/subscription-copy";
 import { AppError } from "../../middleware/error";
 import { ordinaryRuns } from "../run/anchor-run";
 import { Prisma } from "@prisma/client";
@@ -288,6 +289,10 @@ const checkoutSchema = z.object({
 
 authedRouter.post("/checkout", requirePermission("billing:checkout"), async (req, res, next) => {
   try {
+    // Plans are sold in the iOS app. Off unless WEB_CHECKOUT is exactly "true"; the portal and the webhooks do not ask it.
+    if (process.env.WEB_CHECKOUT !== "true") {
+      throw new AppError(409, `Plans are not sold on the web. ${SUBSCRIBE_IN_APP_COPY}`, undefined, "WEB_CHECKOUT_OFF");
+    }
     const config = getStripeConfig();
     const { plan, billingCycle } = checkoutSchema.parse(req.body);
 
