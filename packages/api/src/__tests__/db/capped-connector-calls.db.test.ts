@@ -209,6 +209,12 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     expect(await go()).toMatchObject({ status: "COMPLETED" });
     await db.tenantConnectorSpend.update({ where: { installationId: free.install.id }, data: { spendUsd: 0.5 } });
     expect(await again(free, await agentOf(free))).toEqual([]);
+    // The cost is read for the mark alone too.
+    vi.stubEnv("MCP_SPEND_PARITY", "false");
+    expect(await again(free, await agentOf(free))).toEqual([]);
+    await db.tenantConnectorSpend.update({ where: { installationId: free.install.id }, data: { spendUsd: 0 } });
+    expect(await again(free, await agentOf(free))).toHaveLength(1);
+    vi.stubEnv("MCP_SPEND_PARITY", "true");
     expect(wire).toHaveBeenCalledTimes(1);
 
     const priced = await work(await account());

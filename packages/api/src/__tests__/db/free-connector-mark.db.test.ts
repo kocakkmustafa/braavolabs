@@ -248,6 +248,12 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       expect(calls).toEqual(["lookup"]);
     });
 
+    it("names only what the connector was allowed to do", async () => {
+      tools = ["lookup", "other"];
+      const c = await installed({ scopes: ["lookup"] });
+      expect(await c.offer()).toEqual({ tool: undefined, left: [c.name] });
+    });
+
     it("a tool that was offered before the mark was taken away is refused: failed, nothing sent", async () => {
       const c = await installed();
       await c.mark(true);

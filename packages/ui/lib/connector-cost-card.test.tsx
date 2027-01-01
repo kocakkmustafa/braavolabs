@@ -42,8 +42,8 @@ describe("the card", () => {
     const html = draw();
     expect(html).toContain("askedOff");
     expect(draw({ view: { ...view, asked: true } })).toContain("askedOn");
-    expect(row(html, "Maps")).toMatch(/unmarked.*markNamed\(Maps\)/s);
-    expect(row(html, "Mail / team")).toMatch(/free.*unmarkNamed\(Mail \/ team\)/s);
+    expect(row(html, "Maps")).toMatch(/unmarked.*mark: Maps/s);
+    expect(row(html, "Mail / team")).toMatch(/free.*unmark: Mail \/ team/s);
     expect(row(html, "Images")).toContain("limited($12.50)");
     expect(row(html, "Search")).toMatch(/billed.*closed/s);
     for (const name of ["Images", "Search"]) expect(row(html, name)).not.toContain("<button");
@@ -52,18 +52,18 @@ describe("the card", () => {
 
   it("marks only at the second press, and takes a mark away at the first", () => {
     const onConfirm = vi.fn(), onMark = vi.fn();
-    buttons({ onConfirm, onMark })("markNamed(Maps)");
+    buttons({ onConfirm, onMark })("mark: Maps");
     expect(onConfirm).toHaveBeenCalledWith("c1");
     expect(onMark).not.toHaveBeenCalled();
     const second = buttons({ onConfirm, onMark, confirming: "c1" });
-    second("confirmNamed(Maps)");
+    second("confirm: Maps");
     expect(onMark).toHaveBeenLastCalledWith(view.connectors[0], true);
     second("cancel");
     expect(onConfirm).toHaveBeenLastCalledWith(null);
-    buttons({ onConfirm, onMark })("unmarkNamed(Mail / team)");
+    buttons({ onConfirm, onMark })("unmark: Mail / team");
     expect(onMark).toHaveBeenLastCalledWith(view.connectors[1], false);
     onMark.mockClear();
-    buttons({ onMark, confirming: "c1", busy: true })("confirmNamed(Maps)");
+    buttons({ onMark, confirming: "c1", busy: true })("confirm: Maps");
     expect(onMark).not.toHaveBeenCalled();
     expect(draw({ confirming: "c1" })).toMatch(/aria-describedby="([^"]+)".*/s);
     expect(row(draw({ confirming: "c1" }), "Maps")).toContain("sure");

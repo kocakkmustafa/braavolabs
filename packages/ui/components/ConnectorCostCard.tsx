@@ -35,6 +35,7 @@ export function ConnectorCostPanel({ view, t, locale, busy, confirming, notice, 
         {view.connectors.map(c => {
           const name = c.profile === "default" ? c.name : `${c.name} / ${c.profile}`;
           const sure = confirming === c.id;
+          const action = t(c.state === "free" ? "unmark" : sure ? "confirm" : "mark");
           return (
             <li key={c.id} className="flex flex-wrap items-center gap-3 p-3 rounded-xl bg-surface-container" data-state={c.state}>
               <div className="min-w-0 flex-1 basis-56">
@@ -48,9 +49,9 @@ export function ConnectorCostPanel({ view, t, locale, busy, confirming, notice, 
                   {/* aria-disabled, not disabled: the focus stays on the button while it is saved. */}
                   <button type="button" aria-disabled={busy} className={`bv-btn min-h-11 aria-disabled:opacity-60 ${sure ? "bv-btn-primary" : ""}`}
                     aria-describedby={sure ? `${id}-${c.id}` : undefined}
-                    aria-label={t(c.state === "free" ? "unmarkNamed" : sure ? "confirmNamed" : "markNamed", { name })}
+                    aria-label={`${action}: ${name}`}
                     onClick={() => { if (!busy) c.state === "free" ? onMark(c, false) : sure ? onMark(c, true) : onConfirm(c.id); }}>
-                    {t(c.state === "free" ? "unmark" : sure ? "confirm" : "mark")}
+                    {action}
                   </button>
                   {sure && <button type="button" className="bv-btn min-h-11" onClick={e => { (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus(); onConfirm(null); }}>{t("cancel")}</button>}
                 </div>
