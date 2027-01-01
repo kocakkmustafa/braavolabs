@@ -111,7 +111,7 @@ for (const { name, url } of PAGES) {
         await file(page, 3).getByRole("button").click();
         await expect(file(page, 3)).toContainText("still being made");
         await expect(file(page, 3).getByRole("button", { name: "Check again" })).toBeVisible();
-        await expect(file(page, 4)).toContainText("not kept here any more");
+        await expect(file(page, 4)).toContainText("This file is no longer kept here.");
         const over = await list(page).evaluate((box) => {
           const edge = box.getBoundingClientRect();
           return { wide: edge.right > document.documentElement.clientWidth + 1, out: [...box.querySelectorAll("*")].filter((e) => { const r = e.getBoundingClientRect(); return r.right > edge.right + 1 || r.left < edge.left - 1; }).length };
@@ -131,7 +131,7 @@ test("a file that does not come says why, and keeps its room", async ({ page }) 
   const files: Record<string, File> = { a: { status: 410, code: "MEDIA_FAILED" }, b: { status: 404 }, c: { status: 500 }, d: { type: "text/html", body: Buffer.from("<b>x</b>") }, e: { type: "image/jpeg", body: Buffer.from("no picture") }, f: { type: "audio/mpeg", body: SOUND }, g: { ...FILES.pic1, wait: broken.wait }, h: { status: 410, code: "MEDIA_FAILED", details: { reason: "TOO_LARGE" } } };
   await open(page, PAGES[0].url, { calls: ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => call("generate_image", id)), files });
   await expect(file(page, 6)).toHaveAttribute("data-state", "loading");
-  for (const [n, words] of ["could not be made or fetched", "not kept here any more", "could not be loaded", "could not be loaded", "could not be loaded", "could not be loaded"].entries()) await expect(file(page, n)).toContainText(words);
+  for (const [n, words] of ["This video couldn't be made or downloaded.", "This file is no longer kept here.", "The file couldn't be loaded.", "The file couldn't be loaded.", "The file couldn't be loaded.", "The file couldn't be loaded."].entries()) await expect(file(page, n)).toContainText(words);
   await expect(file(page, 7)).toContainText("too large to be kept here (16 MB at most)");
   await expect(file(page, 7).getByRole("button")).toHaveCount(0);
   await expect(list(page).locator("img, b")).toHaveCount(0);
