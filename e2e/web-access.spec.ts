@@ -404,3 +404,100 @@ for (const theme of ["dark", "light"] as const) {
     }
   }
 }
+
+// where a screen reader finds its way: one main, every text in a part of the page, headings in order, and a tab that says where it is
+const STRUCTURE = ["region", "landmark-one-main", "landmark-no-duplicate-contentinfo", "landmark-unique", "landmark-main-is-top-level", "landmark-no-duplicate-main", "page-has-heading-one", "heading-order", "image-redundant-alt", "document-title"];
+async function outline(page: Page, settled = false): Promise<string[]> {
+  // a page that keeps asking (a run does) is read once what the test waits for stands on it
+  if (!settled) await page.waitForLoadState("networkidle");
+  const result = await new AxeBuilder({ page }).withRules(STRUCTURE).analyze();
+  return result.violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")}`));
+}
+
+const PUBLIC_PAGES = ["/", "/about", "/blog", "/blog/five-risk-stops-explained", "/changelog", "/compare", "/contact", "/docs", "/docs/getting-started", "/gdpr", "/kvkk", "/legal/account-deletion", "/status", "/support", "/terms", "/no-such-page"];
+const step = { id: "st1", order: 0, name: "Draft", status: "COMPLETED", agentId: "a1", agent: { name: "Scout", role: "Research" }, toolCalls: [], reasoning: "Invented reasoning.", output: "Invented.", costUsd: 0.1, createdAt: "2026-01-01T00:00:00Z" };
+const wholeRun = { id: "r1", status: "COMPLETED", pipelineId: "p1", pipeline: { id: "p1", name: "Weekly digest", steps: [], company: { id: "c1", name: "Example Co" } }, steps: [step], approvals: [], costUsd: 0.2, startedAt: "2026-01-01T00:00:00Z", createdAt: "2026-01-01T00:00:00Z" };
+
+test.describe("structure", () => {
+  for (const path of [...PUBLIC_PAGES, "/bench", "/start", "/settings", "/settings/identity", "/companies/c1"]) {
+    test(path, async ({ page }) => {
+      await open(page, path);
+      expect(await outline(page)).toEqual([]);
+    });
+  }
+  test("the heading of the about page is named by its own words", async ({ page }) => {
+    await open(page, "/about");
+    const words = ["mf6caaee885a1", "md7f19caf7275", "m1bcc79112898"].map((id) => en.uiCopy[id].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveAccessibleName(new RegExp(words.join("\\s*")));
+  });
+  test("the switched-on start page has one main", async ({ page }) => {
+    await open(page, `${UI_LAB}/start`);
+    await expect(page.getByTestId("start-intent")).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  test("the memory of a company and the people of a company", async ({ page }) => {
+    await open(page, "/companies/c1");
+    for (const tab of [en.app.companyDetail.tabCrm, en.app.companyDetail.tabMemory]) {
+      await page.locator("button").filter({ hasText: tab }).last().click();
+      expect(await outline(page), tab).toEqual([]);
+    }
+  });
+  test("the dialog of a new A/B test", async ({ page }) => {
+    await open(page, "/ab-tests");
+    await page.getByRole("button", { name: en.app.abTests.newTest }).first().click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  test("a run with an opened step", async ({ page }) => {
+    await open(page, "/companies/c1/runs/r1", "dark", undefined, "some", undefined, [], { "/runs/r1": wholeRun });
+    await page.getByRole("button", { name: /Draft/ }).first().click();
+    await expect(page.getByText(en.app.runDetail.reasoning, { exact: true })).toBeVisible();
+    expect(await outline(page, true)).toEqual([]);
+  });
+  // a page whose content is not there, or that broke, still says what it is
+  for (const { url, refused, more } of [
+    { url: "/runs/r9", refused: ["GET /runs/r9"] },
+    { url: "/companies/c1/runs/r9", refused: ["GET /runs/r9"] },
+    { url: "/pipelines/p9", refused: ["GET /pipelines/p9"] },
+    { url: "/ab-tests/t9", refused: ["GET /ab-tests/t9"] },
+    { url: "/ab-tests/t8", more: { "/ab-tests/t8": {}, "/ab-tests/t8/results": {} } },
+  ]) {
+    test(`a heading without the content ${url}`, async ({ page }) => {
+      await open(page, url, "dark", undefined, "some", undefined, refused ?? [], more ?? {});
+      await expect(page.locator("h1")).toHaveCount(1);
+    });
+  }
+  test("the cookie question lies in a part of the page", async ({ page }) => {
+    await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+    await page.goto(`${UI}/terms`);
+    await expect(page.getByRole("button", { name: en.static.cookieConsent.acceptAll })).toBeVisible();
+    expect(await outline(page)).toEqual([]);
+  });
+  for (const path of ["/login", "/register"]) {
+    test(`${path} signed out says the name once`, async ({ page }) => {
+      await page.setExtraHTTPHeaders({ "X-Forwarded-Proto": "https" });
+      await page.goto(`${UI}${path}`);
+      await expect(page.locator('img[src="/braavolabs-logo.png"]').first()).toBeAttached();
+      expect(await outline(page)).toEqual([]);
+    });
+  }
+});
+
+const TITLES: Array<[string, string]> = [
+  ["/dashboard", en.nav.commandCenter], ["/runs", en.app.runsList.title], ["/runs/r1", en.app.runDetail.title], ["/companies", en.nav.workspaces],
+  ["/companies/new", en.nav.newWorkspace], ["/companies/c1/export", en.app.exportBundle.title], ["/companies/c1/status", en.app.companyStatus.title],
+  ["/companies/c1/runs/r1", en.app.runDetail.title], ["/approvals", en.nav.approvals], ["/inbox", en.nav.inbox], ["/start", en.nav.start],
+  ["/agents", en.app.agents.title], ["/drafts", en.nav.drafts], ["/analytics", en.nav.analytics], ["/risks", en.nav.risks], ["/pipelines", en.nav.workflows],
+  ["/integrations", en.nav.integrations], ["/integrations/import", en.app.importAutomation.title], ["/connections", en.nav.connections],
+  ["/ab-tests", en.nav.abTests], ["/webhooks", en.nav.webhooks], ["/billing", en.nav.billing], ["/settings", en.nav.settings],
+  ["/settings/identity", en.app.settings.identity.title], ["/settings/models", en.app.models.title], ["/onboarding", en.nav.quickStart],
+  ["/ordered-reviews", en.app.orderedReviews.title], ["/auth/verified", en.auth.login.tabSignIn], ["/no-such-page", en.uiCopy.mb10483661821],
+];
+test("every signed-in page names itself in the tab", async ({ page }) => {
+  test.setTimeout(180_000);
+  await open(page, `${UI_LAB}/dashboard`);
+  for (const [path, title] of TITLES) {
+    await page.goto(`${UI_LAB}${path}`);
+    await expect.soft(page, path).toHaveTitle(`${title} | Braavolabs`);
+  }
+});

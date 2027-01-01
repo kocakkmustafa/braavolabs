@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 
-export const metadata: Metadata = {
-  robots: { index: false, follow: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("nav");
+  // Pages below set their own title: the template keeps the product name on it.
+  return { title: { default: t("settings"), template: "%s | Braavolabs" }, robots: { index: false, follow: false } };
+}
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   return <>{children}</>;

@@ -292,7 +292,7 @@ export default async function DocsArticlePage({
       </nav>
 
       {/* ── Layout: side nav + prose ── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[1100px] mx-auto px-6 md:px-8 pt-12 mb-24 grid grid-cols-1 md:grid-cols-[240px_1fr] gap-12">
+      <main id="main-content" tabIndex={-1} className="max-w-[1100px] mx-auto px-6 md:px-8 pt-12 mb-24 grid grid-cols-1 md:grid-cols-[240px_1fr] gap-12">
         {/* Side nav: all docs (desktop) */}
         <nav className="hidden md:block sticky top-[72px] self-start" aria-label={uiText("mcb951cf4a4d3")}>
           <p className="bv-micro mb-[14px]">{uiText("m0c14fdc4a1c6")}</p>
@@ -388,7 +388,7 @@ export default async function DocsArticlePage({
             <Link href="https://app.braavolabs.com" className="bv-btn bv-btn-primary no-underline">{uiText("m5b83c05ccb0c")}</Link>
           </div>
         </article>
-      </div>
+      </main>
 
       {/* ── Footer ── */}
       <footer className="border-t border-outline-variant">
@@ -404,7 +404,7 @@ export default async function DocsArticlePage({
               <p className="text-sm text-on-surface-variant leading-relaxed">{uiText("m906152f47b4f")}</p>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m1ec39ca165b6")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m1ec39ca165b6")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/features" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("mb34c85aff53f")}</a>
                 <a href="/pricing" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("m85a856ab28be")}</a>
@@ -412,7 +412,7 @@ export default async function DocsArticlePage({
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m50200f20c520")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m50200f20c520")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/docs" className="text-sm text-primary hover:text-on-surface transition-colors no-underline">{uiText("m6179659c73b9")}</a>
                 <a href="/blog" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("mdd91fe0b7fc0")}</a>
@@ -420,7 +420,7 @@ export default async function DocsArticlePage({
               </div>
             </div>
             <div>
-              <h5 className="bv-micro mb-3">{uiText("m6ea06edad850")}</h5>
+              <h5 aria-level={2} className="bv-micro mb-3">{uiText("m6ea06edad850")}</h5>
               <div className="flex flex-col gap-2">
                 <a href="/about" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("m7f7a851ede21")}</a>
                 <a href="/contact" className="text-sm text-on-surface-variant hover:text-on-surface transition-colors no-underline">{uiText("mebaef44626be")}</a>

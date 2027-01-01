@@ -32,7 +32,7 @@ export function Section({ title, help, view, testId, className = "", children }:
   return (
     <section {...useKeptFocus<HTMLElement>(view)} aria-labelledby={`${id}-title`} aria-describedby={help ? `${id}-help` : undefined} data-testid={testId}
       className={`bv-glass bv-panel min-w-0 ${className}`} style={{ borderRadius: 16 }}>
-      <h3 id={`${id}-title`} className="bv-title">{title}</h3>
+      <h2 id={`${id}-title`} className="bv-title">{title}</h2>
       {help && <p id={`${id}-help`} className="bv-caption">{help}</p>}
       {children}
     </section>

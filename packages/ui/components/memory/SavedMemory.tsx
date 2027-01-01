@@ -38,7 +38,7 @@ function Editor({ entry, editor, wait, ...draft }: { entry: Entry; editor: EditV
   if (editor.stage === "draft") return <Draft entry={entry} editor={editor} {...draft} />;
   if (editor.stage === "busy") return <p role="status" className="bv-caption">{t("loading")}</p>;
   return <>
-    <h4 className="bv-title">{t(editor.stage === "confirm" && editor.action === "RESTORE" ? "previous" : "proposed")}</h4>
+    <h3 className="bv-title">{t(editor.stage === "confirm" && editor.action === "RESTORE" ? "previous" : "proposed")}</h3>
     <Exact text={editor.content} />
     {editor.stage === "pending" && <Row>
       <Action primary onClick={editor.review}>{t("reviewEdit")}</Action>
@@ -112,7 +112,7 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
         {recovery && <Row><Action onClick={() => void reader.current?.pending?.(view)}>{t("pending")}</Action></Row>}
       </>}
       {view.state === "pending" && <>
-        <h4 className="bv-title">{t("pending")}</h4>
+        <h3 className="bv-title">{t("pending")}</h3>
         {view.items.length === 0 && <p className="bv-caption">{t("noPending")}</p>}
         <Row>
           {view.items.map((item, index) => <Action key={item.candidateId} onClick={() => void reader.current?.open(view, item.id)}>{t("pendingItem", { number: index + 1 })}</Action>)}

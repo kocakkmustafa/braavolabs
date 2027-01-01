@@ -90,6 +90,12 @@ export function wholeQuestion(a: { description?: string | null; metadata?: unkno
 /** Asked again because the earlier yes fell with the right to give it. A reason this version does not know is not guessed. */
 export const yesFell = (a: ReadableApproval): boolean => a.askedAgain === "approver_right_lost";
 
+/** Resuming a Make scenario where the server says that it cannot be undone (the start may run it at once). */
+export function makeResumeForGood(a: Described & { details?: unknown }): boolean {
+  const control = externalControl(a);
+  return control?.platform === "Make" && control.action === "RESUME" && isObj(a.details) && a.details.reversible === false;
+}
+
 /** Platform names are not translated. */
 const PLATFORMS: Record<string, string> = { N8N: "n8n", MAKE: "Make", ZAPIER: "Zapier", GENERIC: "REST" };
 

@@ -205,7 +205,7 @@ export default function AbTestStudioPage() {
         <div className="bv-glass p-8 flex flex-col gap-4 max-w-sm w-full mx-4">
           <div className="flex items-center gap-3">
             <span className="material-symbols-outlined text-[var(--color-error)]">error</span>
-            <p className="text-[var(--color-error)] text-sm">{error ?? t("app.abTests.notFound")}</p>
+            <h1 className="text-[var(--color-error)] text-sm font-normal">{error ?? t("app.abTests.notFound")}</h1>
           </div>
           <Link
             href="/ab-tests"
