@@ -151,6 +151,11 @@ export interface ToolDefinition {
   description: string;
   inputSchema: Record<string, unknown>;
   handler: (input: unknown) => Promise<unknown>;
+  /**
+   * Static tools only: what the handler would refuse anyway, asked before an approval card is opened, so that nobody says yes to
+   * a call that cannot run. Answers the reason, or null. It reserves nothing: the handler asks again.
+   */
+  refuseBeforeCard?: (input: unknown, owner: { tenantId: string; companyId: string }) => Promise<string | null>;
   meta?: ToolMeta;
   /**
    * Connector (MCP) tools only: the UNPREFIXED remote name and UNTRUNCATED
@@ -905,6 +910,8 @@ registerTool({
 
 // ─── SOCIAL MEDIA TOOLS ─────────────────────────────────
 
+const NOT_POSTABLE = "mediaId is no picture or video that is kept for this company.";
+
 registerTool({
   name: "social_create_post",
   description: "Save a social media post as a draft for review, with an optional wished time. Nothing publishes it by itself: a person does.",
@@ -922,6 +929,12 @@ registerTool({
     required: ["companyId", "platform", "content"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 10 },
+  refuseBeforeCard: async (input, owner) => {
+    const mediaId = (input as { mediaId?: unknown }).mediaId;
+    if (!mediaId) return null;
+    const { canBePosted } = await import("../media/media-assets");
+    return await canBePosted(owner, String(mediaId)) ? null : NOT_POSTABLE;
+  },
   handler: async (input) => {
     const { companyId, platform, content, hashtags, scheduledAt, mediaUrl, mediaId } = input as any;
     const wished = scheduledAt ? wishedTime(scheduledAt) : null;
@@ -929,7 +942,7 @@ registerTool({
     if (mediaId) {
       const tenantId = getToolCallContext()?.tenantId;
       const { canBePosted } = await import("../media/media-assets");
-      if (!tenantId || !await canBePosted({ tenantId, companyId }, mediaId)) return { error: "mediaId is no picture or video that is kept for this company.", status: "FAILED" };
+      if (!tenantId || !await canBePosted({ tenantId, companyId }, mediaId)) return { error: NOT_POSTABLE, status: "FAILED" };
     }
     const draft = await prisma.draft.create({
       data: {
@@ -1264,6 +1277,10 @@ registerTool({
   },
 });
 
+const NO_KEPT_PICTURE = "mediaId is no picture that is kept for this company";
+const PICTURE_TOO_LARGE = "the picture is too large to start a video with";
+const videoPicture = (base64: string) => `data:image/jpeg;base64,${base64}`;
+
 registerTool({
   name: "generate_video",
   description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and a picture: the mediaId of one made here, or an https address. The video is finished some minutes later and kept for 30 days; the answer holds its mediaId, which social_create_post takes, not an address that could be opened or passed on.",
@@ -1279,6 +1296,13 @@ registerTool({
     required: ["prompt", "companyId"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateVideoUsd },
+  refuseBeforeCard: async (input, owner) => {
+    const mediaId = (input as { mediaId?: unknown }).mediaId;
+    if (!mediaId) return null;
+    const { keptPictureSize } = await import("../media/media-assets");
+    const size = await keptPictureSize(owner, String(mediaId));
+    return size === null ? NO_KEPT_PICTURE : videoPicture("").length + Math.ceil(size / 3) * 4 > VIDEO_PICTURE_MAX_CHARS ? PICTURE_TOO_LARGE : null;
+  },
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
     // the SAME normaliser the estimate prices: the duration is clamped to 2-10 s (fractions round up; none = 5) before it is sent
@@ -1300,9 +1324,9 @@ registerTool({
       const { keptPicture } = await import("../media/media-assets");
       const picture = await keptPicture({ tenantId, companyId }, n.mediaId);
       // Nothing was sent yet: the reserved amount is given back.
-      if (!picture) throw deniedBeforeSend(new PaidInputError("mediaId is no picture that is kept for this company"));
-      promptImage = `data:image/jpeg;base64,${picture}`;
-      if (promptImage.length > VIDEO_PICTURE_MAX_CHARS) throw deniedBeforeSend(new PaidInputError("the picture is too large to start a video with"));
+      if (!picture) throw deniedBeforeSend(new PaidInputError(NO_KEPT_PICTURE));
+      promptImage = videoPicture(picture);
+      if (promptImage.length > VIDEO_PICTURE_MAX_CHARS) throw deniedBeforeSend(new PaidInputError(PICTURE_TOO_LARGE));
     }
     const call = await callProvider("https://api.dev.runwayml.com/v1/image_to_video", {
       method: "POST",

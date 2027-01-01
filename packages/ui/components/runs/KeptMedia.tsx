@@ -10,7 +10,7 @@ const muted = { color: "var(--color-on-surface-variant)", fontSize: 13, margin: 
 /** The room of a file is the same before, while and after it comes: nothing under it moves, least of all a button that approves. */
 const HEIGHT = { sound: 132, other: 260 };
 
-type State = { at: "idle" | "loading" | "making" | "failed" | "gone" | "error" } | { at: "ready"; url: string; kind: MediaKind; ending: string };
+type State = { at: "idle" | "loading" | "making" | "failed" | "tooLarge" | "gone" | "error" } | { at: "ready"; url: string; kind: MediaKind; ending: string };
 
 /** One kept file. A picture comes by itself; a sound or a video of a run (`kind`) on a press. Without `kind` the file itself says what it is. */
 export function KeptMediaBox({ id, kind, name = "", until = null }: { id: string; kind?: MediaKind; name?: string; until?: string | null }) {

@@ -993,6 +993,7 @@
       "loading": "Memuat…",
       "making": "Video masih dibuat.",
       "failed": "Video ini tidak dapat dibuat atau diambil.",
+      "tooLarge": "Video sudah dibuat, tetapi terlalu besar untuk disimpan di sini (maksimal 16 MB).",
       "gone": "Berkas ini sudah tidak disimpan di sini.",
       "error": "Berkas tidak dapat dimuat.",
       "save": "Simpan"

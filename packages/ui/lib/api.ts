@@ -53,6 +53,8 @@ export class ApiRequestError extends Error {
   replayed = false;
   /** The refusal behind this answer, unread: see lib/refusal.ts. */
   errorReason?: unknown;
+  /** Only with MEDIA_FAILED, unread: see lib/kept-media.ts. */
+  mediaReason?: unknown;
   constructor(public readonly status: number, message: string, public readonly code?: string, public readonly serverError?: string,
     /** Only with ACCOUNT_CLOSED at sign-in: see closed-account.ts. */ public readonly closedAccountToken?: string,
     /** Only with a cost-consent refusal, unread: see run-cost/consent.ts. */ public readonly costQuote?: unknown,
@@ -196,6 +198,7 @@ async function throwApiError(res: Response, session: AuthSessionSnapshot, deadli
     body?.code === "SECOND_STEP_REQUIRED" && typeof body.details?.secondStepHandle === "string" ? body.details.secondStepHandle : undefined);
   error.replayed = (res.headers?.get("Idempotency-Replayed") ?? null) !== null;
   error.errorReason = body?.errorReason;
+  if (body?.code === "MEDIA_FAILED") error.mediaReason = body.details?.reason;
   throw error;
 }
 

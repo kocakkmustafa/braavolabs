@@ -993,6 +993,7 @@
       "loading": "Yükleniyor…",
       "making": "Video hâlâ hazırlanıyor.",
       "failed": "Bu video hazırlanamadı ya da alınamadı.",
+      "tooLarge": "Video hazırlandı ama burada saklanamayacak kadar büyük (en çok 16 MB).",
       "gone": "Bu dosya artık burada saklanmıyor.",
       "error": "Dosya yüklenemedi.",
       "save": "Kaydet"

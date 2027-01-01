@@ -215,6 +215,23 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a video an agent sta
     expect(JSON.stringify(logged)).not.toMatch(/_jwt|fake-runway-key|made-up reason/);
   });
 
+  it("one that is larger than can be kept says so, to the members of its company, and is not asked for again", async () => {
+    const { SsrfResponseTooLargeError } = await import("../../../lib/ssrf");
+    download.mockImplementation(async () => { throw new SsrfResponseTooLargeError(); });
+    const id = await started();
+    await kept.fetchFinishedVideos();
+    const res = await open(id);
+    expect([res.status, await res.json()]).toEqual([410, { error: expect.stringContaining("was made"), code: "MEDIA_FAILED", details: { reason: "TOO_LARGE" } }]);
+    expect((await open(id, await bearer(sister))).status).toBe(404);
+    await kept.fetchFinishedVideos();
+    expect(download).toHaveBeenCalledOnce();
+    // one that failed gives no such reason
+    answer = () => Response.json({ status: "FAILED" });
+    const failed = await started();
+    await kept.fetchFinishedVideos();
+    expect(await (await open(failed)).json()).toEqual({ error: expect.stringContaining("could not be made"), code: "MEDIA_FAILED" });
+  });
+
   it("an address inside our own network is never asked", async () => {
     type Real = typeof import("../../../lib/ssrf");
     const refused: string[] = [];
