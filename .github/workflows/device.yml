@@ -96,9 +96,3 @@ jobs:
           path: test-results/
           retention-days: 7
           if-no-files-found: ignore
-      - name: Temporary, the password journey ten times in a row
-        if: always() && matrix.browser == 'safari'
-        run: |
-          pnpm exec playwright test -c playwright.devices.config.ts --project=safari e2e/journey-password-reset.spec.ts --repeat-each=10 --retries=0 || true
-          for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "== $f"; head -c 3000 "$f"; }; done
-          true
