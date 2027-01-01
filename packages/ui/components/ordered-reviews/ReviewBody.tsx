@@ -33,7 +33,8 @@ export default function ReviewBody({ review, t, format, modeName }: { review: Re
       {shown.cut && <p role="note" style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>{t("cut", { shown: format.number(shown.text.length), total: format.number(shown.length) })}</p>}
       {shown.redacted && <p role="note" style={{ margin: 0, fontSize: 13, fontWeight: 700 }}>{t("redacted")}</p>}
       <Text label={title} value={shown.text} />
-      {shown.sha256 && <p style={{ ...muted, margin: 0, overflowWrap: "anywhere" }}>{t("fingerprint")}: <code dir="ltr">{shown.sha256}</code></p>}
+      {/* Never beside a hidden value: a fingerprint is that of the whole of it. */}
+      {shown.sha256 && !shown.redacted && <p style={{ ...muted, margin: 0, overflowWrap: "anywhere" }}>{t("fingerprint")}: <code dir="ltr">{shown.sha256}</code></p>}
     </Section>
   );
   const name = (p: { name: string | null }) => p.name ?? t("unknownPerson");
