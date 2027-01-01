@@ -101,6 +101,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `claude-sonnet-5-5`; stored names are not changed. The record of a run's admission under its budget
   is append-only in the database. Three migrations. See `docs/runbooks/memory-embedding-dimension.md`.
 
+- **Kept media and team skills: two small tidy-ups.** A video marked as too large to keep holds no bytes. A team skill
+  request whose `companyId` is not well-formed text answers `400`. No migration.
+
 - **Stopped email sequences say why.** The CRM tab of a company lists the contacts whose email sequence stands still, each with
   its reason, and starts one again where the server takes it. `GET /outreach/paused?companyId=` answers the list to members of
   the company. Only while `OUTREACH_SEQUENCES_ENABLED` is on (OFF); nothing is read otherwise. The choices of a model count the

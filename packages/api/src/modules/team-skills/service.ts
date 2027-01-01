@@ -23,10 +23,12 @@ const CONFIRM_MS = 10 * 60_000;
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
-const companyId = z.string().min(1).max(200).refine((id) => !id.includes("\0"), "Must be a company id");
+/** What PostgreSQL or UTF-8 cannot hold (a zero sign, half a character) would not come back as the same text. */
+const isText = (text: string) => !text.includes("\0") && Buffer.from(text).toString() === text;
+const companyId = z.string().min(1).max(200).refine(isText, "Must be a company id");
 const scope = z.strictObject({ companyId });
-/** As sent: never trimmed or cut. What PostgreSQL or UTF-8 cannot hold would come back as another text. */
-const content = z.string().min(1).refine((text) => !text.includes("\0") && Buffer.from(text).toString() === text, "Must be plain text")
+/** As sent: never trimmed or cut. */
+const content = z.string().min(1).refine(isText, "Must be plain text")
   .refine((text) => Buffer.byteLength(text) <= LIMITS.fileBytes, "Must be 64 KB at most");
 const draft = z.strictObject({ version: z.literal(version), companyId, content });
 const yes = draft.extend({ confirmed: z.literal(true), confirmation: z.string().regex(/^\d{13}\.[a-f0-9]{64}$/), replaces: hash.nullable() });
