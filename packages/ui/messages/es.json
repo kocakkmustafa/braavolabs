@@ -61,6 +61,28 @@
     }
   },
   "app": {
+    "connectorCost": {
+      "title": "Lo que pueden costar los conectores",
+      "subtitle": "Los conectores son servicios externos que usan tus agentes. Algunos cobran cada llamada, y nada lo muestra antes de la primera factura.",
+      "askedOn": "El límite de gasto está activado: un conector sin límite propio solo se usa si un administrador lo ha marcado como gratuito.",
+      "askedOff": "El límite de gasto aún no está activado. Cuando lo esté, un conector sin límite propio solo se usará si un administrador lo ha marcado como gratuito.",
+      "limited": "Límite propio: {limit}",
+      "billed": "Sin límite, y ya ha comunicado un coste o su coste no se puede leer. Se podrá usar cuando se vuelva a conectar con un límite.",
+      "free": "Marcado como gratuito",
+      "unmarked": "Sin límite y sin marcar como gratuito",
+      "closed": "Ahora mismo no se usa.",
+      "sure": "Márcalo solo si el servicio que hay detrás nunca cobra por una llamada. Lo que cobre no contaría para tu límite de gasto.",
+      "mark": "Marcar como gratuito",
+      "confirm": "Sí, no cuesta nada",
+      "unmark": "Quitar la marca",
+      "cancel": "Cancelar",
+      "marked": "{name} está marcado como gratuito.",
+      "markGone": "{name} ya no está marcado como gratuito.",
+      "loadFailed": "No se ha podido cargar lo que pueden costar los conectores.",
+      "retry": "Reintentar",
+      "errChanged": "Este conector ha cambiado mientras tanto. Revísalo e inténtalo de nuevo.",
+      "errCosts": "Un conector con límite o con un coste comunicado no se puede marcar como gratuito."
+    },
     "egress": {
       "title": "Destinos aprobados",
       "subtitle": "Direcciones web con las que pueden comunicarse tus propios ajustes, como un modelo personalizado, un proveedor de inicio de sesión o un conector.",
@@ -4093,6 +4115,7 @@
       "stoppedAfterWork": "Esto se detuvo. Lo que ya estaba hecho sigue hecho y puede haber costado dinero. Volver a iniciar la ejecución puede repetir algunas partes.",
       "paidBefore": "Lo que se ejecutó antes puede haber costado dinero.",
       "connectorGone": "Este conector se ha desactivado o ya no tiene tope de gasto, por eso no se ha ejecutado esta acción. Revísalo en los ajustes del marketplace.",
+      "connectorNotFree": "Este conector no tiene límite de gasto y no está marcado como gratuito, por eso no se ha ejecutado esta acción. Un administrador puede marcarlo en Ajustes, Integraciones.",
       "handoff": "Tu decisión se ha guardado, pero el relevo no se ha completado. Mira el estado de la ejecución antes de volver a iniciarla.",
       "stoppedAnswer": "Respuesta de un modelo anterior",
       "stoppedAnswerNote": "El trabajo se detuvo antes de que respondiera otro modelo. Esta es solo la respuesta de un modelo consultado antes. Puede estar incompleta o ser incorrecta, y puede haber costado dinero.",

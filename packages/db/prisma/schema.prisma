@@ -1549,6 +1549,10 @@ model TenantConnector {
   // connector that loops on its own paid tools.
   spendCapUsd  Decimal? @map("spend_cap_usd") @db.Decimal(10, 2)
   spendUsd     Decimal  @default(0) @map("spend_usd") @db.Decimal(10, 2)
+  // An administrator said that this install never costs money (FREE_CONNECTOR_MARK, marketplace/free-mark.ts).
+  markedFree   Boolean  @default(false) @map("marked_free")
+  // Without a cap it once reported a cost, whatever the amount: it cannot be marked as free any more.
+  costReported Boolean  @default(false) @map("cost_reported")
   // SEC-BRA-03: allowed remote tool names (empty = unrestricted, legacy
   // behaviour), the MCP server origin the credentials are bound to, and
   // the revoke timestamp (non-null = credentials destroyed, calls refused).
