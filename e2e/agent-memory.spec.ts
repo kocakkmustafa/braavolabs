@@ -478,6 +478,24 @@ test("a correction is not decided while a choice of the roles of its entry is op
   expect(server.rows).toMatchObject([{ status: "DEPRECATED", roles: ["writer"] }, { status: "APPROVED" }]);
 });
 
+test("a correction can be proposed beside an open choice of roles, and is not taken back before the choice is made", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved")]);
+  await openMemory(page, server);
+  const box = page.getByTestId("saved-memory"), first = box.getByTestId("roles-first");
+  await box.getByRole("button", { name: /Saved/ }).click();
+  await box.getByRole("button", { name: "Change", exact: true }).click();
+  await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+  await box.getByRole("textbox").fill("Corrected");
+  await press(page, "saved-memory", "Propose edit");
+  await expect(first).toHaveCount(0);
+  await press(page, "saved-memory", "Propose edit");
+  // The proposal leaves the entry open, and the choice with it.
+  await expect(box.getByRole("button", { name: "Withdraw pending proposal" })).toBeDisabled();
+  await expect(box.getByRole("button", { name: "Review replacement" })).toBeEnabled();
+  await expect(first).toBeVisible();
+  await expect(box.getByRole("radio", { name: "Only the roles I choose" })).toBeChecked();
+});
+
 test("no choice of roles is opened while a decision about the entry is on its way", async ({ page }) => {
   const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
   await openMemory(page, server);
@@ -653,6 +671,15 @@ test("a press just after the run has grown above the question is no answer", asy
   await expect(page.getByText("Step number 1")).toBeVisible();
   await expect(allow).toBeDisabled();
   await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  // Before the window has even been drawn again.
+  await page.evaluate(() => {
+    const box = document.querySelector("#run-memory")!, more = document.createElement("div");
+    more.style.height = "200px";
+    box.before(more);
+    box.querySelector("button")!.click();
+  });
+  await expect(allow).toBeDisabled();
   await expect(allow).toBeEnabled();
   expect(answers(server)).toEqual([]);
   await page.mouse.click(...await center(ask));
