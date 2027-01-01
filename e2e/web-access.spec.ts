@@ -425,6 +425,11 @@ test.describe("structure", () => {
       expect(await outline(page)).toEqual([]);
     });
   }
+  test("the heading of the about page is named by its own words", async ({ page }) => {
+    await open(page, "/about");
+    const words = ["mf6caaee885a1", "md7f19caf7275", "m1bcc79112898"].map((id) => en.uiCopy[id].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    await expect(page.getByRole("heading", { level: 1 })).toHaveAccessibleName(new RegExp(words.join("\\s*")));
+  });
   test("the switched-on start page has one main", async ({ page }) => {
     await open(page, `${UI_LAB}/start`);
     await expect(page.getByTestId("start-intent")).toBeVisible();

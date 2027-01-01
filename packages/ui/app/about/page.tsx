@@ -55,7 +55,7 @@ export default function AboutPage() {
               <span className="bv-dot bv-dot bv-running bv-ping" />
               <span className="bv-micro text-primary">{t("static.about.subtitle")}</span>
             </div>
-            <h1 className="space-y-1 select-none" aria-label={uiText("m008ca53ea0d6")}>
+            <h1 className="space-y-1 select-none">
               <span className="block font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
                 style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>{uiText("mf6caaee885a1")}</span>
               <span className="block font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
