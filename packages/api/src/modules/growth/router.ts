@@ -258,7 +258,8 @@ growthRouter.post("/referral/redeem", async (req, res, next) => {
 
     res.json({
       success: true,
-      reward: "5 bonus runs added to your account",
+      // Clients before this field went unread show it as it is.
+      reward: "Referral code accepted",
     });
   } catch (err) { next(err); }
 });

@@ -47,3 +47,28 @@ describe("account deletion copy (BRA-122)", () => {
     expect(pageSubscription(m)).toMatch(/Google Play/);
   });
 });
+
+const NEW_ACCOUNT: Record<string, string> = {
+  tr: "Devam eden bir abonelik yeni bir hesaba bağlanamaz.",
+  en: "A running subscription cannot be attached to a new account.",
+  es: "Una suscripción en curso no se puede vincular a una cuenta nueva.",
+  "es-419": "Una suscripción en curso no se puede vincular a una cuenta nueva.",
+  "pt-BR": "Uma assinatura em andamento não pode ser vinculada a uma nova conta.",
+  de: "Ein laufendes Abonnement kann nicht mit einem neuen Konto verknüpft werden.",
+  fr: "Un abonnement en cours ne peut pas être associé à un nouveau compte.",
+  ja: "利用中のサブスクリプションは、新しいアカウントに紐付けることはできません。",
+  ar: "لا يمكن ربط اشتراك جارٍ بحساب جديد.",
+  it: "Un abbonamento in corso non può essere collegato a un nuovo account.",
+  ko: "이용 중인 구독은 새 계정에 연결할 수 없습니다.",
+  id: "Langganan yang sedang berjalan tidak dapat ditautkan ke akun baru.",
+  pl: "Trwającej subskrypcji nie można przypisać do nowego konta.",
+  hi: "चालू सदस्यता को किसी नए खाते से नहीं जोड़ा जा सकता।",
+  "zh-Hans": "正在生效的订阅无法关联到新账户。",
+};
+
+describe("the screen after an account deletion", () => {
+  it.each(codes)("%s says that a running subscription cannot be attached to a new account", (code) => {
+    expect(NEW_ACCOUNT[code]).toBeTruthy();
+    expect(load(code).auth.closed.apple.endsWith(NEW_ACCOUNT[code])).toBe(true);
+  });
+});

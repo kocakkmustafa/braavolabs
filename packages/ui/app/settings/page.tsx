@@ -1433,11 +1433,10 @@ function SettingsContent() {
                         >{uiText("mf516b06d11bf")}</button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 min-[481px]:grid-cols-3 sm:gap-3">
+                    <div className="grid grid-cols-2 gap-2 sm:gap-3">
                       {[
                         { label: runtimeCopy("m797c03ac6662"), value: referral.stats.totalReferred },
                         { label: runtimeCopy("ma571fa84edbc"), value: referral.stats.converted },
-                        { label: runtimeCopy("m48fa986d975f"), value: referral.stats.rewardsApplied },
                       ].map((s) => (
                         <div key={s.label} className="min-w-0 text-center p-2.5 sm:p-4 rounded-xl bv-glass">
                           <p className="bv-numeric text-2xl text-primary">{s.value}</p>
@@ -1460,9 +1459,9 @@ function SettingsContent() {
                           onClick={async () => {
                             if (!redeemCode.trim()) return;
                             try {
-                              const res = await api.redeemReferral(token!, redeemCode.trim());
+                              await api.redeemReferral(token!, redeemCode.trim());
                               if (!current()) return;
-                              setRedeemResult(res.reward); setRedeemCode("");
+                              setRedeemResult(t("app.settings.referralAccepted")); setRedeemCode("");
                             } catch (err) { if (current()) setRedeemResult(describeFailure(err)); }
                           }}
                           className="bv-btn bv-btn-primary shrink-0 whitespace-nowrap"
