@@ -337,7 +337,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         await db.run.update({ where: { id: runId }, data: { status: "PAUSED" } });
         await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: "user", action: "run.pause", resource: "run", resourceId: runId } });
         const { waitingForReader } = await import("../../modules/pipeline/second-read-view");
-        expect(await waitingForReader(seed.tenantId, seed.pipelineId)).toBeNull();
+        expect(await runWithoutTenant("test:second-read", () => waitingForReader(seed.tenantId, seed.pipelineId))).toBeNull();
       } finally {
         await db.pipeline.update({ where: { id: seed.pipelineId }, data: { trigger: "MANUAL", schedule: null } });
         await db.run.updateMany({ where: { tenantId: seed.tenantId, trigger: "scheduled" }, data: { status: "CANCELLED" } });
