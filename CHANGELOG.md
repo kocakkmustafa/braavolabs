@@ -131,6 +131,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
   as off. The tool stays closed for every plan. No migration.
 
+- **Speech from long numbers.** `text_to_speech` asks for an MP3 of 32 kbit/s, and waits up to four minutes for it, when a text is
+  mostly digits, signs, capitals or Chinese, Japanese or Korean characters, so that the longer sound fits into the media store. Of a
+  sound that is larger all the same the first 10 MB are kept, and the answer says so (`cut`). Everything else keeps 64 kbit/s; the
+  amount on a card is the same. The tool stays closed for every plan. No migration.
+
 ## 2026-07-18
 
 ### Fixed

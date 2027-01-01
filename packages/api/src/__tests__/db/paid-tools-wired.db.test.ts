@@ -262,6 +262,25 @@ d("BRA-227 PR-4b: the four paid tools, end to end", () => {
     expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept.id });
   });
 
+  it("E2E speech: 5,000 digits whose sound is larger than the store takes still leave a sound, and the record says that it is cut", async () => {
+    const r = await newRun();
+    const input = { ...withCompany("text_to_speech"), text: "7".repeat(5000) };
+    const first = await executeTool("text_to_speech", input, ctxOf(r));
+    await approve(first.approvalId!, r.runId);
+    const sound = new Uint8Array(11 * 1024 * 1024);
+    sound.set(SOUND);
+    const fetched = vi.fn(async (_url: string) => new Response(sound, { status: 200 }));
+    vi.stubGlobal("fetch", fetched);
+    expect((await replay(r, first.approvalId!, "text_to_speech")).outcomes[0].state).toBe("RAN");
+    expect(fetched).toHaveBeenCalledOnce();
+    expect(fetched.mock.calls[0][0]).toMatch(/output_format=mp3_22050_32$/);
+    const kept = await db.mediaAsset.findMany({ where: { tenantId: seed.tenantId }, select: { id: true, sizeBytes: true, companyId: true } });
+    expect(kept).toEqual([{ id: expect.any(String), sizeBytes: 10 * 1024 * 1024, companyId: seed.companyId }]);
+    const call = await db.toolCall.findFirstOrThrow({ where: { runStepId: r.stepId, toolName: "text_to_speech", status: "COMPLETED" } });
+    expect(call.output).toMatchObject({ status: "COMPLETED", mediaId: kept[0].id, cut: true });
+    expect(((await rowsOf(r.runId, "tool.spend.result"))[0].details as Record<string, unknown>).outcome).toBe("completed");
+  });
+
   it("E2E video: the provider body carries the clamped duration (the replayed call sends what was priced)", async () => {
     const r = await newRun();
     const first = await executeTool("generate_video", { ...withCompany("generate_video"), duration: 1000 }, ctxOf(r));
