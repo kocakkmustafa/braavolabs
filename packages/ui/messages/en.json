@@ -4085,7 +4085,7 @@
       "stoppedAfterWork": "This was stopped. What was already done stays done and may have cost money. Starting the run again may do parts of it a second time.",
       "paidBefore": "What ran before this may have cost money.",
       "connectorGone": "This connector was switched off or has no spend cap any more, so this action was not run. Check it in the marketplace settings.",
-      "connectorNotFree": "This connector has no spend limit and is not marked as free, so this action was not run. An administrator can mark it under Settings, Integrations.",
+      "connectorNotFree": "This connector has no spend limit, and no administrator has confirmed that it costs nothing, so this action was not run. An administrator can do that under Settings, Integrations.",
       "handoff": "Your decision was saved, but the takeover was not completed. Look at the state of the run before you start it again.",
       "stoppedAnswer": "Answer of an earlier model",
       "stoppedAnswerNote": "The work was stopped before a further model had answered. This is only the answer of a model that was asked earlier. It can be incomplete or wrong, and it may have cost money.",
