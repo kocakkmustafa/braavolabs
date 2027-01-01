@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { parsePage, readMore, readPaused, without, PAUSE_REASONS, type PausedPort } from "./paused";
+import { gone, parsePage, readMore, readPaused, without, PAUSE_REASONS, type PausedPort } from "./paused";
 import en from "../../messages/en.json";
 
-vi.mock("../api", () => ({ apiFetch: vi.fn() }));
-vi.mock("../store", () => ({ captureAuthSession: vi.fn(), isAuthSessionCurrent: vi.fn() }));
+vi.mock("../../lib/api", () => ({ apiFetch: vi.fn() }));
+vi.mock("../../lib/store", () => ({ captureAuthSession: vi.fn(), isAuthSessionCurrent: vi.fn() }));
 
 const row = (id: string, more: object = {}) => ({
   id, sequence: "News", contact: { name: "Lead", email: "lead@example.invalid" }, step: 2, reason: "job_lost", pausedAt: "2026-12-02T00:00:00.000Z", resumable: true, ...more,
@@ -48,6 +48,16 @@ describe("the list of paused sequences", () => {
     const many = server(...pages);
     expect((await readPaused(many.port, 9))!.items.map((i) => i.id)).toEqual(["c", "b", "a"]);
     expect(many.asked).toEqual([null, "c", "b"]);
+  });
+
+  it("is gone only from a list that reaches as far back as it stood", () => {
+    const view = (ids: string[], next: string | null) => ({ ...parsePage(answer(ids.map((id) => row(id)), { next }))!, pages: 1 });
+    expect(gone(view(["d", "b"], null), "c")).toBe(true);
+    expect(gone(view(["d", "b"], "b"), "c")).toBe(true);
+    expect(gone(view([], null), "c")).toBe(true);
+    expect(gone(view(["d", "c"], "c"), "c")).toBe(false);
+    // newer ones came in front: it stands on the next page, or it does not
+    expect(gone(view(["e", "d"], "d"), "c")).toBe(false);
   });
 
   it("switched off between two pages: no list", async () => {

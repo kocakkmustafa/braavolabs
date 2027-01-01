@@ -201,6 +201,21 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       const { body } = await options();
       return { ...body.budget, refusal: body.options.find((o: { model: string }) => o.model === A)?.refusal };
     };
+    /** Asks both ways; each question gets as far as the hold of its call. */
+    const questions = async () => {
+      const { holdSessionCall } = await import("../../lib/session-call-hold");
+      const held = async () => {
+        await holdSessionCall(seed.tenantId, { kind: "cascade", id: "s", companyId: seed.companyId, userId: admin },
+          { provider: "ANTHROPIC", model: A, bound: { inputBytes: 10, messageCount: 1, maxOutputTokens: 10 } as never });
+        return { answer: "sent" };
+      };
+      for (const fn of [ask.automatic, ask.selected]) fn.mockImplementation(held);
+      const question = { prompt: "invented question", companyId: seed.companyId };
+      return async () => [
+        await call("POST", "/research/cascade", admin, question),
+        await call("POST", "/research/cascade/selected", admin, { ...question, selection: { provider: "ANTHROPIC", model: A } }),
+      ];
+    };
     beforeEach(async () => {
       vi.stubEnv("PROVIDER_SPEND_CAP", "true");
       await limit(10);
@@ -245,6 +260,29 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       expect(await offered()).toEqual({ state: "none", limitUsd: 10, spentUsd: null, refusal: "budget-unreadable" });
       await limit(null);
       expect((await offered()).refusal).toBeNull();
+    });
+
+    it("a question in a month that cannot be told gets the call's own answer, which says what is missing", async () => {
+      const both = await questions();
+      await report(1_000_000n);
+      for (const said of await both()) expect(said).toMatchObject({ status: 200, body: { answer: "sent" } });
+      await report(null);
+      for (const said of await both()) expect(said).toMatchObject({ status: 409, body: { code: "SPEND_COST_WAITING" } });
+      // A limit that refuses whatever the month holds goes on refusing before any model is asked.
+      const asked = ask.automatic.mock.calls.length + ask.selected.mock.calls.length;
+      await limit(0);
+      for (const said of await both()) expect(said).toMatchObject({ status: 402, body: { code: "SPEND_STOPPED" } });
+      await limit("a lot");
+      for (const said of await both()) expect(said).toMatchObject({ status: 422, body: { details: { reason: "budget-unreadable" } } });
+      expect(ask.automatic.mock.calls.length + ask.selected.mock.calls.length).toBe(asked);
+    });
+
+    it("a question while the ledger cannot be read: the call says so", async () => {
+      const both = await questions();
+      const { HOLD_ACTION, HOLD_RESOURCE } = await import("../../lib/session-hold-ledger");
+      await session("cascade", 2_000_000n, 1_000_000n);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin, action: HOLD_ACTION.superseded, resource: HOLD_RESOURCE, details: { actualMicros: "much" } } });
+      for (const said of await both()) expect(said).toMatchObject({ status: 503, body: { code: "SPEND_UNAVAILABLE" } });
     });
 
     it("another company, another tenant and the month before do not count", async () => {

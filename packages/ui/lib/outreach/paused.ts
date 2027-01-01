@@ -76,6 +76,13 @@ function append(view: PausedView | null, page: Omit<PausedView, "pages">): Pause
 
 export const without = (view: PausedView, id: string): PausedView => ({ ...view, items: view.items.filter((i) => i.id !== id) });
 
+/**
+ * `view` was read anew and no longer holds the enrollment, and it reaches that far back. Newer ones in front can push it
+ * behind the last page read: then nothing is known about it.
+ */
+export const gone = (view: PausedView, id: string): boolean =>
+  (view.next === null || view.next <= id) && !view.items.some((i) => i.id === id);
+
 /** One sign-in: what was asked under it is never answered under another. */
 export function pausedConnection(companyId: string): PausedPort {
   const session = captureAuthSession();

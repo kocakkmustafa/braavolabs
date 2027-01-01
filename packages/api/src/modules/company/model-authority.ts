@@ -44,6 +44,8 @@ export interface ModelAuthorityView {
   budget: BudgetStatus;
   /** What the company limit says to any metered (not local) call now. */
   limitRefusal: "budget" | "budget-unreadable" | null;
+  /** There is a limit, but what counts against it cannot be told now. */
+  monthUnknown: boolean;
   /** The team policy lets the company use this provider and model; true without a policy. */
   policyAllows(config: AIClientConfig): boolean;
   refusal(model: string): ModelRefusal | null;
@@ -112,7 +114,8 @@ export async function loadModelAuthority(
   const local = usable !== undefined && LOCAL_PROVIDERS.has(usable.provider);
   // A limit of 0 means paid calls are off, never unlimited.
   const budget = computeBudgetStatus(parseMonthlyBudget(company.config), spentUsd);
-  const unreadable = budgetUnreadable(company.config) || (budget.limitUsd !== null && spentUsd === null);
+  const monthUnknown = budget.limitUsd !== null && spentUsd === null;
+  const unreadable = budgetUnreadable(company.config) || monthUnknown;
   const priceNeeded = tenantBudget !== null && (tenantBudget || unreadable || budget.limitUsd !== null);
   const bounds = teamModelBounds(tenantId, companyId);
 
@@ -141,6 +144,7 @@ export async function loadModelAuthority(
     source: usable ? (local ? "local" : "byok") : null,
     budget,
     limitRefusal,
+    monthUnknown,
     policyAllows,
     refusal,
     efforts,
@@ -309,7 +313,8 @@ export async function assertAskAllowed(actor: AskActor, companyId: string | unde
   if (!modelAuthorityEnabled() || companyId === undefined) return;
   await requireMemberCompany(companyId, actor);
   const authority = await loadModelAuthority({ tenantId: actor.tenantId, companyId, role: actor.role });
-  if (!authority.limitRefusal) return;
+  // What is missing for a month that cannot be told, the call itself says best: the cost an administrator has to state.
+  if (!authority.limitRefusal || (authority.limitRefusal === "budget-unreadable" && authority.monthUnknown)) return;
   const used = provider === undefined ? (await listTenantProviderLinks(actor.tenantId)).map(link => link.provider) : [provider as AIProviderType];
   if (used.length === 0 || used.some(p => !LOCAL_PROVIDERS.has(p))) refuse(authority.limitRefusal, companyId);
 }

@@ -187,6 +187,21 @@ test("more than one page: goes on behind the last one; a refused press brings ba
   expect(api.asked).toEqual(["list c1 -", "list c1 d", "list c1 d", "POST b", "list c1 -", "list c1 d", "list c1 b"]);
 });
 
+test("refused while newer ones came in front: nobody says that it is no longer stopped", async ({ page }) => {
+  const api = await open(page, ["d", "c", "a"].map((id) => row(id, `Lead ${id}`, "job_lost")), { pageSize: 2, presses: [{ status: 503 }, { status: 503 }] });
+  api.rows = [row("e", "Lead e", "job_lost"), ...api.rows];
+  await again(page, "Lead c").click();
+  await expect(card(page).getByRole("alert")).toHaveText(en.failed);
+  await expect(card(page).getByRole("status")).toHaveCount(0);
+  await expect(item(page, "Lead c")).toHaveCount(0);
+  await page.getByRole("button", { name: en.more }).click();
+  await expect(item(page, "Lead c")).toBeVisible();
+  // Started by somebody else meanwhile, with more behind it: that is known.
+  api.rows = api.rows.filter((r) => r.id !== "d");
+  await again(page, "Lead d").click();
+  await expect(card(page).getByRole("status")).toHaveText("The sequence for Lead d is no longer stopped.");
+});
+
 for (const [theme, locale, width] of [["dark", "en", 1280], ["light", "de", 320], ["light", "ar", 390], ["dark", "tr", 390]] as const) {
   test(`nothing is cut off and everything can be read: ${theme}, ${locale}, ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

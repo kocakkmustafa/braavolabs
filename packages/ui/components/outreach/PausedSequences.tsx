@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl";
 import { currentTimeZone, formatDateTime } from "../../i18n/locales";
 import { useLocalizedFailure } from "../../lib/localized-error";
-import { pausedConnection, readMore, readPaused, without, type PausedItem, type PausedPort, type PausedView } from "../../lib/outreach/paused";
+import { gone, pausedConnection, readMore, readPaused, without, type PausedItem, type PausedPort, type PausedView } from "../../lib/outreach/paused";
 import { useAppStore } from "../../lib/store";
 import { Action, Said, Section } from "../memory/parts";
 
@@ -69,7 +69,7 @@ function List({ port }: { port: PausedPort }) {
       // A lost answer says nothing about the press: the list says how it stands.
       const now = await readPaused(port, shown.pages).catch(() => undefined);
       if (now !== undefined) setView(now);
-      if (now && !now.items.some((i) => i.id === item.id)) setSaid({ good: t("gone", { name }) });
+      if (now && gone(now, item.id)) setSaid({ good: t("gone", { name }) });
       else setSaid({ bad: failure(err, t("failed")) });
     }
   });
