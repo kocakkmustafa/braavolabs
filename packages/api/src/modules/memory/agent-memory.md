@@ -41,4 +41,8 @@ An owner of the company who is also owner or admin of the workspace sets it: `GE
 
 `packages/ui/lib/agent-memory` holds the steps without a screen, `packages/ui/components/memory` draws them. A company page shows only what `GET /memory/options` opens; while nothing is open it is the page it was before. Every change needs a second press on a screen with the exact text. A button of an earlier state and an answer that comes after the person has left do nothing, and no decision is sent a second time by itself. The steps of a correction are the ones of the phone (its `lib/memoryEdit.ts`), so both change together.
 
+While a choice of agent roles is open beside an entry, nothing that closes the entry is pressed: not the yes to a waiting one, and not the decision about a correction. While that decision is on its way, no choice is opened.
+
+The question of a run stands last on its page and keeps its height until the page is left, so no button of the run moves when it comes, changes or ends. Nothing may be put under it; `RunMemorySign`, in the free edge at the top of the page, leads to it. Its one button turns between the yes and taking it back: it takes no press for a second after it has turned or moved, and a held Enter is one press. A look at the questions that has no answer ends none and is made again.
+
 Refusals with a code the screens have a sentence for: `MEMORY_USE_REQUIRED` (no finished runs of two companies have used the item yet) and `MEMORY_EDIT_PENDING`.

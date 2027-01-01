@@ -81,6 +81,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
+  roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
+  to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
+
 - **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
   `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
   share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
