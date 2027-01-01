@@ -517,6 +517,10 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
       const unsure = await paused(t, "Unsure", [{ step: 0, reason: "job_lost" }, { step: 2, reason: "delivery_uncertain" }]);
       const silent = await paused(t, "Silent", []);
       const strange = await paused(t, "Strange", [{ step: "x", reason: "text of somebody" }]);
+      // Only a pause of an enrollment says why it stands still, not what else the log holds under the same id.
+      for (const other of [{ action: "outreach.sent", resource: "outreach_enrollment" }, { action: "outreach.paused", resource: "other" }]) {
+        await db.activityLog.create({ data: { tenantId: t.tenantId, actor: "system", ...other, resourceId: unsure.id, details: { step: 0, reason: "job_lost" } } });
+      }
       await paused(t, "Active", [{ step: 0, reason: "job_lost" }], "ACTIVE");
       await paused(t, "Out", [{ step: 0, reason: "job_lost" }], "UNSUBSCRIBED");
 
@@ -569,6 +573,10 @@ describe.skipIf(!hasTestDb || !REDIS)("outreach sequence from enrollment to mail
       expect((await read(t, { companyId: t.companyId }, { tenantId: t.tenantId, userId: stranger.id })).error).toMatchObject({ statusCode: 404 });
       expect((await read(t, { companyId: t.companyId })).answer.enrollments).toMatchObject([{ contact: { name: "Mine" } }]);
       expect((await read(t, {})).error).toBeDefined();
+      // A row in the log of another workspace says nothing here, whatever it points at.
+      const silent = await paused(t, "Silent", []);
+      await db.activityLog.create({ data: { tenantId: other.tenantId, actor: "system", action: "outreach.paused", resource: "outreach_enrollment", resourceId: silent.id, details: { step: 0, reason: "job_lost" } } });
+      expect((await read(t, { companyId: t.companyId })).answer.enrollments).toMatchObject([{ id: silent.id, reason: null, resumable: false }, {}]);
     }, 60_000);
 
     it("switched off nothing is read; without mail or the legal texts nothing can be started", async () => {

@@ -1345,6 +1345,34 @@
       "dealPipeline": "交易管道",
       "back": "返回"
     },
+    "outreachPaused": {
+      "title": "已停止的邮件序列",
+      "help": "这些联系人不会再收到该序列的邮件。",
+      "step": "第 {n} 步",
+      "since": "于 {when} 停止",
+      "noName": "未命名的联系人",
+      "resume": "重新开始",
+      "starting": "正在开始…",
+      "resumeHelp": "重新开始后，下一封邮件可能会立即发出。",
+      "notNow": "开启邮件发送后即可重新开始。",
+      "started": "已为 {name} 重新开始序列。",
+      "gone": "{name} 的序列已不再处于停止状态。",
+      "failed": "无法重新开始该序列。",
+      "loadFailed": "无法加载已停止的邮件序列。",
+      "retry": "重试",
+      "more": "显示更多",
+      "reason": {
+        "job_lost": "下一封邮件晚了一天以上，因此没有发送。",
+        "delivery_uncertain": "无法确定上一封邮件是否已发出，因此不再发送。",
+        "consent_not_recorded": "没有该联系人同意接收邮件的记录。",
+        "contact_without_email": "该联系人没有邮箱地址。",
+        "address_changed": "该联系人同意接收邮件后，地址已更改。",
+        "company_not_active": "公司当时未处于启用状态。",
+        "steps_unreadable": "无法读取序列的步骤。",
+        "account_closed": "该工作区当时没有有效的账户。",
+        "unknown": "没有记录原因。"
+      }
+    },
     "companyNew": {
       "errDescribe": "请先描述您的公司构想再继续。",
       "specReady": "公司规格已准备好，请在下方审核！",

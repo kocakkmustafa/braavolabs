@@ -238,6 +238,15 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       expect((await offered()).refusal).toBeNull();
     });
 
+    it("a month that cannot be read is not an empty one", async () => {
+      const { HOLD_ACTION, HOLD_RESOURCE } = await import("../../lib/session-hold-ledger");
+      await session("cascade", 2_000_000n, 1_000_000n);
+      await db.activityLog.create({ data: { tenantId: seed.tenantId, actor: admin, action: HOLD_ACTION.superseded, resource: HOLD_RESOURCE, details: { actualMicros: "much" } } });
+      expect(await offered()).toEqual({ state: "none", limitUsd: 10, spentUsd: null, refusal: "budget-unreadable" });
+      await limit(null);
+      expect((await offered()).refusal).toBeNull();
+    });
+
     it("another company, another tenant and the month before do not count", async () => {
       const beside = await db.company.create({ data: { tenantId: seed.tenantId, name: "beside", status: "ACTIVE", slug: "beside-" + randomUUID() } });
       await session("cascade", 20_000_000n, 20_000_000n, beside.id);

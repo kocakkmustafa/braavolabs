@@ -1345,6 +1345,34 @@
       "dealPipeline": "Funil de negócios",
       "back": "Voltar"
     },
+    "outreachPaused": {
+      "title": "Sequências de e-mail paradas",
+      "help": "Estes contatos não recebem mais e-mails da sequência.",
+      "step": "Etapa {n}",
+      "since": "parada em {when}",
+      "noName": "Contato sem nome",
+      "resume": "Iniciar de novo",
+      "starting": "Iniciando…",
+      "resumeHelp": "Se você iniciar de novo, o próximo e-mail pode sair na hora.",
+      "notNow": "Será possível iniciar de novo quando o envio de e-mails estiver ativado.",
+      "started": "A sequência para {name} foi iniciada de novo.",
+      "gone": "A sequência para {name} não está mais parada.",
+      "failed": "Não foi possível iniciar a sequência de novo.",
+      "loadFailed": "Não foi possível carregar as sequências de e-mail paradas.",
+      "retry": "Tentar novamente",
+      "more": "Mostrar mais",
+      "reason": {
+        "job_lost": "O próximo e-mail estava mais de um dia atrasado, por isso não foi enviado.",
+        "delivery_uncertain": "Não há certeza de que o último e-mail foi enviado, por isso nada mais sai.",
+        "consent_not_recorded": "Não há registro de que este contato aceitou receber e-mails.",
+        "contact_without_email": "O contato não tem endereço de e-mail.",
+        "address_changed": "O endereço do contato mudou desde que ele aceitou receber e-mails.",
+        "company_not_active": "A empresa não estava ativa.",
+        "steps_unreadable": "Não foi possível ler as etapas da sequência.",
+        "account_closed": "O espaço de trabalho não tinha nenhuma conta aberta.",
+        "unknown": "Nenhum motivo foi registrado."
+      }
+    },
     "companyNew": {
       "errDescribe": "Descreva sua ideia de empresa antes de continuar.",
       "specReady": "A especificação da sua empresa está pronta! Revise abaixo.",

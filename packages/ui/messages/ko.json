@@ -1345,6 +1345,34 @@
       "dealPipeline": "영업 파이프라인",
       "back": "뒤로"
     },
+    "outreachPaused": {
+      "title": "멈춘 이메일 시퀀스",
+      "help": "이 연락처에는 시퀀스의 이메일이 더 이상 가지 않습니다.",
+      "step": "{n}단계",
+      "since": "{when}에 멈춤",
+      "noName": "이름 없는 연락처",
+      "resume": "다시 시작",
+      "starting": "시작하는 중…",
+      "resumeHelp": "다시 시작하면 다음 이메일이 바로 발송될 수 있습니다.",
+      "notNow": "이메일 발송이 켜지면 다시 시작할 수 있습니다.",
+      "started": "{name}에 대한 시퀀스를 다시 시작했습니다.",
+      "gone": "{name}에 대한 시퀀스는 더 이상 멈춰 있지 않습니다.",
+      "failed": "시퀀스를 다시 시작하지 못했습니다.",
+      "loadFailed": "멈춘 이메일 시퀀스를 불러오지 못했습니다.",
+      "retry": "다시 시도",
+      "more": "더 보기",
+      "reason": {
+        "job_lost": "다음 이메일이 하루 넘게 늦어져 보내지 않았습니다.",
+        "delivery_uncertain": "마지막 이메일이 발송되었는지 확실하지 않아 더 이상 보내지 않습니다.",
+        "consent_not_recorded": "이 연락처가 이메일 수신에 동의한 기록이 없습니다.",
+        "contact_without_email": "연락처에 이메일 주소가 없습니다.",
+        "address_changed": "이메일 수신에 동의한 뒤 연락처의 주소가 바뀌었습니다.",
+        "company_not_active": "회사가 활성 상태가 아니었습니다.",
+        "steps_unreadable": "시퀀스의 단계를 읽지 못했습니다.",
+        "account_closed": "워크스페이스에 열린 계정이 없었습니다.",
+        "unknown": "기록된 이유가 없습니다."
+      }
+    },
     "companyNew": {
       "errDescribe": "계속하기 전에 회사 아이디어를 설명하세요.",
       "specReady": "회사 사양이 준비되었습니다! 아래에서 검토하세요.",
