@@ -70,19 +70,28 @@ export function makeClient(): PrismaClient {
   return new PrismaClient({ datasources: { db: { url: u.toString() } } });
 }
 
-/** One advisory lock for the schema of the shared database: see changeSchema and whileSchemaStands. */
+/** One advisory lock for the schema of the shared database: see changeSchema and holdSchema. */
 const SCHEMA_LOCK = 0x5c4e3a;
 
 /**
- * DDL on a shared table (a trigger that makes one write fail) has to use this. A DROP or CREATE TRIGGER that waits for a
- * transaction which wrote or read the table makes every later writer wait behind it, in every other test file too; one with a
- * `lock_timeout` then fails for a reason that has nothing to do with what it tests.
+ * DDL on a shared table (a trigger that makes one write fail) has to use this. While a DROP or CREATE TRIGGER waits for a
+ * transaction which wrote or read the table, every later reader or writer waits behind it, in every other test file too. So it
+ * waits a moment only, lets the others through and tries again.
  */
 export async function changeSchema(db: PrismaClient, ...statements: string[]): Promise<void> {
-  await db.$transaction([
-    db.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK})`),
-    ...statements.map(sql => db.$executeRawUnsafe(sql)),
-  ]);
+  for (const end = Date.now() + 25_000; ;) {
+    try {
+      await db.$transaction([
+        db.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${SCHEMA_LOCK})`),
+        db.$executeRawUnsafe("SET LOCAL lock_timeout = '100ms'"),
+        ...statements.map(sql => db.$executeRawUnsafe(sql)),
+      ]);
+      return;
+    } catch (err) {
+      if (!String(err).includes("55P03") || Date.now() > end) throw err; // 55P03: the lock was not free in time
+      await new Promise(done => setTimeout(done, 100));
+    }
+  }
 }
 
 /**

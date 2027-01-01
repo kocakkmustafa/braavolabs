@@ -2,6 +2,7 @@ import type { MemorySearchInput, MemorySearchResult } from "@ai-company-os/core"
 import { Prisma } from "@prisma/client";
 import { assertTenantId, type MemoryDb, type TenantScoped } from "./db";
 import { generateEmbedding, assertUsableEmbedding } from "./embedding";
+import { sharedWithRole } from "./role-share";
 import { logger } from "./logger";
 
 // Whitelists to prevent injection via enum-like fields
@@ -25,7 +26,7 @@ export async function searchMemory(
   input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[] },
   db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
-  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
+  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0, agentRole } = input;
 
   assertTenantId("searchMemory", tenantId);
   if (!companyId || typeof companyId !== "string") {
@@ -55,6 +56,8 @@ export async function searchMemory(
   if (type) conditions.push(Prisma.sql`mi.type::text = ${type}`);
   if (status) conditions.push(Prisma.sql`mi.status::text = ${status}`);
   if (safeConfidence > 0) conditions.push(Prisma.sql`mi.confidence >= ${safeConfidence}`);
+  // The same rule as sharedWithRole.
+  if (agentRole !== undefined) conditions.push(Prisma.sql`(NOT mi.role_limited OR ${agentRole} = ANY(mi.agent_roles))`);
 
   const whereClause = Prisma.join(conditions, " AND ");
 
@@ -113,7 +116,7 @@ export async function searchMemoryText(
   input: TenantScoped<MemorySearchInput>,
   db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
-  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0 } = input;
+  const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0, agentRole } = input;
 
   assertTenantId("searchMemoryText", tenantId);
   const safeConfidence = Math.max(0, Math.min(1, minConfidence));
@@ -125,6 +128,7 @@ export async function searchMemoryText(
       ...(type && { type }),
       ...(status && { status }),
       ...(safeConfidence > 0 && { confidence: { gte: safeConfidence } }),
+      ...(agentRole !== undefined && { AND: sharedWithRole(agentRole) }),
       // Prisma uses ILIKE for contains on Postgres. Treat the caller's
       // text literally, including the escape character in paths.
       content: { contains: query.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" },

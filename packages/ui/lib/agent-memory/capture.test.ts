@@ -81,9 +81,9 @@ it.each([{ ...none, version: "v0" }, { ...none, state: "MAYBE" }, { ...none, sta
   "refuses a strange answer about consent (%#)", answer => { expect(() => parseConsent(answer)).toThrow(); });
 
 it("opens only what the server names for this company", () => {
-  const answer = { version: "memory-options.v1", companyId, read: true, review: false, edit: 1, capture: true, recovery: "yes",
+  const answer = { version: "memory-options.v1", companyId, read: true, review: false, edit: 1, capture: true, recovery: "yes", roles: 1,
     asks: [{ origin: "store_memory", type: "SEMANTIC" }, { origin: "manual", type: "SEMANTIC" }, { origin: "store_memory", type: "OTHER" }, null] };
-  expect(parseOptions(answer, companyId)).toEqual({ read: true, review: false, edit: false, capture: true, recovery: false, asks: [{ origin: "store_memory", type: "SEMANTIC" }] });
+  expect(parseOptions(answer, companyId)).toEqual({ read: true, review: false, edit: false, capture: true, recovery: false, roles: false, asks: [{ origin: "store_memory", type: "SEMANTIC" }] });
   for (const other of [null, {}, [], { ...answer, companyId: "other" }, { ...answer, version: "v2" }, { ...answer, asks: undefined }]) expect(parseOptions(other, companyId)).toEqual(NO_OPTIONS);
 });
 

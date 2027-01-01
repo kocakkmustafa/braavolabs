@@ -16,6 +16,7 @@ export {
   type TenantTxRunner,
 } from "./embedding";
 export { searchMemory, searchMemoryText } from "./search";
+export { sharedWithRole } from "./role-share";
 export type { MemoryDb, TenantScoped } from "./db";
 
 // Obsidian-native project-memory vault writer (Forge P1a — least-token memory moat).

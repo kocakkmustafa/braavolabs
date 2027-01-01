@@ -46,6 +46,7 @@ const API_FLAGS = [
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
   "APPROVAL_FRAMES",
+  "APPROVALS_WAIT",
   "BENCH_TENANT_EVAL",
   "BUDGET_ALERT_DELIVERY",
   "CODING_COMPLETION_RECEIPTS",
@@ -116,6 +117,7 @@ const API_FLAGS = [
   "SECOND_STEP_SIGN_IN",
   "SKILL_INSTALL_AUTHORITY",
   "SKILL_STORE",
+  "SPEND_CAP_LOCAL_FALLBACK",
   "SLACK_CUSTOMER_OAUTH",
   "TEAM_APPROVAL_DEFAULTS",
   "TEAM_SEATS",
@@ -144,6 +146,7 @@ const WORKER_FLAGS = [
   "AGENT_MODEL_AUTHORITY",
   "AGENT_QUESTION_LIMIT",
   "AGENT_QUOTA_ENABLED",
+  "APPROVALS_WAIT",
   "COMPUTER_ACTIONS",
   "COMPUTER_ASSIGNMENTS",
   "COMPUTER_LOOK",
@@ -180,6 +183,7 @@ const WORKER_FLAGS = [
   "RUN_TASK_EFFECTS",
   "RUN_TOOL_LOOP",
   "SCHEDULE_FAILURE_POLICY",
+  "SPEND_CAP_LOCAL_FALLBACK", // the limit is met where the step runs
   "TEAM_APPROVAL_DEFAULTS",
   "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
@@ -220,6 +224,7 @@ const NOT_PASSED = [
   "FULL_DATA_EXPORT",
   "MEMORY_CAPTURE_ASK",
   "MEMORY_IN_PROMPT",
+  "MEMORY_ROLE_LIMIT",
   "OUTBOUND_EMAIL_ENABLED",
   "OUTREACH_SEQUENCES_ENABLED",
   "VOICE_AGENT_ENABLED",
@@ -231,6 +236,30 @@ const NOT_PASSED = [
   // Deletes rows once it is on; compose passes it when that is decided, and then the name moves into API_FLAGS.
   "SKILL_INSTALL_APPROVAL_CLEANUP",
 ];
+
+// Named in .env.example, not passed by compose and no switch of NOT_PASSED: the reason of each.
+const NOT_FORWARDED = {
+  API_PUBLIC_URL: "derived from APP_URL in production",
+  N8N_API_KEY: "read by no code of the server: a connection holds its own credential",
+  N8N_WEBHOOK_URL: "read by no code of the server: a connection holds its own address",
+  NATIVE_TOOLUSE_PROVIDERS: "an emergency setting; unset means the built-in list, and an empty value would mean no provider",
+  NEXT_PUBLIC_APP_NAME: "built into the web image",
+  NEXT_PUBLIC_APP_URL: "built into the web image",
+  NEXT_PUBLIC_API_URL: "built into the web image",
+  NEXT_PUBLIC_AUTH_COOKIE_MODE: "built into the web image",
+  NEXT_PUBLIC_PLAUSIBLE_DOMAIN: "built into the web image",
+  OFFLINE_MODE: "opens addresses of the local network to model calls: not by one line in the .env of a server with several customers",
+  RUN_WORKER_ENABLED: "written by the deploy script when SEPARATE_WORKER is on",
+  SELF_HOSTED_SURFACE_HOSTS: "only for a web image of an own domain",
+  STRIPE_ENTERPRISE_YEARLY_PRICE_ID: "names no plan of its own: such a price goes to a person either way",
+  VAPI_WEBHOOK_SECRET: "used only with VOICE_AGENT_ENABLED, which is not passed either",
+  VOYAGE_API_KEY: "turning on search by meaning sends text to one more company: a decision of its own",
+};
+// Taken by compose, on purpose not in .env.example.
+const EXAMPLE_LEAVES_OUT = {
+  IMAGE_TAG: "written by scripts/install.sh and the deploy",
+  SENTRY_TRACES_SAMPLE_RATE: "accepted and without effect; .env.example says so",
+};
 
 function walk(dir, out = []) {
   for (const f of readdirSync(dir)) {
@@ -310,6 +339,7 @@ const isFlagArg = (n) => /^NEXT_PUBLIC_(UX_|AUTH_COOKIE_MODE$)/.test(n);
 const compose = read("ENV/compose.prod.yaml");
 const dockerfile = read("ENV/Dockerfile.ui");
 const deploy = read(".github/workflows/deploy.yml");
+const env = read("packages/api/src/config/env.ts");
 const uiDir = join(ROOT, "packages/ui");
 
 const staticNames = scanStatic(uiDir);
@@ -432,6 +462,48 @@ test("the erasure ledger has a volume of its own, writable by the api's user and
   const runner = read("ENV/Dockerfile.api").split(/^FROM base AS runner$/m)[1].split(/^USER aicos$/m);
   assert.equal(runner.length, 2, "the api runs as aicos");
   assert.ok(runner[0].includes(`install -d -o aicos -m 0700 ${dir}\n`), "the image makes the folder for that user before it drops root");
+});
+
+// Notifications of Apple: what the api checks before it reads them. "off" and not "false": an image from before this line
+// refuses to start with any other word, and a rollback runs the old image with the new compose file.
+const APPLE_NOTIFY = { APPLE_NOTIFY_SOURCE_IP_MODE: "off", APPLE_NOTIFY_MAX_AGE_HOURS: "168", APPLE_APP_APPLE_ID: "" };
+for (const [name, value] of Object.entries(APPLE_NOTIFY)) {
+  test(`${name}: passed to the api alone, with the default of its configuration`, () => {
+    assert.equal(apiEnv.get(name), `\${${name}:-${value}}`);
+    assert.ok(!workerEnv.has(name) && !uiEnv.has(name), `${name} is only read where Apple calls, in the api`);
+    const read = env.match(new RegExp(`^  ${name}: ([^\\n]*(?:\\n    [^\\n]*)*)`, "m"))?.[1] ?? "";
+    assert.match(read, value === "" ? /^z\n    \.string\(\)\n    \.optional\(\)/ : new RegExp(`\\.default\\("?${value}"?\\),`), `${name}: another default in config/env.ts`);
+    // The mode stands there as a comment: `off` in the host file stops the look before a deploy (test below).
+    assert.match(example, new RegExp(name === "APPLE_NOTIFY_SOURCE_IP_MODE" ? `^# ${name}=$` : `^${name}=${value}$`, "m"), `${name}: another default in .env.example`);
+  });
+}
+
+// .env.example is where an operator looks a name up. A line that only explains ("# X=true -> ...") is no entry.
+const example = read(".env.example");
+const inExample = new Set([...example.matchAll(/^(?:# )?([A-Z][A-Z0-9_]+)=(?:\S*|".*")$/gm)].map((m) => m[1]));
+const taken = new Set([...compose.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").matchAll(/(?<!\$)\$\{([A-Z0-9_]+)/g)].map((m) => m[1]));
+
+test(".env.example names everything the compose file takes, and every switch in it is off", () => {
+  assert.ok(taken.size > 200, "the scan of the compose file found too little");
+  assert.deepEqual([...taken].filter((n) => !inExample.has(n)).sort(), Object.keys(EXAMPLE_LEAVES_OUT).sort(), "a name compose takes stands in .env.example, or in EXAMPLE_LEAVES_OUT with a reason");
+  const wrong = [...new Set([...API_FLAGS, ...runtimeUi])].filter((n) => !new RegExp(`^${n}=${n === "HEALTH_PROBE_KEY" ? "" : "(false|0)"}$`, "m").test(example));
+  assert.deepEqual(wrong, [], "a switch stands there once, as NAME=false (the web switches: 0)");
+  const lines = [...example.matchAll(/^([A-Z][A-Z0-9_]+)=/gm)].map((m) => m[1]);
+  assert.deepEqual(lines.filter((n, i) => lines.indexOf(n) !== i), [], "no name twice: the last line would win");
+});
+
+test("a host file copied from .env.example does not stop the look before a deploy", () => {
+  const list = (name) => read(`scripts/deploy-look/${name}.txt`).split("\n").filter((l) => /^[A-Z]/.test(l));
+  const [names, noZero] = [list("switches"), list("no-zero")];
+  assert.ok(names.length > 0 && noZero.length > 0, "the lists of the look were not read");
+  const stops = names.filter((n) => [...example.matchAll(new RegExp(`^${n}=(.*)$`, "gm"))].some(([, v]) => !(v === "" || v === "false" || (v === "0" && !noZero.includes(n)))));
+  assert.deepEqual(stops, [], "the look knows only empty, false and 0 as off");
+});
+
+test("a name of .env.example reaches a container, or it is said why not", () => {
+  const keys = new Set([...compose.matchAll(/^\s+([A-Z][A-Z0-9_]+):/gm)].map((m) => m[1])); // set there by compose itself
+  const silent = [...inExample].filter((n) => !taken.has(n) && !keys.has(n));
+  assert.deepEqual(silent.filter((n) => !NOT_PASSED.includes(n)).sort(), Object.keys(NOT_FORWARDED).sort(), "pass it in ENV/compose.prod.yaml, or give the reason in NOT_FORWARDED");
 });
 
 test("names that must not reach the containers through compose stay out", () => {

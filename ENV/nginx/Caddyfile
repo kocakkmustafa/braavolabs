@@ -7,6 +7,19 @@
 {
     # Email used for Let's Encrypt registration + expiry notifications.
     email founder@braavolabs.com
+
+    # Caddy writes no access log here, but it writes down a request that failed, with
+    # its whole address. A sign-in returns with a code in the query, a mail link with
+    # a token: keep the path only, and no referrer.
+    log default {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.* ""
+                request>headers>Referer delete
+            }
+        }
+    }
 }
 
 # Apex + www — marketing site

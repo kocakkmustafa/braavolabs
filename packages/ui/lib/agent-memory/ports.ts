@@ -6,6 +6,7 @@ import type { CapturePort } from "./capture";
 import { NO_OPTIONS, parseOptions, type MemoryOptions } from "./options";
 import type { Decision, Proof } from "./review";
 import type { SavedPort } from "./reader";
+import type { RolePort } from "./roles";
 
 type Request = (path: string, signal: AbortSignal, body?: object) => Promise<unknown>;
 
@@ -40,6 +41,10 @@ export function memoryConnection(companyId: string) {
       } } : {}),
     }),
     candidates: { preview, decide, page: (cursor, signal) => request(`/memory/candidates/pending${page(cursor)}`, signal) } satisfies CandidatePort as CandidatePort,
+    roles: {
+      read: (id, signal) => request(`${path(id)}/roles${query}`, signal),
+      change: (id, body, signal) => request(`${path(id)}/roles`, signal, body),
+    } satisfies RolePort as RolePort,
     capture: {
       consent: (body, signal) => request("/memory/capture-consent", signal, body),
       store: (body, signal) => request("/memory", signal, body),

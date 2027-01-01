@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
+  `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
+  without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
+  writes the settings of every mail service, no longer one that nothing reads, and says how a changed `.env` takes effect.
+  The sample files for nginx and Caddy write addresses into their logs without the query. The look before a deploy
+  compares its switches with v0.2.13. No migration.
+
 - **A store purchase can say which account it is for.** With `IAP_ACCOUNT_TOKEN_CHECK` the account token that the
   App Store or Google Play returns with a purchase is compared with the workspace and the person: another
   account's purchase answers `409 IAP_OTHER_ACCOUNT` at `/billing/iap/verify`, and store notices, the periodic
@@ -68,6 +75,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
+  `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
+  share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
+  answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
+  Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now
@@ -83,6 +96,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
+
+- **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
+  and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes
+  with them. `generate_video` and `social_create_post` take the `mediaId` of a kept file of the own company, and a yes counts for
+  exactly that file. A finished video is fetched once and kept beside the pictures; until then `GET /api/v1/media/assets/:id`
+  answers `409 MEDIA_NOT_READY`, and `410 MEDIA_FAILED` for one that will not come. The policy of the signed-in pages allows
+  `blob:` for pictures and media. The tools stay closed for every plan. No migration.
 
 - **The card of a signed review brings the text its hash is made of.** `GET /pipelines/ordered-reviews/:runId` also answers
   `signedText`, so that a phone can compute the hash it signs by itself and compare every part with what it shows. Values the
@@ -123,6 +143,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   agent gets its id. Without a named voice it speaks with "Talia", one of ElevenLabs' lasting voices. The amount on a card stays
   0.30 USD for 1,000 characters. The time a request may take holds until its answer is read, with `EGRESS_RULES_ENFORCE` on as well
   as off. The tool stays closed for every plan. No migration.
+
+- **Speech from long numbers.** `text_to_speech` asks for an MP3 of 32 kbit/s, and waits up to four minutes for it, when a text is
+  mostly digits, signs, capitals or Chinese, Japanese or Korean characters, so that the longer sound fits into the media store. Of a
+  sound that is larger all the same the first 10 MB are kept, and the answer says so (`cut`). Everything else keeps 64 kbit/s; the
+  amount on a card is the same. The tool stays closed for every plan. No migration.
 
 ## 2026-07-18
 

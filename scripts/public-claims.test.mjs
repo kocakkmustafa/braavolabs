@@ -791,6 +791,29 @@ test("nginx preserves raw request authority and rejects synthesized hosts", () =
   assert.ok((nginx.match(/proxy_set_header\s+X-Forwarded-Host\s+\$host;/g) ?? []).length >= 7);
 });
 
+test("the sample proxies keep the query of an address out of their logs", () => {
+  // A sign-in comes back with a code in the query, a mail link with a token. The API keeps both out of its own log.
+  const nginx = read("ENV/nginx/braavolabs.conf").replace(/^\s*#.*$/gm, "");
+  const format = nginx.match(/^log_format braavolabs_no_query ([\s\S]*?);$/m)?.[1] ?? "";
+  assert.match(format, /\$request_method \$uri \$server_protocol/);
+  assert.match(format, /\$upstream_status/, "a failed upstream is seen here, because the error log is quieter");
+  assert.doesNotMatch(format, /\$(?:request|request_uri|args|query_string|is_args|http_referer|arg_\w+|http_cookie|http_authorization)\b/, "a variable that holds the query or a sign-in");
+  const servers = nginx.split(/^server \{$/m).slice(1);
+  assert.equal(servers.length, 4);
+  for (const [i, server] of servers.entries()) {
+    const own = server.slice(0, server.indexOf("\n}\n"));
+    assert.deepEqual([...own.matchAll(/^\s+access_log ([^;]+);$/gm)].map((m) => m[1]),
+      ["/var/log/nginx/access.log braavolabs_no_query", ...(own.includes("location = /health") ? ["off"] : [])], `server ${i + 1}: access log`);
+    // nginx writes the whole request line into an error message, and that text cannot be changed.
+    assert.deepEqual([...own.matchAll(/^\s+error_log ([^;]+);$/gm)].map((m) => m[1]), ["/var/log/nginx/error.log crit"], `server ${i + 1}: error log`);
+  }
+  // Caddy writes no access log unless a site asks for one, but it writes down a failed request with its address.
+  const caddy = read("ENV/nginx/Caddyfile").replace(/^\s*#.*\n/gm, "");
+  assert.deepEqual(caddy.match(/^\s*log\b.*$/gm), ["    log default {"], "one log, in the global options");
+  assert.ok(caddy.indexOf("log default {") < caddy.indexOf("\n}\n"));
+  assert.match(caddy, /^\s+request>uri regexp \\\?\.\* ""\n\s+request>headers>Referer delete$/m);
+});
+
 test("nginx static-asset cache headers cannot shadow parent security headers", () => {
   const nginx = read("ENV/nginx/braavolabs.conf");
   const staticBlocks = [...nginx.matchAll(/location \/_next\/static\/ \{([\s\S]*?)^\s{4}\}/gm)].map((match) => match[1]);

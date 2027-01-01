@@ -56,6 +56,7 @@ export async function memoryOptions(actor: Actor, query: unknown) {
     const capture = owner && process.env.MEMORY_CAPTURE_ASK === "true";
     return {
       version: "memory-options.v1", companyId, read, review, edit, capture,
+      roles: owner && read && process.env.MEMORY_ROLE_LIMIT === "true",
       recovery: edit && process.env.MEMORY_EDIT_RECOVERY === "true",
       asks: capture && runId ? await runAsks(tx, actor, companyId, runId) : [],
     };

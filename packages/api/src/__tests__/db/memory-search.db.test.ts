@@ -468,6 +468,49 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
+  it("SOH-08 answers with the share of an agent role in every mode", async () => {
+    const ids = async (input: object) => ((await (await search({ minConfidence: 0.8, ...input })).json()) as Array<{ id: string }>).map(row => row.id).sort();
+    await db.memoryItem.updateMany({ where: { id: { in: [match, vectorOnly] } }, data: { roleLimited: true, agentRoles: ["writer"] } });
+    try {
+      expect(await ids({ mode: "hybrid", agentRole: "writer" })).toEqual([match, vectorOnly, textOnly].sort());
+      for (const [mode, left] of [["hybrid", [textOnly]], ["text", [textOnly]], ["vector", []]]) expect(await ids({ mode, agentRole: "analyst" })).toEqual(left);
+      expect((await search({ agentRole: " " })).status).toBe(400);
+    } finally {
+      await db.memoryItem.updateMany({ where: { id: { in: [match, vectorOnly] } }, data: { roleLimited: false, agentRoles: [] } });
+    }
+  });
+
+  it("SOH-08 opens the setting of the roles to an owner, over the line", async () => {
+    const { tenantId } = own;
+    const { id: companyId } = await db.company.create({ data: { tenantId, name: "Roles", slug: randomUUID() } });
+    await db.agent.create({ data: { companyId, name: "Ada", role: "writer", systemPrompt: "test" } });
+    const { id } = await db.memoryItem.create({ data: { companyId, type: "SEMANTIC", content: "Synthetic note", status: "APPROVED" } });
+    const owner = randomUUID();
+    await db.user.create({ data: { id: owner, email: `${owner}@example.invalid`, tenantId, role: "OWNER" } });
+    await db.companyMember.createMany({ data: [{ tenantId, companyId, userId: owner, role: "OWNER" }, { tenantId, companyId, userId, role: "MEMBER" }] });
+    const at = `${url.replace("/search", "")}/${id}/roles`;
+    const call = (who: string, role: string, body?: object) => http(body ? at : `${at}?companyId=${companyId}`, {
+      headers: { Authorization: "Bearer " + jwt.sign({ tenantId, userId: who, role }, key), "Content-Type": "application/json" },
+      ...(body && { method: "POST", body: JSON.stringify(body) }) });
+    const change = { version: "memory-roles.v1", companyId, confirmed: true, from: null, to: ["writer"] };
+    vi.stubEnv("MEMORY_SAVED_READ", "true");
+    vi.stubEnv("MEMORY_ROLE_LIMIT", "true");
+    try {
+      for (const body of [undefined, change]) expect((await call(userId, "MEMBER", body)).status).toBe(403);
+      const answer = await call(owner, "OWNER");
+      expect([answer.status, answer.headers.get("cache-control")]).toEqual([200, "private, no-store"]);
+      expect(await answer.json()).toEqual({ version: change.version, id, roles: null, companyRoles: ["writer"] });
+      expect(await (await call(owner, "OWNER", change)).json()).toEqual({ version: change.version, id, roles: ["writer"] });
+      expect((await call(owner, "OWNER", change)).status).toBe(409);
+      expect((await call(owner, "OWNER", { ...change, from: ["writer"], to: ["nobody"] })).status).toBe(400);
+      vi.stubEnv("MEMORY_ROLE_LIMIT", "false");
+      expect((await call(owner, "OWNER")).status).toBe(404);
+    } finally {
+      vi.stubEnv("MEMORY_SAVED_READ", "false");
+      vi.stubEnv("MEMORY_ROLE_LIMIT", "false");
+    }
+  });
+
   it.each(["text", "vector"])("applies the inclusive decimal threshold and authenticates %s search", async mode => {
     const before = await audits();
     const response = await search({ mode, minConfidence: "0.9", limit: "10", tenantId: foreign.tenantId });

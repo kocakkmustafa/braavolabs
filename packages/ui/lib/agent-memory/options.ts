@@ -2,8 +2,8 @@
 import { RUN_ORIGINS, type Ask, type RunOrigin } from "./capture";
 import { isType } from "./shape";
 
-export type MemoryOptions = Readonly<{ read: boolean; review: boolean; edit: boolean; capture: boolean; recovery: boolean; asks: readonly Ask[] }>;
-export const NO_OPTIONS: MemoryOptions = { read: false, review: false, edit: false, capture: false, recovery: false, asks: [] };
+export type MemoryOptions = Readonly<{ read: boolean; review: boolean; edit: boolean; capture: boolean; recovery: boolean; /** An owner may say which agent roles read an entry. */ roles: boolean; asks: readonly Ask[] }>;
+export const NO_OPTIONS: MemoryOptions = { read: false, review: false, edit: false, capture: false, recovery: false, roles: false, asks: [] };
 
 export function parseOptions(raw: unknown, companyId: string): MemoryOptions {
   const from = (raw ?? {}) as Record<string, unknown>;
@@ -12,5 +12,5 @@ export function parseOptions(raw: unknown, companyId: string): MemoryOptions {
   // A question this page has no words for is not asked.
   const asks = from.asks.filter((ask: Partial<Ask> | null): ask is Ask => RUN_ORIGINS.includes(ask?.origin as RunOrigin) && isType(ask?.type))
     .map(({ origin, type }) => ({ origin, type }));
-  return { read: yes("read"), review: yes("review"), edit: yes("edit"), capture: yes("capture"), recovery: yes("recovery"), asks };
+  return { read: yes("read"), review: yes("review"), edit: yes("edit"), capture: yes("capture"), recovery: yes("recovery"), roles: yes("roles"), asks };
 }

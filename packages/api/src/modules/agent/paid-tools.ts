@@ -44,6 +44,7 @@ const EARLIER_IMAGE_SIZES = new Map<string, ImageSize>([["1792x1024", "1536x1024
  * the ended gen3a_turbo cost. It needs a picture to start from. For text alone Runway has gen4.5 at 12 credits per second: dearer, so it is
  * not asked for. Request form: Runway's own client, @runwayml/sdk 4.32.0.
  */
+export const RUNWAY_VERSION = "2024-11-06";
 export const VIDEO_MODEL = "gen4_turbo";
 export const VIDEO_RATIO = "1280:720";
 export const VIDEO_PRICE_USD_PER_SECOND = 0.05;
@@ -59,8 +60,10 @@ export const VIDEO_DEFAULT_SECONDS = 5;
  * covers both. Request form and sound formats: ElevenLabs' own client, @elevenlabs/elevenlabs-js 2.86.0.
  */
 export const SPEECH_MODEL = "eleven_multilingual_v2";
-/** 8 KB a second: 5000 characters are about 3 MB. Every plan has this format. */
+/** 8 KB a second: 5000 characters of prose are about 3 MB. Every plan has this format. */
 export const SPEECH_FORMAT = "mp3_44100_64";
+/** 4 KB a second, for a text that is read out for long. The same client names a plan only for 192 kbit/s. */
+export const SPEECH_LONG_FORMAT = "mp3_22050_32";
 /** Per character (UTF-16 unit, `text.length`). */
 export const SPEECH_PRICE_USD_PER_CHAR = 0.0003;
 /** Longest text one call may carry; a longer text is refused (no card). */
@@ -88,6 +91,7 @@ export const IMAGE_TIMEOUT_MS = 90_000;
 export const VIDEO_TIMEOUT_MS = 30_000;
 /** The whole sound has to arrive in it. ElevenLabs' own client waits 240 s. */
 export const SPEECH_TIMEOUT_MS = 120_000;
+export const SPEECH_LONG_TIMEOUT_MS = 240_000;
 
 const asRecord = (input: unknown): Record<string, unknown> => {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new PaidInputError("input must be an object");
@@ -120,19 +124,24 @@ export const estimateImageUsd = (input: unknown): number =>
   IMAGE_PRICE_USD + Buffer.byteLength(normalizeImageInput(input).prompt) * IMAGE_TEXT_PRICE_USD_PER_BYTE;
 
 // ── generate_video ──
-export interface NormalizedVideoInput { prompt: string; durationSec: number; imageUrl: string }
+/** A picture goes into the request itself as text; Runway takes 5 MB of it (its client package, `promptImage`). */
+export const VIDEO_PICTURE_MAX_CHARS = 5_000_000;
+/** The picture the video starts with: a kept one (`mediaId`), or one at an address. Exactly one of the two. */
+export type NormalizedVideoInput = { prompt: string; durationSec: number } & ({ imageUrl: string; mediaId?: undefined } | { mediaId: string; imageUrl?: undefined });
 export function normalizeVideoInput(input: unknown): NormalizedVideoInput {
   const i = asRecord(input);
   const prompt = requirePrompt(i.prompt);
   if (prompt.length > VIDEO_PROMPT_MAX_CHARS) throw new PaidInputError(`prompt is longer than ${VIDEO_PROMPT_MAX_CHARS} characters`);
   const imageUrl = optionalString(i.imageUrl, "imageUrl") ?? "";
-  if (!/^(https:\/\/|data:image\/)/.test(imageUrl)) throw new PaidInputError("imageUrl must be the https address of the picture the video starts with");
+  const mediaId = optionalString(i.mediaId, "mediaId") ?? "";
+  if (mediaId && imageUrl) throw new PaidInputError("give mediaId or imageUrl, not both");
+  if (!mediaId && !/^(https:\/\/|data:image\/)/.test(imageUrl)) throw new PaidInputError("the video needs a picture to start with: the mediaId of a kept one, or its https address in imageUrl");
   let durationSec = VIDEO_DEFAULT_SECONDS;
   if (i.duration !== undefined && i.duration !== null) {
     if (typeof i.duration !== "number" || !Number.isFinite(i.duration)) throw new PaidInputError("duration must be a finite number");
     durationSec = Math.min(VIDEO_MAX_SECONDS, Math.max(VIDEO_MIN_SECONDS, Math.ceil(i.duration)));
   }
-  return { prompt, durationSec, imageUrl };
+  return { prompt, durationSec, ...(mediaId ? { mediaId } : { imageUrl }) };
 }
 export const estimateVideoUsd = (input: unknown): number => normalizeVideoInput(input).durationSec * VIDEO_PRICE_USD_PER_SECOND;
 
@@ -149,6 +158,21 @@ export function normalizeSpeechInput(input: unknown): NormalizedSpeechInput {
   return { text, voiceId: voice ? voice : SPEECH_DEFAULT_VOICE_ID };
 }
 export const estimateSpeechUsd = (input: unknown): number => normalizeSpeechInput(input).text.length * SPEECH_PRICE_USD_PER_CHAR;
+
+/** Letters of an alphabet, their marks and spaces. A digit, a sign or a capital can be a word of its own, a Chinese, Japanese or Korean character is a syllable or more. */
+const QUICKLY_READ = /(?![\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}])[\p{Ll}\p{Lo}\p{M}\s]/gu;
+/**
+ * The form in which the sound of `text` fits into `maxBytes`: the usual one, or half its size when the text may be read out for too long.
+ * Seconds per character are rounded up from a free speech program (espeak-ng, 2026-12-31, eleven languages): prose up to 0.1, digits up to
+ * 0.56, the most for long numbers with commas between them. Not measured with ElevenLabs, so readProviderBytes still minds the size.
+ */
+export function speechForm(text: string, maxBytes: number): { format: string; timeoutMs: number } {
+  const quick = text.match(QUICKLY_READ)?.join("").length ?? 0;
+  const seconds = quick * 0.15 + (text.length - quick) * 0.6;
+  return seconds * 8_000 > maxBytes
+    ? { format: SPEECH_LONG_FORMAT, timeoutMs: SPEECH_LONG_TIMEOUT_MS }
+    : { format: SPEECH_FORMAT, timeoutMs: SPEECH_TIMEOUT_MS };
+}
 
 // ── web_research_deep ──
 export interface NormalizedResearchInput { query: string; maxCostUsd: number | undefined }
@@ -213,19 +237,22 @@ export async function readProviderJson(response: Response): Promise<{ ok: true; 
   return { ok: true, data: obj };
 }
 
-/** The bytes of an accepted answer, at most `maxBytes`. Broken off, late or larger: UNKNOWN (the provider may have charged). */
-export async function readProviderBytes(response: Response, maxBytes: number): Promise<{ ok: true; bytes: Buffer<ArrayBuffer> } | { ok: false; failure: ProviderFailure }> {
+/**
+ * The bytes of an accepted answer. Of a larger one the first `maxBytes`, marked `cut`: an MP3 can be played up to where it ends.
+ * Broken off or late: UNKNOWN (the provider may have charged).
+ */
+export async function readProviderBytes(response: Response, maxBytes: number): Promise<{ ok: true; bytes: Buffer<ArrayBuffer>; cut: boolean } | { ok: false; failure: ProviderFailure }> {
   const parts: Uint8Array[] = [];
   let size = 0;
   try {
     for await (const part of response.body ?? []) {
+      parts.push(part);
       size += part.byteLength;
       // leaving the loop cancels the rest of the answer
-      if (size > maxBytes) return { ok: false, failure: { status: "UNKNOWN", error: "the provider's answer is larger than can be kept" } };
-      parts.push(part);
+      if (size > maxBytes) break;
     }
   } catch {
     return { ok: false, failure: { status: "UNKNOWN", error: "the provider's answer could not be read" } };
   }
-  return { ok: true, bytes: Buffer.concat(parts) };
+  return { ok: true, bytes: Buffer.concat(parts, Math.min(size, maxBytes)), cut: size > maxBytes };
 }

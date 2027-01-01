@@ -6,14 +6,16 @@ import { prisma } from "../../lib/db";
 import { errorForLog } from "../../lib/error-log";
 import { logger } from "../../lib/logger";
 import { zodIssueSummary } from "../../lib/validation-log";
+import { deniedBeforeSend } from "../../lib/egress-rules";
 import { withMemoryTool } from "../memory/access";
 import { notAnchorRun } from "../run/anchor-run";
 import { getToolCallContext } from "../../lib/tool-call-context";
 import {
-  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_FORMAT, SPEECH_MODEL, SPEECH_TIMEOUT_MS, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
+  IMAGE_MODEL, IMAGE_QUALITY, IMAGE_SIZES, IMAGE_TIMEOUT_MS, SPEECH_MODEL, VIDEO_MODEL, VIDEO_RATIO, VIDEO_TIMEOUT_MS,
   callProvider, estimateImageUsd, estimateResearchUsd, estimateSpeechUsd, estimateVideoUsd,
-  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderBytes, readProviderJson,
+  normalizeImageInput, normalizeResearchInput, normalizeSpeechInput, normalizeVideoInput, readProviderBytes, readProviderJson, speechForm,
 } from "./paid-tools";
+import { PaidInputError, RUNWAY_VERSION, VIDEO_PICTURE_MAX_CHARS } from "./paid-tools";
 
 export interface ToolMeta {
   requiresApproval: boolean;
@@ -576,13 +578,13 @@ registerZodTool({
   },
   zodSchema: RecallMemoryInput,
   handler: async ({ companyId, query, type, limit }) => {
-    return withMemoryTool(companyId, "recall_memory", async (tx, tenantId, canReview) => {
+    return withMemoryTool(companyId, "recall_memory", async (tx, tenantId, share, canReview) => {
       // Promotion requires successful explicit candidate recall (memory/consent.ts).
       // Keep it restricted to reviewers. Passive and knowledge search stay approved-only.
       const status = canReview ? { in: ["APPROVED" as const, "CANDIDATE" as const] } : "APPROVED" as const;
       const memories = await tx.memoryItem.findMany({
         where: {
-          companyId, company: { tenantId }, status,
+          ...share, status,
           ...(type && { type }),
           content: { contains: query, mode: "insensitive" },
         },
@@ -621,14 +623,14 @@ registerTool({
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
 
-    return withMemoryTool(companyId, "consolidate_memories", async (tx, tenantId) => {
+    return withMemoryTool(companyId, "consolidate_memories", async (tx, _tenant, share) => {
       // SOH-06: automated maintenance cannot approve memory candidates.
       // Deprecate stale approved memories (not used in 90 days)
       const staleDate = new Date();
       staleDate.setDate(staleDate.getDate() - 90);
       const deprecated = await tx.memoryItem.updateMany({
         where: {
-          companyId, company: { tenantId },
+          ...share,
           status: "APPROVED",
           lastUsedAt: { lt: staleDate },
         },
@@ -915,20 +917,26 @@ registerTool({
       hashtags: { type: "array", items: { type: "string" } },
       scheduledAt: { type: "string", description: "Wished time, an ISO 8601 datetime" },
       mediaUrl: { type: "string", description: "Optional media attachment URL" },
+      mediaId: { type: "string", description: "Optional: the mediaId of a picture or video made here, instead of mediaUrl" },
     },
     required: ["companyId", "platform", "content"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", rateLimit: 10 },
   handler: async (input) => {
-    const { companyId, platform, content, hashtags, scheduledAt, mediaUrl } = input as any;
+    const { companyId, platform, content, hashtags, scheduledAt, mediaUrl, mediaId } = input as any;
     const wished = scheduledAt ? wishedTime(scheduledAt) : null;
     if (scheduledAt && !wished) return { error: NOT_A_TIME, status: "FAILED" };
+    if (mediaId) {
+      const tenantId = getToolCallContext()?.tenantId;
+      const { canBePosted } = await import("../media/media-assets");
+      if (!tenantId || !await canBePosted({ tenantId, companyId }, mediaId)) return { error: "mediaId is no picture or video that is kept for this company.", status: "FAILED" };
+    }
     const draft = await prisma.draft.create({
       data: {
         companyId,
         type: "SOCIAL_POST",
         title: `${platform} post`,
-        content: { body: content, hashtags: hashtags ?? [], mediaUrl },
+        content: { body: content, hashtags: hashtags ?? [], mediaUrl, ...(mediaId ? { mediaId } : {}) },
         channel: platform,
         status: "PENDING",
         ...(wished && { scheduledAt: wished }),
@@ -1085,10 +1093,10 @@ registerTool({
     const { companyId, query, types, limit } = RecallMemoryInput.omit({ type: true }).extend({
       types: z.array(RecallMemoryInput.shape.type.unwrap()).max(3).optional(),
     }).parse(input);
-    return withMemoryTool(companyId, "knowledge_base_search", async (tx, tenantId) => {
+    return withMemoryTool(companyId, "knowledge_base_search", async (tx, tenantId, share) => {
       const memories = await tx.memoryItem.findMany({
         where: {
-          companyId, company: { tenantId }, status: "APPROVED",
+          ...share, status: "APPROVED",
           content: { contains: query, mode: "insensitive" },
           ...(types?.length && { type: { in: types } }),
         },
@@ -1205,7 +1213,7 @@ registerTool({
 
 registerTool({
   name: "generate_image",
-  description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its id, not an address that could be opened or passed on.",
+  description: "Generate an image with OpenAI. Requires OPENAI integration. The picture is kept for 30 days; the answer holds its mediaId, which generate_video and social_create_post take, not an address that could be opened or passed on.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -1258,22 +1266,25 @@ registerTool({
 
 registerTool({
   name: "generate_video",
-  description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and the https address of the picture. The answer holds the id of the task, not the video.",
+  description: "Start a video that begins with a given picture, with Runway. Requires RUNWAY integration and a picture: the mediaId of one made here, or an https address. The video is finished some minutes later and kept for 30 days; the answer holds its mediaId, which social_create_post takes, not an address that could be opened or passed on.",
   inputSchema: {
     type: "object" as const,
     properties: {
       prompt: { type: "string", description: "What happens in the video, up to 1000 characters" },
       duration: { type: "number", description: "Duration in seconds (2-10)" },
-      imageUrl: { type: "string", description: "https address of the picture the video starts with" },
+      mediaId: { type: "string", description: "The mediaId of the picture the video starts with, when it was made here" },
+      imageUrl: { type: "string", description: "https address of the picture the video starts with, when it was not" },
       companyId: { type: "string", description: "Company ID for integration lookup" },
     },
-    required: ["prompt", "imageUrl", "companyId"],
+    required: ["prompt", "companyId"],
   },
   meta: { requiresApproval: false, riskLevel: "medium", paidExternalCall: true, moneyTouching: true, paidBy: "tenant", estimateCostUsd: estimateVideoUsd },
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
     // the SAME normaliser the estimate prices: the duration is clamped to 2-10 s (fractions round up; none = 5) before it is sent
     const n = normalizeVideoInput(input);
+    const tenantId = getToolCallContext()?.tenantId;
+    if (!tenantId) throw new Error("No workspace to keep the video for");
     const { getActiveIntegration } = await import("../integration/checker");
     const creds = await getActiveIntegration(companyId, "RUNWAY");
     if (!creds) {
@@ -1281,19 +1292,35 @@ registerTool({
         status: "MISSING_INTEGRATION",
         provider: "RUNWAY",
         message: "Runway ML integration not configured. Please add your Runway API key in Settings > Integrations.",
-        draft: { prompt: n.prompt, duration: n.durationSec, imageUrl: n.imageUrl, note: "Video will be generated once Runway is connected" },
+        draft: { prompt: n.prompt, duration: n.durationSec, ...(n.mediaId ? { mediaId: n.mediaId } : { imageUrl: n.imageUrl }), note: "Video will be generated once Runway is connected" },
       };
+    }
+    let promptImage = n.imageUrl;
+    if (n.mediaId) {
+      const { keptPicture } = await import("../media/media-assets");
+      const picture = await keptPicture({ tenantId, companyId }, n.mediaId);
+      // Nothing was sent yet: the reserved amount is given back.
+      if (!picture) throw deniedBeforeSend(new PaidInputError("mediaId is no picture that is kept for this company"));
+      promptImage = `data:image/jpeg;base64,${picture}`;
+      if (promptImage.length > VIDEO_PICTURE_MAX_CHARS) throw deniedBeforeSend(new PaidInputError("the picture is too large to start a video with"));
     }
     const call = await callProvider("https://api.dev.runwayml.com/v1/image_to_video", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}`, "X-Runway-Version": "2024-11-06" },
-      body: JSON.stringify({ model: VIDEO_MODEL, promptImage: n.imageUrl, promptText: n.prompt, ratio: VIDEO_RATIO, duration: n.durationSec }),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${creds.apiKey}`, "X-Runway-Version": RUNWAY_VERSION },
+      body: JSON.stringify({ model: VIDEO_MODEL, promptImage, promptText: n.prompt, ratio: VIDEO_RATIO, duration: n.durationSec }),
     }, VIDEO_TIMEOUT_MS);
     if (!call.ok) return call.failure;
     const body = await readProviderJson(call.response);
     if (!body.ok) return body.failure;
     if (typeof body.data.id !== "string") return { status: "UNKNOWN", error: "the provider's answer named no task" };
-    return { status: "COMPLETED", taskId: body.data.id, message: "Video generation started at Runway. No tool here fetches the finished video." };
+    // It is paid from here on: a video that nobody would fetch is an unknown outcome, never "completed".
+    const { awaitVideo } = await import("../media/kept-video");
+    const kept = await awaitVideo({ tenantId, companyId }, body.data.id).catch((err: unknown) => {
+      logger.error({ errInfo: errorForLog(err), companyId }, "A started video could not be noted");
+      return null;
+    });
+    if (!kept) return { status: "UNKNOWN", error: "the video was started, but cannot be fetched", taskId: body.data.id };
+    return { status: "COMPLETED", mediaId: kept.mediaId, taskId: body.data.id, message: "The video is being made. It is fetched when it is finished, usually within minutes, and kept under this mediaId for 30 days." };
   },
 });
 
@@ -1326,14 +1353,15 @@ registerTool({
         draft: { text: n.text, voiceId: n.voiceId, note: "Audio will be generated once ElevenLabs is connected" },
       };
     }
-    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}?output_format=${SPEECH_FORMAT}`, {
+    const { MEDIA_MAX_BYTES, keepSound } = await import("../media/media-assets");
+    const { format, timeoutMs } = speechForm(n.text, MEDIA_MAX_BYTES);
+    const call = await callProvider(`https://api.elevenlabs.io/v1/text-to-speech/${n.voiceId}?output_format=${format}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "xi-api-key": creds.apiKey },
       body: JSON.stringify({ text: n.text, model_id: SPEECH_MODEL }),
-    }, SPEECH_TIMEOUT_MS);
+    }, timeoutMs);
     if (!call.ok) return call.failure;
     // The answer is the sound itself. It is paid from here on: without it the outcome is unknown, never "completed".
-    const { MEDIA_MAX_BYTES, keepSound } = await import("../media/media-assets");
     const sound = await readProviderBytes(call.response, MEDIA_MAX_BYTES);
     if (!sound.ok) return sound.failure;
     const kept = await keepSound({ tenantId, companyId }, sound.bytes).catch((err: unknown) => {
@@ -1341,7 +1369,10 @@ registerTool({
       return null;
     });
     if (!kept) return { status: "UNKNOWN", error: "the provider answered, but no sound could be kept" };
-    return { status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString() };
+    return {
+      status: "COMPLETED", mediaId: kept.mediaId, mime: kept.mime, sizeBytes: kept.sizeBytes, expiresAt: kept.expiresAt.toISOString(),
+      ...(sound.cut ? { cut: true, note: "The sound was longer than can be kept. Only its beginning is kept; say so where you use it, and send the rest of the text on its own if it is needed." } : {}),
+    };
   },
 });
 
