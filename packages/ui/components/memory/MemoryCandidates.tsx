@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { candidateReview, type CandidateView } from "../../lib/agent-memory/candidates";
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
+import type { Entry } from "../../lib/agent-memory/shape";
 import { EntryRoles } from "./EntryRoles";
 import { About, Action, Exact, Row, Said, Section, useMemoryText } from "./parts";
 
@@ -28,23 +29,29 @@ export function MemoryCandidates({ connection, companyId, roles, stamp, onAllowe
 
   const { outcome } = view;
   // A yes while a choice is open would give the entry to the roles of before, not to the ones on the screen.
-  const wait = roles && (view.state === "review" || view.state === "confirm") && choosing === view.item.id;
+  const shown = view.state === "review" || view.state === "confirm" ? view.item : null;
+  // An entry that is read again, because its time ran out or an answer was refused, keeps the choice that was open beside it.
+  const stays = useRef<Entry | null>(null);
+  if (view.state !== "loading" && view.state !== "error") stays.current = shown && choosing === shown.id ? shown : null;
+  const item = shown ?? (stays.current && review.current?.waits(stays.current.id) ? stays.current : null);
+  const wait = roles && !!shown && choosing === shown.id;
   return (
     <Section title={t("waiting")} help={t("waitingHelp")} testId="memory-candidates" view={view}>
       <Said {...(!outcome ? {} : "done" in outcome ? { good: t(outcome.done === "APPROVE" ? "doneAllowed" : "doneDeclined") } : { bad: t(`failures.${outcome.failure}`) })} />
       {view.state === "loading" && <p role="status" className="bv-caption">{t("loading")}</p>}
       {view.state === "error" && <>
         <Said bad={t("error")} />
-        <Row><Action onClick={() => void review.current?.load()}>{t("retry")}</Action></Row>
+        <Row><Action onClick={() => void review.current?.again()}>{t("retry")}</Action></Row>
       </>}
       {view.state === "empty" && <p className="bv-caption">{t(view.later ? "onlyLater" : "noneWaiting")}</p>}
       {view.state === "empty" && view.later && <Row><Action onClick={() => void review.current?.load()}>{t("showLater")}</Action></Row>}
-      {(view.state === "review" || view.state === "confirm") && <>
-        <About entry={view.item} />
-        <Exact text={view.item.content} />
-        {/* Before the yes, so that an entry never goes to a role it is not meant for. */}
-        {roles && <EntryRoles key={view.item.id} connection={connection} companyId={companyId} id={view.item.id}
-          onUndecided={open => setChoosing(open ? view.item.id : null)} />}
+      {item && <>
+        <About entry={item} />
+        <Exact text={item.content} />
+        {/* Before the yes, so that an entry never goes to a role it is not meant for. Out of reach while an answer about the entry is on its way. */}
+        {roles && <div key={item.id} className="min-w-0" inert={view.state === "loading"}>
+          <EntryRoles connection={connection} companyId={companyId} id={item.id} onUndecided={open => setChoosing(open ? item.id : null)} />
+        </div>}
         {wait && <p role="status" className="bv-caption" data-testid="roles-first">{t("rolesFirst")}</p>}
       </>}
       {view.state === "review" && <Row>

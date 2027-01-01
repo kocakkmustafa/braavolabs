@@ -338,6 +338,20 @@ describe.skipIf(!hasTestDb)("paid connector calls under the provider spend cap",
     }
   });
 
+  it("an answer marked as an error keeps the estimate counted: the outside service was asked", async () => {
+    const t = await work(await account());
+    const { go } = await t.approved();
+    wire.mockResolvedValue({ content: [{ type: "text", text: "not possible" }], isError: true });
+    const result = await go();
+    expect(result.status).toBe("FAILED");
+    expect(result).not.toHaveProperty("notSent");
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(await t.rows("tool.spend.result")).toHaveLength(1);
+    expect(await t.rows("tool.spend.adjust")).toEqual([]);
+    expect(await t.counted()).toEqual(all(CAP * M));
+    expect(t.charges).toEqual([CAP * M]);
+  });
+
   it("a call without a reported cost keeps the estimate counted", async () => {
     const t = await work(await account());
     const { go } = await t.approved();
