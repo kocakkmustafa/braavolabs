@@ -17,6 +17,8 @@ export interface MemorySearchInput {
   status?: MemoryStatus;
   limit?: number;
   minConfidence?: number;
+  /** Only what an agent of this role may read. Without it: everything, for a person. */
+  agentRole?: string;
 }
 
 export interface MemorySearchResult {

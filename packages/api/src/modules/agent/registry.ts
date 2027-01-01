@@ -578,13 +578,13 @@ registerZodTool({
   },
   zodSchema: RecallMemoryInput,
   handler: async ({ companyId, query, type, limit }) => {
-    return withMemoryTool(companyId, "recall_memory", async (tx, tenantId, canReview) => {
+    return withMemoryTool(companyId, "recall_memory", async (tx, tenantId, share, canReview) => {
       // Promotion requires successful explicit candidate recall (memory/consent.ts).
       // Keep it restricted to reviewers. Passive and knowledge search stay approved-only.
       const status = canReview ? { in: ["APPROVED" as const, "CANDIDATE" as const] } : "APPROVED" as const;
       const memories = await tx.memoryItem.findMany({
         where: {
-          companyId, company: { tenantId }, status,
+          ...share, status,
           ...(type && { type }),
           content: { contains: query, mode: "insensitive" },
         },
@@ -623,14 +623,14 @@ registerTool({
   handler: async (input) => {
     const { companyId } = input as { companyId: string };
 
-    return withMemoryTool(companyId, "consolidate_memories", async (tx, tenantId) => {
+    return withMemoryTool(companyId, "consolidate_memories", async (tx, _tenant, share) => {
       // SOH-06: automated maintenance cannot approve memory candidates.
       // Deprecate stale approved memories (not used in 90 days)
       const staleDate = new Date();
       staleDate.setDate(staleDate.getDate() - 90);
       const deprecated = await tx.memoryItem.updateMany({
         where: {
-          companyId, company: { tenantId },
+          ...share,
           status: "APPROVED",
           lastUsedAt: { lt: staleDate },
         },
@@ -1093,10 +1093,10 @@ registerTool({
     const { companyId, query, types, limit } = RecallMemoryInput.omit({ type: true }).extend({
       types: z.array(RecallMemoryInput.shape.type.unwrap()).max(3).optional(),
     }).parse(input);
-    return withMemoryTool(companyId, "knowledge_base_search", async (tx, tenantId) => {
+    return withMemoryTool(companyId, "knowledge_base_search", async (tx, tenantId, share) => {
       const memories = await tx.memoryItem.findMany({
         where: {
-          companyId, company: { tenantId }, status: "APPROVED",
+          ...share, status: "APPROVED",
           content: { contains: query, mode: "insensitive" },
           ...(types?.length && { type: { in: types } }),
         },

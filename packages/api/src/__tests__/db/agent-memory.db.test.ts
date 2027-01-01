@@ -1,6 +1,7 @@
 /** SOH-06/SOH-07: what a step gets of a company's memory, what a use changes, and what a client may show (memory/agent-memory.md). */
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sharedWithRole } from "@ai-company-os/memory";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "./db-harness";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 
@@ -150,7 +151,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
         if (reads++ === 0) await db.memoryItem.update({ where: { id: first.id }, data: { lastUsedAt: new Date() } });
         return page;
       } };
-      const items = await memory.nextInTurn({ memoryItem } as never, own.tenantId, own.companyId);
+      const items = await memory.nextInTurn({ memoryItem } as never, { companyId: own.companyId, company: { tenantId: own.tenantId }, AND: sharedWithRole("writer") });
       expect(reads).toBe(2);
       expect(items.map(({ id }) => id)).toEqual([first.id, second.id]);
     });
@@ -303,7 +304,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("agent memory", () =>
     const off = { read: false, review: false, edit: false, capture: false, recovery: false, asks: [] };
 
     it("says for each switch what it opens, and nothing while all are off", async () => {
-      expect(await ask()).toEqual({ version: "memory-options.v1", companyId: own.companyId, read: true, review: true, edit: true, capture: true, recovery: true, asks: [] });
+      expect(await ask()).toEqual({ version: "memory-options.v1", companyId: own.companyId, read: true, review: true, edit: true, capture: true, roles: false, recovery: true, asks: [] });
       vi.stubEnv("MEMORY_CONSENT", "false");
       expect(await ask()).toMatchObject({ read: true, review: false, edit: false, recovery: false, capture: true });
       for (const name of SWITCHES) vi.stubEnv(name, "false");

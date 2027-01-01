@@ -15,19 +15,23 @@ export function useMemoryConnection(companyId: string) {
   return useMemo(() => memoryConnection(companyId), [companyId, signIn]);
 }
 
-/** `view`: whatever the section shows now. A pressed button goes away with the old view; the keyboard then stays in the section. */
-export function Section({ title, help, view, testId, className = "", children }: {
-  title: string; help?: string; view: unknown; testId: string; className?: string; children: ReactNode;
-}) {
-  const id = useId();
-  const box = useRef<HTMLElement>(null);
+/** `view`: whatever the box shows now. A pressed button goes away with the old view; the keyboard then stays in the box. */
+export function useKeptFocus<E extends HTMLElement>(view: unknown) {
+  const box = useRef<E>(null);
   const used = useRef(false);
   useLayoutEffect(() => {
     if (used.current && document.activeElement === document.body) box.current?.focus({ preventScroll: true });
   }, [view]);
+  return { ref: box, tabIndex: -1, onClickCapture: () => { used.current = true; } };
+}
+
+export function Section({ title, help, view, testId, className = "", children }: {
+  title: string; help?: string; view: unknown; testId: string; className?: string; children: ReactNode;
+}) {
+  const id = useId();
   return (
-    <section ref={box} tabIndex={-1} aria-labelledby={`${id}-title`} aria-describedby={help ? `${id}-help` : undefined} data-testid={testId}
-      onClickCapture={() => { used.current = true; }} className={`bv-glass bv-panel min-w-0 ${className}`} style={{ borderRadius: 16 }}>
+    <section {...useKeptFocus<HTMLElement>(view)} aria-labelledby={`${id}-title`} aria-describedby={help ? `${id}-help` : undefined} data-testid={testId}
+      className={`bv-glass bv-panel min-w-0 ${className}`} style={{ borderRadius: 16 }}>
       <h3 id={`${id}-title`} className="bv-title">{title}</h3>
       {help && <p id={`${id}-help`} className="bv-caption">{help}</p>}
       {children}

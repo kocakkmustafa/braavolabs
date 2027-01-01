@@ -5,6 +5,7 @@ import { changed, type EditView, type Outcome } from "../../lib/agent-memory/edi
 import type { MemoryConnection } from "../../lib/agent-memory/ports";
 import { savedReader, type SavedView } from "../../lib/agent-memory/reader";
 import { LIMIT, visible, type Entry } from "../../lib/agent-memory/shape";
+import { EntryRoles } from "./EntryRoles";
 import { About, Action, Exact, Row, Said, Section, useMemoryText } from "./parts";
 
 const ACTIONS = { PROPOSE: "propose", RESTORE: "restore", UNDO: "withdraw", APPROVE: "replace", REJECT: "rejectEdit" } as const;
@@ -56,8 +57,8 @@ function Editor({ entry, editor, ...draft }: { entry: Entry; editor: EditView } 
 const said = (t: (key: string) => string, outcome?: Outcome) => !outcome ? {} : "done" in outcome ? { good: t(DONE[outcome.done]) } : { bad: t(`failures.${outcome.failure}`) };
 
 /** `stamp` changes when entries were decided elsewhere on the page: an open list is read again, an open entry stays. */
-export function SavedMemory({ connection, companyId, edit, recovery, stamp }: {
-  connection: MemoryConnection; companyId: string; edit: boolean; recovery: boolean; stamp: number;
+export function SavedMemory({ connection, companyId, edit, recovery, roles, stamp }: {
+  connection: MemoryConnection; companyId: string; edit: boolean; recovery: boolean; roles: boolean; stamp: number;
 }) {
   const t = useMemoryText();
   const [view, setView] = useState<SavedView>({ state: "loading" });
@@ -113,6 +114,7 @@ export function SavedMemory({ connection, companyId, edit, recovery, stamp }: {
         <Exact text={view.entry.content} />
         {view.editor && <Editor key={view.entry.id} entry={view.entry} editor={view.editor}
           kept={drafts.current.get(view.entry.id) ?? view.entry.content} keep={text => { drafts.current.set(view.entry.id, text); }} />}
+        {roles && <EntryRoles key={`roles-${view.entry.id}`} connection={connection} companyId={companyId} id={view.entry.id} />}
         {back}
       </>}
     </Section>

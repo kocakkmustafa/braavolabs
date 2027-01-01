@@ -422,6 +422,7 @@ const envShape = z.object({
   FULL_DATA_EXPORT: z.string().optional(), // EKP-10: only "true" is ON (export/company-data.ts, user/personal-export.ts)
   MEMORY_CAPTURE_ASK: z.string().optional(), // SOH-06: only "true" is ON (memory/options.ts)
   MEMORY_IN_PROMPT: z.string().optional(), // SOH-06: only "true" is ON (memory/prompt-memory.ts)
+  MEMORY_ROLE_LIMIT: z.string().optional(), // SOH-08: only "true" is ON (memory/role-limit.ts)
   APPROVALS_WAIT: z.string().optional(), // OTO-02, same rule (approval/wait-switch.ts)
   EXTERNAL_TARGET_LIST: z.string().optional(), // OTO-03, same rule (external/agent-targets.ts)
   MODEL_TEXT_MASKING: z.string().optional(), // EK1-06: only "true" is ON (lib/personal-data.ts)

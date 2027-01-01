@@ -61,6 +61,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
 
+- **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
+  that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
+
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
   1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
   are filled by a consolidation. A new agent or provider setting that names no model gets
@@ -74,6 +77,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   can get up to ten approved entries of its own workspace, each in its turn. `GET /memory/options` says
   which parts are open. Behind switches that are OFF (`MEMORY_CAPTURE_ASK`, `MEMORY_IN_PROMPT` and the ones that were
   there). No migration. See `packages/api/src/modules/memory/agent-memory.md`.
+
+- **An entry of the memory can be for some agent roles only.** An owner chooses on the page of a workspace, or with
+  `POST /memory/:id/roles`, which roles of its agents may read an entry, also before the entry is allowed. An agent gets the
+  share of its role in every search and with a step, a correction keeps the roles of its entry, and `POST /memory/search`
+  answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
+  Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never

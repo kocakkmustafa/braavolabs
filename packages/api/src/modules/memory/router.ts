@@ -44,6 +44,20 @@ memoryRouter.get("/edits/pending", requirePermission("approval:decide"), async (
   } catch (err) { next(err); }
 });
 
+memoryRouter.get("/:id/roles", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { roleLimit } = await import("./role-limit");
+    res.json(await roleLimit(req.auth!, req.params.id, req.query));
+  } catch (err) { next(err); }
+});
+
+memoryRouter.post("/:id/roles", requirePermission("approval:decide"), async (req, res, next) => {
+  try {
+    const { changeRoleLimit } = await import("./role-limit");
+    res.json(await changeRoleLimit(req.auth!, req.params.id, req.body));
+  } catch (err) { next(err); }
+});
+
 memoryRouter.get("/:id/edit", requirePermission("approval:decide"), async (req, res, next) => {
   try {
     const { previousEdit } = await import("./edit");
@@ -87,6 +101,8 @@ const searchSchema = z.object({
   limit: numeric.pipe(z.number().int().min(1).max(50)).default(10),
   minConfidence: score.default(0),
   mode: z.enum(["vector", "text", "hybrid"]).default("vector"),
+  // SOH-08: only what an agent of this role may read. It narrows the answer and grants nothing.
+  agentRole: nonBlank.optional(),
 });
 
 // POST /api/v1/memory/search — semantic memory search (pgvector)
