@@ -33,6 +33,10 @@ test("forgotten password: asked on screen, set through the link, signed in with 
   const fields = page.locator("form input[type=password]");
   await fields.nth(0).fill(nextPassword);
   await fields.nth(1).fill(nextPassword);
+  // TEMPORARY probe: what does the press reach?
+  page.on("console", (m) => { if (m.type() !== "debug") console.log(`probe console ${m.type()} ${m.text().slice(0, 200)}`); });
+  page.on("request", (r) => { if (/reset-password/.test(r.url())) console.log(`probe request ${r.method()} ${r.url().replace(/token=.*/, "token=…")}`); });
+  await page.evaluate(() => { for (const t of ["pointerdown", "click", "submit"]) addEventListener(t, (e) => console.log(`probe ${t} ${(e.target as HTMLElement).tagName} prevented=${e.defaultPrevented}`)); });
   await page.locator("form button[type=submit]").click();
   await expect.poll(storedHash).toBe("");
   await snap(page, info, "2-password-set");
