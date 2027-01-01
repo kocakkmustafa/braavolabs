@@ -1267,6 +1267,7 @@
       "rolesSave": "Salvar esta escolha",
       "rolesSaved": "Salvo. Vale a partir de agora; uma etapa que já tem a entrada continua com ela.",
       "rolesFirst": "A escolha das funções dos agentes acima ainda está aberta. Conclua-a primeiro; depois você pode permitir o uso nas respostas.",
+      "rolesOpen": "A escolha das funções dos agentes ainda está aberta. Salve-a ou cancele-a primeiro.",
       "write": "Anotar algo",
       "writeHelp": "Seu texto aguarda uma revisão antes de contar como salvo. Não digite senhas nem chaves.",
       "type": "Tipo",
@@ -1285,6 +1286,7 @@
       "askUntil": "Permitido até {time}",
       "askUsed": "Usado. Um registro foi guardado.",
       "askExpired": "O tempo acabou. Nada foi guardado.",
+      "askOver": "Não há mais nada a perguntar sobre esta execução.",
       "askFailed": "Isso não foi concluído. Veja o estado e escolha de novo.",
       "asks": {
         "store_memory_SEMANTIC": "Um fato",

@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type Locator, type Page, type Route } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { UI, UI_LAB } from "./ports";
 
@@ -14,7 +14,7 @@ const ALL = { read: true, review: true, edit: true, capture: true, recovery: tru
 function memoryServer(options: Partial<typeof ALL & { roles: boolean }> | null, rows: Entry[] = []) {
   const writes: Record<string, unknown>[] = [];
   const consents = new Map<string, { state: string; revision: string | null; expiresAtMs: number; candidate?: string }>();
-  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0 };
+  const state = { asks: [] as { origin: string; type: string }[], refuse: undefined as { status: number; code?: string } | undefined, unseen: 0, /** The answer about the options waits for it. */ hold: undefined as Promise<void> | undefined };
   let count = 0;
   function answer(path: string, query: URLSearchParams, body: Record<string, any> | null): [number, unknown] {
     const missing: [number, unknown] = [404, { error: "x" }];
@@ -94,6 +94,7 @@ async function open(page: Page, server: ReturnType<typeof memoryServer>, path: s
     const to = url.pathname.replace(/^\/api\/v1/, "");
     if (to === "/companies/c1") return json(200, { id: "c1", name: "Synthetic", status: "ACTIVE", agents: [], pipelines: [] });
     if (to === "/runs/r1" && runDetail) return json(200, runDetail());
+    if (to === "/memory/options") await server.state.hold;
     if (to.startsWith("/memory")) return json(...server.answer(to, url.searchParams, req.method() === "POST" ? req.postDataJSON() as Record<string, unknown> : null));
     return json(200, req.method() === "GET" ? [] : {});
   });
@@ -250,6 +251,7 @@ for (const [name, site, path] of [["run", UI, "/runs/r1"], ["workspace", UI, "/c
     await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
     await noSideways(page);
     expect(server.writes.every(write => write.action === "STATUS")).toBe(true);
+    await expect(button).toBeEnabled();
     await button.focus();
     await page.keyboard.press("Enter");
     const back = ask.getByRole("button", { name: "Take back A fact" });
@@ -425,6 +427,257 @@ test("the roles are not there while the server does not offer them", async ({ pa
   await expect(page.getByTestId("entry-roles")).toHaveCount(0);
 });
 
+test("a correction is not decided while a choice of the roles of its entry is open, on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
+  await openMemory(page, server);
+  await press(page, "saved-memory", "My pending proposals");
+  await press(page, "saved-memory", "Proposal 1");
+  const box = page.getByTestId("saved-memory"), first = box.getByTestId("roles-first");
+  const replace = box.getByRole("button", { name: "Replace saved version" }), change = box.getByRole("button", { name: "Change", exact: true });
+  const decisions = ["Replace saved version", "Reject proposal", "Withdraw pending proposal"];
+  const chooseWriter = async () => {
+    await change.click();
+    await box.getByRole("radio", { name: "Only the roles I choose" }).check();
+    await box.getByRole("checkbox", { name: "writer" }).check();
+  };
+  await expect(replace).toBeEnabled();
+  await expect(first).toHaveCount(0);
+  await chooseWriter();
+  // Each of them closes the entry, and the choice with it.
+  for (const name of decisions) await expect(box.getByRole("button", { name })).toBeDisabled();
+  await expect(first).toContainText("still open");
+  await noSideways(page);
+  await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(first).toHaveCount(0);
+  // Opened between the two presses of each decision.
+  for (const name of decisions) {
+    const decide = box.getByRole("button", { name });
+    await decide.click();
+    await expect(box).toContainText("Confirm this choice?");
+    await chooseWriter();
+    await expect(decide).toBeDisabled();
+    await expect(first).toBeVisible();
+    await box.getByTestId("entry-roles").getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(decide).toBeEnabled();
+    await box.getByRole("button", { name: "Cancel", exact: true }).click();
+  }
+  await replace.click();
+  await chooseWriter();
+  // A choice that was sent and is not known to be kept holds the yes as well.
+  server.state.refuse = { status: 500 };
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByRole("alert")).toContainText("This did not go through.");
+  await expect(replace).toBeEnabled();
+  await chooseWriter();
+  await box.getByRole("button", { name: "Save this choice" }).click();
+  await expect(box.getByTestId("entry-roles-now")).toHaveText("Only: writer");
+  expect(server.rows.map(row => row.status)).toEqual(["APPROVED", "CANDIDATE"]);
+  await replace.click();
+  await expect(box.getByRole("status").first()).toHaveText("The saved version was replaced.");
+  expect(server.rows).toMatchObject([{ status: "DEPRECATED", roles: ["writer"] }, { status: "APPROVED" }]);
+});
+
+test("no choice of roles is opened while a decision about the entry is on its way", async ({ page }) => {
+  const server = memoryServer({ ...ALL, roles: true }, [entry("m1", "Saved"), entry("e1", "Corrected", { status: "CANDIDATE", parentId: "m1" })]);
+  await openMemory(page, server);
+  await press(page, "saved-memory", "My pending proposals");
+  await press(page, "saved-memory", "Proposal 1");
+  const box = page.getByTestId("saved-memory"), change = box.getByRole("button", { name: "Change", exact: true });
+  await expect(change).toBeEnabled();
+  await press(page, "saved-memory", "Replace saved version");
+  let go = () => {};
+  const held = new Promise<void>(resolve => { go = resolve; });
+  await page.route(url => url.pathname.endsWith("/memory/e1/consent"), async route => { await held; await route.fallback(); });
+  await press(page, "saved-memory", "Replace saved version");
+  await expect(change).toBeDisabled();
+  go();
+  await expect(box.getByRole("status").first()).toHaveText("The saved version was replaced.");
+});
+
+const KEY = "store_memory,SEMANTIC,r1";
+/** The middle of the one button in a part: where a pointer rests between two presses. */
+const center = async (part: Locator): Promise<[number, number]> => {
+  // Not at the edge: the message to a run lies over the end of the window there.
+  await part.evaluate(one => one.scrollIntoView({ block: "center", behavior: "instant" }));
+  const at = (await part.getByRole("button").boundingBox())!;
+  return [at.x + at.width / 2, at.y + at.height / 2];
+};
+const answers = (server: ReturnType<typeof memoryServer>) => server.writes.filter(write => write.action !== "STATUS").map(write => write.action);
+
+test("two quick presses and a held key are one answer", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask");
+  const allow = ask.getByRole("button", { name: "Allow once A fact" }), back = ask.getByRole("button", { name: "Take back A fact" });
+  await expect(allow).toBeEnabled();
+  await page.mouse.click(...await center(ask));
+  await expect(back).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(back).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT"]);
+  // And the other way round: a yes is not given again by taking it back.
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT", "REVOKE"]);
+  // A held Enter presses again and again.
+  await expect(allow).toBeEnabled();
+  await allow.focus();
+  for (const until = Date.now() + 2_500; Date.now() < until; await page.waitForTimeout(40)) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(back).toBeEnabled();
+  expect(answers(server)).toEqual(["ACCEPT", "REVOKE", "ACCEPT"]);
+  await expect(back).toBeFocused();
+  // A new press is an answer again.
+  await page.keyboard.press("Enter");
+  await expect(allow).toBeVisible();
+  expect(server.consents.get(KEY)?.state).toBe("REVOKE");
+});
+
+test("looking again is not a yes, however quickly it is pressed twice", async ({ page }) => {
+  const server = memoryServer({ capture: true });
+  server.state.asks = [{ origin: "store_memory", type: "SEMANTIC" }];
+  server.state.unseen = 1;
+  await open(page, server, "/companies/c1/runs/r1", () => run());
+  const ask = page.getByTestId("memory-ask"), allow = ask.getByRole("button", { name: "Allow once A fact" });
+  await ask.getByRole("button", { name: "Try again A fact" }).click();
+  await expect(allow).toBeVisible();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual([]);
+});
+
+/** A run whose page is told to read it again by `again`; the answer about its questions waits for `release`. */
+async function openLiveRun(page: Page, site: string, path: string, asks = [{ origin: "store_memory", type: "SEMANTIC" }, { origin: "generate_icp", type: "SEMANTIC" }]) {
+  const server = memoryServer({ capture: true });
+  server.state.asks = asks;
+  const state = { status: "RUNNING", calls: [{ id: "t1", toolName: "store_memory", status: "RUNNING" }] as unknown[], steps: 1 };
+  await page.clock.install();
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (to, init) => {
+      if (!String(to instanceof Request ? to.url : to).endsWith("/stream")) return real(to, init);
+      const body = new ReadableStream({ start(out) { (window as any).runChanged = () => out.enqueue(new TextEncoder().encode("data: {}\n\n")); } });
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    };
+  });
+  const answer = () => ({ ...run(state.calls), status: state.status, steps: Array.from({ length: state.steps }, (_, n) => ({ ...run(n ? [] : state.calls).steps[0], id: `s${n}`, name: `Step number ${n}`, stepIndex: n })) });
+  let release = () => {};
+  const hold = () => { server.state.hold = new Promise(resolve => { release = resolve; }); };
+  hold();
+  await open(page, server, path, answer, site);
+  const again = async () => {
+    const read = page.waitForResponse(response => response.url().endsWith("/runs/r1") && response.request().method() === "GET");
+    // The job page asks every ten seconds, the others hear of it.
+    if (path === "/runs/r1" && site === UI_LAB) await page.clock.fastForward(10_000); else await page.evaluate(() => (window as any).runChanged());
+    await (await read).finished();
+  };
+  return { server, state, again, hold, release: () => release() };
+}
+/** Where everything stands that can be pressed, in the window, outside the question and the sign that leads to it. */
+const places = (page: Page) => page.evaluate(() => [...document.querySelector(".bv-dash, [data-testid=job-workspace]")!.querySelectorAll<HTMLElement>("a, button, input, select, textarea")]
+  .filter(one => !one.closest("[data-testid=run-memory-ask]") && one.dataset.testid !== "run-memory-sign" && one.offsetParent)
+  .map(one => { const { left, top, width, height } = one.getBoundingClientRect(); return [(one.textContent || one.getAttribute("aria-label") || one.tagName).trim(), ...[left, top, width, height].map(Math.round)].join(" | "); }));
+const toTheEnd = (page: Page) => page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }));
+
+// The page of a run, the one a workspace links to, and the new one of UI_LAB.
+for (const [name, site, path, own] of [["run", UI, "/runs/r1", "Export trail"], ["workspace", UI, "/companies/c1/runs/r1", "Hard Stop"], ["job", UI_LAB, "/runs/r1", "Stop"]] as const) {
+  for (const width of [360, 1280]) {
+    test(`the question comes, changes and ends, and no button of the run moves (${name} page, ${width})`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 480 });
+      const { server, state, again, hold, release } = await openLiveRun(page, site, path);
+      const ask = page.getByTestId("run-memory-ask"), sign = page.getByTestId("run-memory-sign");
+      await expect(page.getByRole("button", { name: own })).toBeVisible();
+      await expect(ask).toHaveCount(0);
+      await expect(sign).toHaveCount(0);
+      // The page comes in with a movement of its own.
+      await page.waitForTimeout(1_200);
+      const before = await places(page);
+      expect(before.some(one => one.includes(own))).toBe(true);
+      release();
+      await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+      expect(await places(page)).toEqual(before);
+      await expect(sign).toBeVisible();
+      await noSideways(page);
+
+      // The sign is in the free edge of the page, over nothing, and leads to the question.
+      const at = (await sign.boundingBox())!;
+      expect(at.height).toBeGreaterThanOrEqual(24);
+      expect(before.filter(one => { const [x, y, w, h] = one.split(" | ").slice(1).map(Number); return x! < at.x + at.width && at.x < x! + w! && y! < at.y + at.height - 1 && at.y + 1 < y! + h! && h! > 0; })).toEqual([]);
+      await sign.click();
+      await expect(ask).toBeFocused();
+      await expect(ask).toBeInViewport();
+
+      await toTheEnd(page);
+      await ask.getByRole("button", { name: "Allow once A fact" }).click();
+      await expect(ask).toContainText("Allowed until");
+      state.calls = [{ id: "t1", toolName: "store_memory", status: "FAILED", error: "Memory capture requires current consent" }];
+      await again();
+      await expect(ask.getByTestId("memory-refused")).toBeVisible();
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      // A panel under the pointer lifts a little.
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(500);
+      if (name !== "run") expect(await places(page)).toEqual(before);
+
+      // The run is over, and with it the question. The page changes with the run; the end of the question changes nothing more.
+      hold();
+      state.status = "COMPLETED";
+      server.state.asks = [];
+      await again();
+      await expect(page.getByRole("button", { name: "Hard Stop" }).or(page.getByRole("button", { name: "Stop", exact: true }))).toHaveCount(0);
+      await toTheEnd(page);
+      await page.waitForTimeout(300);
+      const last = await places(page);
+      release();
+      await expect(ask.getByRole("status")).toHaveText("There is nothing left to ask about this run.");
+      await expect(ask.getByRole("button")).toHaveCount(0);
+      await expect(sign).toHaveCount(0);
+      expect(await places(page)).toEqual(last);
+    });
+  }
+}
+
+test("a press just after the run has grown above the question is no answer", async ({ page }) => {
+  // One column: a new step makes the page longer.
+  await page.setViewportSize({ width: 360, height: 780 });
+  const { server, state, again, release } = await openLiveRun(page, UI, "/companies/c1/runs/r1", [{ origin: "store_memory", type: "SEMANTIC" }]);
+  release();
+  const ask = page.getByTestId("memory-ask"), allow = ask.getByRole("button", { name: "Allow once A fact" });
+  await expect(allow).toBeEnabled();
+  state.steps = 2;
+  await again();
+  await expect(page.getByText("Step number 1")).toBeVisible();
+  await expect(allow).toBeDisabled();
+  await page.mouse.click(...await center(ask));
+  await expect(allow).toBeEnabled();
+  expect(answers(server)).toEqual([]);
+  await page.mouse.click(...await center(ask));
+  await expect(ask).toContainText("Allowed until");
+});
+
+test("a look at the questions that fails ends none, and is made again", async ({ page }) => {
+  const { server, state, again, release } = await openLiveRun(page, UI, "/companies/c1/runs/r1");
+  release();
+  const ask = page.getByTestId("run-memory-ask");
+  await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+  let down = true;
+  await page.route(url => url.pathname.endsWith("/memory/options"), route => down ? route.abort() : route.fallback());
+  server.state.asks = [];
+  state.status = "PAUSED";
+  const failed = page.waitForEvent("requestfailed", request => request.url().includes("/memory/options"));
+  await again();
+  await failed;
+  await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
+  down = false;
+  await page.clock.fastForward(16_000);
+  await expect(ask).toContainText("There is nothing left to ask about this run.");
+});
+
 for (const theme of ["dark", "light"]) {
   test(`names, contrast and order hold, ${theme}`, async ({ page }) => {
     // Only the parts of this file: the pages around them have their own scan (web-access.spec.ts).
@@ -457,7 +710,7 @@ for (const theme of ["dark", "light"]) {
     await open(page, server, "/companies/c1/runs/r1", () => run(), UI, theme);
     await page.getByRole("button", { name: "Allow once A fact" }).click();
     await expect(page.getByTestId("memory-ask")).toContainText("Allowed until");
-    expect(await scan("run-memory-ask")).toEqual([]);
+    expect(await scan("run-memory-ask", "run-memory-sign")).toEqual([]);
   });
 }
 

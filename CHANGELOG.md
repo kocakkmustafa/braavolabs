@@ -81,6 +81,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **The memory screens of the web keep a choice and a press together.** A correction is decided once the choice of agent
+  roles beside it is saved or cancelled. The question of a run stands last on its page, with a line at the top that leads
+  to it; the page stays still when it comes and ends, and two quick presses are one answer. No migration.
+
 - **Idle chat conversations close; own endpoints are no longer invisible** (EK1-04, BRA-393).
   A conversation not used for 7 days is closed by an hourly sweep, so a client that never
   closes cannot fill the 50-open limit. A call to the tenant's own CUSTOM endpoint is now

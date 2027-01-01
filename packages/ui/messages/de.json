@@ -1267,6 +1267,7 @@
       "rolesSave": "Diese Auswahl speichern",
       "rolesSaved": "Gespeichert. Es gilt ab jetzt; ein Schritt, der den Eintrag schon hat, behält ihn.",
       "rolesFirst": "Die Auswahl der Agentenrollen oben ist noch offen. Schließe sie zuerst ab; danach kannst du den Eintrag für Antworten zulassen.",
+      "rolesOpen": "Die Auswahl der Agentenrollen ist noch offen. Speichere sie zuerst oder brich sie ab.",
       "write": "Etwas notieren",
       "writeHelp": "Dein Text wartet auf eine Prüfung, bevor er als gespeichert gilt. Gib keine Passwörter oder Schlüssel ein.",
       "type": "Art",
@@ -1285,6 +1286,7 @@
       "askUntil": "Erlaubt bis {time}",
       "askUsed": "Verwendet. Ein Eintrag wurde behalten.",
       "askExpired": "Die Zeit ist abgelaufen. Nichts wurde behalten.",
+      "askOver": "Zu diesem Lauf gibt es nichts mehr zu fragen.",
       "askFailed": "Das hat nicht geklappt. Prüfe den Stand und wähle erneut.",
       "asks": {
         "store_memory_SEMANTIC": "Eine Tatsache",

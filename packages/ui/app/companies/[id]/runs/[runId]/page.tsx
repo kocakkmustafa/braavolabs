@@ -16,7 +16,7 @@ import { useAppStore } from "../../../../../lib/store";
 import BrandMotion from "../../../../../components/BrandMotion";
 import { RunCostConsentLine } from "../../../../../components/cost/CostConsentDialog";
 import { WaitingForLine } from "../../../../../components/pipelines/StageGates";
-import RunMemoryAsk from "../../../../../components/memory/RunMemoryAsk";
+import RunMemoryAsk, { RunMemorySign } from "../../../../../components/memory/RunMemoryAsk";
 import { isLimitLost } from "../../../../../lib/run-cost/consent";
 import { runMotion } from "../../../../../lib/brandMotion";
 import { budgetKey, goneKey, waitingLines } from "../../../../../lib/approvalOpen";
@@ -114,6 +114,7 @@ export default function RunDetailPage() {
   const t = useTranslations();
   const token = useAppStore((s) => s.token);
   const [run, setRun] = useState<RunDetail | null>(null);
+  const [asking, setAsking] = useState(false);
   const [expandedStep, setExpandedStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -284,6 +285,7 @@ export default function RunDetailPage() {
 
   return (
     <div className="bv-dash animate-fade-in" style={{ padding: `28px clamp(16px, 4vw, 32px) ${isLive ? 130 : 28}px` }}>
+      <RunMemorySign asking={asking} />
       {/* ── Page head ───────────────────────────────────────── */}
       <div className="bv-page-head mb-6">
         <div>
@@ -353,8 +355,6 @@ export default function RunDetailPage() {
           )}
         </div>
       </div>
-
-      <RunMemoryAsk run={run} className="mb-5" />
 
       {/* ── Run-level failure banner ─────────────────────────── */}
       {run.status === "FAILED" && run.error && (
@@ -767,6 +767,7 @@ export default function RunDetailPage() {
 
       {/* Last on the page, below the rail too: it grows with the run and moves no button. */}
       <KeptMedia run={run} />
+      <RunMemoryAsk run={run} className="mt-5" onAsking={setAsking} />
 
       {/* ── Docked steer composer (fixed bottom, live runs only) ── */}
       {isLive && (
