@@ -295,11 +295,11 @@ test("a look that failed is over with the next good one", async ({ page }) => {
   await expect(ask).toContainText("Allowed until");
   server.state.unseen = 1;
   await page.clock.fastForward(302_000);
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
   server.consents.get("store_memory,SEMANTIC,r1")!.state = "USED";
   // It looks again by itself.
   await page.clock.fastForward(302_000);
-  await expect(ask).toContainText("Used. One entry was kept.");
+  await expect(ask).toContainText("Used. One entry was saved.");
   await expect(ask.getByRole("alert")).toBeHidden();
 });
 
@@ -311,7 +311,7 @@ test("an answer that was lost on its way is told as it stands", async ({ page })
   const allow = ask.getByRole("button", { name: "Allow once A fact" });
   server.state.refuse = { status: 500 };
   await allow.click();
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
   // The yes is there, only its answer is not.
   server.state.refuse = { status: 500 };
   server.consents.set(key, { state: "ACCEPT", revision: uuid(90), expiresAtMs: Date.now() + 300_000 });
@@ -322,8 +322,8 @@ test("an answer that was lost on its way is told as it stands", async ({ page })
   server.state.refuse = { status: 409 };
   server.consents.set(key, { state: "USED", revision: uuid(91), expiresAtMs: 0 });
   await ask.getByRole("button", { name: "Take back A fact" }).click();
-  await expect(ask).toContainText("Used. One entry was kept.");
-  await expect(ask.getByRole("alert")).toContainText("This did not go through.");
+  await expect(ask).toContainText("Used. One entry was saved.");
+  await expect(ask.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
 });
 
 test("an entry that is too long to come to an agent by itself says so, in the list and in full", async ({ page }) => {
@@ -359,7 +359,7 @@ test("an owner chooses which agent roles get an entry, saved or still waiting, o
   expect(server.writes).toEqual([{ path: "/memory/w1/consent", companyId: "c1", action: "PREVIEW" }]);
   await save.click();
   await expect(now).toHaveText("Only: analyst and writer");
-  await expect(saved.getByRole("status")).toContainText("Saved.");
+  await expect(saved.getByRole("status")).toContainText("Saved, and it applies from now on.");
   expect(server.writes.at(-1)).toEqual({ path: "/memory/m1/roles", version: "memory-roles.v1", companyId: "c1", confirmed: true, from: ["gone", "writer"], to: ["analyst", "writer"] });
 
   // Somebody else was faster: nothing is written over, and their choice is shown.
@@ -397,7 +397,7 @@ test("an entry is not allowed while a choice of its roles is open, on a narrow s
   await box.getByRole("radio", { name: "Only the roles I choose" }).check();
   await box.getByRole("checkbox", { name: "writer" }).check();
   await expect(allow).toBeDisabled();
-  await expect(first).toContainText("Finish it first");
+  await expect(first).toContainText("Finish choosing the agent roles above first");
   await noSideways(page);
   // Not to allow it, or to leave it for later, stays possible.
   for (const name of ["Do not allow use", "Decide later"]) await expect(box.getByRole("button", { name, exact: true })).toBeEnabled();
@@ -467,7 +467,7 @@ test("a correction is not decided while a choice of the roles of its entry is op
   // A choice that was sent and is not known to be kept holds the yes as well.
   server.state.refuse = { status: 500 };
   await box.getByRole("button", { name: "Save this choice" }).click();
-  await expect(box.getByRole("alert")).toContainText("This did not go through.");
+  await expect(box.getByRole("alert")).toContainText("That didn't work. Check the current status and choose again.");
   await expect(replace).toBeEnabled();
   await chooseWriter();
   await box.getByRole("button", { name: "Save this choice" }).click();
@@ -844,7 +844,7 @@ for (const [name, site, path, own] of [["run", UI, "/runs/r1", "Export trail"], 
       await page.waitForTimeout(300);
       const last = await places(page);
       release();
-      await expect(ask.getByRole("status")).toHaveText("There is nothing left to ask about this run.");
+      await expect(ask.getByRole("status")).toHaveText("There's nothing else to decide for this run.");
       await expect(ask.getByRole("button")).toHaveCount(0);
       await expect(sign).toHaveCount(0);
       expect(await places(page)).toEqual(last);
@@ -895,7 +895,7 @@ test("a look at the questions that fails ends none, and is made again", async ({
   await expect(ask.getByTestId("memory-ask")).toHaveCount(2);
   down = false;
   await page.clock.fastForward(16_000);
-  await expect(ask).toContainText("There is nothing left to ask about this run.");
+  await expect(ask).toContainText("There's nothing else to decide for this run.");
 });
 
 for (const theme of ["dark", "light"]) {
