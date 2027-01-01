@@ -37,6 +37,12 @@ vi.mock("../../lib/queue", () => ({
   createWorker: (_q: string, p: (job: unknown) => Promise<void>) => { h.processor = p; return { close: async () => undefined }; },
   closeWorkers: async () => undefined,
 }));
+/** After the reader answered and before the step is closed. */
+const between = vi.hoisted(() => ({ hook: undefined as undefined | (() => Promise<unknown>) }));
+vi.mock("../../modules/pipeline/second-read", async original => {
+  const real = await original<typeof import("../../modules/pipeline/second-read")>();
+  return { ...real, readResult: async (input: never) => { const read = await real.readResult(input); await between.hook?.(); return read; } };
+});
 vi.mock("../../services/push", () => ({ notifyUser: vi.fn(), notifyTenantUsers: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../../modules/run/handoff.trigger", () => ({ maybeOpenAutoHandoff: vi.fn() }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
@@ -86,6 +92,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     vi.stubEnv("PROVIDER_SPEND_CAP", "true");
     wire.asked = [];
     wire.answer = undefined;
+    between.hook = undefined;
     h.queued = [];
     (await import("../../services/provider-chain")).resetProviderCircuits();
     await db.company.update({ where: { id: seed.companyId }, data: { config: {} } });
@@ -229,6 +236,12 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     };
     const { run, step } = await done(undefined, null);
     expect([asked(), run.status, reading(step)]).toMatchObject([[WRITER], "COMPLETED", { state: "not_read", code: "no_room" }]);
+  }, LONG);
+
+  it("what the step spent itself is taken off before the reading is measured", async () => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    // The step costs 0.0015, the reading at most 0.0050 to 0.0055: each fits into 0.006, both do not.
+    expect([(await done(undefined, 0.006)).step, (await done(undefined, 0.007)).step].map((step) => reading(step)!.state)).toEqual(["not_read", "ok"]);
   }, LONG);
 
   it("the agent's own ceiling covers the reading too", async () => {
@@ -407,6 +420,44 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     expect((await db.handoffLedger.findFirstOrThrow({ where: { runId } })).checkpoint).toEqual({ messages: [], stepBoundary: true });
   }, LONG);
 
+  it("a worker that goes away after the reader answered: whoever goes on has the step's own words, not the reader's", async () => {
+    vi.stubEnv("RUN_TOOL_LOOP", "true");
+    readerSays(RISKY);
+    const runId = await begin([write("only", 0, READ)]);
+    between.hook = async () => { between.hook = undefined; await db.runStep.updateMany({ where: { runId }, data: { status: "PENDING", startedAt: null } }); };
+    await pass(runId);
+    const left = (await look(runId)).step;
+    expect(JSON.stringify(left.transcript)).toContain("The report is done.");
+    expect(JSON.stringify(left.transcript)).not.toContain("The total is wrong.");
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    await pass(runId);
+    const { step } = await look(runId);
+    expect(step.output).toMatchObject({ content: "The report is done." });
+    expect([asked().filter((m) => m === READER), reading(step)]).toMatchObject([[READER], { state: "not_read", code: "interrupted" }]);
+  }, LONG);
+
+  it("a run handed to another model: the agent's own model wrote a part and does not read it", async () => {
+    const runId = await begin([write("only", 0, { reviewModel: WRITER })]);
+    await db.handoffLedger.create({ data: { tenantId: seed.tenantId, runId, status: "CLAIMED", stepIndex: 0, fromProvider: "DEEPSEEK", fromModel: WRITER, toProvider: "CEREBRAS", toModel: READER,
+      reason: "MANUAL", contextSummary: "s", claimedBy: userId, claimedAt: new Date(), checkpoint: { messages: [], turn: 0 } } as never });
+    await pass(runId);
+    expect([asked(), reading((await look(runId)).step)]).toMatchObject([[READER], { state: "not_read", code: "same_model" }]);
+  }, LONG);
+
+  it("another call of the step is still open: nothing is sent beside it", async () => {
+    let runId = "";
+    wire.answer = async (body: Body) => {
+      if (body.model !== WRITER) return undefined;
+      const { id: _id, ...own } = await db.spendHold.findFirstOrThrow({ where: { runId } });
+      await db.spendHold.create({ data: { ...own, callId: randomUUID() } as never });
+      return undefined;
+    };
+    runId = await begin([write("only", 0, READ)]);
+    await pass(runId);
+    const { step } = await look(runId);
+    expect([asked(), reading(step)?.state]).toEqual([[WRITER], "not_read"]);
+  }, LONG);
+
   it("a delegated task of a manager is not read, and says so", async () => {
     const boss = await db.agent.create({ data: { companyId: seed.companyId, name: "Boss", role: "boss", systemPrompt: "m", tools: [], autonomy: "AUTONOMOUS", model: WRITER } });
     await db.agent.update({ where: { id: agentId }, data: { modelModeConfig: WAIT } });
@@ -434,6 +485,19 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     const again = run.steps.at(-1)!;
     expect([asked(), again.status, reading(again)]).toMatchObject([[WRITER, READER, WRITER, READER], "COMPLETED", { state: "risky" }]);
     expect(run.status).toBe("COMPLETED");
+  }, LONG);
+
+  it("a repeated step holds no run that is at work again", async () => {
+    readerSays({ status: 500 });
+    const runId = await begin([write("only", 0, WAIT)]);
+    await pass(runId);
+    const first = (await look(runId)).step;
+    await db.runStep.update({ where: { id: first.id }, data: { status: "ROLLED_BACK" } });
+    await db.run.update({ where: { id: runId }, data: { status: "RUNNING" } });
+    readerSays(RISKY);
+    await call("POST", `/runs/steps/${first.id}/rerun`, {});
+    const { run } = await look(runId);
+    expect([reading(run.steps.at(-1)!), run.status]).toMatchObject([{ state: "risky" }, "RUNNING"]);
   }, LONG);
 
   it("work of a model on the customer's own machine is not shown to a cloud model", async () => {

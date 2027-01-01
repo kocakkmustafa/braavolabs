@@ -7,6 +7,7 @@ vi.mock("../../../lib/db", () => ({ prisma: { runStep: {
 vi.mock("../../../services/provider-chain", async original => ({ ...await original<object>(), listTenantProviderLinks: async () => m.links }));
 vi.mock("../../spend-cap/run-cost-consent", () => ({ costConsentRefusal: async () => m.lost }));
 
+import { env } from "../../../config/env";
 import { HandoffInterrupt } from "../../agent/claude";
 import { ResumeClaimError } from "../../agent/resume-claim";
 import { SpendBlocked } from "../../../lib/provider-reservation";
@@ -45,9 +46,15 @@ describe("nobody is asked", () => {
     ["nothing left", { leftUsd: 0 }, "no_room"],
     ["less left than it can cost", { leftUsd: 0.0001 }, "no_room"],
     ["an overdrawn step", { leftUsd: -1 }, "no_room"],
+    ["a rest that is no number", { leftUsd: NaN }, "no_room"],
     ["a model that wrote an earlier part", { alsoWrote: ["openai/gpt-oss-120b"] }, "same_model"],
   ] as const)("%s", async (_what, over, expected) => expect(await code(over)).toEqual([expected, 0]));
 
+  it("a server whose models are its own command line program: it takes no model by name", async () => {
+    const before = env.LLM_PROVIDER;
+    env.LLM_PROVIDER = "local";
+    try { expect(await code({})).toEqual(["not_allowed", 0]); } finally { env.LLM_PROVIDER = before; }
+  });
   it("the approved cost limit of the run is not guaranteed any more", async () => {
     vi.stubEnv("RUN_COST_CONSENT", "true");
     expect(await code({})).toEqual(["ok", 1]);

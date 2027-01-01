@@ -14,6 +14,9 @@ vi.mock("../../lib/queue", () => ({
   runQueue: { add: vi.fn() }, createWorker: vi.fn(),
   scheduleQueue: { getJobSchedulers: vi.fn(async () => []), upsertJobScheduler: vi.fn(), removeJobScheduler: vi.fn() },
 }));
+const built = vi.hoisted(() => ({ plan: {} as object }));
+vi.mock("../../services/ai-client", async original => ({ ...await original<object>(),
+  chatCompletion: async () => ({ content: JSON.stringify(built.plan), inputTokens: 1, outputTokens: 1, provider: "ANTHROPIC", model: "claude-sonnet-5-5" }) }));
 vi.mock("../../middleware/rateLimit", () => ({ rateLimit: () => (_q: unknown, _s: unknown, next: () => void) => next() }));
 
 const WRITER = "claude-sonnet-5-5", OTHER = "claude-haiku-5-5", READER = "gpt-oss-120b";
@@ -92,6 +95,7 @@ describe.skipIf(!hasTestDb)("who may read the results, chosen on a step or an ag
     ["a model that no provider serves", { reviewModel: "mistral-large-latest" }, {}, "review_model_not_served"],
     ["something that is no model name", { reviewModel: "https://x.invalid/m" }, {}, "review_model_invalid"],
     ["a model for a step of a computer", { reviewModel: READER, executionHost: "computer" }, {}, "review_model_step"],
+    ["a model for a step that people sign for", { reviewModel: READER, orderedApprovers: ["somebody"] }, {}, "review_model_step"],
   ])("a step cannot name %s", async (_what, config, more, code) => {
     const refused = await saveSteps([step(config, more)]);
     expect([refused.status, refused.body.code], JSON.stringify(refused.body)).toEqual([422, code]);
@@ -109,6 +113,16 @@ describe.skipIf(!hasTestDb)("who may read the results, chosen on a step or an ag
     expect((await make({})).status).toBe(201);
     expect((await make({ steps: [step({ reviewModel: WRITER })] })).body.code).toBe("review_model_same");
     expect((await make({ pipelineType: "HIERARCHICAL", managerAgentId: agentId })).body.code).toBe("review_model_step");
+  });
+
+  it("a workflow that a model writes from a description is checked too", async () => {
+    const make = (reviewModel: string) => {
+      built.plan = { name: "n", trigger: "MANUAL", steps: [step({ reviewModel })] };
+      return call("POST", "/pipelines/from-natural-language", { companyId: seed.companyId, description: "Write a report about the week" });
+    };
+    expect((await make(WRITER)).body.code).toBe("review_model_same");
+    const made = await make(READER);
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
   });
 
   it("an earlier version of the steps is checked when it comes back", async () => {
