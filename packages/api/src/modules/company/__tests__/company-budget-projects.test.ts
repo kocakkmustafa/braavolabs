@@ -148,7 +148,7 @@ describe("null maliyet", () => {
 
   it("lastRunAt = ayın en yeni koşusu (ISO); koşusuz şirket -> boş liste", async () => {
     db.pipelines = [{ id: "p1", companyId: "co-1", name: "A" }];
-    const early = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1, 3));
+    const early = new Date(Date.UTC(NOW.getUTCFullYear(), NOW.getUTCMonth(), 1)); // never after NOW, whatever the day
     db.runs = [run("p1", "1", early), run("p1", "1", NOW)];
     expect((await invoke()).res.body.projects[0].lastRunAt).toBe(NOW.toISOString());
     db.runs = [];
