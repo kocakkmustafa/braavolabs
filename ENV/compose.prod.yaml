@@ -321,21 +321,36 @@ services:
       SIGN_OUT_EVERYWHERE: ${SIGN_OUT_EVERYWHERE:-false}
       SECOND_STEP_SIGN_IN: ${SECOND_STEP_SIGN_IN:-false}
       SKILL_INSTALL_AUTHORITY: ${SKILL_INSTALL_AUTHORITY:-false}
+      # Deletes rows once it is on: expired install approvals, 30 days after their expiry. Before it is set: migration
+      # 20261231200000, then app-role-setup.sql (docs/ent-03-skill-install-authority.md).
+      SKILL_INSTALL_APPROVAL_CLEANUP: ${SKILL_INSTALL_APPROVAL_CLEANUP:-false}
       SKILL_STORE: ${SKILL_STORE:-false}
       SLACK_CUSTOMER_OAUTH: ${SLACK_CUSTOMER_OAUTH:-false}
       TELEGRAM_CHANNEL: ${TELEGRAM_CHANNEL:-false}
       TENANT_REPOS_ENABLED: ${TENANT_REPOS_ENABLED:-false}
+      # Skill texts a company shares with its members. Before it is set: migration 20270101110000.
+      TEAM_SKILLS: ${TEAM_SKILLS:-false}
       # Memory, media, keys and notifications
       APPROVAL_EXPIRY_NOTIFICATIONS: ${APPROVAL_EXPIRY_NOTIFICATIONS:-false}
+      # Before it is set: migration 20261231210000 (packages/api/src/modules/approval/audit-export.md).
+      APPROVAL_SESSION_STAMP: ${APPROVAL_SESSION_STAMP:-false}
       DESKTOP_NOTIFICATION_ACTIVITY: ${DESKTOP_NOTIFICATION_ACTIVITY:-false}
       ENROLLMENT_CODE: ${ENROLLMENT_CODE:-false}
+      # Wider data files. Before it is set: read packages/api/src/modules/export/company-data.md.
+      FULL_DATA_EXPORT: ${FULL_DATA_EXPORT:-false}
       GENERATION_CALLER_IDENTITY: ${GENERATION_CALLER_IDENTITY:-false}
       KNOWLEDGE_SELECTION: ${KNOWLEDGE_SELECTION:-false}
       LOCK_STATUS_WAKE: ${LOCK_STATUS_WAKE:-false}
       MEDIA_CALLER_IDENTITY: ${MEDIA_CALLER_IDENTITY:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
+      # Agent memory; what each one needs first: packages/api/src/modules/memory/agent-memory.md.
+      MEMORY_CAPTURE_ASK: ${MEMORY_CAPTURE_ASK:-false}
       MEMORY_CONSENT: ${MEMORY_CONSENT:-false}
       MEMORY_EDIT_RECOVERY: ${MEMORY_EDIT_RECOVERY:-false}
+      # Needs MEMORY_CONSENT: without it no entry is ever approved. Same value on api and worker.
+      MEMORY_IN_PROMPT: ${MEMORY_IN_PROMPT:-false}
+      # Before it is set: migration 20261231220000, then MEMORY_SAVED_READ.
+      MEMORY_ROLE_LIMIT: ${MEMORY_ROLE_LIMIT:-false}
       MEMORY_SAVED_EDIT: ${MEMORY_SAVED_EDIT:-false}
       MEMORY_SAVED_READ: ${MEMORY_SAVED_READ:-false}
       NOTIFICATION_TEST_SEND: ${NOTIFICATION_TEST_SEND:-false}
@@ -601,6 +616,8 @@ services:
       GOVERNANCE_SCOPE_STOP: ${GOVERNANCE_SCOPE_STOP:-false}
       HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
+      # Needs MEMORY_CONSENT on the api.
+      MEMORY_IN_PROMPT: ${MEMORY_IN_PROMPT:-false}
       MILESTONE_EVIDENCE_GATE: ${MILESTONE_EVIDENCE_GATE:-false}
       PLAYBOOK_CAPTURE: ${PLAYBOOK_CAPTURE:-false}
       PROVIDER_SPEND_CAP: ${PROVIDER_SPEND_CAP:-false}

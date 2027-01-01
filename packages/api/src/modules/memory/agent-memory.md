@@ -10,7 +10,7 @@ A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `AP
 | `MEMORY_SAVED_EDIT` | API | a correction and its withdrawal; needs the two above |
 | `MEMORY_EDIT_RECOVERY` | API | open corrections and the earlier version; needs the one above |
 | `MEMORY_ROLE_LIMIT` | API | which agent roles read an item; needs `MEMORY_SAVED_READ` |
-| `MEMORY_IN_PROMPT` | worker | an agent gets the approved items of its company with a step |
+| `MEMORY_IN_PROMPT` | API and worker, same value | an agent gets the approved items of its company with a step; needs `MEMORY_CONSENT`, without it nothing is ever approved |
 
 ## Before something is remembered
 
