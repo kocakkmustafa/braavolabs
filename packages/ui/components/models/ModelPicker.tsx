@@ -72,7 +72,7 @@ export default function ModelPicker({ token, companyId, rows, onChanged }: { tok
     <section data-testid="model-picker" aria-label={pt("pickerTitle")} style={{ marginTop: 20, display: "grid", gap: 10 }}>
       <h2 className="bv-title">{pt("pickerTitle")}</h2>
       <p style={muted}>{pt("pickerHelp")}</p>
-      {loadFailed && <p role="alert" data-testid="model-picker-load-error" style={{ ...muted, color: "#FF8A8A" }}>{pt("pickerLoadError")}</p>}
+      {loadFailed && <p role="alert" data-testid="model-picker-load-error" style={{ ...muted, color: "var(--color-error)" }}>{pt("pickerLoadError")}</p>}
       {!loadFailed && options && choices.length === 0 && <p data-testid="model-picker-empty" style={muted}>{pt("pickerEmpty")}</p>}
       {!loadFailed && options && choices.length > 0 && (
         <div style={{ display: "grid", gap: 10, maxWidth: 360, minWidth: 0 }}>
@@ -96,7 +96,7 @@ export default function ModelPicker({ token, companyId, rows, onChanged }: { tok
           <button type="button" data-testid="model-picker-apply" className="bv-btn bv-btn-primary bv-btn-sm" disabled={!chosen || status === "saving"} onClick={apply}>
             {status === "saving" ? pt("pickerSaving") : pt("pickerApply")}
           </button>
-          <p role="status" aria-live="polite" data-testid="model-picker-status" style={{ ...muted, minHeight: 18, color: status === "error" ? "#FF8A8A" : undefined }}>
+          <p role="status" aria-live="polite" data-testid="model-picker-status" style={{ ...muted, minHeight: 18, color: status === "error" ? "var(--color-error)" : undefined }}>
             {status === "saved" ? pt("pickerSaved") : status === "error" ? pt(errKey) : ""}
           </p>
         </div>

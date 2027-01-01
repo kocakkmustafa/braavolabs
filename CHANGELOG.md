@@ -61,6 +61,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
 
+- **The model picker's notes follow the theme.** The notes for choices that cannot be loaded and for a choice
+  that cannot be saved use the theme's error colour, and the contrast scan of the web app visits both states.
+
 - **Memory vectors fit their column; current default model.** Vectors of the memory search are stored
   1024 wide, as the configured model returns them, in a new column; memories without a vector stay and
   are filled by a consolidation. A new agent or provider setting that names no model gets
