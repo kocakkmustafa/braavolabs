@@ -281,7 +281,7 @@ describe("MAL-02 pre-run cost consent", () => {
         unverifiedReasons: ["provider-deepseek-output-may-exceed-max-tokens"],
       });
       expect(linksFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true, baseUrl: true } });
-      expect(memberKeysFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1" }, select: { provider: true } });
+      expect(memberKeysFindMany.mock.calls[0][0]).toEqual({ where: { tenantId: "tenant-1", provider: { not: "VOYAGE" } }, select: { provider: true } });
     });
 
     it("consent given before a risky provider was added is stale", async () => {

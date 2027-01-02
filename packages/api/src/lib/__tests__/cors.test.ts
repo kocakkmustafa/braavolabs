@@ -124,7 +124,7 @@ describe("createCorsOptions exposedHeaders (BRA-P0-04b)", () => {
     expect(opts.allowedHeaders).toEqual(["Content-Type", "Authorization", "X-Requested-With"]);
     await withServer(PRODUCTION, async (url) => {
       const response = await fetch(url, { headers: { Origin: APEX } });
-      expect(response.headers.get("access-control-expose-headers")).toBe("X-Next-Cursor,X-Result-Truncated,Idempotency-Replayed");
+      expect(response.headers.get("access-control-expose-headers")).toBe("X-Next-Cursor,X-Result-Truncated,Idempotency-Replayed,X-Memory-Search-Disabled");
       await response.arrayBuffer();
     });
   });
