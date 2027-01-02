@@ -18,8 +18,7 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
  *                    inside this card; no separate page)
  *   under_budget    green bar at projected / budget
  *   nearing_budget  amber bar, "{n}% of budget projected" caption
- *   over_budget     red bar at 100%, banner: "Auto-spend gating active.
- *                    Approvals require manual override."
+ *   over_budget     red bar at 100% and a notice (OverBudgetNotice)
  *
  * The 14-day sparkline at the bottom uses inline SVG (no chart lib;
  * matches the rest of the dashboard) — quadratic smoothing on a
@@ -34,6 +33,7 @@ import { useCallback, useEffect, useState, useId, useRef } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { formatCurrency, formatDateTime, formatNumber } from "../i18n/locales";
 import { api } from "../lib/api";
+import { OverBudgetNotice } from "./OverBudgetNotice";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../lib/store";
 
 type Forecast = {
@@ -46,6 +46,8 @@ type Forecast = {
   daysRemaining: number;
   budgetUsd: number | null;
   status: "no_budget" | "under_budget" | "nearing_budget" | "over_budget";
+  /** Absent from an older server: the notice then says only the forecast. */
+  limitsStopCalls?: boolean;
   sparkline: Array<{ date: string; costUsd: number }>;
   topToolsByCost: Array<{ toolName: string; costUsd: number; callCount: number }>;
 };
@@ -264,22 +266,7 @@ function ForecastContent() {
             </span>
             <span style={{ color: "var(--color-outline)" }}>{fmtUsd(data.budgetUsd, locale)}</span>
           </div>
-          {data.status === "over_budget" && (
-            <div
-              role="alert"
-              style={{
-                marginTop: 8,
-                padding: "8px 10px",
-                background: "rgba(248,113,113,0.10)",
-                border: "1px solid rgba(248,113,113,0.25)",
-                borderRadius: 8,
-                fontSize: 11,
-                color: "var(--color-error)",
-              }}
-            >
-              {t("over_budget_warning")}
-            </div>
-          )}
+          {data.status === "over_budget" && <OverBudgetNotice limitsStopCalls={data.limitsStopCalls} t={t} />}
         </div>
       )}
 

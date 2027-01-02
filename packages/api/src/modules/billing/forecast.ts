@@ -43,10 +43,15 @@ export interface SpendForecast {
    *
    *   under_budget   — projected ≤ 70% of budget
    *   nearing_budget — projected > 70% and ≤ 100%
-   *   over_budget    — projected > 100% (red banner, run gating active)
+   *   over_budget    — projected > 100% (red banner)
    *   no_budget      — `budgetUsd` is null (informational mode only)
    */
   status: "no_budget" | "under_budget" | "nearing_budget" | "over_budget";
+  /**
+   * Whether spending limits stop calls on this server: PROVIDER_SPEND_CAP checks every model call against them,
+   * RUN_BUDGET_SOURCE checks them before each step and paid tool of a run. With both off a budget stops nothing.
+   */
+  limitsStopCalls: boolean;
   /**
    * Last 14 days as [{date, costUsd}] for the sparkline. ISO date
    * strings (YYYY-MM-DD) so the UI can plot without re-parsing dates.
@@ -205,6 +210,7 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
     daysRemaining,
     budgetUsd,
     status,
+    limitsStopCalls: process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_BUDGET_SOURCE === "true",
     sparkline,
     topToolsByCost,
   };

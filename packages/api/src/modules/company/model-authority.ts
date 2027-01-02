@@ -290,7 +290,7 @@ export async function buildModelOptions(input: { tenantId: string; companyId: st
     canChange: authority.canChange,
     provider: authority.provider,
     source: authority.source,
-    budget: { state: authority.budget.state, limitUsd: authority.budget.limitUsd, spentUsd: authority.budget.spentUsd },
+    budget: budgetView(authority.budget),
     options: models.map(model => ({ model, refusal: authority.refusal(model), reasoningEfforts: authority.efforts(model) })),
     agents: agents.map(a => {
       const model = isSafeModelName(a.model) ? a.model : null;
@@ -319,19 +319,25 @@ export async function assertAskAllowed(actor: AskActor, companyId: string | unde
   if (used.length === 0 || used.some(p => !LOCAL_PROVIDERS.has(p))) refuse(authority.limitRefusal, companyId);
 }
 
-/** The Ask choices of one company: the tenant's list, each with why it cannot be used now. */
+const budgetView = ({ state, limitUsd, spentUsd }: BudgetStatus) => ({ state, limitUsd, spentUsd });
+
+/**
+ * The Ask choices of one company: the tenant's list, each with why it cannot be used now. The budget is the one the
+ * model options of the company send: a limit with no sum means that the month is not known, not that the limit cannot be read.
+ */
 export async function askOptionsOfCompany<T extends { provider: string; model: string }>(
   actor: AskActor, companyId: string, selections: T[],
-): Promise<Array<T & { refusal: ModelRefusal | null }>> {
+): Promise<{ budget: ReturnType<typeof budgetView>; selections: Array<T & { refusal: ModelRefusal | null }> }> {
   await requireMemberCompany(companyId, actor);
   const [authority, links] = await Promise.all([
     loadModelAuthority({ tenantId: actor.tenantId, companyId, role: actor.role }), listTenantProviderLinks(actor.tenantId),
   ]);
-  return selections.map(selection => {
+  const judged = selections.map(selection => {
     const link = links.find(l => l.provider === selection.provider);
     const refusal = !link ? "no-provider" as const
       : !authority.policyAllows({ ...link.config, model: selection.model }) ? "policy" as const
       : LOCAL_PROVIDERS.has(link.provider) ? null : authority.limitRefusal;
     return { ...selection, refusal };
   });
+  return { budget: budgetView(authority.budget), selections: judged };
 }

@@ -238,7 +238,7 @@ researchRouter.get("/cascade/options", async (req, res, next) => {
     // MAL-08: asked for one company, every choice says whether that company may use it now. Older phones do not ask.
     const companyId = modelAuthorityEnabled() && req.query.companyId !== undefined ? z.string().min(1).parse(req.query.companyId) : undefined;
     if (companyId !== undefined) {
-      res.json({ selectionContract: "exact-single-v1", companyId, selections: await askOptionsOfCompany(req.auth!, companyId, selections) });
+      res.json({ selectionContract: "exact-single-v1", companyId, ...await askOptionsOfCompany(req.auth!, companyId, selections) });
       return;
     }
     res.json({ selectionContract: "exact-single-v1", selections });

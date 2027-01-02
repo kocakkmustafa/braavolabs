@@ -172,6 +172,18 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
     expect(f.topToolsByCost.some((t) => t.toolName === "intruder")).toBe(false);
   });
 
+  it.each([
+    [undefined, undefined, false], ["false", "false", false], ["true", undefined, true], [undefined, "true", true], ["true", "true", true],
+  ])("says whether spending limits stop calls (PROVIDER_SPEND_CAP=%s, RUN_BUDGET_SOURCE=%s)", async (cap, source, stops) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", cap);
+    vi.stubEnv("RUN_BUDGET_SOURCE", source);
+    try {
+      expect((await forecastFor(empty.tenantId)).limitsStopCalls).toBe(stops);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("another tenant's runs never leak in, and a tenant with no runs gets zeros", async () => {
     const f = await forecastFor(empty.tenantId);
     expect(f.currentSpendUsd).toBe(0);
