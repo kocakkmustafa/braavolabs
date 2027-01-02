@@ -41,8 +41,7 @@
         "desc": "Cron zamanlama, BullMQ tabanlı kuyruklar ve adım bazında geri alma yeteneğine sahip çok adımlı iş akışları."
       },
       "governance": {
-        "title": "Yönetişim Motoru",
-        "desc": "Maliyet anomali tespiti, döngü engelleme, spam koruması, marka güvenliği filtreleri. Bütçe aşımlarında zorunlu durdurma."
+        "title": "Yönetişim Motoru"
       },
       "analytics": {
         "title": "Analitik ve CRM",
@@ -220,7 +219,7 @@
       "statsFailedRuns": "BAŞARISIZ ÇALIŞTIRMALAR",
       "tabRisks": "Risk Olayları",
       "tabActivity": "Aktivite Kaydı",
-      "labelHardStop": "Sert Durdurma",
+      "labelHardStop": "Kesin Durdurma",
       "labelLoopDetected": "Döngü Tespit Edildi",
       "labelCostAnomaly": "Maliyet Anomalisi",
       "labelSpamProtection": "Spam Koruması",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Client secret'i yenile",
-        "client_secret_hint_new": "Bekleyen veride AES-256-GCM şifreli, tenant'a bağlı AAD ile saklanır.",
+        "client_secret_hint_new": "Şifrelenmiş olarak saklanır (AES-256-GCM) ve yalnız kuruluşunuza bağlıdır.",
         "client_secret_hint_rotate": "Mevcut sırrı korumak için boş bırakın. Yeni bir değer yapıştırarak yenileyebilirsiniz.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Bu URL'yi IdP'ye kaydedin: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Ad Soyad",
       "memberSince": "{year}'den beri üye",
+      "referralAccepted": "Kod kabul edildi.",
       "saveFailedToast": "Kaydedilemedi — tekrar deneyin.",
       "exportMyData": "Verilerimi indir",
       "exportMyDataHint": "Kişisel verilerinizi bir veya daha fazla JSON dosyası olarak indirin. Parolalar, jetonlar ve anahtarlar hiçbir zaman dahil edilmez.",
@@ -549,7 +549,7 @@
       "agents": "Ajan",
       "pipeline": "İş Akışı",
       "byokTitle": "Son bir adım — ajanlarınızın LLM'e nasıl erişeceğini seçin",
-      "byokSubtitle": "İki seçeneğiniz var. İkisi de verinizi tenant-isolated tutuyor ve denetim kaydı altında.",
+      "byokSubtitle": "İki seçeneğiniz var. İkisinde de verileriniz diğer müşterilerinkinden ayrı tutulur ve yapılan işlemler kayda geçer.",
       "byokCloudTitle": "☁ Bulut BYOK (her planda)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Kullanıcı tarafından barındırılan yerel model — yapılandırma gerekir",
@@ -799,6 +799,10 @@
       "viaSource": "· {source} üzerinden",
       "planUnavailable": "Planınız şu anda gösterilemiyor.",
       "stripeBlocked": "Abonelik ayrıntıları gösterilemiyor: bu sunucunun giden bağlantı kuralları Stripe isteğini engelledi. Aboneliğinizde bir değişiklik olmadı.",
+      "paymentFailed": "Son ödeme alınamadı. Planı satın aldığınız yerdeki ödeme yöntemini kontrol edin.",
+      "paymentBoughtAt": "{source} üzerinden satın alındı.",
+      "paymentReturns": "Şu anda etkin bir planınız yok. Ödeme alınınca planınız geri gelir.",
+      "noActivePlan": "Etkin plan yok",
       "portalUnavailable": "Faturalandırma portalı şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.",
       "manageBilling": "Faturalamayı Yönet",
       "meterRuns": "Bu Ayki Çalıştırmalar",
@@ -814,7 +818,7 @@
       "thMetric": "Metrik",
       "thValue": "Değer",
       "planProNote": "/ay",
-      "planEnterpriseName": "Kurumsal",
+      "planEnterpriseName": "Eski plan — elle inceleme",
       "planEnterprisePrice": "Özel",
       "planEnterpriseNote": "bize ulaş",
       "planCreatorName": "Individual",
@@ -890,7 +894,7 @@
       "pauseRefresh": "Otomatik yenilemeyi duraklat",
       "resumeRefresh": "Otomatik yenilemeyi sürdür",
       "pause": "Duraklat",
-      "hardStop": "Zorla Durdur",
+      "hardStop": "Kesin durdur",
       "resume": "Sürdür",
       "stepProgress": "Adım {done}/{total}",
       "status": "DURUM",
@@ -1398,6 +1402,15 @@
         "unknown": "Neden kaydedilmemiş."
       }
     },
+    "firstRun": {
+      "title": "İlk çalıştırmanız",
+      "body": "Henüz hiçbir şey çalışmadı. {workspace} içindeki “{pipeline}” iş akışını bir kez başlatın ve ne sonuç vereceğini görün.",
+      "noInstruction": "Henüz talimatı yok: {names}. Yine de başlatabilirsiniz; talimat yoksa ne yapılacağını yalnızca rol ve görev belirler.",
+      "start": "İlk çalıştırmayı başlat",
+      "starting": "Başlatılıyor…",
+      "steps": "{total} adımdan {done} tanesi bitti",
+      "unread": "Çalıştırma bilgisi şu anda alınamadı."
+    },
     "companyNew": {
       "errDescribe": "Devam etmeden önce lütfen şirket fikrinizi açıklayın.",
       "specReady": "Şirket spesifikasyonunuz hazır! Aşağıda inceleyin.",
@@ -1720,7 +1733,7 @@
         "outcome": "Sonuç: {value}",
         "noEvidence": "Kanıt eklenmemiş.",
         "passed": "geçti",
-        "failed": "kaldı",
+        "failed": "başarısız",
         "hide": "Makbuzu gizle"
       },
       "state": {
@@ -2202,10 +2215,10 @@
       "partialNote": "Bazı dosyalarda satır sayısı yok ya da liste kısaltıldı; toplamlar alt sınırdır.",
       "testsTitle": "Testler",
       "testsPassed": "{count} geçti",
-      "testsFailed": "{count} kaldı",
+      "testsFailed": "{count} başarısız",
       "testsSkipped": "{count} atlandı",
       "testsPassedUnknown": "geçen: Bilinmiyor",
-      "testsFailedUnknown": "kalan: Bilinmiyor",
+      "testsFailedUnknown": "başarısız: Bilinmiyor",
       "testsSkippedUnknown": "atlanan: Bilinmiyor",
       "testsTotal": "toplam {count}",
       "testsVerified": "Doğrulandı",
@@ -2442,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Açık önizleme",
       "releaseDate": "Mayıs 2026",
       "items": [
-        "Tenant'a ait BYOK ve yapılandırılmış yerel yönlendirme, uygun yol yoksa kapalı başarısız olur.",
+        "Kendi yapay zekâ anahtarınız ya da ayarladığınız yerel model için uygun bir yol bulunamazsa istek çalıştırılmaz.",
         "Çevrimdışı JWT lisanslarıyla pipeline dışa aktarma DRM.",
         "Google + GitHub OAuth ile giriş.",
         "Sertleştirilmiş deploy: HMAC webhook, hesap kilidi, CSP, HSTS.",
@@ -3626,7 +3639,7 @@
         "desc": "Şirketleri, ajanları, iş hatlarını, çalıştırmaları, kararları ve kayıtlı etkinlikleri anlayın.",
         "blocks": {
           "0": {
-            "text": "Bir şirket, kimlik doğrulamalı çalışma alanınızda hedefi, ajanları ve iş hatlarını gruplar. Ajan bir rolü üstlenir; iş hattı işleri sıralar; çalıştırma bu iş hattının tek bir yürütmesidir. Aynı hesaba veya kiracıya birden fazla şirket bağlı olabilir."
+            "text": "Bir şirket, giriş yaptığınız çalışma alanında bir hedefi, ajanları ve iş akışlarını bir araya getirir. Ajan bir rolü üstlenir; iş akışı işleri sıraya koyar; çalıştırma, iş akışının bir defalık yürütülmesidir. Aynı hesaba ya da kuruluşa birden fazla şirket bağlı olabilir."
           },
           "1": {
             "text": "Dokuz yapı taşı"
@@ -3650,7 +3663,7 @@
             "text": "Etkinlik ve adım kayıtları; durumu, çıktıları, mevcut maliyet verilerini ve karar özetlerini anlamaya yardımcı olur. Eksik veri sıfır değil, bilinmeyendir. Kaydedilmiş bir istek, harici etkisinin tamamlandığını kanıtlamaz. Önemli çıktıları koruyun ve sonucu belirsiz işi yinelemeden önce harici sistemlerle mutabakat yapın."
           },
           "8": {
-            "text": "Bir şirket adı veya tek başına yerel model uç noktası; ayrı kiracı, işletim sistemi korumalı alanı veya tamamen çevrimdışı veri yolu oluşturmaz."
+            "text": "Tek başına bir şirket adı ya da yerel model adresi; ayrı bir kuruluş, bilgisayarda yalıtılmış bir alan veya tamamen çevrimdışı bir veri yolu oluşturmaz."
           }
         }
       },
@@ -4635,7 +4648,6 @@
     "m1cd72a8c1a04": "Müşteri başarısı ajanına yönlendir",
     "m797c03ac6662": "Yönlendirilenler",
     "ma571fa84edbc": "Dönüşüm sağlayanlar",
-    "m48fa986d975f": "Ödüller",
     "maabffdc5b99f": "{count, plural, one {# ajan} other {# ajan}}",
     "m4b89a821f42b": "{value0} iş akışı",
     "madc0d2e17f7e": "edin.",

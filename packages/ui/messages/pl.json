@@ -41,8 +41,7 @@
         "desc": "Wieloetapowe przepływy pracy z harmonogramem cron, kolejkami opartymi na BullMQ i możliwością wycofania pojedynczego kroku."
       },
       "governance": {
-        "title": "Silnik zarządzania",
-        "desc": "Wykrywanie anomalii kosztów, zapobieganie pętlom, ochrona przed spamem i filtry bezpieczeństwa marki. Twarde zatrzymanie po przekroczeniu budżetu."
+        "title": "Silnik zarządzania"
       },
       "analytics": {
         "title": "Analityka i CRM",
@@ -260,7 +259,7 @@
     },
     "errors": {
       "title": "Błędy i zdarzenia ryzyka",
-      "subtitle": "Nieudane wykonania i zdarzenia ryzyka zasad działania agentów AI",
+      "subtitle": "Nieudane wykonania i zdarzenia ryzyka związane z nadzorem nad agentami AI",
       "failedSectionTemplate": "Nieudane i anulowane wykonania ({count})",
       "riskSectionTemplate": "Zdarzenia ryzyka ({count})",
       "stepsLabel": "kroki",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Sekret klienta",
         "client_secret_rotate": "Zmień sekret klienta",
-        "client_secret_hint_new": "Przechowywane z szyfrowaniem AES-256-GCM i AAD powiązanymi z tenantem.",
+        "client_secret_hint_new": "Przechowywane w postaci zaszyfrowanej (AES-256-GCM) i powiązane z Twoją organizacją.",
         "client_secret_hint_rotate": "Pozostaw puste, aby zachować obecny sekret. Wklej nową wartość, aby go zmienić.",
         "redirect_uri": "URI przekierowania",
         "redirect_uri_hint": "Zarejestruj ten URL w IdP: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Nazwa",
       "memberSince": "Członek od {year}",
+      "referralAccepted": "Kod został przyjęty.",
       "saveFailedToast": "Nie udało się zapisać — spróbuj ponownie.",
       "exportMyData": "Pobierz moje dane",
       "exportMyDataHint": "Pobierz swoje dane osobowe w jednym lub kilku plikach JSON. Hasła, tokeny i klucze nigdy nie są dołączane.",
@@ -549,7 +549,7 @@
       "agents": "Agenci",
       "pipeline": "Pipeline",
       "byokTitle": "Ostatni krok — wybierz sposób dostępu agentów do LLM",
-      "byokSubtitle": "Masz dwie opcje. Obie zapewniają izolację danych według tenantów i zapis w dzienniku audytu.",
+      "byokSubtitle": "Masz dwie opcje. W obu przypadkach Twoje dane są oddzielone od danych innych klientów, a to, co się dzieje, jest zapisywane.",
       "byokCloudTitle": "☁ BYOK w chmurze (dowolny plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Lokalny model self-hosted — wymagana konfiguracja",
@@ -740,7 +740,7 @@
         "set_budget": "Ustaw budżet",
         "spent_so_far": "Wydatki w ciągu {days} dni tego miesiąca",
         "projected_to_eom": "Prognoza na koniec miesiąca: {amount} (średnio {daily}/dzień)",
-        "of_budget": "prognozowanego budżetu",
+        "of_budget": "budżetu (prognoza)",
         "over_budget_warning": "Budżet przekroczony. Automatyczne zgody na wydatki są zablokowane do zwiększenia limitu lub rozpoczęcia nowego miesiąca.",
         "monthly_budget_usd": "Budżet miesięczny (USD)",
         "save": "Zapisz",
@@ -799,6 +799,10 @@
       "viaSource": "· przez {source}",
       "planUnavailable": "Nie można teraz wyświetlić Twojego planu.",
       "stripeBlocked": "Nie można wyświetlić szczegółów subskrypcji: reguły połączeń wychodzących tego serwera zablokowały żądanie do Stripe. Sama subskrypcja się nie zmieniła.",
+      "paymentFailed": "Ostatnia płatność nie powiodła się. Sprawdź metodę płatności tam, gdzie kupiono plan.",
+      "paymentBoughtAt": "Kupiono przez {source}.",
+      "paymentReturns": "W tej chwili żaden plan nie jest aktywny. Wróci, gdy płatność się powiedzie.",
+      "noActivePlan": "Brak aktywnego planu",
       "portalUnavailable": "Portal rozliczeń jest obecnie niedostępny. Spróbuj ponownie później.",
       "manageBilling": "Zarządzaj rozliczeniami",
       "meterRuns": "Wykonania w tym miesiącu",
@@ -845,7 +849,7 @@
         "ask": "Zmienić liczbę miejsc z {from} na {to}? To zmieni rachunek.",
         "askYes": "Tak, zmień",
         "cancel": "Anuluj",
-        "inUse": "Miejsce ma więcej osób. Najpierw odbierz miejsca.",
+        "inUse": "Miejsce ma więcej osób niż tyle. Najpierw odbierz miejsca.",
         "stale": "Miejsca zmieniły się w międzyczasie. Sprawdź je i spróbuj ponownie."
       }
     },
@@ -1398,6 +1402,15 @@
         "unknown": "Nie zapisano powodu."
       }
     },
+    "firstRun": {
+      "title": "Twoje pierwsze uruchomienie",
+      "body": "Nic jeszcze nie zostało uruchomione. Uruchom raz „{pipeline}” w {workspace} i zobacz, co z tego wyjdzie.",
+      "noInstruction": "Jeszcze bez instrukcji: {names}. Mimo to możesz zacząć; bez niej tylko rola i zadanie mówią, co robić.",
+      "start": "Rozpocznij pierwsze uruchomienie",
+      "starting": "Uruchamianie…",
+      "steps": "Ukończono {done} z {total}",
+      "unread": "Nie udało się teraz odczytać przebiegu."
+    },
     "companyNew": {
       "errDescribe": "Opisz pomysł na firmę przed przejściem dalej.",
       "specReady": "Specyfikacja firmy jest gotowa! Sprawdź ją poniżej.",
@@ -1943,7 +1956,7 @@
       "run": "Uruchom",
       "cancel": "Anuluj",
       "starting": "Uruchamianie…",
-      "approvalGate": "To zadanie wymaga zatwierdzenia; jest ono teraz wyłączone.",
+      "approvalGate": "To zadanie wymaga zatwierdzenia; bramka zatwierdzania kroków jest teraz wyłączona.",
       "planChanged": "Plan się zmienił. Zaproponuj plan ponownie.",
       "workspaceRequired": "Najpierw wybierz przestrzeń roboczą.",
       "replan": "Zaproponuj plan ponownie",
@@ -2442,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Publiczny podgląd",
       "releaseDate": "Maj 2026",
       "items": [
-        "BYOK należący do tenanta i skonfigurowany routing lokalny blokują wykonanie, gdy brak odpowiedniej trasy.",
+        "Jeśli przez Twój własny klucz AI ani skonfigurowany przez Ciebie model lokalny nie ma użytecznej drogi, żądanie zostaje odrzucone.",
         "DRM eksportu pipeline’ów z licencjami JWT offline.",
         "Logowanie OAuth przez Google i GitHub.",
         "Wzmocnione wdrożenie: webhooki HMAC, blokada konta, CSP, HSTS.",
@@ -3626,7 +3639,7 @@
         "desc": "Poznaj firmy, agentów, pipeline’y, uruchomienia, decyzje i zapisane działania.",
         "blocks": {
           "0": {
-            "text": "Firma grupuje cel, agentów i pipeline’y w uwierzytelnionym obszarze roboczym. Agent realizuje rolę, pipeline porządkuje pracę, a uruchomienie to jedno wykonanie tego pipeline’u. Wiele firm może należeć do jednego konta lub tenanta."
+            "text": "Firma grupuje cel, agentów i pipeline’y w uwierzytelnionym obszarze roboczym. Agent realizuje rolę, pipeline porządkuje pracę, a uruchomienie to jedno wykonanie tego pipeline’u. Wiele firm może należeć do jednego konta lub jednej organizacji."
           },
           "1": {
             "text": "Dziewięć elementów składowych"
@@ -3641,7 +3654,7 @@
             "text": "Obsługiwane działania mogą generować oczekujące zatwierdzenia. Decyzja ask_user prosi o informacje, a nie zgodę na wydatek. Przed zezwoleniem, odrzuceniem lub odpowiedzią przeczytaj pytanie i zakres. Inferencja dostawcy jest rozliczana oddzielnie i nie musi czekać na wpis zatwierdzenia."
           },
           "5": {
-            "text": "Kontrole nadzoru obejmują zatrzymania hard, loop, cost, spam i brand. Ich zasięg zależy od ścieżki wykonania i konfiguracji. Zatrzymanie blokuje dalszą obsługiwaną pracę na granicy kontroli; nie może wycofać już wysłanego żądania."
+            "text": "Kontrole nadzoru obejmują twarde zatrzymanie oraz zatrzymania za pętle, koszty, spam i naruszenie marki. Ich zasięg zależy od ścieżki wykonania i konfiguracji. Zatrzymanie blokuje dalszą obsługiwaną pracę na granicy kontroli; nie może wycofać już wysłanego żądania."
           },
           "6": {
             "text": "Odczytaj zapisany stan"
@@ -3650,7 +3663,7 @@
             "text": "Zapisy aktywności i kroków pomagają wyjaśnić stan, wyniki, dostępne koszty i podsumowania decyzji. Brakujące dane są nieznane, a nie zerowe. Zapisane żądanie nie dowodzi zakończenia jego zewnętrznego skutku. Zachowaj ważne wyniki i uzgodnij stan systemów zewnętrznych przed ponowieniem niepewnej pracy."
           },
           "8": {
-            "text": "Sama nazwa firmy ani lokalny endpoint modelu nie tworzą oddzielnego tenanta, piaskownicy systemu operacyjnego ani w pełni offline ścieżki danych."
+            "text": "Sama nazwa firmy ani adres lokalnego modelu nie tworzą oddzielnej organizacji, odizolowanego miejsca na Twoim komputerze ani w pełni odłączonej od sieci drogi Twoich danych."
           }
         }
       },
@@ -3865,8 +3878,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Pięć zatrzymań ryzyka i ich granice",
-        "desc": "Kontrole hard, loop, cost, spam i brand pomagają nadzorować obsługiwane ścieżki wykonania.",
-        "body": "Braavolabs wyróżnia pięć kontroli nadzoru: hard, loop, cost, spam i brand. Zrozumienie ich celu oznacza też zrozumienie, kiedy mogą zadziałać.\n\n## Pięć kontroli\n\nKontrola hard sprawdza warunek zatrzymania. Kontrola loop szuka powtarzającego się zachowania. Kontrola cost porównuje zapisane użycie ze skonfigurowanymi limitami. Kontrole spam i brand stosują politykę do obsługiwanych ścieżek kontaktu i treści. Sprawdź konfigurację i ścieżkę wykonania, zamiast zakładać, że każde narzędzie przechodzi te same kontrole.\n\n## Granice mają znaczenie\n\nKontrola może zablokować dalszą obsługiwaną pracę, gdy wykonanie do niej dotrze. Nie może wycofać żądania wysłanego już do dostawcy ani odwrócić zewnętrznego skutku. Zapisy użycia mogą pojawić się po naliczeniu opłaty, więc skonfigurowany budżet nie gwarantuje, że rachunek dostawcy nigdy go nie przekroczy.\n\n## Odczytaj wynik\n\nGdy kontrola zmienia stan uruchomienia, sprawdź zapisaną przyczynę i odpowiedni krok. Brakujące dane stanu lub kosztu są nieznane, a nie dowodem bezpieczeństwa czy bezpłatności. Powiadomienia zależą od zgody i dostarczenia; stan należy potwierdzić w bieżącym zapisie uruchomienia. Przed wznowieniem przejrzyj wynik lokalny i każdą zaangażowaną usługę zewnętrzną."
+        "desc": "Twarde zatrzymanie oraz kontrole pętli, kosztów, spamu i marki pomagają nadzorować obsługiwane ścieżki wykonania.",
+        "body": "Braavolabs wyróżnia pięć kontroli nadzoru: twarde zatrzymanie, pętle, koszty, spam i markę. Zrozumienie ich celu oznacza też zrozumienie, kiedy mogą zadziałać.\n\n## Pięć kontroli\n\nTwarde zatrzymanie sprawdza warunek zatrzymania. Kontrola pętli szuka powtarzającego się zachowania. Kontrola kosztów porównuje zapisane użycie ze skonfigurowanymi limitami. Kontrole spamu i marki stosują politykę do obsługiwanych ścieżek kontaktu i treści. Sprawdź konfigurację i ścieżkę wykonania, zamiast zakładać, że każde narzędzie przechodzi te same kontrole.\n\n## Granice mają znaczenie\n\nKontrola może zablokować dalszą obsługiwaną pracę, gdy wykonanie do niej dotrze. Nie może wycofać żądania wysłanego już do dostawcy ani odwrócić zewnętrznego skutku. Zapisy użycia mogą pojawić się po naliczeniu opłaty, więc skonfigurowany budżet nie gwarantuje, że rachunek dostawcy nigdy go nie przekroczy.\n\n## Odczytaj wynik\n\nGdy kontrola zmienia stan uruchomienia, sprawdź zapisaną przyczynę i odpowiedni krok. Brakujące dane stanu lub kosztu są nieznane, a nie dowodem bezpieczeństwa czy bezpłatności. Powiadomienia zależą od zgody i dostarczenia; stan należy potwierdzić w bieżącym zapisie uruchomienia. Przed wznowieniem przejrzyj wynik lokalny i każdą zaangażowaną usługę zewnętrzną."
       },
       "byok-routing-without-lock-in": {
         "title": "Wybór chmurowych i lokalnych ścieżek modeli",
@@ -4635,7 +4648,6 @@
     "m1cd72a8c1a04": "Skieruj do agenta ds. sukcesu klienta",
     "m797c03ac6662": "Poleceni",
     "ma571fa84edbc": "Skonwertowani",
-    "m48fa986d975f": "Nagrody",
     "maabffdc5b99f": "{count, plural, one {# agent} few {# agenci} many {# agentów} other {# agenta}}",
     "m4b89a821f42b": "Pipeline’y: {value0}",
     "madc0d2e17f7e": "pozysk.",

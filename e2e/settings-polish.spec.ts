@@ -223,9 +223,9 @@ test.describe("W1 phone 390: long counter labels", () => {
     await stub(page);
     await open(page, "referral");
     const labels = page.getByTestId("referral-stat-label");
-    expect.soft(await labels.count()).toBe(3);
+    expect.soft(await labels.count()).toBe(2);
     // The labels are translated copy: swap in the longest real-world candidates (tr, de) and measure the real layout.
-    await labels.evaluateAll((els, texts) => els.forEach((el, i) => { el.textContent = texts[i]; }), ["Yönlendirilenler", "Weiterempfehlungen", "Dönüşenler ve ödüller"]);
+    await labels.evaluateAll((els, texts) => els.forEach((el, i) => { el.textContent = texts[i]; }), ["Weiterempfehlungen", "Dönüşüm sağlayanlar"]);
     const r = await labels.evaluateAll((els) => els.map((el) => {
       const lineHeight = parseFloat(getComputedStyle(el).lineHeight);
       return { text: el.textContent, lines: Math.round(el.getBoundingClientRect().height / lineHeight), overflow: el.scrollWidth > el.clientWidth + 1 };
@@ -235,6 +235,23 @@ test.describe("W1 phone 390: long counter labels", () => {
     await expectNoSidewaysScroll(page, "referral long labels");
     await shot(page, testInfo, "1-390-uzun-etiket");
   });
+});
+
+test("referral: two counts of people, and a redeem says in the app's words that the code was accepted", async ({ page }, testInfo) => {
+  await stub(page);
+  // A server that still sends its own `reward` sentence: the page must not show it.
+  await page.route((url) => isApi(url) && url.pathname === "/api/v1/growth/referral/redeem", (route) => route.fulfill({
+    status: 200, headers: { "access-control-allow-origin": UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "*" },
+    json: { success: true, reward: "5 bonus runs added to your account" },
+  }));
+  await open(page, "referral");
+  await expect(page.getByTestId("referral-stat-label")).toHaveText(["Referred", "Converted"]);
+  const panel = page.getByTestId("settings-panel");
+  await panel.getByPlaceholder("AICOS-XXXXXXXX").fill("AICOS-E2E");
+  await panel.getByRole("button", { name: "Redeem", exact: true }).click();
+  await expect(panel.getByText("Code accepted.", { exact: true })).toBeVisible();
+  await expect(panel).not.toContainText(/bonus|reward/i);
+  await shot(page, testInfo, "referral-accepted");
 });
 
 for (const width of [660, 700]) {

@@ -86,6 +86,9 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 - **German says “du”.** The German version of the web addresses you with “du” outside the legal texts, and a test
   keeps it so, for the mails and notifications of the server too. No migration.
 
+- **Referral section: wording after a code is accepted.** The settings page says in the app's own language that a
+  code was accepted, and counts the people referred and converted. No migration.
+
 - **An answer from a picked document says how sure it is.** `POST /memory/knowledge/selections/:documentId/answer`
   adds `uncertain: true` when the line does not hold every word that matters in the question, or when another line
   holds them too; among equal lines the one with every word is chosen. Behind `KNOWLEDGE_SELECTION` (OFF). No migration.
@@ -136,6 +139,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   answers with the share of one role when `agentRole` is given. Entries without a choice are for every role, as before.
   Setting it is behind `MEMORY_ROLE_LIMIT` (OFF). One migration. See `packages/api/src/modules/memory/agent-memory.md`.
 
+- **Translations say what the English says.** In the web app and site, many sentences in thirteen languages are
+  reworded to match the English: which approval switch is off, Pause and Stop in Hindi, the names of the five
+  checks, one form of address on more screens in French, Spanish and Indonesian. No new text keys, no migration.
+
 - **A company shares skill texts with its members.** `/api/v1/team-skills`: every member of the company lists and reads the
   shared texts (one `SKILL.md` per name, 64 KB at most, 200 per company); an owner or administrator of the workspace who is a
   member shares, replaces and removes them. Sharing takes a preview first, with what the automatic look found and what would be
@@ -157,6 +164,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   `UNVERIFIED` everywhere and the signed statement says so. Behind `PLAYBOOK_CAPTURE` (OFF); 503 without a key. The run activity
   list now shows ordered-review events by name. See
   `packages/api/src/modules/templates/playbook-provenance.md`.
+
+- **A failed payment and the first run are said on the web.** The billing page and the billing settings say that the last
+  payment did not go through, where the plan was bought and, while the plan is off, that it comes back with the payment;
+  the app is not offered for a second plan meanwhile. The end of onboarding and of the company wizard offers the first
+  run, names the agents of that run that have no instruction yet (it can be started all the same) and then shows its
+  state, finished steps and cost, or Unknown. Starting asks for the cost limit as everywhere else. No migration.
 
 - **Kept pictures, sounds and videos on the web, and in the next step.** The page of a run shows the picture and plays the sound
   and the video that its agents made, for the 30 days they are kept; an approval and a draft show the picture or video that goes

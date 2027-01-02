@@ -6,7 +6,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import PlanSummaryCard from "../components/plan/PlanSummaryCard";
 import { planLabelView } from "./plan-gate";
-import { guardPlanView, planUnavailable, stripeBlocked, subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
+import { guardPlanView, paymentNotice, planUnavailable, stripeBlocked, subscriptionLine, subscriptionLineText, SOURCE_NAME, type EntitlementView, type StripeSubscriptionView } from "./subscription-line";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const FUTURE = "2026-12-25T00:00:00.000Z";
@@ -21,6 +21,44 @@ describe("Stripe refused by the server's outbound rules (ONY-09)", () => {
   it("is told apart from every other failure", () => {
     expect(stripeBlocked({ status: 503, code: "STRIPE_EGRESS_DENIED" })).toBe(true);
     for (const e of [{ status: 503 }, new Error("STRIPE_EGRESS_DENIED"), null, undefined]) expect(stripeBlocked(e)).toBe(false);
+  });
+});
+
+describe("paymentNotice (N074a)", () => {
+  const off = ent({ effectiveTier: null, provider: null, expiresAt: null, autoRenew: null });
+  const said = (s: StripeSubscriptionView | null, e: EntitlementView | null, planNone = false) => paymentNotice({ stripe: s, entitlement: e, planNone });
+  it("the plan goes on while the payment is tried again: said, without a word about a return", () => {
+    for (const source of ["stripe", "apple", "google"] as const) expect(said(null, ent({ provider: source, status: "in_grace_period" }))).toEqual({ source, planOff: false });
+    expect(said(stripe({ status: "past_due" }), ent())).toEqual({ source: "stripe", planOff: false });
+    expect(said(null, ent({ provider: "revenuecat", status: "in_grace_period" }))).toEqual({ source: null, planOff: false });
+  });
+  it("the plan is off and comes back with the payment", () => {
+    for (const source of ["apple", "google"] as const) expect(said(null, { ...off, paymentFailed: source }, true)).toEqual({ source, planOff: true });
+    for (const status of ["past_due", "unpaid"]) expect(said(stripe({ status }), off, true)).toEqual({ source: "stripe", planOff: true });
+    // the plan itself cannot be named, or is granted by an older record: no claim that it is off
+    expect(said(null, { ...off, paymentFailed: "apple" })).toEqual({ source: "apple", planOff: false });
+    expect(said(stripe({ status: "unpaid" }), off)).toEqual({ source: "stripe", planOff: false });
+  });
+  it("paid, never bought, over, or not known: nothing is said", () => {
+    expect(said(stripe(), ent({ status: "active" }))).toBeNull();
+    expect(said(null, off, true)).toBeNull();
+    // a renewal the store has not reported on: a second sale stays blocked, but no payment failed
+    expect(said(null, { ...off, paymentRetry: "apple" }, true)).toBeNull();
+    for (const status of ["canceled", "incomplete", "incomplete_expired", "paused", "trialing", "new"]) expect(said(stripe({ status }), off, true)).toBeNull();
+    for (const paymentFailed of [null, "stripe", "other"]) expect(said(null, { ...off, paymentFailed }, true)).toBeNull();
+    expect(said(stripe({ status: "past_due" }), null)).toBeNull();
+    // an unpaid web subscription beside a plan that a store grants
+    expect(said(stripe({ status: "past_due" }), ent({ provider: "apple", status: "active" }))).toBeNull();
+  });
+  it("every language says it in its own words", () => {
+    const dir = join(__dirname, "../messages");
+    const words = readdirSync(dir).map((file) => JSON.parse(readFileSync(join(dir, file), "utf8")).app.billing);
+    expect(words).toHaveLength(15);
+    for (const key of ["paymentFailed", "paymentBoughtAt", "paymentReturns", "noActivePlan"]) {
+      expect(words.every((w) => typeof w[key] === "string" && w[key] !== ""), key).toBe(true);
+      expect(new Set(words.map((w) => w[key])).size, key).toBeGreaterThanOrEqual(14); // the two Spanish files may agree
+    }
+    expect(words.every((w) => w.paymentBoughtAt.includes("{source}"))).toBe(true);
   });
 });
 

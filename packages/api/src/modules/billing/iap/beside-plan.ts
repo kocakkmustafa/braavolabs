@@ -23,6 +23,8 @@ export interface BesidePlan {
   unrecordedPlan: boolean;
   /** The store that may still collect a payment: the plan is off now and comes back with the money. */
   paymentRetry: "apple" | "google" | null;
+  /** The part of `paymentRetry` a store has reported (ended but renewing, or in grace). A row that only waits for its notice is not in it. */
+  paymentFailed: "apple" | "google" | null;
   /** Google goes on with this purchase, and charges for it, when its pause ends. */
   storePlanPaused: "google" | null;
   /** When the last of these two holds ends by itself, whatever the store does: the first day a new plan can be sold for sure. */
@@ -90,6 +92,7 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
   const over = (m: MobileRow) => !runs(m) && !renews(m);
   // Google moves the end of an unpaid purchase forward while it tries again.
   const retries = mobile.filter(m => renews(m) && (m.expiresAt <= now || unpaid(m)) && !refusesTestTeam(tenantId, m.storeEnvironment));
+  const failed = retries.find(m => m.status !== "active");
   const paused = mobile.filter(m => m.provider === "google" && m.status === "paused" && m.expiresAt.getTime() > now.getTime() - PAUSE_WINDOW_MS
     && !refusesTestTeam(tenantId, m.storeEnvironment));
   const holdEnds = [...retries.map(m => m.expiresAt.getTime() + RETRY_WINDOW_MS), ...paused.map(m => m.expiresAt.getTime() + PAUSE_WINDOW_MS)];
@@ -103,6 +106,7 @@ export async function besidePlan(tenantId: string, now = new Date()): Promise<Be
     unrecordedPlan: unnamed && !boughtAndOver,
     storePlanPaused: paused.length ? "google" : null,
     paymentRetry: (retries[0]?.provider as "apple" | "google" | undefined) ?? null,
+    paymentFailed: (failed?.provider as "apple" | "google" | undefined) ?? null,
     storeHoldEndsAt: holdEnds.length ? new Date(Math.max(...holdEnds)) : null,
     reviewsEnded: reviews.every(({ details }) => {
       const d = details as { subscriptionId?: unknown; reviewKind?: unknown } | null;
