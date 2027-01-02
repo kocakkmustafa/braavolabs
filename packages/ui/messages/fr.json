@@ -741,7 +741,8 @@
         "spent_so_far": "Dépensé en {days} jours ce mois-ci",
         "projected_to_eom": "Projection fin de mois : {amount} ({daily}/jour moy.)",
         "of_budget": "du budget (projection)",
-        "over_budget_warning": "Budget dépassé. Les approbations automatiques de dépenses sont bloquées jusqu'à ce que vous augmentiez le plafond ou qu'un nouveau mois commence.",
+        "over_budget_warning": "À ce rythme, les dépenses de ce mois dépasseront votre budget. Le budget n’arrête pas vos exécutions.",
+        "over_budget_limits_on": "À ce rythme, les dépenses de ce mois dépassent votre budget.",
         "monthly_budget_usd": "Budget mensuel (USD)",
         "save": "Enregistrer",
         "clear": "Effacer",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Autonomie",
-      "moneyNote": "L'argent nécessite toujours votre approbation — l'autonomie ne change que les pauses hors argent.",
+      "moneyNote": "Les actions qui dépensent de l’argent demandent votre approbation là où c’est pris en charge. L’utilisation de l’IA avec votre propre clé entraîne des frais sans demander.",
       "saved": "Autonomie réglée sur {level}",
       "saveFailed": "Impossible de mettre à jour l'autonomie",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Seuil de détection des boucles",
     "m4021017c235b": "5 échecs consécutifs",
     "m6774e7b32e15": "Seuil d'anomalie de coût",
-    "md2687779b5c7": "20 % du budget de l'exécution",
+    "md2687779b5c7": "Non actif",
     "m51e462c03da2": "Protection contre le spam",
     "m10bc771116e0": "3+ sans réponse = bloqué",
     "m7ae7fcaafb64": "Promotion automatique en mémoire",
