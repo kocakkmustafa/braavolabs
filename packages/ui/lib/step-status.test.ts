@@ -27,8 +27,15 @@ describe("an attempt that can be repeated", () => {
     for (const run of ["FAILED", "COMPLETED"]) expect(canRerun(old, { status: run, steps })).toBe(true);
     expect(canRerun(at("1", "FAILED"), { status: "RUNNING", steps })).toBe(false);
   });
-  it("another step, an older attempt and one that is over do not hold it", () => {
-    for (const s of [at("2", "RUNNING", { stepIndex: 1 }), at("2", "RUNNING", { name: "t" }), at("0", "PENDING"), at("2", "FAILED")]) {
+  it.each(["RUNNING", "PAUSED", "COMPLETED", "FAILED"])("not once a newer one is done, until that one is taken back (run %s)", run => {
+    for (const first of [old, at("1", "FAILED")]) {
+      expect(canRerun(first, { status: run, steps: [first, at("2", "COMPLETED")] })).toBe(false);
+      expect(canRerun(first, { status: run, steps: [first, at("2", "ROLLED_BACK")] })).toBe(true);
+      expect(canRerun(at("2", first.status), { status: run, steps: [at("1", "COMPLETED"), at("2", first.status)] })).toBe(true);
+    }
+  });
+  it("another step, an older attempt and one that failed do not hold it", () => {
+    for (const s of [at("2", "RUNNING", { stepIndex: 1 }), at("2", "RUNNING", { name: "t" }), at("0", "PENDING"), at("2", "COMPLETED", { stepIndex: 1 }), at("2", "COMPLETED", { name: "t" }), at("2", "FAILED")]) {
       expect(canRerun(old, { status: "RUNNING", steps: [old, s] })).toBe(true);
     }
   });
