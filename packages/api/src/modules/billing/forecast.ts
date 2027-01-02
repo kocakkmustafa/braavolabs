@@ -20,6 +20,7 @@
  */
 
 import { prisma, tenantTx } from "../../lib/db";
+import { parseDigestConfig } from "../digest/digest-limit";
 
 export interface SpendForecast {
   /** UTC month start (inclusive) — e.g. 2026-05-01T00:00:00Z. */
@@ -43,10 +44,16 @@ export interface SpendForecast {
    *
    *   under_budget   — projected ≤ 70% of budget
    *   nearing_budget — projected > 70% and ≤ 100%
-   *   over_budget    — projected > 100% (red banner, run gating active)
+   *   over_budget    — projected > 100% (red banner)
    *   no_budget      — `budgetUsd` is null (informational mode only)
    */
   status: "no_budget" | "under_budget" | "nearing_budget" | "over_budget";
+  /**
+   * Whether a spending limit can stop calls or runs of this tenant: PROVIDER_SPEND_CAP checks every model call against
+   * the limits, RUN_BUDGET_SOURCE checks them before each step and paid tool of a run, and a scheduled digest is skipped
+   * at a used-up limit whatever the two say (digest/digest-limit.ts).
+   */
+  limitsStopCalls: boolean;
   /**
    * Last 14 days as [{date, costUsd}] for the sparkline. ISO date
    * strings (YYYY-MM-DD) so the UI can plot without re-parsing dates.
@@ -99,7 +106,8 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   const startIso = start.toISOString();
   const endIso = end.toISOString();
   const sparklineFromIso = sparklineFrom.toISOString();
-  const { monthAgg, windowAgg, dayRows, toolRows, tenant } = await tenantTx(async (tx) => {
+  const switchedOn = process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_BUDGET_SOURCE === "true";
+  const { monthAgg, windowAgg, dayRows, toolRows, tenant, marked } = await tenantTx(async (tx) => {
     const monthAgg = await tx.run.aggregate({
       where: { ...runScope, createdAt: { gte: start, lt: end } },
       _sum: { costUsd: true },
@@ -147,7 +155,12 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
       where: { id: tenantId },
       select: { monthlyBudgetUsd: true },
     });
-    return { monthAgg, windowAgg, dayRows, toolRows, tenant };
+    // Pipelines with a digest key that is not false; which of them are digests, the parser below says.
+    const marked = switchedOn ? [] : await tx.pipeline.findMany({
+      where: { company: { tenantId }, config: { path: ["digest"], not: false } },
+      select: { config: true },
+    });
+    return { monthAgg, windowAgg, dayRows, toolRows, tenant, marked };
   });
 
   const currentSpendUsd = Number(monthAgg._sum.costUsd ?? 0);
@@ -205,20 +218,8 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
     daysRemaining,
     budgetUsd,
     status,
+    limitsStopCalls: switchedOn || marked.some((p) => !!parseDigestConfig(p.config)),
     sparkline,
     topToolsByCost,
   };
-}
-
-/**
- * Hard gate consulted by the spend-approval flow. Returns true when
- * the tenant has a budget set AND projected spend exceeds it AND the
- * new approval would push us further over. The runner calls this
- * before granting auto-approval (it's only used as a deny path; the
- * tenant can still manually approve via the dashboard when they want
- * to override).
- */
-export async function isOverBudget(tenantId: string): Promise<boolean> {
-  const forecast = await computeSpendForecast(tenantId);
-  return forecast.status === "over_budget";
 }

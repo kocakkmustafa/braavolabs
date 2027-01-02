@@ -741,7 +741,8 @@
         "spent_so_far": "Spent across {days} days this month",
         "projected_to_eom": "Projected end-of-month: {amount} ({daily}/day avg)",
         "of_budget": "of budget projected",
-        "over_budget_warning": "Over budget. Spend-approval auto-grants are blocked until you raise the cap or new month begins.",
+        "over_budget_warning": "At this pace, this month's spending will go over your budget. The budget does not stop your runs.",
+        "over_budget_limits_on": "At this pace, this month's spending goes over your budget.",
         "monthly_budget_usd": "Monthly budget (USD)",
         "save": "Save",
         "clear": "Clear",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Autonomy",
-      "moneyNote": "Money always needs your approval — autonomy only changes non-money pauses.",
+      "moneyNote": "Actions that spend money ask for your approval where supported. AI use with your own key incurs charges without asking.",
       "saved": "Autonomy set to {level}",
       "saveFailed": "Couldn't update autonomy",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Loop Detection Threshold",
     "m4021017c235b": "5 consecutive failures",
     "m6774e7b32e15": "Cost Anomaly Threshold",
-    "md2687779b5c7": "20% of run budget",
+    "md2687779b5c7": "Not active",
     "m51e462c03da2": "Spam Protection",
     "m10bc771116e0": "3+ unanswered = blocked",
     "m7ae7fcaafb64": "Memory Auto-Promote",

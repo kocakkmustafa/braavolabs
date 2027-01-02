@@ -741,7 +741,8 @@
         "spent_so_far": "Pengeluaran selama {days} hari bulan ini",
         "projected_to_eom": "Proyeksi akhir bulan: {amount} (rata-rata {daily}/hari)",
         "of_budget": "dari anggaran (proyeksi)",
-        "over_budget_warning": "Melebihi anggaran. Persetujuan pengeluaran otomatis diblokir sampai batas dinaikkan atau bulan baru dimulai.",
+        "over_budget_warning": "Dengan laju ini, pengeluaran bulan ini akan melebihi anggaran Anda. Anggaran tidak menghentikan eksekusi Anda.",
+        "over_budget_limits_on": "Dengan laju ini, pengeluaran bulan ini melebihi anggaran Anda.",
         "monthly_budget_usd": "Anggaran bulanan (USD)",
         "save": "Simpan",
         "clear": "Hapus",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Otonomi",
-      "moneyNote": "Uang selalu memerlukan persetujuan Anda — otonomi hanya mengubah jeda yang tidak terkait uang.",
+      "moneyNote": "Tindakan yang mengeluarkan uang meminta persetujuan Anda jika didukung. Penggunaan AI dengan kunci Anda sendiri menimbulkan biaya tanpa bertanya.",
       "saved": "Otonomi diatur ke {level}",
       "saveFailed": "Tidak dapat memperbarui otonomi",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Ambang deteksi perulangan",
     "m4021017c235b": "5 kegagalan berturut-turut",
     "m6774e7b32e15": "Ambang anomali biaya",
-    "md2687779b5c7": "20% anggaran eksekusi",
+    "md2687779b5c7": "Tidak aktif",
     "m51e462c03da2": "Perlindungan spam",
     "m10bc771116e0": "3+ tanpa jawaban = diblokir",
     "m7ae7fcaafb64": "Promosi otomatis memori",
