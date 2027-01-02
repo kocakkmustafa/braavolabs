@@ -12,10 +12,11 @@ export function shownStepStatus(step: string, run: string | undefined): string {
 
 type Attempt = { id: string; name: string; stepIndex: number; status: string; createdAt?: string | null };
 
-/** Can this attempt be repeated? Not beside a newer one that waits or works in a run that is going: the run goes on with that one. */
+/** Can this attempt be repeated? Not in a cancelled run, which is over for good, and not beside a newer one that waits or works in a run that is going: the run goes on with that one. */
 export function canRerun(step: Attempt, run: { status: string; steps: Attempt[] }): boolean {
   if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") return false;
-  if (ENDED.includes(run.status.toUpperCase())) return true;
+  const of = run.status.toUpperCase();
+  if (ENDED.includes(of)) return of !== "CANCELLED";
   return !run.steps.some((s) => s.id !== step.id && s.stepIndex === step.stepIndex && s.name === step.name && ["PENDING", "RUNNING"].includes(s.status)
     && !(s.createdAt && step.createdAt && s.createdAt < step.createdAt));
 }

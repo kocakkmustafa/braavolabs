@@ -32,6 +32,9 @@ describe("an attempt that can be repeated", () => {
       expect(canRerun(old, { status: "RUNNING", steps: [old, s] })).toBe(true);
     }
   });
+  it("none in a cancelled run", () => {
+    expect(canRerun(old, { status: "CANCELLED", steps: [old] })).toBe(false);
+  });
   it("only one that failed or was taken back", () => {
     for (const s of ["PENDING", "RUNNING", "COMPLETED", "CANCELLED"]) expect(canRerun(at("1", s), { status: "FAILED", steps: [] })).toBe(false);
   });
