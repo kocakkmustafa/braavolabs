@@ -390,6 +390,10 @@ export const MAX_WORK_STEPS = 100;
 export const MAX_WORK_AGENTS = 50;
 export const MAX_WORK_TOOLS = 200;
 export const MAX_WORK_CARDS = 50;
+export const MAX_WORK_CALLS = 500;
+export const MAX_WORK_LIMITS = 20;
+/** A yes is used within this time after its decision, by the server's clock, as the existing approvals are. */
+export const CARD_USE_MS = 1_800_000;
 export const MAX_INSTRUCTIONS_LEN = 20_000;
 export const MAX_INPUT_LEN = 200_000;
 
@@ -411,13 +415,15 @@ const OWNER_RULE = "Every scope except the account names its owner";
 
 export const WorkStopSchema = z.object({
   reason: z.literal(LIMIT_REACHED),
+  /** A new one for every stop, so that an answer to an earlier stop never counts for this one. */
+  stopId: ContractId,
   limit: z.enum(LIMIT_KINDS),
   ...owned,
   limitValue: Count.nullable(),
   /** May be below `limitValue`: a call that could pass the limit is not started. money and null: a price is not known. */
   used: Count.nullable(),
   kept: z.object({
-    /** Where the work goes on. null: nothing to go on from, it can only be started anew. */
+    /** The saved point. null: none, the work goes on after its finished steps, and without those from its beginning. */
     checkpointId: ContractId.nullable(),
     finishedSteps: Count,
     finishedTurns: Count,
@@ -444,14 +450,14 @@ export type StoppedWork = z.infer<typeof StoppedWorkSchema>;
 // What a person says about work, and what they are told.
 const WorkTarget = z.object({ kind: z.enum(["run", "step", "chat"]), id: ContractId });
 /**
- * Go on from a checkpoint. It names the limit it answers and the value the person saw, and raises that one limit or none.
+ * Go on after a limit. It names the stop and the limit it answers and the value the person saw, and raises that one limit or none.
  * Only a money limit is raised. `newLimit` null: the same allowance again, or for money the room there is by now.
  */
 export const ContinueCommandSchema = z.object({
   type: z.literal("continue"),
   commandId: CommandId,
   target: WorkTarget,
-  checkpointId: ContractId,
+  stopId: ContractId,
   limit: z.enum(LIMIT_KINDS),
   ...owned,
   seenLimit: Count.nullable(),
@@ -461,6 +467,8 @@ export const ContinueCommandSchema = z.object({
   .refine(c => c.limit !== "money" || c.seenLimit !== null, "A money limit is known")
   .refine(c => c.newLimit === null || (c.limit === "money" && c.seenLimit !== null && c.newLimit > c.seenLimit), "Only a money limit is raised, and only above what the person saw");
 export type ContinueCommand = z.infer<typeof ContinueCommandSchema>;
+/** A person lets a paused run go on. `pauseId` names the pause they saw: a later pause, a limit or an end is not lifted by it. */
+export const GoOnCommandSchema = z.object({ type: z.literal("go-on"), commandId: CommandId, runId: ContractId, pauseId: ContractId });
 /** A person looked and says how an outside call with an unknown end went. This frees the run. */
 export const ResolveCallCommandSchema = z.object({
   type: z.literal("resolve-call"),
@@ -470,10 +478,10 @@ export const ResolveCallCommandSchema = z.object({
   /** happened: it is not done again. did-not-happen: it may be done again. */
   answer: z.enum(["happened", "did-not-happen"]),
 });
-export const WorkCommandSchema = z.discriminatedUnion("type", [ContinueCommandSchema, ResolveCallCommandSchema]);
+export const WorkCommandSchema = z.discriminatedUnion("type", [ContinueCommandSchema, GoOnCommandSchema, ResolveCallCommandSchema]);
 export type WorkCommand = z.infer<typeof WorkCommandSchema>;
 
-/** LOCAL session → companion: work of this session stopped at a limit, or (`stop` null) goes on again. */
+/** LOCAL session → companion: work of this session stopped at a limit, or (`stop` null) the stop is over: it goes on or was ended, as its state says. */
 export const WorkStopEventSchema = z.object({ type: z.literal("work-stop"), target: WorkTarget, stop: WorkStopSchema.nullable() });
 /** The older part of a conversation is now given to the model as a summary. Nothing was deleted. */
 export const WorkSummarisedEventSchema = z.object({
@@ -485,7 +493,7 @@ export const WorkSummarisedEventSchema = z.object({
   at: Instant,
 });
 export const WORK_ANSWERS = ["accepted", "not-newest", "limit-changed", "no-room", "not-allowed", "refused"] as const;
-/** The answer to a `continue` or `resolve-call`. */
+/** The answer to a `continue`, `go-on` or `resolve-call`. */
 export const WorkAnswerEventSchema = z.object({
   type: z.literal("work-answer"),
   commandId: CommandId,
@@ -525,8 +533,11 @@ export const SessionRecordSchema = z.object({
   model: ModelName.nullable(),
   state: z.enum(SESSION_RECORD_STATES),
   stop: WorkStopSchema.nullable(),
+  /** Set while a person lets the run rest, a new one for every pause. */
+  pauseId: ContractId.nullable(),
   updatedAt: Instant,
-}).refine(s => s.stop === null || s.state !== "running", "Stopped work is not running")
+}).refine(s => s.pauseId === null || (s.kind === "run" && s.state === "waiting" && s.stop === null), "Only a run rests, and not at a limit")
+  .refine(s => s.stop === null || s.state !== "running", "Stopped work is not running")
   .refine(s => (s.kind === "run") === (s.runId !== null), "A run session, and only that, names its run");
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 
@@ -618,13 +629,16 @@ export const RunStepSchema = z.object({
 
 export const RUN_CALL_KINDS = ["model", "tool"] as const;
 export const RUN_CALL_STATES = ["started", "succeeded", "failed", "unknown"] as const;
-/** What may follow for one `callId`. A tool without cost and outside effect may begin with its end. */
+/** What may follow for one `callId`. A call without cost and outside effect may begin with its end. */
 export const RUN_CALL_NEXT = {
   none: ["started", "succeeded", "failed"],
   started: ["succeeded", "failed", "unknown"],
   succeeded: [],
   failed: [],
   unknown: ["succeeded", "failed"],
+  // What a person said with `resolve-call`. A late end may only agree with it.
+  happened: ["succeeded"],
+  "did-not-happen": ["failed"],
 } as const;
 /** One model or tool call, without its input and output: they stay on the computer. Each state is a message of its own. */
 export const RunCallSchema = z.object({
@@ -635,12 +649,17 @@ export const RunCallSchema = z.object({
   /** The tool, or `PROVIDER/model`. */
   name: CallName,
   state: z.enum(RUN_CALL_STATES),
+  /** It changes something outside this computer's own work, so it is never repeated by itself. Never a model call. */
+  outside: z.boolean(),
+  /** Exactly this action, in the form of a card. Needed when it is `outside` or a card allowed it. */
+  actionHash: ActionHash.nullable(),
   /** The most it can cost, in millionths of a US dollar. It counts as used until the call is settled. 0: free. null: not known. */
   maxMicros: Count.nullable(),
   /** The card whose yes allowed it. null: it needed none. */
   cardId: RandomId.nullable(),
   at: Instant,
-});
+}).refine(c => c.kind === "tool" || !c.outside, "A model call changes nothing outside")
+  .refine(c => c.actionHash !== null || (!c.outside && c.cardId === null), "An action outside, or one a card allowed, is named");
 
 /**
  * provider: from the usage the provider reported. worst-case: the call was cut, its highest possible cost.
@@ -691,8 +710,8 @@ export const RunCardCloseSchema = z.object({
 
 export const RUN_END_OUTCOMES = ["completed", "failed", "cancelled", "stopped", "paused", "handed-back", "unknown"] as const;
 /**
- * The computer is done with the claim. paused: the person lets it rest. handed-back: every outside call has a known end, the
- * run may be offered again. unknown: an outside call may have happened; a person says how it went (`resolve-call`).
+ * The computer is done with the claim. paused: the person lets it rest. handed-back: the run may be
+ * offered again. unknown: an outside call may have happened; a person says how it went (`resolve-call`).
  */
 export const RunEndSchema = z.object({
   type: z.literal("run-end"),
@@ -733,13 +752,17 @@ export const RunClaimedSchema = z.object({
   leaseMs: Positive.max(MAX_LEASE_MS),
   /** The limit that leaves the least room now, `usedMicros` with every open call at its most. null: no money limit. */
   budget: z.object({ ...owned, limitMicros: Count, usedMicros: Count }).refine(namesOwner, OWNER_RULE).nullable(),
+  /** Every other limit of the run and its steps, with what is used of it. */
+  limits: z.array(z.object({ limit: z.enum(LIMIT_KINDS).exclude(["money"]), scope: z.enum(["step", "run"]), ownerId: ContractId, limitValue: Count, used: Count })).max(MAX_WORK_LIMITS),
   /** Binding, whatever the offer said. null: from the beginning. */
   goesOnFrom: z.object({
     /** Always a point this computer or the server holds. null: only whole steps are finished. */
     checkpointId: ContractId.nullable(),
     finishedSteps: z.array(StepRef).max(MAX_WORK_STEPS),
-  }).refine(g => g.checkpointId !== null || g.finishedSteps.length > 0, "Nothing to go on from is null").nullable(),
-  /** Cards of this run that are open, or answered and not used yet. */
+    /** Calls outside that happened in steps which are not finished. The same action in the same step is not done again. */
+    doneCalls: z.array(z.object({ callId: RandomId, stepId: ContractId, actionHash: ActionHash })).max(MAX_WORK_CALLS),
+  }).refine(g => g.checkpointId !== null || g.finishedSteps.length + g.doneCalls.length > 0, "Nothing to go on from is null").nullable(),
+  /** Cards of this run that are open, or decided and still usable. */
   cards: z.array(z.object({ cardId: RandomId, stepId: ContractId, actionHash: ActionHash.nullable() })).max(MAX_WORK_CARDS),
   /** What the run has to do, word for word: never redacted, never buffered for or sent to another device. */
   work: z.object({
@@ -747,7 +770,8 @@ export const RunClaimedSchema = z.object({
     input: z.string().min(1).max(MAX_INPUT_LEN).nullable(),
     /** In their order. Steps with the same `group` may run side by side. */
     steps: z.array(z.object({
-      stepId: ContractId, name: freeText(120), group: Count, agentId: ContractId, task: z.string().max(MAX_INSTRUCTIONS_LEN),
+      /** `attempt`: the number its next attempt has. Lower ones are used up, also by a claim that was lost. */
+      stepId: ContractId, attempt: Positive, name: freeText(120), group: Count, agentId: ContractId, task: z.string().max(MAX_INSTRUCTIONS_LEN),
     })).min(1).max(MAX_WORK_STEPS),
     agents: z.array(z.object({
       id: ContractId, name: freeText(80), role: freeText(80), instructions: z.string().max(MAX_INSTRUCTIONS_LEN),
@@ -765,11 +789,12 @@ export const RunAckSchema = z.object({
 /**
  * refused: also for a run or computer that does not exist or belongs to somebody else, without saying which.
  * taken: another computer of the same person holds it. other-computer: the point to go on from lies on another one.
- * unknown-call: a person first has to say how an outside call went. stale-claim: the claim is over. stopped: the person
- * stopped the run. out-of-order: an earlier message is missing. conflict: this id was taken with other content, or this
+ * unknown-call: a person first has to say how an outside call went. limit, paused: the run rests until a person answers
+ * (`continue`, `go-on`). ended: it is over for good. stale-claim: the claim is over. stopped: a `run-stop` was sent, nothing
+ * new starts. no-approval: the card does not allow this call, or not any more. no-room: the call could pass a money limit. out-of-order: an earlier message is missing. conflict: this id was taken with other content, or this
  * state cannot follow the last one (work-contract.md, "Once").
  */
-export const RUN_REFUSALS = ["refused", "taken", "other-computer", "unknown-call", "stale-claim", "stopped", "out-of-order", "conflict"] as const;
+export const RUN_REFUSALS = ["refused", "taken", "other-computer", "unknown-call", "limit", "paused", "ended", "stale-claim", "stopped", "no-approval", "no-room", "out-of-order", "conflict"] as const;
 export const RunRefusedSchema = z.object({
   type: z.literal("run-refused"),
   ...message,
@@ -779,7 +804,7 @@ export const RunRefusedSchema = z.object({
 }).refine(r => (r.reason === "out-of-order") === (r.expectedSequence !== null), "A gap, and only that, names the missing message");
 
 export const CARD_DECISIONS = ["approved", "rejected", "answered", "withdrawn"] as const;
-/** withdrawn: nobody decided and the card is closed, for example because the run was stopped. */
+/** withdrawn: the card is closed without a usable decision: the run ended, or a yes was not used in time. */
 export const RunDecisionSchema = z.object({
   type: z.literal("run-decision"),
   ...claimed,

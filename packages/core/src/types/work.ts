@@ -12,6 +12,8 @@ export type LimitScope = (typeof LIMIT_SCOPES)[number];
 /** Stands beside the state of a run, step or chat. Never a state of its own. */
 export interface WorkStop {
   reason: "limit-reached";
+  /** A new one for every stop. An answer names it. */
+  stopId: string;
   limit: LimitKind;
   scope: LimitScope;
   /** The step, run, chat, agent, project or company. null: the account. */
@@ -20,7 +22,7 @@ export interface WorkStop {
   limitValue: number | null;
   used: number | null;
   kept: {
-    /** null: it cannot go on, only start anew. */
+    /** null: no saved point. It goes on after its finished steps, without those from its beginning. */
     checkpointId: string | null;
     finishedSteps: number;
     finishedTurns: number;
@@ -56,6 +58,8 @@ export interface SessionRecord {
   model: string | null;
   state: (typeof SESSION_RECORD_STATES)[number];
   stop: WorkStop | null;
+  /** Set while a person lets the run rest. */
+  pauseId: string | null;
   updatedAt: string;
 }
 

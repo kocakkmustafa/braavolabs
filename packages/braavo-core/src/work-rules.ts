@@ -8,34 +8,50 @@ import * as p from "./relay-protocol";
 
 type Refusal = (typeof RUN_REFUSALS)[number];
 
-// ---- claim --------------------------------------------------------------------------------------------------
+// ---- the run and its claim ------------------------------------------------------------------------------------
+/** offered: may be claimed. limit, paused: rests until a person answers. ended: over for good. */
+export type RunState = "offered" | "claimed" | "limit" | "paused" | "ended";
+export type StopMode = (typeof p.RUN_STOP_MODES)[number];
+
+/**
+ * The state after a claim is over, by its `run-end` or (`lease-over`) without one. `asked`: the strongest `run-stop` of
+ * this claim. What a person asked for also holds when the computer never answered.
+ */
+export function afterClaim(how: (typeof p.RUN_END_OUTCOMES)[number] | "lease-over", asked: StopMode | null): Exclude<RunState, "claimed"> {
+  if (asked === "end" || how === "completed" || how === "failed" || how === "cancelled") return "ended";
+  if (how === "stopped") return "limit";
+  return how === "paused" || asked === "pause" ? "paused" : "offered";
+}
+
 export interface RunNow {
-  /** The claim that holds the run, if its lease lasts. */
-  holder: { computerId: string } | null;
-  stopped: boolean;
-  /** An outside call without a known end. */
+  state: RunState;
+  /** A call outside without a known end, or with `unknown`, that no person resolved. Model calls never count. */
   unknownCall: boolean;
+  /** The one computer chosen for it. null: any of the person's computers. */
+  computerId: string | null;
   /** The newest point and the only computer that has it; `computerId` null: the server has it. */
   checkpoint: { checkpointId: string; computerId: string | null } | null;
   finishedSteps: { stepId: string; attempt: number }[];
+  doneCalls: { callId: string; stepId: string; actionHash: string }[];
 }
-export type ClaimAnswer =
-  | { answer: "claimed"; goesOnFrom: { checkpointId: string | null; finishedSteps: RunNow["finishedSteps"] } | null }
-  | { answer: Refusal };
+type From = { checkpointId: string | null } & Pick<RunNow, "finishedSteps" | "doneCalls">;
+export type ClaimAnswer = { answer: "claimed"; goesOnFrom: From | null } | { answer: Refusal };
 
 /** A new claim. The answer never depends on the offer the computer read. */
 export function decideClaim(run: RunNow, computerId: string): ClaimAnswer {
-  if (run.stopped) return { answer: "stopped" };
-  if (run.holder) return { answer: "taken" };
+  if (run.state === "claimed") return { answer: "taken" };
+  if (run.state !== "offered") return { answer: run.state };
   if (run.unknownCall) return { answer: "unknown-call" };
-  const point = run.checkpoint;
-  if (point && point.computerId !== null && point.computerId !== computerId) return { answer: "other-computer" };
-  if (!point && run.finishedSteps.length === 0) return { answer: "claimed", goesOnFrom: null };
-  return { answer: "claimed", goesOnFrom: { checkpointId: point?.checkpointId ?? null, finishedSteps: run.finishedSteps } };
+  const { checkpoint: point, finishedSteps, doneCalls } = run;
+  for (const only of [run.computerId, point?.computerId ?? null]) {
+    if (only !== null && only !== computerId) return { answer: "other-computer" };
+  }
+  const nothing = !point && finishedSteps.length + doneCalls.length === 0;
+  return { answer: "claimed", goesOnFrom: nothing ? null : { checkpointId: point?.checkpointId ?? null, finishedSteps, doneCalls } };
 }
 
 // ---- messages of a claim --------------------------------------------------------------------------------------
-/** live; stopping: `run-stop` was sent; over: the lease ran out, or the claim or the run has ended. */
+/** live; stopping: `run-stop` was sent, whatever its mode; over: the lease ran out, or the claim or the run has ended. */
 export type ClaimState = "live" | "stopping" | "over";
 /** The part of a message that decides whether it is still taken. */
 export type Spoken = { type: Exclude<ComputerMessage["type"], "run-claim">; state?: string };
@@ -50,15 +66,58 @@ export function decideMessage(claim: ClaimState, msg: Spoken): "ack" | "stopped"
   return startsNew ? "stopped" : "ack";
 }
 
-/** A message with a new `messageId`; `last` is the sequence of the last one that was answered, 0 before the first. */
+/** A message without a stored answer; `last` is the sequence of the last stored one, 0 before the first. `out-of-order` is never stored. */
 export function decideOrder(last: number, sequence: number): "ack" | "out-of-order" | "conflict" {
   return sequence === last + 1 ? "ack" : sequence > last ? "out-of-order" : "conflict";
 }
 
-/** Whether `state` may follow `last` (`none`: nothing was said) for one step attempt or one call. */
+/** Whether `state` may follow `last` (`none`: nothing was said; for a call also what a person said) for one step attempt or one call. */
 export function mayFollow(what: "step" | "call", last: string, state: string): boolean {
   const table: Record<string, readonly string[]> = what === "step" ? p.RUN_STEP_NEXT : p.RUN_CALL_NEXT;
   return Object.hasOwn(table, last) && table[last].includes(state);
+}
+
+// ---- the start of a call --------------------------------------------------------------------------------------
+type Call = Extract<ComputerMessage, { type: "run-call" }>;
+export interface CardNow {
+  stepId: string;
+  actionHash: string | null;
+  kind: string;
+  amountMicros: number | null;
+  /** open, a decision, or how the computer closed it. */
+  state: "open" | (typeof p.CARD_DECISIONS)[number] | "decided-here" | "not-needed";
+  /** Another call has used it. */
+  used: boolean;
+  /** Since the decision, by the server's clock. null: no time is known. */
+  decidedAgoMs: number | null;
+  /** The person who decided may still do so. */
+  deciderStands: boolean;
+}
+
+/** Whether a card allows this call now. The yes is used up together with the taken `started`. */
+export function cardAllows(card: CardNow, call: Pick<Call, "stepId" | "actionHash" | "maxMicros">): boolean {
+  if (card.used || card.actionHash === null || card.actionHash !== call.actionHash || card.stepId !== call.stepId) return false;
+  if (card.state !== "approved" && card.state !== "decided-here") return false;
+  if (card.kind === "spend" && card.amountMicros !== null && (call.maxMicros === null || call.maxMicros > card.amountMicros)) return false;
+  if (card.kind !== "spend" && call.maxMicros !== 0) return false;
+  return card.deciderStands && card.decidedAgoMs !== null && card.decidedAgoMs >= 0 && card.decidedAgoMs < p.CARD_USE_MS;
+}
+
+/**
+ * `started`, before the call is sent out. `card` null: the message names none, or none of this run. `roomMicros`: what the
+ * money limits over the run leave now, every open call at its most; null: there is no money limit.
+ */
+export function decideStart(call: Pick<Call, "stepId" | "outside" | "actionHash" | "maxMicros" | "cardId">, card: CardNow | null, roomMicros: number | null): "ack" | "no-approval" | "no-room" {
+  // An action outside that costs money always has its card.
+  if (call.cardId === null && call.outside && call.maxMicros !== 0) return "no-approval";
+  if (call.cardId !== null && (card === null || !cardAllows(card, call))) return "no-approval";
+  if (roomMicros !== null && call.maxMicros !== 0 && (call.maxMicros === null || call.maxMicros > roomMicros)) return "no-room";
+  return "ack";
+}
+
+/** What a call counts as used while it has no settlement. null: not known. */
+export function countsAsUsed(maxMicros: number | null, resolved: "happened" | "did-not-happen" | null): number | null {
+  return resolved === "did-not-happen" ? 0 : maxMicros;
 }
 
 // ---- money ----------------------------------------------------------------------------------------------------
@@ -67,10 +126,11 @@ export type Booking = Pick<Settle, "stepId" | "attempt" | "cardId" | "model" | "
 const SAME: readonly (keyof Booking)[] = ["stepId", "attempt", "cardId", "model", "inputTokens", "outputTokens", "costMicros", "basis"];
 
 /**
- * A settlement for a `callId`. correct: the real cost arrived later; it is written as a new line, the old one stays.
+ * A settlement for a `callId`. `call`: its `run-call`; without one the money is booked all the same and shown. correct: the real cost arrived later; it is written as a new line, the old one stays.
  * Only an unknown cost becomes known, and only a highest possible cost becomes the provider's.
  */
-export function decideSettle(booked: Booking | null, next: Booking): "book" | "duplicate" | "correct" | "conflict" {
+export function decideSettle(call: Pick<Call, "stepId" | "attempt" | "cardId"> | null, booked: Booking | null, next: Booking): "book" | "duplicate" | "correct" | "conflict" {
+  if (call && (call.stepId !== next.stepId || call.attempt !== next.attempt || call.cardId !== next.cardId)) return "conflict";
   if (!booked) return "book";
   if (SAME.every(key => booked[key] === next[key])) return "duplicate";
   if (booked.stepId !== next.stepId || booked.attempt !== next.attempt || booked.cardId !== next.cardId || booked.model !== next.model) return "conflict";
@@ -86,10 +146,10 @@ export function mayDecide(card: { kind: string; hidden: boolean; open: boolean }
   return decision === "rejected" || (card.kind !== "question" && !card.hidden);
 }
 
-// ---- continue -------------------------------------------------------------------------------------------------
+// ---- going on -------------------------------------------------------------------------------------------------
 export interface StoppedNow {
   /** null: the work is not stopped. */
-  stop: Pick<WorkStop, "limit" | "scope" | "ownerId" | "kept"> | null;
+  stop: Pick<WorkStop, "stopId" | "limit" | "scope" | "ownerId"> | null;
   /** The value of that limit now and what is used of it now. null: not known. */
   limitNow: number | null;
   usedNow: number | null;
@@ -98,10 +158,10 @@ export interface StoppedNow {
 }
 export type ContinueAnswer = { result: (typeof WORK_ANSWERS)[number]; limitNow: number | null; raise: { scope: string; ownerId: string | null; to: number } | null };
 
-export function decideContinue(now: StoppedNow, c: Pick<ContinueCommand, "checkpointId" | "limit" | "scope" | "ownerId" | "seenLimit" | "newLimit">): ContinueAnswer {
+export function decideContinue(now: StoppedNow, c: Pick<ContinueCommand, "stopId" | "limit" | "scope" | "ownerId" | "seenLimit" | "newLimit">): ContinueAnswer {
   const say = (result: ContinueAnswer["result"], limitNow: number | null = null): ContinueAnswer => ({ result, limitNow, raise: null });
   const { stop } = now;
-  if (!stop || stop.kept.checkpointId !== c.checkpointId || stop.limit !== c.limit || stop.scope !== c.scope || stop.ownerId !== c.ownerId) return say("not-newest");
+  if (!stop || stop.stopId !== c.stopId || stop.limit !== c.limit || stop.scope !== c.scope || stop.ownerId !== c.ownerId) return say("not-newest");
   if (c.limit !== "money") return say("accepted");
   if (c.newLimit !== null && !now.mayRaise) return say("not-allowed");
   // The limit was taken away meanwhile: there is room, but nothing left to raise.
@@ -109,4 +169,14 @@ export function decideContinue(now: StoppedNow, c: Pick<ContinueCommand, "checkp
   if (c.newLimit !== null && now.limitNow !== c.seenLimit) return say("limit-changed", now.limitNow);
   if (now.usedNow === null || (c.newLimit ?? now.limitNow) <= now.usedNow) return say("no-room");
   return { result: "accepted", limitNow: null, raise: c.newLimit === null ? null : { scope: c.scope, ownerId: c.ownerId, to: c.newLimit } };
+}
+
+/** `go-on`: lifts the one pause the person saw, never a limit, a later pause or an end. */
+export function decideGoOn(now: { state: RunState; pauseId: string | null }, pauseId: string): "accepted" | "not-newest" {
+  return now.state === "paused" && now.pauseId === pauseId ? "accepted" : "not-newest";
+}
+
+/** `resolve-call`: only for a call outside that has no known end and that no living claim works on. */
+export function decideResolve(call: { outside: boolean; last: string }, claim: ClaimState): "accepted" | "not-newest" {
+  return call.outside && (call.last === "unknown" || (call.last === "started" && claim === "over")) ? "accepted" : "not-newest";
 }
