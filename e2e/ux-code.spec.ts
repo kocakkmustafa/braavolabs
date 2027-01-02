@@ -125,7 +125,7 @@ for (const { vp, size, scheme } of COMBOS) {
       await expect(card.getByTestId("code-file").first()).toContainText("+12");
       await expect(card.getByTestId("code-file").first()).toContainText("−4");
       await expect(card.getByTestId("code-totals")).toHaveText("Toplam: +16 −5");
-      await expect(card.getByTestId("code-tests")).toContainText("41 geçti · 0 kaldı");
+      await expect(card.getByTestId("code-tests")).toContainText("41 geçti · 0 başarısız");
       await expect(card.getByTestId("code-tests-ok")).toBeVisible();
       await expect(card.getByRole("button")).toHaveCount(0); // Kabul et / Reddet yok
       await expect(card).not.toContainText(/Kabul|Reddet|yakında/i);
@@ -155,7 +155,7 @@ test.describe("bayrak AÇIK: kısmi, hata, kayıt yok, onay bekliyor", () => {
     await expect(card.getByTestId("code-partial")).toBeVisible();
     await expect(card.getByTestId("code-file").nth(1)).toContainText("Bilinmiyor Bilinmiyor");
     await expect(card.getByTestId("code-more")).toHaveText("+3 dosya daha");
-    await expect(card.getByTestId("code-tests")).toContainText("38 geçti · 3 kaldı · 2 atlandı");
+    await expect(card.getByTestId("code-tests")).toContainText("38 geçti · 3 başarısız · 2 atlandı");
     await expect(card.getByTestId("code-tests-unverified")).toContainText("Doğrulanmadı");
     await expect(card.getByTestId("code-tests-runs")).toHaveText("3 test koşusu");
     if (SHOTS) await snap(page, join(SHOTS, "02-kismi-mobil-390-dark.png"));

@@ -6,7 +6,7 @@ import { mountScreen, PIPELINE, PLAN_HASH, quoteOf, refusal } from "./harness";
 const TITLE = "Confirm this run's cost limit";
 const APPROVE = "Approve up to USD 1,234.50 and start";
 const MESSAGE = "Prepare the weekly sales report";
-const pipeline = { id: PIPELINE, name: "Weekly", enabled: true, status: "active", steps: [], runs: [], companyId: "co-1" };
+const pipeline = { id: PIPELINE, name: "Weekly", enabled: true, status: "active", steps: [{ name: "Collect", agentRole: "writer", order: 1 }], runs: [], companyId: "co-1" };
 const company = { id: "co-1", name: "Acme", status: "ACTIVE", agents: [], pipelines: [pipeline] };
 const card = {
   title: "Report",
@@ -21,6 +21,7 @@ const get = (call: { path: string }) => {
   if (call.path === "/companies/co-1") return company;
   if (call.path === `/pipelines/${PIPELINE}`) return pipeline;
   if (call.path === "/pipelines") return [pipeline];
+  if (call.path.startsWith("/dashboard/runs")) return { runs: [], total: 0 };
   return [];
 };
 type Screen = ReturnType<typeof mountScreen>;
@@ -52,6 +53,7 @@ const surfaces: Surface[] = [
     open: (h: Screen) => h.press("Pipelines"),
     plan: false,
   },
+  { name: "first run", file: "components/start/FirstRun.tsx", params: {}, run: "Start the first run", open: async () => {}, plan: false },
   {
     name: "plan card, intent bar",
     file: "components/start/StartIntent.tsx",
@@ -205,7 +207,7 @@ describe.each(surfaces)("$name", ({ file, params, run, open, plan }) => {
     const before = h.text();
     await h.press(APPROVE);
     expect(h.starts()).toHaveLength(2);
-    if (plan) expect(h.all((n) => n.props.role === "alert" && h.textOf(n).trim() !== "")).not.toHaveLength(0);
+    if (plan || file === "components/start/FirstRun.tsx") expect(h.all((n) => n.props.role === "alert" && h.textOf(n).trim() !== "")).not.toHaveLength(0);
     else if (file === "app/pipelines/[id]/page.tsx") {
       const error = h.all((n) => n.type === "p" && n.props.style?.color === "var(--color-error)").map(h.textOf);
       expect(error).toHaveLength(1);

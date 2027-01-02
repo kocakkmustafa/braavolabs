@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { api } from "../../lib/api";
+import FirstRun from "../../components/start/FirstRun";
 import { onboardingDescription, saveOnboardingHandoff } from "../../lib/onboarding-handoff";
 import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useAppStore, captureAuthSession, isAuthSessionCurrent } from "../../lib/store";
@@ -362,7 +363,9 @@ function OnboardingWizard({ tenantId }: { tenantId: string }) {
               </div>
             )}
 
-            <div className="flex gap-3 justify-center">
+            <FirstRun />
+
+            <div className="flex flex-wrap gap-3 justify-center">
               <Link
                 href={aiKeyConfigured === false ? "/settings#ai-provider" : "/companies"}
                 className="bv-btn bv-btn-primary bv-sheen"
