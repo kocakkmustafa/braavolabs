@@ -215,16 +215,3 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
     topToolsByCost,
   };
 }
-
-/**
- * Hard gate consulted by the spend-approval flow. Returns true when
- * the tenant has a budget set AND projected spend exceeds it AND the
- * new approval would push us further over. The runner calls this
- * before granting auto-approval (it's only used as a deny path; the
- * tenant can still manually approve via the dashboard when they want
- * to override).
- */
-export async function isOverBudget(tenantId: string): Promise<boolean> {
-  const forecast = await computeSpendForecast(tenantId);
-  return forecast.status === "over_budget";
-}
