@@ -639,6 +639,9 @@ model Pipeline {
   // delegates in a loop). Applied at runtime.
   maxDelegationDepth Int @default(3) @map("max_delegation_depth")
   schedule    String?  // cron expression for SCHEDULED trigger
+  // OTO-04: the zone the cron is read in; NULL = SCHEDULER_TZ. Newest planned start the server could not start (a mark, no catch-up).
+  scheduleTimeZone String?   @map("schedule_time_zone")
+  scheduleMissedAt DateTime? @map("schedule_missed_at") @db.Timestamptz(3)
   // Last time a SCHEDULED tick actually enqueued a run for this pipeline (E4).
   // Stamped by processScheduledTick; surfaced by GET /pipelines/scheduled next
   // to the JobScheduler-derived nextRunAt. NULL until the first scheduled fire.

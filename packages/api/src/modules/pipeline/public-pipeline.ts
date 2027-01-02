@@ -4,7 +4,10 @@
 export const scopesKey = "computerScopes";
 
 /** The row without the scopes. A row without them, or without a plain object as config, is returned as it is. */
-export function publicPipeline<T extends object>(pipeline: T): T {
+export function publicPipeline<T extends object>(row: T): T {
+  // OTO-04: the two columns of the clock leave as `scheduleClock` only (schedule-clock.ts).
+  const { scheduleTimeZone: _zone, scheduleMissedAt: _missed, ...kept } = row as Record<string, unknown>;
+  const pipeline = kept as T;
   const config = (pipeline as { config?: unknown }).config;
   if (config === null || typeof config !== "object" || Array.isArray(config) || !Object.hasOwn(config, scopesKey)) return pipeline;
   const { [scopesKey]: _private, ...rest } = config as Record<string, unknown>;

@@ -32,14 +32,14 @@ function fieldValues(field: string, max: number): Set<number> | null {
  * free. An unreadable pattern is false. Two times a day are refused even when
  * they are 22 h apart: the next day's first fire would follow within hours.
  */
-export function digestScheduleAllowed(schedule: string | null | undefined, from: number = Date.now()): boolean {
+export function digestScheduleAllowed(schedule: string | null | undefined, from: number = Date.now(), tz: string = env.SCHEDULER_TZ): boolean {
   if (!schedule || !cron.validate(schedule)) return false;
   const fields = schedule.trim().split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return false;
   const [seconds, minutes, hours] = fields.length === 6 ? fields : ["0", ...fields];
   if (fieldValues(seconds, 59)?.size !== 1 || fieldValues(minutes, 59)?.size !== 1 || fieldValues(hours, 23)?.size !== 1) return false;
   try {
-    const next = defaultRepeatStrategy(from, { pattern: schedule, tz: env.SCHEDULER_TZ });
+    const next = defaultRepeatStrategy(from, { pattern: schedule, tz });
     return next !== undefined && next > from;
   } catch {
     return false;
@@ -47,9 +47,9 @@ export function digestScheduleAllowed(schedule: string | null | undefined, from:
 }
 
 /** Refuse a write that would leave a digest pipeline on a schedule it can never keep. */
-export function assertDigestSchedule(resulting: { config: unknown; trigger: string; schedule: string | null | undefined }): void {
+export function assertDigestSchedule(resulting: { config: unknown; trigger: string; schedule: string | null | undefined; scheduleTimeZone?: string | null }): void {
   if (resulting.trigger !== "SCHEDULED" || parseDigestConfig(resulting.config) === null) return;
-  if (digestScheduleAllowed(resulting.schedule)) return;
+  if (digestScheduleAllowed(resulting.schedule, Date.now(), resulting.scheduleTimeZone ?? env.SCHEDULER_TZ)) return;
   throw new AppError(400, "A digest can run at most once a day. Choose a schedule with one time of day.",
     undefined, "digest_schedule_too_frequent");
 }

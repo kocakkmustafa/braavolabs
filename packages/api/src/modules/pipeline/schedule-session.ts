@@ -20,7 +20,7 @@ import { agentFields, stepAgent, teamOf, type StepAgent, type Team } from "./ste
 
 type Tx = Prisma.TransactionClient;
 type Scope = { tenantId: string; companyId: string; pipelineId: string };
-type Saved = { id: string; companyId: string; trigger: string; schedule: string | null; steps: unknown };
+type Saved = { id: string; companyId: string; trigger: string; schedule: string | null; scheduleTimeZone?: string | null; steps: unknown };
 
 /** A session with this many runs is replaced: its readers load every member. */
 const MEMBERS = 50;
@@ -36,9 +36,9 @@ const object = (value: unknown): Record<string, unknown> =>
 // Through JSON once: a key without a value is no key.
 const digest = (label: string, value: unknown) => createHash("sha256").update(label + "\n" + canonicalJson(JSON.parse(JSON.stringify(value)))).digest("hex");
 
-/** The first half of what the owner agreed to: the steps and when they run. */
-export const definitionOf = (p: { schedule: string | null; steps: unknown }) =>
-  digest("braavo.schedule.v1", { schedule: p.schedule, steps: p.steps ?? [] });
+/** The first half of what the owner agreed to: the steps and when they run. A schedule without a zone of its own keeps the digest it had (OTO-04). */
+export const definitionOf = (p: { schedule: string | null; scheduleTimeZone?: string | null; steps: unknown }) =>
+  digest("braavo.schedule.v1", { schedule: p.schedule, ...(p.scheduleTimeZone ? { timeZone: p.scheduleTimeZone } : {}), steps: p.steps ?? [] });
 
 /** The other half: who does the steps, with their instructions, tools and model, and the name of the company, which stands in their prompt. */
 const teamDigest = (steps: unknown, team: Team) => digest("braavo.schedule-team.v1", { company: team.name,
@@ -111,7 +111,7 @@ export async function bindSchedule(actor: { tenantId: string; userId: string }, 
       if (!await holdAccountOpen(tx, tenantId, userId)) return;
       await lockSchedule(tx, scope);
       const now = await tx.pipeline.findFirst({ where: { id: saved.id, companyId: saved.companyId, company: { tenantId } },
-        select: { trigger: true, schedule: true, steps: true, config: true } });
+        select: { trigger: true, schedule: true, scheduleTimeZone: true, steps: true, config: true } });
       const definition = definitionOf(saved);
       if (!now || now.trigger !== saved.trigger || definitionOf(now) !== definition) return;
       const session = await live(tx, scope);
@@ -185,7 +185,7 @@ export const holdScheduleOwner = async (tx: Tx, scope: Scope, { ownerId }: { own
  * before OTO-06: server steps run, computer steps fail closed. Closes a session whose owner left or did not
  * agree to what the schedule is now.
  */
-export async function admitToSession(tx: Tx, scope: Scope, current: { schedule: string | null; steps: unknown }):
+export async function admitToSession(tx: Tx, scope: Scope, current: { schedule: string | null; scheduleTimeZone?: string | null; steps: unknown }):
 Promise<{ sessionId: string; ownerUserId: string } | null> {
   const { tenantId, companyId, pipelineId } = scope;
   const session = await live(tx, scope);

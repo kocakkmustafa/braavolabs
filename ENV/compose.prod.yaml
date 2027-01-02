@@ -283,6 +283,7 @@ services:
       RUN_TASK_EFFECTS: ${RUN_TASK_EFFECTS:-false}
       RUN_TOOL_LOOP: ${RUN_TOOL_LOOP:-false}
       SCHEDULE_FAILURE_POLICY: ${SCHEDULE_FAILURE_POLICY:-false}
+      SCHEDULE_TIME_ZONES: ${SCHEDULE_TIME_ZONES:-false}
       TEAM_APPROVAL_DEFAULTS: ${TEAM_APPROVAL_DEFAULTS:-false}
       # EK4-04 Team seats. The seat price (api only) is passed through empty: unset shows no price.
       TEAM_SEATS: ${TEAM_SEATS:-false}

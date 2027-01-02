@@ -1,3 +1,4 @@
+import { lastStart, markMissed, scheduleClockEnabled, zoneOf } from "./schedule-clock";
 import { currentSchedulePolicy, lockSchedule, recordFailurePause } from "./schedule-policy";
 import { notifySchedulePaused } from "./schedule-pause-notice";
 import { admitToSession, holdScheduleOwner, joinSession, scheduleSession } from "./schedule-session";
@@ -1248,13 +1249,15 @@ interface ScheduledTickData {
  * spawns a second one. Invalid cron patterns are logged and skipped (no
  * scheduler created) so a bad PATCH can't wedge the queue.
  *
- * The firing timezone is pinned to env.SCHEDULER_TZ (default "UTC") so the
+ * The firing timezone is the schedule's own (OTO-04, schedule-clock.ts), else
+ * pinned to env.SCHEDULER_TZ (default "UTC") so the
  * wall-clock firing time is deterministic and matches the old node-cron
  * behavior on the (TZ-unpinned → UTC) prod container.
  */
 export async function registerSchedule(pipeline: {
   id: string;
   schedule: string | null;
+  scheduleTimeZone: string | null;
 }): Promise<void> {
   if (!pipeline.schedule || !cron.validate(pipeline.schedule)) {
     logger.warn(
@@ -1264,20 +1267,21 @@ export async function registerSchedule(pipeline: {
     return;
   }
 
+  const tz = zoneOf(pipeline);
   // Target the DEDICATED schedule queue — NOT runQueue. See scheduleQueue's
   // doc in lib/queue.ts: keeping schedulers off the run queue is what prevents
   // the two workers from racing (and the execute-run regression where a tick
   // worker no-op-ACKs a real run job).
   await scheduleQueue.upsertJobScheduler(
     pipeline.id,
-    { pattern: pipeline.schedule, tz: env.SCHEDULER_TZ },
+    { pattern: pipeline.schedule, tz },
     {
       name: SCHEDULED_TICK_JOB,
       data: { pipelineId: pipeline.id } satisfies ScheduledTickData,
     },
   );
   logger.info(
-    { pipelineId: pipeline.id, schedule: pipeline.schedule, tz: env.SCHEDULER_TZ },
+    { pipelineId: pipeline.id, schedule: pipeline.schedule, tz },
     "Scheduled pipeline registered (BullMQ JobScheduler)",
   );
 }
@@ -1518,6 +1522,7 @@ export async function processScheduledTick(
       enabled: true,
       trigger: true,
       schedule: true,
+      scheduleTimeZone: true,
       companyId: true,
       pipelineType: true, steps: true, // KOD-02: whether it is a task for a computer
       company: { select: { status: true, tenantId: true } },
@@ -1577,6 +1582,7 @@ export async function processScheduledTick(
   // latency after startup must not suppress a valid fire.
   if (slotMs !== null && workerStartedAt !== undefined && slotMs <= workerStartedAt) {
     await logTickSkip(pipeline.company.tenantId, pipelineId, "missed_slot", { slotMs, workerStartedAt });
+    await markMissed({ tenantId: pipeline.company.tenantId, pipelineId }, lastStart(slotMs, workerStartedAt, pipeline.schedule, zoneOf(pipeline)));
     return;
   }
   const slotClaim = await claimTickSlot(pipelineId, slotMs);
@@ -1593,6 +1599,7 @@ export async function processScheduledTick(
       // Redis is the thing that is down for "unavailable": no NX key to use.
       slotClaim === "duplicate" ? slotMs : null,
     );
+    if (slotClaim === "unavailable" && slotMs !== null) await markMissed({ tenantId: pipeline.company.tenantId, pipelineId }, slotMs);
     return;
   }
 
@@ -1712,7 +1719,7 @@ export async function processScheduledTick(
     const current = await tx.pipeline.findFirst({
       where: { id: pipelineId, companyId: scope.companyId, company: { tenantId: scope.tenantId, status: "ACTIVE" },
         enabled: true, trigger: "SCHEDULED", schedule: pipeline.schedule },
-      select: { id: true, schedule: true, steps: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
+      select: { id: true, schedule: true, scheduleTimeZone: true, steps: true, ...(underPolicy ? { schedulePolicy: { select: { revision: true } } } : {}) },
     });
     if (!current || current.schedulePolicy?.revision !== pipeline.schedulePolicy?.revision) return null;
     // Another slot may have admitted a run while this tick waited for the lock.
@@ -1837,10 +1844,11 @@ async function initScheduledPipelinesImpl(): Promise<void> {
       schedule: { not: null },
       company: { status: "ACTIVE" },
     },
-    select: { id: true, schedule: true },
+    select: { id: true, schedule: true, scheduleTimeZone: true, company: { select: { tenantId: true } } },
   });
 
   const desired = new Set(pipelines.map((p) => p.id));
+  await markMissedStarts(new Map(pipelines.map((p) => [p.id, p.company?.tenantId])));
 
   // Register/refresh all desired schedules.
   for (const pipeline of pipelines) {
@@ -1864,6 +1872,28 @@ async function initScheduledPipelinesImpl(): Promise<void> {
     { registered: desired.size, orphansRemoved: orphans },
     "Scheduled pipelines reconciled (BullMQ JobScheduler)",
   );
+}
+
+/**
+ * OTO-04: registering a schedule again replaces a planned start that has passed by the next one. Before that,
+ * note it: nobody was there to start it. Best effort, it never holds the schedules up.
+ */
+async function markMissedStarts(tenants: Map<string, string | undefined>): Promise<void> {
+  if (!scheduleClockEnabled()) return;
+  try {
+    const now = Date.now();
+    for (const held of await scheduleQueue.getJobSchedulers(0, -1)) {
+      const pipelineId = held.key ?? held.id;
+      const tenantId = pipelineId ? tenants.get(pipelineId) : undefined;
+      if (!pipelineId || !tenantId || held.next === undefined || held.next > now) continue;
+      // By the clock it was registered with: the schedule may have another one now.
+      const missed = held.pattern ? lastStart(held.next, now, held.pattern, held.tz ?? env.SCHEDULER_TZ) : held.next;
+      await logTickSkip(tenantId, pipelineId, "missed_slot", { slotMs: missed });
+      await markMissed({ tenantId, pipelineId }, missed);
+    }
+  } catch (err) {
+    logger.warn({ err }, "Missed starts of schedules not marked");
+  }
 }
 
 /**

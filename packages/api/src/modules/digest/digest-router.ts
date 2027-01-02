@@ -43,7 +43,7 @@ digestRouter.patch("/:id/digest", authMiddleware, requirePermission("billing:bud
       }
       await lockSchedule(tx, scope);
       await checkScheduleEdit(tx, auth, found);
-      const pipeline = await tx.pipeline.findFirst({ where, select: { config: true, trigger: true, schedule: true, pipelineType: true } });
+      const pipeline = await tx.pipeline.findFirst({ where, select: { config: true, trigger: true, schedule: true, scheduleTimeZone: true, pipelineType: true } });
       if (!pipeline) throw new AppError(404, "Pipeline not found");
       if (isPlaybookConfig(pipeline.config)) throw new AppError(409, "A playbook cannot be a digest");
       const config = pipeline.config && typeof pipeline.config === "object" && !Array.isArray(pipeline.config)
@@ -60,7 +60,7 @@ digestRouter.patch("/:id/digest", authMiddleware, requirePermission("billing:bud
         if (digestCeilingUnenforced(config, pipeline.pipelineType)) {
           throw new AppError(409, "A digest with a cost limit cannot use a manager agent while the provider spend cap is off");
         }
-        assertDigestSchedule({ config, trigger: pipeline.trigger, schedule: pipeline.schedule });
+        assertDigestSchedule({ config, trigger: pipeline.trigger, schedule: pipeline.schedule, scheduleTimeZone: pipeline.scheduleTimeZone });
       } else delete config[DIGEST_KEY];
       await tx.pipeline.update({ where, data: { config: config as Prisma.InputJsonValue } });
       const saved = { enabled: input.enabled, maxCostUsd };

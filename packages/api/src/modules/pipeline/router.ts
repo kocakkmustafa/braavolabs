@@ -3,6 +3,7 @@ import { memberCompany } from "../../lib/company-scope";
 import { changeWorkSession, joinWorkSession, sessionRequest } from "../../lib/work-session";
 import { carryPlanConsent, startConsent } from "../../services/run-consent";
 import { lockSchedule, checkScheduleEdit, configureSchedule, policyEnabled, scheduleFields } from "./schedule-policy";
+import { clockFields, zoneToStore } from "./schedule-clock";
 import { bindSchedule, definitionOf, ownScheduleRuns, scheduleSessionsEnabled } from "./schedule-session";
 import { Router } from "express";
 import { authMiddleware } from "../../middleware/auth";
@@ -72,6 +73,7 @@ const createSchema = z.object({
   description: z.string().optional(),
   trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]).default("MANUAL"),
   schedule: z.string().optional(),
+  timeZone: z.string().nullable().optional(), // OTO-04: schedule-clock.ts
   // Topology — SEQUENTIAL keeps the existing array-order behaviour
   // (default for every legacy pipeline); HIERARCHICAL turns the
   // pipeline into a manager+workers crew. Steps are not used by
@@ -288,7 +290,7 @@ Rules:
     });
 
     res.status(201).json({
-      pipeline,
+      pipeline: { ...publicPipeline(pipeline), ...clockFields(pipeline) },
       generatedFrom: description,
       aiModel: completion.model,
     });
@@ -300,6 +302,7 @@ const updatePipelineSchema = z.object({
   description: z.string().optional(),
   trigger: z.enum(["MANUAL", "SCHEDULED", "WEBHOOK", "EVENT"]).optional(),
   schedule: z.string().optional(),
+  timeZone: z.string().nullable().optional(), // OTO-04: schedule-clock.ts
   enabled: z.boolean().optional(),
   steps: z.array(z.object({
     name: z.string(),
@@ -348,7 +351,7 @@ pipelineRouter.get("/", async (req, res, next) => {
       }), { isolationLevel: "RepeatableRead" });
       res.set("Cache-Control", "private, no-store");
       res.json(capRows(res, rows).map(({ schedulePolicy, ...row }) => ({
-        ...publicPipeline(row), ...scheduleFields({ ...row, schedulePolicy }, tenantId),
+        ...publicPipeline(row), ...clockFields(row), ...scheduleFields({ ...row, schedulePolicy }, tenantId),
       })));
       return;
     }
@@ -357,7 +360,7 @@ pipelineRouter.get("/", async (req, res, next) => {
       orderBy: { createdAt: "desc" },
       take: LIST_TAKE,
     });
-    res.json(capRows(res, pipelines).map(publicPipeline));
+    res.json(capRows(res, pipelines).map(row => ({ ...publicPipeline(row), ...clockFields(row) })));
   } catch (err) { next(err); }
 });
 
@@ -393,7 +396,10 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
       select: {
         id: true,
         name: true,
+        trigger: true,
         schedule: true,
+        scheduleTimeZone: true,
+        scheduleMissedAt: true,
         enabled: true,
         lastRunAt: true,
         schedulePolicy: withPolicy,
@@ -440,6 +446,7 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
         } : null,
         nextRunAt: p.enabled && next != null ? new Date(next).toISOString() : null,
         lastRunAt: p.lastRunAt ? p.lastRunAt.toISOString() : null,
+        ...clockFields(p),
         ...(ownRuns ? { computerRun: ownRuns.get(p.id) ?? null } : {}),
       };
     });
@@ -451,7 +458,8 @@ pipelineRouter.get("/scheduled", async (req, res, next) => {
 // POST /api/v1/pipelines
 pipelineRouter.post("/", async (req, res, next) => {
   try {
-    const data = createSchema.parse(req.body);
+    const { timeZone, ...data } = createSchema.parse(req.body);
+    const zone = zoneToStore(timeZone, data.trigger);
     assertNoReservedStepNames(data.steps); // BRA-111b
     assertGatesCanBeKept(data.steps, data.pipelineType); // AJS-09
     // Verify company belongs to tenant
@@ -477,7 +485,7 @@ pipelineRouter.post("/", async (req, res, next) => {
     await assertReviewersCanSign({ tenantId: req.auth!.tenantId, companyId: company.id, steps: data.steps, pipelineType: data.pipelineType, requester: null });
     assertNotOwnReviewer(req.auth!.userId, { trigger: data.trigger, enabled: true, steps: data.steps });
 
-    const pipeline = await prisma.pipeline.create({ data: { ...data, steps: data.steps as any } });
+    const pipeline = await prisma.pipeline.create({ data: { ...data, ...zone, steps: data.steps as any } });
 
     // E4 — register the BullMQ schedule immediately so a runtime-created
     // SCHEDULED pipeline fires without waiting for a process restart (G1).
@@ -496,7 +504,7 @@ pipelineRouter.post("/", async (req, res, next) => {
       },
     });
 
-    res.status(201).json(pipeline);
+    res.status(201).json({ ...publicPipeline(pipeline), ...clockFields(pipeline) });
   } catch (err) { next(err); }
 });
 
@@ -781,7 +789,7 @@ pipelineRouter.get("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
     // AJS-09: absent while the switch is off, so the editor offers no gate that nothing would keep.
-    res.json({ ...publicPipeline(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
+    res.json({ ...publicPipeline(pipeline), ...clockFields(pipeline), ...(isMilestoneEvidenceGateEnabled() ? { stageGates: true } : {}), ...(isOrderedReviewGateEnabled() ? { stepReviewers: true, stepsRevision: stepsRevision(pipeline.steps) } : {}), ...computerTaskField(pipeline), runs: pipeline.runs?.map(run => toPublicRun(publicRun(run))), company: toPublicCompany(pipeline.company) });
   } catch (err) { next(err); }
 });
 
@@ -863,7 +871,8 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       throw new AppError(404, "Pipeline not found");
     }
 
-    const { stepsRevision: read, ...patchData } = updatePipelineSchema.parse(req.body);
+    const { stepsRevision: read, timeZone, ...patchData } = updatePipelineSchema.parse(req.body);
+    const zone = zoneToStore(timeZone, patchData.trigger ?? pipeline.trigger);
     if (patchData.steps !== undefined) assertStepsUnchanged(read, pipeline.steps); // EKP-08
     assertNoReservedStepNames(patchData.steps); // BRA-111b
     assertPlaybookEdit(pipeline.config, patchData); // EK1-08: a playbook stays MANUAL and frozen
@@ -878,8 +887,8 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
     assertNotOwnReviewer(req.auth!.userId, result);
 
     // SOH-09 b: a digest cannot be moved to a schedule that fires more often than a digest may run.
-    if (patchData.trigger !== undefined || patchData.schedule !== undefined) {
-      assertDigestSchedule({ config: pipeline.config, trigger: patchData.trigger ?? pipeline.trigger, schedule: patchData.schedule ?? pipeline.schedule });
+    if (patchData.trigger !== undefined || patchData.schedule !== undefined || timeZone !== undefined) {
+      assertDigestSchedule({ config: pipeline.config, trigger: patchData.trigger ?? pipeline.trigger, schedule: patchData.schedule ?? pipeline.schedule, scheduleTimeZone: pipeline.scheduleTimeZone, ...zone });
     }
 
     // D4 — revision history. When the patch changes `steps`, snapshot the
@@ -891,7 +900,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       (reviewing ? !sameSteps(patchData.steps, pipeline.steps ?? []) : JSON.stringify(patchData.steps) !== JSON.stringify(pipeline.steps ?? []));
 
     // EKP-08: the steps, who changed them and the check above count together: nothing may have changed since the read.
-    const update = { where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) }, data: { ...patchData, steps: patchData.steps as any } };
+    const update = { where: { id: pipeline.id, company: { tenantId: req.auth!.tenantId }, ...(reviewing ? { updatedAt: pipeline.updatedAt } : {}) }, data: { ...patchData, ...zone, steps: patchData.steps as any } };
     const record = { data: { tenantId: req.auth!.tenantId, actor: req.auth!.userId, action: "pipeline.update", resource: "pipeline", resourceId: pipeline.id } };
     const revision = { data: {
       tenantId: req.auth!.tenantId,
@@ -933,7 +942,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
       await removeSchedule(updated.id);
     }
     // OTO-06: who sets a schedule up (or switches it on again) is the one whose computer it may use.
-    if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || patchData.enabled === true) {
+    if (patchData.steps !== undefined || patchData.trigger !== undefined || patchData.schedule !== undefined || timeZone !== undefined || patchData.enabled === true) {
       // By content: the database returns the keys of a step in its own order, which `stepsChanged` reads as a change.
       const changed = definitionOf(updated) !== definitionOf(pipeline) || updated.trigger !== pipeline.trigger || (updated.enabled && !pipeline.enabled);
       await bindSchedule(req.auth!, updated, changed ? "save" : "keep");
@@ -943,7 +952,7 @@ pipelineRouter.patch("/:id", async (req, res, next) => {
 
     if (!reviewing) await prisma.activityLog.create(record);
 
-    res.json({ ...publicPipeline(updated), ...(reviewing ? { stepsRevision: stepsRevision(updated.steps) } : {}) });
+    res.json({ ...publicPipeline(updated), ...clockFields(updated), ...(reviewing ? { stepsRevision: stepsRevision(updated.steps) } : {}) });
   } catch (err) { next(err); }
 });
 
@@ -1088,7 +1097,7 @@ pipelineRouter.post("/:id/revisions/restore", async (req, res, next) => {
     });
 
     await bindSchedule(req.auth!, restored);
-    res.json(publicPipeline(restored));
+    res.json({ ...publicPipeline(restored), ...clockFields(restored) });
   } catch (err) { next(err); }
 });
 
@@ -1136,7 +1145,7 @@ async function setScheduleEnabled(
     }
     if (policyEnabled() && enable) await tenantTx(tx => checkScheduleEdit(tx, req.auth!, pipeline));
     if (enable) {
-      await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule });
+      await registerSchedule({ id: pipeline.id, schedule: pipeline.schedule, scheduleTimeZone: pipeline.scheduleTimeZone });
     }
     // Tenant-scoped write: id alone is never enough.
     const update = {
@@ -1145,7 +1154,7 @@ async function setScheduleEnabled(
     };
     const { count } = policyEnabled() ? await tenantTx(async tx => {
       await checkScheduleEdit(tx, req.auth!, pipeline);
-      return tx.pipeline.updateMany({ ...update, where: { ...update.where, trigger: "SCHEDULED", schedule: pipeline.schedule } });
+      return tx.pipeline.updateMany({ ...update, where: { ...update.where, trigger: "SCHEDULED", schedule: pipeline.schedule, scheduleTimeZone: pipeline.scheduleTimeZone } });
     }) : await prisma.pipeline.updateMany(update);
     if (count === 0) {
       throw new AppError(404, "Pipeline not found");
