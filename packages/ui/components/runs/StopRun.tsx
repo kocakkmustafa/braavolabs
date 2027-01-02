@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { api } from "../../lib/api";
 import { actionErrorKey } from "../../lib/inbox";
@@ -14,13 +14,18 @@ export const canStop = (status?: string) => STOPPABLE.includes(String(status).to
  * Stop of one run, on both run pages. The press sends, then the run is read again and the page shows what stands there:
  * nothing is shown as stopped on the word of the button. Key it by the run.
  */
-export default function StopRun({ runId, status, token, reload, focusAfter }: {
+export default function StopRun({ runId, status, token, reload, focusAfter, held = false, onBusy, style }: {
   runId: string;
   status: string | undefined;
   token: string;
   reload: () => Promise<void>;
   /** Takes the keyboard when the button leaves the page with it. */
   focusAfter?: RefObject<HTMLElement | null>;
+  /** Another action of this run waits for its answer: one goes at a time. */
+  held?: boolean;
+  /** Tells the page, so that its other actions wait for this one. */
+  onBusy: (busy: boolean) => void;
+  style?: CSSProperties;
 }) {
   const t = useTranslations();
   const [busy, setBusy] = useState(false);
@@ -39,10 +44,11 @@ export default function StopRun({ runId, status, token, reload, focusAfter }: {
   }, [stoppable]);
 
   async function stop() {
-    if (lock.current) return;
+    if (held || lock.current) return;
     lock.current = true;
     pressed.current = true;
     setBusy(true);
+    onBusy(true);
     setSaid(null);
     const answer = await trySend(() => api.runAction(token, runId, "stop"));
     if (!answer.ok) setSaid({ key: actionErrorKey(answer.err), failed: true });
@@ -59,6 +65,7 @@ export default function StopRun({ runId, status, token, reload, focusAfter }: {
     } finally {
       lock.current = false;
       setBusy(false);
+      onBusy(false);
     }
   }
 
@@ -66,9 +73,9 @@ export default function StopRun({ runId, status, token, reload, focusAfter }: {
   const line = said?.failed && String(status).toUpperCase() === "CANCELLED" ? null : said;
   if (!stoppable && !line) return null;
   return (
-    <div style={{ display: "grid", gap: 8, justifyItems: "start" }}>
+    <div style={{ display: "grid", gap: 8, justifyItems: "start", ...style }}>
       {stoppable && (
-        <button type="button" onClick={() => void stop()} aria-disabled={busy} className="bv-btn bv-btn-danger bv-btn-sm aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
+        <button type="button" onClick={() => void stop()} aria-disabled={busy || held} className="bv-btn bv-btn-danger bv-btn-sm aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
           {t("app.runDetail.hardStop")}
         </button>
       )}

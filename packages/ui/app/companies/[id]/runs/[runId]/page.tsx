@@ -354,6 +354,8 @@ export default function RunDetailPage() {
             token={token}
             reload={async () => setRun(await api.getRun(token, run.id))}
             focusAfter={title}
+            held={!!actionLoading}
+            onBusy={(busy) => setActionLoading(busy ? "stop" : null)}
           />
         </div>
       </div>

@@ -70,6 +70,11 @@ describe.each(PAGES)("Stop on $name", ({ file, params }) => {
     expect(h.stops()).toHaveLength(0);
   });
 
+  it("a finished run keeps no room for the button", async () => {
+    const h = await open("COMPLETED");
+    expect(h.all((n) => n.type === "div" && n.props.style?.justifyItems === "start")).toHaveLength(0);
+  });
+
   it("a refusal is said, the run stays as it was and the button works again", async () => {
     const h = await open("PAUSED");
     await h.stop(400, { error: "Run is not in a stoppable state" }, "PAUSED");
@@ -107,6 +112,55 @@ describe.each(PAGES)("Stop on $name", ({ file, params }) => {
     await h.stop(200, { success: true, alreadySent: [{ approvalId: "a1", action: "PAUSE", targetId: "42" }] }, "CANCELLED");
     expect(h.stops()).toHaveLength(0);
     expect(h.notes()).toEqual([en.app.inbox.stopAlreadySent]);
+  });
+});
+
+describe("one action of a run at a time", () => {
+  const [legacy, company] = PAGES;
+  const RESUME = en.app.runDetail.resume;
+  const PAUSE = en.app.runDetail.pause;
+  const open = async (page: (typeof PAGES)[number], first: object) => {
+    let run: object = { ...runOf("PAUSED"), ...first };
+    const h = mountScreen(page.file, { params: page.params, get: (call) => call.path === "/runs/r1" ? run : {} });
+    await h.mount();
+    const served = globalThis.fetch;
+    const posted: string[] = [];
+    let answer = () => {};
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      if (init?.method !== "POST") return served(url, init);
+      posted.push(url.slice(url.indexOf("/runs/")));
+      return new Promise<Response>((done) => { answer = () => done(new Response("{}", { status: 200 })); });
+    });
+    const button = (label: string) => h.all((n) => n.type === "button" && h.textOf(n).trim() === label)[0];
+    const off = (label: string) => !!(button(label).props.disabled || button(label).props["aria-disabled"]);
+    /** A press as the browser delivers it: a `disabled` button gets none, an `aria-disabled` one does. */
+    const push = async (label: string) => { if (!button(label).props.disabled) await h.fire(button(label), "onClick"); };
+    const done = async (next: object) => { run = { ...run, ...next }; answer(); await h.settle(); };
+    return { posted, off, push, done };
+  };
+
+  const waits = { waitingFor: { kind: "milestone", name: "design" } };
+  it.each([
+    { page: company, status: "RUNNING", first: {}, other: PAUSE, path: "/runs/r1/pause" },
+    { page: company, status: "PAUSED", first: {}, other: RESUME, path: "/runs/r1/resume" },
+    { page: legacy, status: "PAUSED", first: waits, other: RESUME, path: "/runs/r1/resume" },
+  ])("$page.name, $status: Stop and $other wait for each other", async ({ page, status, first, other, path }) => {
+    const stopped = await open(page, { ...first, status });
+    await stopped.push(STOP);
+    expect(stopped.off(other)).toBe(true);
+    await stopped.push(other);
+    expect(stopped.posted).toEqual(["/runs/r1/stop"]);
+    await stopped.done({});
+    expect(stopped.off(other)).toBe(false);
+    expect(stopped.off(STOP)).toBe(false);
+
+    const busy = await open(page, { ...first, status });
+    await busy.push(other);
+    expect(busy.off(STOP)).toBe(true);
+    await busy.push(STOP);
+    expect(busy.posted).toEqual([path]);
+    await busy.done({});
+    expect(busy.off(STOP)).toBe(false);
   });
 });
 

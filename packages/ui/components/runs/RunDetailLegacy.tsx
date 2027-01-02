@@ -87,6 +87,7 @@ export default function RunDetailPage() {
   const [run, setRun] = useState<RunDetail | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [acting, setActing] = useState(false); // Resume or Stop waits for its answer
   const [err, setErr] = useState<string | null>(null);
   const stepRefs = useRef<Map<string, HTMLLIElement>>(new Map());
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -251,6 +252,8 @@ export default function RunDetailPage() {
                   <ResumeWaiting
                     runId={run.id}
                     token={token}
+                    held={acting}
+                    onBusy={setActing}
                     onResumed={async () => {
                       const fresh = await api.getRun(token, run.id);
                       setRun(fresh);
@@ -263,16 +266,17 @@ export default function RunDetailPage() {
                     }}
                   />
                 )}
-                <div style={{ marginTop: 10 }}>
-                  <StopRun
-                    key={run.id}
-                    runId={run.id}
-                    status={run.status}
-                    token={token}
-                    reload={async () => setRun(await api.getRun(token, run.id))}
-                    focusAfter={titleRef}
-                  />
-                </div>
+                <StopRun
+                  key={run.id}
+                  runId={run.id}
+                  status={run.status}
+                  token={token}
+                  reload={async () => setRun(await api.getRun(token, run.id))}
+                  focusAfter={titleRef}
+                  held={acting}
+                  onBusy={setActing}
+                  style={{ marginTop: 10 }}
+                />
               </div>
             </div>
 
