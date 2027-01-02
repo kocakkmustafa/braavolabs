@@ -935,6 +935,46 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect((await s.rerun()).body).toMatchObject({ status: "COMPLETED" });
     }, 30_000);
 
+    describe("two attempts of one step on a run that is over are not repeated at the same time", () => {
+      const row = (s: Setup, status: "ROLLED_BACK" | "FAILED" | "RUNNING", minute: number, startedAt: Date | null = null) =>
+        db.runStep.create({ data: { runId: s.runId, agentId: s.agent.id, stepIndex: 0, name: "s", status, reasoning: "seed", startedAt, createdAt: new Date(Date.UTC(2026, 11, 1, 11, minute)) } });
+      const conflict = { status: 409, body: { error: expect.stringContaining("step_rerun_conflict") } };
+
+      it.each([["the newer one works, then the older one", 1, 0], ["the older one works, then the newer one", 0, 1]])("%s", async (_what, first, second) => {
+        const s = await setup();
+        const two = [await row(s, "ROLLED_BACK", 1), await row(s, "FAILED", 2)];
+        let beside: unknown;
+        wire.turns = [['{"to":"a"}']];
+        wire.during = async () => { wire.during = undefined; beside = await s.post(`steps/${two[second].id}/rerun`); };
+        expect(await s.post(`steps/${two[first].id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+        expect(beside).toMatchObject(conflict);
+        expect(act).toHaveBeenCalledTimes(1);
+        expect((await s.steps()).map(r => r.status)).toEqual(["ROLLED_BACK", "FAILED", "COMPLETED"]);
+        expect(await db.runStep.findUniqueOrThrow({ where: { id: two[second].id } })).toEqual(two[second]);
+      }, 30_000);
+
+      it("both pressed at once: never two", async () => {
+        for (let i = 0; i < 12; i++) {
+          act.mockClear();
+          const s = await setup();
+          const two = [await row(s, "ROLLED_BACK", 1), await row(s, "FAILED", 2)];
+          const answers = await Promise.all([0, 1].map(async n => { await new Promise(ok => setTimeout(ok, n ? i % 4 : 0)); return (await s.post(`steps/${two[n].id}/rerun`)).status; }));
+          expect(answers.filter(a => a === 200).length).toBeLessThanOrEqual(1);
+          expect((await s.steps()).filter(r => r.status === "COMPLETED").length).toBeLessThanOrEqual(1);
+        }
+      }, 60_000);
+
+      it("an older one that was taken, without its new row yet, holds it; one that stood still before this attempt was made does not", async () => {
+        const s = await setup();
+        const older = await row(s, "RUNNING", 1, new Date());
+        const step = await row(s, "FAILED", 2);
+        expect(await s.post(`steps/${step.id}/rerun`)).toMatchObject(conflict);
+        expect(act).not.toHaveBeenCalled();
+        await db.runStep.update({ where: { id: older.id }, data: { startedAt: older.createdAt } });
+        expect(await s.post(`steps/${step.id}/rerun`)).toMatchObject({ status: 200, body: { status: "COMPLETED" } });
+      }, 30_000);
+    });
+
     it("a person's rerun on a run that is going takes the place of an older one that waits", async () => {
       const s = await setup();
       await s.set({ status: "RUNNING", state: null, completedAt: null });

@@ -139,7 +139,7 @@ describe("rerun × another rerun in between (MAL-11 w)", () => {
     expect(err?.statusCode).toBe(409);
     expect(err.message).toMatch(/step_rerun_conflict/);
     expect(m.stepFindFirst.mock.calls[2][0].where.OR).toEqual([{ status: "COMPLETED", createdAt: { gt: CREATED } }, { createdAt: { gt: before } },
-      { id: "rs-1b", status: { not: "RUNNING" } }]);
+      { id: { not: "rs-1" }, status: "RUNNING", OR: [{ createdAt: { gt: CREATED } }, { startedAt: { gt: CREATED } }] }, { id: "rs-1b", status: { not: "RUNNING" } }]);
     expect(m.cancelHandoff).not.toHaveBeenCalled();
     expect(m.executeStep).not.toHaveBeenCalled();
     expectTakenAndPutBack();

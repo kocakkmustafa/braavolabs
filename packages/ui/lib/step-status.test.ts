@@ -21,10 +21,10 @@ describe("the status a step shows", () => {
 describe("an attempt that can be repeated", () => {
   const at = (id: string, status: string, more = {}) => ({ id, name: "s", stepIndex: 0, status, createdAt: `2027-01-02T10:00:0${id}.000Z`, ...more });
   const old = at("1", "ROLLED_BACK");
-  it.each(["PENDING", "RUNNING"])("not beside a newer one that is %s, until the run is over", status => {
+  it.each(["PENDING", "RUNNING"])("not beside a newer one that is %s; once the run is over that one may wait, not work", status => {
     const steps = [old, at("2", status)];
     for (const run of ["RUNNING", "PAUSED", "WAITING_APPROVAL"]) expect(canRerun(old, { status: run, steps })).toBe(false);
-    for (const run of ["FAILED", "COMPLETED"]) expect(canRerun(old, { status: run, steps })).toBe(true);
+    for (const run of ["FAILED", "COMPLETED"]) expect(canRerun(old, { status: run, steps })).toBe(status === "PENDING");
     expect(canRerun(at("1", "FAILED"), { status: "RUNNING", steps })).toBe(false);
   });
   it.each(["RUNNING", "PAUSED", "COMPLETED", "FAILED"])("not once a newer one is done, until that one is taken back (run %s)", run => {

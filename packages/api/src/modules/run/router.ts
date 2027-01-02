@@ -1687,6 +1687,9 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
         where: { ...attempts, OR: [
           { status: "COMPLETED", createdAt: { gt: step.createdAt } },
           { createdAt: { gt: newest?.createdAt ?? step.createdAt } },
+          // Another attempt at work, on a run that is over as well: a newer one, or an older one that a second request took since this one
+          // was made (its new row may not be there yet). Asked after the take, so of two requests at least one sees the other.
+          { id: { not: step.id }, status: "RUNNING", OR: [{ createdAt: { gt: step.createdAt } }, { startedAt: { gt: step.createdAt } }] },
           // it was already working at the reads and has ended since
           ...(newest ? [{ id: newest.id, status: { not: newest.status } }] : []),
         ] },

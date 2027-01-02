@@ -12,8 +12,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   attempt whose place another one takes, after a handoff or when the step begins anew, is put aside when that one
   begins. Starting a run again, by a retry or a resume, ends the open offer to go on with another provider and its card,
   whatever `APPROVALS_WAIT` says, and an offer whose choice came too late ends too. While a run goes on, a step is not
-  repeated beside a newer attempt of it. The run page shows no step as waiting once its run has ended, and an attempt put
-  aside as cancelled. The total of a work session is final again once none of its steps can be repeated: a step of a
+  repeated beside a newer attempt of it; once the run is over, not while another attempt of it works. The run page shows no step as waiting once its run has ended, and an attempt put
+  aside as cancelled. The total of a work session is final once none of its steps can be repeated: a step of a
   cancelled run, or one with a newer finished attempt, no longer holds it open. What a step cost and its
   turns stay. No migration.
 
