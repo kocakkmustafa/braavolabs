@@ -4,7 +4,7 @@ A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `AP
 
 | Switch (off unless `true`) | Where | What it opens |
 |---|---|---|
-| `MEMORY_CAPTURE_ASK` | API | the web asks a person before something is remembered (`GET /memory/options` says so) |
+| `MEMORY_CAPTURE_ASK` | API | the web asks a person before something is remembered (`GET /memory/options` says so); needs `MEMORY_CONSENT` and `MEMORY_SAVED_READ` first, without them what is stored can be neither decided nor opened in full |
 | `MEMORY_CONSENT` | API | review of candidates |
 | `MEMORY_SAVED_READ` | API | one saved item in full |
 | `MEMORY_SAVED_EDIT` | API | a correction and its withdrawal; needs the two above |

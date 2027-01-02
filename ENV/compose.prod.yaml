@@ -343,7 +343,7 @@ services:
       LOCK_STATUS_WAKE: ${LOCK_STATUS_WAKE:-false}
       MEDIA_CALLER_IDENTITY: ${MEDIA_CALLER_IDENTITY:-false}
       MEMBER_PROVIDER_KEYS: ${MEMBER_PROVIDER_KEYS:-false}
-      # Agent memory; what each one needs first: packages/api/src/modules/memory/agent-memory.md.
+      # Before it is set: MEMORY_CONSENT and MEMORY_SAVED_READ (packages/api/src/modules/memory/agent-memory.md).
       MEMORY_CAPTURE_ASK: ${MEMORY_CAPTURE_ASK:-false}
       MEMORY_CONSENT: ${MEMORY_CONSENT:-false}
       MEMORY_EDIT_RECOVERY: ${MEMORY_EDIT_RECOVERY:-false}
