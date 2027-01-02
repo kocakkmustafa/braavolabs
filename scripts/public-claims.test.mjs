@@ -139,7 +139,7 @@ function assertStructuredDataPrice(layout) {
 // No number of connectors is published: the catalog page counts the entries it lists itself.
 const CONNECTOR_WORD = "(?:connector|integration|integraci|intégration|integrazion|integra[çc]|integracj|integrasi|entegrasyon|bağlayıcı|conector|connecteur|konnektor|connettor|konektor|интеграц|コネクタ|集成|连接器|커넥터|تكامل|موصل|कनेक्टर|एकीकरण)";
 const TYPED_CONNECTOR_COUNT = new RegExp(
-  `(?:\\p{Nd}+\\s*\\+?(?:\\s*(?:[個件種个款개]|種類)(?:以上)?[の의]?)?|\\b(?:dozens|hundreds|thousands) of)\\s*(?:[\\p{L}\\p{M}-]+\\s+){0,2}${CONNECTOR_WORD}|${CONNECTOR_WORD}[\\p{L}\\p{M}]*\\s*[:：]\\s*\\p{Nd}+`,
+  `(?:\\p{Nd}+\\s*\\+?(?:['’]\\p{L}+)?(?:\\s*(?:[個件種个款개]|種類)(?:以上)?[の의]?)?|\\b(?:dozens|hundreds|thousands) of)\\s*(?:[\\p{L}\\p{M}-]+\\s+){0,2}${CONNECTOR_WORD}|${CONNECTOR_WORD}[\\p{L}\\p{M}]*\\s*[:：]\\s*\\p{Nd}+`,
   "giu",
 );
 
@@ -153,7 +153,7 @@ function publishedWebFiles(directory) {
 
 test("the web publishes no typed number of connectors", () => {
   const counts = (text) => [...text.matchAll(TYPED_CONNECTOR_COUNT)].map((match) => match[0]);
-  for (const typed of ["50+ integrations", "Connect 12 ready connectors", "Integrations: 40", "Hundreds of integrations", "30 hazır entegrasyon", "20個のコネクタ"]) {
+  for (const typed of ["50+ integrations", "Connect 12 ready connectors", "Integrations: 40", "Hundreds of integrations", "30 hazır entegrasyon", "50'den fazla entegrasyon", "30’dan fazla hazır entegrasyon", "20個のコネクタ"]) {
     assert.notDeepEqual(counts(typed), [], `the pattern misses ${typed}`);
   }
   for (const fine of ["{count} connected", "Integrations", "Connect your integrations"]) {
