@@ -123,7 +123,7 @@ for (const code of canonical) test(`${code}: complete catalogue, nonempty string
 test("legacy es remains compatible while es-419 uses Latin American cost terminology", () => {
   const legacy = flatten(messages("es")), latin = flatten(messages("es-419"));
   assert.deepEqual(Object.keys(legacy).sort(), Object.keys(latin).sort());
-  assert.match(latin["features.items.governance.desc"], /costo/); assert.doesNotMatch(latin["features.items.governance.desc"], /\bcoste\b/);
+  assert.match(latin["app.runCost.title"], /costo/); assert.doesNotMatch(latin["app.runCost.title"], /\bcoste\b/);
 });
 test("actual next-intl handles plural branches and new transactional copy in all locales", () => {
   for (const code of canonical) {

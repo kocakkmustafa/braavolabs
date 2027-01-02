@@ -58,11 +58,11 @@ export async function bootstrapPairing() {
           AND ((attrelid = to_regclass('public.telegram_links') AND attname <> 'revoked_at')
             OR (attrelid = to_regclass('public.telegram_updates') AND attname NOT IN ('consumed_at','outcome')))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
-        -- KOD-07: a draft is only aborted, a review starts open and is only previewed or closed, a subject never changes.
+        -- KOD-07: a draft is only aborted (the words of a rejection with it, and erased later), a review starts open and is only previewed or closed, a subject never changes.
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.artifact_reviews')
           AND attname IN ('reviewed_at','closed_at','decision','receipt_ref') AND has_column_privilege(attrelid,attnum,'INSERT'))
         AND NOT EXISTS (SELECT FROM pg_attribute WHERE attnum > 0 AND NOT attisdropped
-          AND ((attrelid = to_regclass('public.artifact_drafts') AND attname NOT IN ('aborted_at','cleared_text'))
+          AND ((attrelid = to_regclass('public.artifact_drafts') AND attname NOT IN ('aborted_at','cleared_text','words','words_digest'))
             OR (attrelid = to_regclass('public.artifact_reviews') AND attname NOT IN ('reviewed_at','closed_at','decision','receipt_ref'))
             OR attrelid = to_regclass('public.review_subjects'))
           AND has_column_privilege(attrelid,attnum,'UPDATE'))
@@ -74,6 +74,9 @@ export async function bootstrapPairing() {
           AND has_table_privilege('artifact_reviews','SELECT') AND has_column_privilege('artifact_reviews','nonce','INSERT')
           AND has_column_privilege('artifact_reviews','decision','UPDATE')
           AND has_table_privilege('review_subjects','SELECT') AND has_table_privilege('review_subjects','INSERT')))
+        AND (NOT ${process.env.ARTIFACT_REVIEW === "true" && process.env.ARTIFACT_REVIEW_WORDS === "true"} OR 2 = (
+          SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('public.artifact_drafts')
+            AND attname IN ('words','words_digest') AND NOT attisdropped AND has_column_privilege(attrelid,attnum,'UPDATE')))
         AND (NOT ${process.env.WATCH_DECISIONS === "true"} OR (
           has_function_privilege(to_regprocedure('public.consume_watch_grant(text,text,text,text,text)'), 'EXECUTE')
           AND has_table_privilege('watch_credentials','SELECT') AND has_table_privilege('watch_credentials','INSERT')

@@ -18,6 +18,7 @@ const envShape = z.object({
   PAIRING_PASSWORD_SESSIONS: z.enum(["true", "false"]).optional(),
   PAIRED_APPROVAL_OUTBOX: z.enum(["true", "false"]).optional(),
   ARTIFACT_REVIEW: z.string().optional(), // KOD-07: only "true" opens it
+  ARTIFACT_REVIEW_WORDS: z.enum(["true", "false", ""]).optional(), // KOD-07: words with a rejection (approval/artifact-review.md)
   // Once provisioned this separate pool is required on every API, including
   // during rollback, to retire sessions on logout. Never echo a supplied URL.
   PAIRING_DATABASE_URL: z.string().optional().refine(value => {

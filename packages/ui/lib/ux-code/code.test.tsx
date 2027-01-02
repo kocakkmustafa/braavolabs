@@ -206,7 +206,7 @@ describe("CodeChangeCard işaretlemesi", () => {
     expect(h).toContain('<code dir="ltr"');
     const tr = html(ready(FULL), { locale: "tr" });
     expect(tr).toContain("Değişiklik: Fix login");
-    expect(tr).toContain("41 geçti · 0 kaldı · 2 atlandı");
+    expect(tr).toContain("41 geçti · 0 başarısız · 2 atlandı");
     expect(tr).toContain("Dosyalar (2)");
   });
 });

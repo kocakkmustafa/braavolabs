@@ -188,6 +188,28 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect(await w.said()).toEqual(nothing);
   });
 
+  it.each([
+    ["the App Store reported an end that still renews", "expired", 3, {}, false, "apple", "apple"],
+    ["the same at Google", "expired", 3, { provider: "google" }, false, "google", "google"],
+    ["an App Store purchase just past its end, no notice yet", "active", 1, {}, false, "apple", undefined],
+    ["a Google purchase just past its end, no notice yet", "active", 1, { provider: "google" }, false, "google", undefined],
+    ["the grace of a store, with NO_PAYMENT_GRACE", "in_grace_period", 1, {}, true, "apple", "apple"],
+    ["a cancelled plan that ended", "expired", 3, { autoRenew: false }, false, undefined, undefined],
+  ])("a payment is reported as failed only when the store said so: %s", async (_what, status, ended, more, noGrace, retry, failed) => {
+    if (noGrace) vi.stubEnv("NO_PAYMENT_GRACE", "true");
+    const w = await workspace();
+    await w.bought(status, ended, more);
+    const { body } = await w.call("GET", "/billing/iap/entitlement");
+    expect({ paymentRetry: body.paymentRetry, paymentFailed: body.paymentFailed }).toEqual({ paymentRetry: retry, paymentFailed: failed });
+  });
+
+  it("a reported failure is named although another purchase only waits for its notice", async () => {
+    const w = await workspace();
+    await w.bought("active", 1);
+    await w.bought("expired", 3, { provider: "google" });
+    expect((await w.call("GET", "/billing/iap/entitlement")).body.paymentFailed).toBe("google");
+  });
+
   it("an old plan stands in the way until the purchases it came from are over", async () => {
     const old = { plan: "MANUAL_REVIEW", legacyPlan: "BUSINESS" } as const;
     expect(await (await workspace(old)).said()).toEqual({ ...nothing, unrecordedPlan: true });
