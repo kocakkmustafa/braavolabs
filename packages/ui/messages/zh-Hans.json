@@ -2396,6 +2396,12 @@
       "computer": "你的电脑",
       "unknown": "运行位置未知"
     },
+    "scheduleClock": {
+      "zone": "时区",
+      "serverZone": "服务器时区（{zone}）",
+      "missed": "由于服务器不可用，原定于 {time} 的运行已错过，之后也没有补跑。",
+      "missedPill": "已错过"
+    },
     "signOutEverywhere": {
       "title": "在所有设备上退出登录",
       "note": "结束您账户的所有会话，包括当前会话：浏览器、手机、电脑和命令行。在这些设备上重新登录之前不会收到通知。云端的工作会继续。",

@@ -2396,6 +2396,12 @@
       "computer": "Tu computadora",
       "unknown": "Lugar de ejecución desconocido"
     },
+    "scheduleClock": {
+      "zone": "Zona horaria",
+      "serverZone": "Zona horaria del servidor ({zone})",
+      "missed": "La ejecución prevista para {time} se perdió porque el servidor no estaba disponible. No se ejecutó más tarde.",
+      "missedPill": "Perdida"
+    },
     "signOutEverywhere": {
       "title": "Cerrar sesión en todos los dispositivos",
       "note": "Termina todas las sesiones de tu cuenta, también esta: navegadores, teléfonos, computadoras y la línea de comandos. Las notificaciones se detienen hasta que vuelvas a iniciar sesión allí. El trabajo en la nube continúa.",

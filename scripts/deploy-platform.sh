@@ -169,8 +169,8 @@ a2abe19b087a6791c29e1d55323af7ca3ddb408184e3639189663b8ed3a1f8fd  packages/db/pr
 06ed3a4d5da82048d678a3c8571d11cd9f2f8b17a85c247131433e0eb9d6687c  packages/db/prisma/migrations/20261222110400_activity_log_usage_report_prefix_idx/migration.sql
 83a2068b828a35be04fae136c0f42d393672674cd82f3c91b0fb62d54e94d616  packages/db/prisma/migrations/20261222110500_activity_log_deploy_health_idx/migration.sql'
 readonly REVIEWED_V0212_MIGRATION_TREE_SHA256='4915573d105f8270e6c4c99280fbd239333374d1dbb12dc8821be625b8ced113'
-# Package after the live v0.2.13 (ad1952c): the 69 migrations between it and the reviewed candidate,
-# admitted the same way, against that release and the exact reviewed 206-file migration tree, and only
+# Package after the live v0.2.13 (ad1952c): the 70 migrations between it and the reviewed candidate,
+# admitted the same way, against that release and the exact reviewed 207-file migration tree, and only
 # into a database that stands at that release (reviewed_package_database). Rehearsed on a database with
 # the v0.2.13 schema and made-up rows. A later migration makes this entry stale: the deploy then stops
 # with 68 until list and tree hash are computed anew and reviewed (docs/runbooks/deploy-rollback.md, 5a).
@@ -243,8 +243,9 @@ ed72d0c87f5305d2e960f760d3758cb1c309a762889637e05b0d9d3519b1406f  packages/db/pr
 bed8cd390a2e02f0320a9ca010fe5ddea98645ff7e27e5e479fabbf67e4245dd  packages/db/prisma/migrations/20261231220000_memory_agent_roles/migration.sql
 59c9f55fe41efb3c1c9d9289dcf29835e9bd52b27e260a2e8ebf18a0d40ef015  packages/db/prisma/migrations/20270101100000_connector_free_mark/migration.sql
 6158a26df2e4d3ce7bc419bb211aecca774c11c72dd054b2c4ce987de43d8390  packages/db/prisma/migrations/20270101110000_team_skills/migration.sql
-2ea7ee639479982fb287278deb68a6b83172460318d1be8411590bbad6a72828  packages/db/prisma/migrations/20270101120000_artifact_draft_words/migration.sql'
-readonly REVIEWED_AFTER_V0213_MIGRATION_TREE_SHA256='a7d9e66edac77b9b83c335f380b9a6bb4e646c1b8fef2bb365df6897d15f0847'
+2ea7ee639479982fb287278deb68a6b83172460318d1be8411590bbad6a72828  packages/db/prisma/migrations/20270101120000_artifact_draft_words/migration.sql
+3f6a12ad4ff3cf93fda48dc1fedc2349aad123fecb8bd98c552f1cb2c8e275c8  packages/db/prisma/migrations/20270102100000_schedule_clock/migration.sql'
+readonly REVIEWED_AFTER_V0213_MIGRATION_TREE_SHA256='2466a6f59b90e3376e2ddcc159e535454ba295ac325ab205968fad2f6b99be55'
 
 die() { local code="$1"; shift; printf 'deploy-platform: %s\n' "$*" >&2; exit "$code"; }
 require_value() { test -n "${!1:-}" || die "$EXIT_INPUT" "missing required input: $1"; }

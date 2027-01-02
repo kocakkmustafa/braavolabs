@@ -2396,6 +2396,12 @@
       "computer": "Seu computador",
       "unknown": "Local de execução desconhecido"
     },
+    "scheduleClock": {
+      "zone": "Fuso horário",
+      "serverZone": "Fuso horário do servidor ({zone})",
+      "missed": "A execução prevista para {time} foi perdida porque o servidor não estava disponível. Ela não foi feita depois.",
+      "missedPill": "Perdida"
+    },
     "signOutEverywhere": {
       "title": "Sair de todos os dispositivos",
       "note": "Encerra todas as sessões da sua conta, inclusive esta: navegadores, celulares, computadores e a linha de comando. As notificações param até você entrar de novo neles. O trabalho na nuvem continua.",

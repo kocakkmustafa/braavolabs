@@ -19,6 +19,7 @@ import { useAuthGuard } from "../../lib/useAuthGuard";
 import { useCostConsent } from "../../components/cost/useCostConsent";
 import { timeAgo } from "../../lib/timeAgo";
 import { CodeJob } from "../../components/pipelines/CodeJob";
+import { MissedPill } from "../../components/pipelines/ScheduleClock";
 import type { CodeJobTemplate } from "../../lib/code-job";
 
 const TRIGGER_ICONS: Record<string, string> = {
@@ -386,6 +387,7 @@ export default function PipelinesPage() {
                     >
                       {trigger === "cron" && pipeline.schedule ? <bdi>{pipeline.schedule}</bdi> : triggerLabel}
                     </span>
+                    <MissedPill clock={pipeline.scheduleClock} lastRunAt={pipeline.lastRunAt} />
                     {lastRun && (
                       <>
                         <span className="bv-divider-dot" />

@@ -2396,6 +2396,12 @@
       "computer": "Il tuo computer",
       "unknown": "Luogo di esecuzione sconosciuto"
     },
+    "scheduleClock": {
+      "zone": "Fuso orario",
+      "serverZone": "Fuso orario del server ({zone})",
+      "missed": "L’esecuzione prevista per {time} è saltata perché il server non era disponibile. Non è stata recuperata in seguito.",
+      "missedPill": "Saltata"
+    },
     "signOutEverywhere": {
       "title": "Esci da tutti i dispositivi",
       "note": "Termina tutte le sessioni del tuo account, compresa questa: browser, telefoni, computer e riga di comando. Le notifiche si fermano finché non accedi di nuovo da lì. Il lavoro nel cloud continua.",

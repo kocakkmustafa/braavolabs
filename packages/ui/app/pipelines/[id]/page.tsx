@@ -37,6 +37,8 @@ import dynamic from "next/dynamic";
 import { ComputerScopeCard } from "../../../components/ComputerScopeCard";
 import { GatePill, StageGateFields } from "../../../components/pipelines/StageGates";
 import { ReviewersPill, StepReviewers } from "../../../components/pipelines/StepReviewers";
+import { ScheduleClockNote, ScheduleZoneField } from "../../../components/pipelines/ScheduleClock";
+import type { ScheduleClock } from "../../../lib/schedule-clock";
 import { reviewerFailureKey, type ReviewerChoice } from "../../../lib/step-reviewers";
 import { draftFrom, hasGate, orderOf, spreadApproval, stageOf, stepsToSave, withoutStep, withStepMoved, type StepDraft } from "../../../lib/stage-gates";
 
@@ -88,6 +90,8 @@ interface PipelineDetail {
   description?: string | null;
   trigger?: string;
   schedule?: string | null;
+  /** OTO-04: the time zone and the missed start of a schedule; absent while the server switch is off. */
+  scheduleClock?: ScheduleClock;
   enabled?: boolean;
   pipelineType?: "SEQUENTIAL" | "HIERARCHICAL";
   managerAgentId?: string | null;
@@ -144,6 +148,7 @@ export default function PipelineDetailPage() {
   const [editName, setEditName] = useState("");
   const [editEnabled, setEditEnabled] = useState(true);
   const [editSchedule, setEditSchedule] = useState("");
+  const [editZone, setEditZone] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsErr, setSettingsErr] = useState<string | null>(null);
   const [editingSteps, setEditingSteps] = useState(false);
@@ -231,6 +236,7 @@ export default function PipelineDetailPage() {
     setEditName(pipeline.name ?? "");
     setEditEnabled(pipeline.enabled !== false);
     setEditSchedule(pipeline.schedule ?? "");
+    setEditZone(pipeline.scheduleClock?.ownTimeZone ?? "");
     setSettingsErr(null);
     setEditing(true);
   }
@@ -242,6 +248,7 @@ export default function PipelineDetailPage() {
     try {
       const patch: Record<string, unknown> = { name: editName.trim(), enabled: editEnabled };
       if ((pipeline?.trigger ?? "").toUpperCase() === "SCHEDULED") patch.schedule = editSchedule.trim();
+      if (pipeline?.scheduleClock && editZone !== (pipeline.scheduleClock.ownTimeZone ?? "")) patch.timeZone = editZone || null;
       await api.updatePipeline(token, pipelineId, patch);
       const fresh = await api.getPipeline(token, pipelineId);
       setPipeline(fresh);
@@ -1163,6 +1170,7 @@ export default function PipelineDetailPage() {
                   </span>
                   <span>{trigger === "SCHEDULED" && pipeline.schedule ? pipeline.schedule : triggerWord}</span>
                 </div>
+                {pipeline.scheduleClock && <ScheduleClockNote clock={pipeline.scheduleClock} />}
 
                 {/* Company */}
                 {pipeline.company?.name && (
@@ -1238,6 +1246,10 @@ export default function PipelineDetailPage() {
                         }}
                       />
                     </div>
+                  )}
+
+                  {trigger === "SCHEDULED" && pipeline?.scheduleClock && (
+                    <ScheduleZoneField clock={pipeline.scheduleClock} value={editZone} onChange={setEditZone} />
                   )}
 
                   {settingsErr && (

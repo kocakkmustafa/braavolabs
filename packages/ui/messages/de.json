@@ -2396,6 +2396,12 @@
       "computer": "Dein Computer",
       "unknown": "Ausführungsort unbekannt"
     },
+    "scheduleClock": {
+      "zone": "Zeitzone",
+      "serverZone": "Zeitzone des Servers ({zone})",
+      "missed": "Der für {time} geplante Lauf ist ausgefallen, weil der Server nicht erreichbar war. Er wurde nicht nachgeholt.",
+      "missedPill": "Ausgefallen"
+    },
     "signOutEverywhere": {
       "title": "Auf allen Geräten abmelden",
       "note": "Beendet jede Sitzung deines Kontos, auch diese: Browser, Telefone, Computer und die Befehlszeile. Mitteilungen kommen dort erst nach einer neuen Anmeldung wieder. Arbeit in der Cloud läuft weiter.",

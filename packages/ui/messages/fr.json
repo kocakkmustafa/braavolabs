@@ -2396,6 +2396,12 @@
       "computer": "Votre ordinateur",
       "unknown": "Lieu d’exécution inconnu"
     },
+    "scheduleClock": {
+      "zone": "Fuseau horaire",
+      "serverZone": "Fuseau horaire du serveur ({zone})",
+      "missed": "L’exécution prévue pour {time} a été manquée, car le serveur n’était pas disponible. Elle n’a pas été relancée plus tard.",
+      "missedPill": "Manquée"
+    },
     "signOutEverywhere": {
       "title": "Se déconnecter de tous les appareils",
       "note": "Met fin à toutes les sessions de votre compte, y compris celle-ci : navigateurs, téléphones, ordinateurs et ligne de commande. Les notifications s’arrêtent jusqu’à votre prochaine connexion sur ces appareils. Le travail dans le cloud continue.",

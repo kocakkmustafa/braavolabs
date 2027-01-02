@@ -2396,6 +2396,12 @@
       "computer": "Komputer Anda",
       "unknown": "Lokasi eksekusi tidak diketahui"
     },
+    "scheduleClock": {
+      "zone": "Zona waktu",
+      "serverZone": "Zona waktu server ({zone})",
+      "missed": "Proses yang dijadwalkan pada {time} terlewat karena server tidak tersedia. Proses itu tidak dijalankan kemudian.",
+      "missedPill": "Terlewat"
+    },
     "signOutEverywhere": {
       "title": "Keluar dari semua perangkat",
       "note": "Mengakhiri semua sesi akun Anda, termasuk yang ini: browser, ponsel, komputer, dan baris perintah. Notifikasi berhenti sampai Anda masuk lagi di sana. Pekerjaan di cloud tetap berjalan.",

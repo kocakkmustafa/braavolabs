@@ -2396,6 +2396,12 @@
       "computer": "Twój komputer",
       "unknown": "Miejsce wykonywania nieznane"
     },
+    "scheduleClock": {
+      "zone": "Strefa czasowa",
+      "serverZone": "Strefa czasowa serwera ({zone})",
+      "missed": "Uruchomienie zaplanowane na {time} zostało pominięte, ponieważ serwer był niedostępny. Nie wykonano go później.",
+      "missedPill": "Pominięte"
+    },
     "signOutEverywhere": {
       "title": "Wyloguj na wszystkich urządzeniach",
       "note": "Kończy wszystkie sesje Twojego konta, także tę: w przeglądarkach, telefonach, komputerach i wierszu poleceń. Powiadomienia wrócą tam dopiero po ponownym zalogowaniu. Praca w chmurze trwa dalej.",
