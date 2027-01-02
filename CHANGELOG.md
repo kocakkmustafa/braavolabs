@@ -13,7 +13,8 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   begins. Starting a run again, by a retry or a resume, ends the open offer to go on with another provider and its card,
   whatever `APPROVALS_WAIT` says, and an offer whose choice came too late ends too. While a run goes on, a step is not
   repeated beside a newer attempt of it. The run page shows no step as waiting once its run has ended, and an attempt put
-  aside as cancelled. What a step cost and its
+  aside as cancelled. The total of a work session is final again once none of its steps can be repeated: a step of a
+  cancelled run, or one with a newer finished attempt, no longer holds it open. What a step cost and its
   turns stay. No migration.
 
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,

@@ -15,7 +15,8 @@ const TOKENS = "model.receipt.tokens";
 // hold-settlement.ts: an open hold with no receipt within the grace period is
 // closed at its maximum. That is a budget-safe estimate, not a receipt.
 const WORST_CASE = "model.hold.settled-worst-case";
-// A FAILED run can be retried and a FAILED or ROLLED_BACK step rerun, adding calls later.
+// A FAILED run can be retried and a FAILED or ROLLED_BACK step rerun, adding calls later. Not a step of a cancelled run, nor an attempt
+// with a newer one that is done: the rerun route refuses both (run/router.ts).
 const FINAL_RUN = new Set(["COMPLETED", "CANCELLED"]);
 const RERUNNABLE_STEP = ["FAILED", "ROLLED_BACK"] as const;
 
@@ -166,11 +167,17 @@ export async function readSessionLedger(tx: Tx, tenantId: string, runIds: readon
   });
   const own = { pipeline: { company: { tenantId } } };
   const rows = await tx.run.findMany({ where: { id: { in: ids }, tenantId, ...own }, select: { id: true, status: true, costUsd: true } });
-  const steps = await tx.runStep.groupBy({
-    by: ["runId"], where: { runId: { in: ids }, status: { in: [...RERUNNABLE_STEP] }, run: own }, _count: { _all: true },
-  });
+  const attempts = { stepIndex: true, name: true, createdAt: true, runId: true };
+  const again = await tx.runStep.findMany({
+    where: { runId: { in: ids }, status: { in: [...RERUNNABLE_STEP] }, run: { ...own, status: { not: "CANCELLED" } } }, select: attempts });
+  const done = again.length === 0 ? [] : await tx.runStep.findMany({
+    where: { runId: { in: [...new Set(again.map(s => s.runId))] }, status: "COMPLETED", run: own }, select: attempts });
   const sums = await tx.runStep.groupBy({ by: ["runId"], where: { runId: { in: ids }, run: own }, _sum: { costUsd: true } });
-  const rerunnable = new Map(steps.map(s => [s.runId, s._count._all]));
+  const rerunnable = new Map<string, number>();
+  for (const s of again) {
+    if (done.some(d => d.runId === s.runId && d.stepIndex === s.stepIndex && d.name === s.name && d.createdAt > s.createdAt)) continue;
+    rerunnable.set(s.runId, (rerunnable.get(s.runId) ?? 0) + 1);
+  }
   const stepCost = new Map(sums.map(s => [s.runId, s._sum.costUsd]));
   const runs: RunState[] = rows.map(r => ({ id: r.id, status: r.status, costUsd: r.costUsd,
     stepCostUsd: stepCost.get(r.id) ?? null, rerunnableSteps: rerunnable.get(r.id) ?? 0 }));

@@ -36,7 +36,8 @@ answered call has exactly one consistent `model.receipt.tokens` row; else
 `tokens: null` with the total kept.
 
 `final` is true only when every member run is COMPLETED or CANCELLED and no
-step is FAILED or ROLLED_BACK. Otherwise a run retry or step rerun can add
+step can be run again: one that is FAILED or ROLLED_BACK, in a run that was
+not cancelled, without a newer COMPLETED attempt of it. Otherwise a run retry or step rerun can add
 calls later: the total is then correct for this snapshot and the next read
 (or the open stream, which replaces the frame on a changed body) shows the
 change.

@@ -954,6 +954,36 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
     }, 30_000);
   });
 
+  describe("the steps of a run that a person can still run again, for the total of a work session", () => {
+    const again = async (s: Setup) => {
+      const { readSessionLedger } = await import("../../modules/run/session-totals");
+      return (await db.$transaction(tx => readSessionLedger(tx, s.tenantId, [s.runId]))).runs.map(r => r.rerunnableSteps);
+    };
+    it("none of a run that was paused and then stopped", async () => {
+      const s = await setup("RUNNING");
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; await s.post(`${s.runId}/pause`); };
+      await s.work();
+      expect((await s.post(`${s.runId}/stop`)).status).toBe(200);
+      const [row] = await s.steps();
+      expect([row.status, await again(s), (await s.post(`steps/${row.id}/rerun`)).status]).toEqual(["FAILED", [0], 409]);
+    }, 30_000);
+    it("none that was put aside for one that is done; one that failed, and one whose newer attempt is of another step, count", async () => {
+      const s = await setup("RUNNING");
+      const row = (status: "ROLLED_BACK" | "COMPLETED" | "FAILED", minute: number, more: { stepIndex?: number; name?: string } = {}) =>
+        db.runStep.create({ data: { runId: s.runId, stepIndex: 0, name: "s", status, reasoning: "seed", createdAt: new Date(Date.UTC(2027, 0, 2, 10, minute)), ...more } });
+      const aside = await row("ROLLED_BACK", 1);
+      await row("COMPLETED", 2);
+      await s.set({ status: "COMPLETED", state: null, completedAt: new Date() });
+      expect([await again(s), (await s.post(`steps/${aside.id}/rerun`)).status]).toEqual([[0], 409]);
+      await row("FAILED", 3); // newer than the one that is done
+      expect(await again(s)).toEqual([1]);
+      await row("FAILED", 1, { stepIndex: 1 });
+      await row("FAILED", 1, { name: "t" });
+      expect(await again(s)).toEqual([3]);
+    }, 30_000);
+  });
+
   describe("an open offer to go on with another model ends when the run is started again without it", () => {
     const DUAL = "JOB_STATE_DUAL_WRITE";
     /** The provider refuses the key: the step fails, the run fails, and the offer stands with its card. */
@@ -1036,6 +1066,32 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         expect([(await s.run()).status, (await ledgers(s)).includes("OPEN")]).toEqual(["RUNNING", false]);
       }
     }, 60_000);
+
+    it("a resume closes the card of the offer too", async () => {
+      const s = await offered();
+      const offer = await openOffer(s);
+      await db.approval.create({ data: { tenantId: s.tenantId, runId: s.runId, type: "HANDOFF", status: "PENDING", description: "Go on elsewhere", metadata: { handoffId: offer.id } } });
+      await s.set({ status: "PAUSED", state: null });
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      expect([await ledgers(s), await cards(s)]).toEqual([["CANCELLED"], [["HANDOFF", "REJECTED"]]]);
+    }, 30_000);
+
+    it("a claim is given back after a start that is just being written: the offer ends", async () => {
+      const s = await offered();
+      const offer = await openOffer(s);
+      const claimedAt = new Date();
+      await db.handoffLedger.update({ where: { id: offer.id }, data: { status: "CLAIMED", claimedAt } });
+      await s.set({ status: "PAUSED", state: null });
+      const { reopenClaimedHandoff } = await import("../../modules/run/handoff.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      let back: Promise<boolean> | undefined;
+      await db.$transaction(async (tx) => {
+        await tx.run.update({ where: { id: s.runId }, data: { status: "RUNNING" } });
+        back = runWithTenant(s.tenantId, () => reopenClaimedHandoff(offer.id, claimedAt));
+        await new Promise(ok => setTimeout(ok, 500));
+      }, { timeout: 10_000 });
+      expect([await back, await ledgers(s)]).toEqual([false, ["CANCELLED"]]);
+    }, 30_000);
 
     it("another run of the account, an offer that is over and a card that asks something else stay as they are", async () => {
       on(DUAL);
