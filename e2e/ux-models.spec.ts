@@ -127,7 +127,7 @@ for (const { vp, size, scheme } of COMBOS) {
 
       // Dolu satır: kaynak, sağlayıcı, erişim (kip null → Bilinmiyor), maliyet metni sayıya biçimlenir.
       const byok = page.getByTestId("model-row-claude-sonnet-5");
-      await expect(byok).toContainText("Kendi API anahtarın");
+      await expect(byok).toContainText("Kendi API anahtarınız");
       await expect(byok).toContainText("anthropic");
       // BRA-P0-06a: kaynak byok → BYOK rozeti; platform (M_ZERO) ve bilinmeyen (M_UNKNOWN) kaynak → rozet yok.
       await expect(page.getByTestId("model-badge-claude-sonnet-5-byok")).toHaveText("BYOK");
@@ -285,7 +285,7 @@ test.describe("BRA-P0-06b: tek model seçici", () => {
         : route.fallback());
     await page.goto(`${UI_LAB}/settings/models`);
     await page.getByTestId("model-picker-apply").click();
-    await expect(page.getByTestId("model-picker-status")).toHaveText("Kaydedilemedi. Yeniden dene.");
+    await expect(page.getByTestId("model-picker-status")).toHaveText("Kaydedilemedi. Yeniden deneyin.");
   });
 
   test("bayrak KAPALI: /settings değişmez (seçici yok, seçici uçları çağrılmaz)", async ({ page }) => {

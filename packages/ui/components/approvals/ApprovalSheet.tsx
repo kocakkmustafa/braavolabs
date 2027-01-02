@@ -149,7 +149,7 @@ export default function ApprovalSheet({ approval, t, legacyT, locale, usd, when,
           )}
         </dl>
 
-        <ApprovalReading approval={approval} t={t} />
+        <ApprovalReading approval={approval} t={t} undoShown />
 
         {isInput && !cut && (
           <label style={{ display: "grid", gap: 4, fontSize: 13 }}>

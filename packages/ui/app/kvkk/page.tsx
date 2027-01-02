@@ -88,7 +88,7 @@ export default function KvkkPage() {
       <main id="main-content" tabIndex={-1} className="max-w-[1040px] mx-auto px-6 md:px-8 mt-10 pb-28 grid grid-cols-1 md:grid-cols-[220px_1fr] gap-12">
         {/* TOC — hidden on mobile */}
         <aside className="hidden md:block">
-          <nav className="sticky top-20 space-y-0.5">
+          <nav className="sticky top-20 space-y-0.5" aria-label={t("static.common.legalNavigation.onThisPage")}>
             <p className="bv-micro mb-3">{t("static.common.legalNavigation.onThisPage")}</p>
             {SECTIONS.map((s) => (
               <a
@@ -168,41 +168,44 @@ export default function KvkkPage() {
       </main>
 
       {/* ── Footer ──────────────────────────────────────────── */}
-      <footer className="bv-divider" />
-      <div className="max-w-[1100px] mx-auto px-6 md:px-10 py-10 grid grid-cols-2 md:grid-cols-4 gap-8">
-        <div className="col-span-2 md:col-span-1">
-          <Link href="/" className="flex items-center gap-2.5 mb-3">
-            <div className="bv-avatar" style={{ width: 28, height: 28, fontSize: 11 }}>B</div>
-            <span className="font-headline font-bold text-sm text-on-surface">Braavolabs</span>
-          </Link>
-          <p className="bv-caption">{uiText("m8c04ee5bf3f2")}</p>
-        </div>
-        <div>
-          <p className="bv-micro mb-3">{uiText("ma0eb87bbeb56")}</p>
-          <div className="space-y-2 text-sm text-on-surface-variant">
-            <Link href="/#features" className="block hover:text-on-surface transition-colors">{uiText("m760104947f15")}</Link>
-            <Link href="/pricing" className="block hover:text-on-surface transition-colors">{uiText("m69d527a460e7")}</Link>
-            <Link href="/changelog" className="block hover:text-on-surface transition-colors">{uiText("mc051ae69c4ff")}</Link>
+      {/* A named part of the page; the divider keeps its place before the columns. */}
+      <section aria-label={t("static.common.legalNavigation.legal")}>
+        <footer className="bv-divider" />
+        <div className="max-w-[1100px] mx-auto px-6 md:px-10 py-10 grid grid-cols-2 md:grid-cols-4 gap-8">
+          <div className="col-span-2 md:col-span-1">
+            <Link href="/" className="flex items-center gap-2.5 mb-3">
+              <div className="bv-avatar" style={{ width: 28, height: 28, fontSize: 11 }}>B</div>
+              <span className="font-headline font-bold text-sm text-on-surface">Braavolabs</span>
+            </Link>
+            <p className="bv-caption">{uiText("m8c04ee5bf3f2")}</p>
+          </div>
+          <div>
+            <p className="bv-micro mb-3">{uiText("ma0eb87bbeb56")}</p>
+            <div className="space-y-2 text-sm text-on-surface-variant">
+              <Link href="/#features" className="block hover:text-on-surface transition-colors">{uiText("m760104947f15")}</Link>
+              <Link href="/pricing" className="block hover:text-on-surface transition-colors">{uiText("m69d527a460e7")}</Link>
+              <Link href="/changelog" className="block hover:text-on-surface transition-colors">{uiText("mc051ae69c4ff")}</Link>
+            </div>
+          </div>
+          <div>
+            <p className="bv-micro mb-3">{uiText("m3977aafcc314")}</p>
+            <div className="space-y-2 text-sm text-on-surface-variant">
+              <Link href="/about" className="block hover:text-on-surface transition-colors">{uiText("mb2399da1a08c")}</Link>
+              <Link href="/blog" className="block hover:text-on-surface transition-colors">{uiText("mf519587a824a")}</Link>
+              <Link href="/contact" className="block hover:text-on-surface transition-colors">{uiText("m46ce898e63fc")}</Link>
+            </div>
+          </div>
+          <div>
+            <p className="bv-micro mb-3">{t("static.common.legalNavigation.legal")}</p>
+            <div className="space-y-2 text-sm text-on-surface-variant">
+              <Link href="/privacy" className="block hover:text-on-surface transition-colors">{t("static.common.legalNavigation.privacy")}</Link>
+              <Link href="/terms" className="block hover:text-on-surface transition-colors">{t("static.common.legalNavigation.terms")}</Link>
+              <Link href="/kvkk" className="block text-primary">KVKK</Link>
+              <Link href="/gdpr" className="block hover:text-on-surface transition-colors">GDPR</Link>
+            </div>
           </div>
         </div>
-        <div>
-          <p className="bv-micro mb-3">{uiText("m3977aafcc314")}</p>
-          <div className="space-y-2 text-sm text-on-surface-variant">
-            <Link href="/about" className="block hover:text-on-surface transition-colors">{uiText("mb2399da1a08c")}</Link>
-            <Link href="/blog" className="block hover:text-on-surface transition-colors">{uiText("mf519587a824a")}</Link>
-            <Link href="/contact" className="block hover:text-on-surface transition-colors">{uiText("m46ce898e63fc")}</Link>
-          </div>
-        </div>
-        <div>
-          <p className="bv-micro mb-3">{t("static.common.legalNavigation.legal")}</p>
-          <div className="space-y-2 text-sm text-on-surface-variant">
-            <Link href="/privacy" className="block hover:text-on-surface transition-colors">{t("static.common.legalNavigation.privacy")}</Link>
-            <Link href="/terms" className="block hover:text-on-surface transition-colors">{t("static.common.legalNavigation.terms")}</Link>
-            <Link href="/kvkk" className="block text-primary">KVKK</Link>
-            <Link href="/gdpr" className="block hover:text-on-surface transition-colors">GDPR</Link>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   );
 }

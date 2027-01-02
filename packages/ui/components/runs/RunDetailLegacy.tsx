@@ -196,6 +196,8 @@ export default function RunDetailPage() {
           </Link>
         </div>
 
+        {/* The page keeps its heading while the run is not there. */}
+        {(!loaded || err || !run) && <h1 className="sr-only">{t("app.runDetail.title")}</h1>}
         {!loaded ? (
           <div className="animate-shimmer" style={{ height: 96, borderRadius: 16 }} />
         ) : err ? (

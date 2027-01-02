@@ -116,7 +116,7 @@ export default function StatusPage() {
       </nav>
 
       {/* ── Page head ─────────────────────────────────── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[860px] mx-auto px-6 pt-14 pb-4">
+      <main id="main-content" tabIndex={-1} className="max-w-[860px] mx-auto px-6 pt-14 pb-4">
         {/* eyebrow */}
         <p className="bv-micro mb-3 flex items-center gap-2">
           <span className="material-symbols-outlined" style={{ fontSize: 14 }}>monitor_heart</span>{uiText("m20bb133b046a")}</p>
@@ -208,7 +208,7 @@ export default function StatusPage() {
           <strong className="text-on-surface">{t("static.status.alertTitle")}</strong>{" "}
           {t("static.status.alertBody")}
         </div>
-      </div>
+      </main>
 
       {/* ── Footer nav ────────────────────────────────── */}
       <footer
@@ -224,7 +224,7 @@ export default function StatusPage() {
             <p className="bv-caption" style={{ color: "var(--color-outline)" }}>{uiText("m4cb64ff7172c")}</p>
           </div>
           <div>
-            <h5 className="bv-micro mb-3">{uiText("m8a200d2fa01b")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3">{uiText("m8a200d2fa01b")}</h5>
             <div className="flex flex-col gap-2">
               {(["Features", "Pricing", "Changelog"] as const).map((l) => (
                 <a key={l} href={`/${l.toLowerCase()}`} className="bv-caption text-on-surface-variant hover:text-on-surface transition-colors no-underline">{t(PUBLIC_NAV_LABEL_KEYS[l])}</a>
@@ -232,7 +232,7 @@ export default function StatusPage() {
             </div>
           </div>
           <div>
-            <h5 className="bv-micro mb-3">{uiText("mf293e311adbd")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3">{uiText("mf293e311adbd")}</h5>
             <div className="flex flex-col gap-2">
               {(["About", "Blog", "Contact"] as const).map((l) => (
                 <a key={l} href={`/${l.toLowerCase()}`} className="bv-caption text-on-surface-variant hover:text-on-surface transition-colors no-underline">{t(PUBLIC_NAV_LABEL_KEYS[l])}</a>
@@ -240,7 +240,7 @@ export default function StatusPage() {
             </div>
           </div>
           <div>
-            <h5 className="bv-micro mb-3">{uiText("me036901f0c5c")}</h5>
+            <h5 aria-level={2} className="bv-micro mb-3">{uiText("me036901f0c5c")}</h5>
             <div className="flex flex-col gap-2">
               {(["Privacy", "Terms", "KVKK"] as const).map((l) => (
                 <a key={l} href={`/${l.toLowerCase()}`} className="bv-caption text-on-surface-variant hover:text-on-surface transition-colors no-underline">{l === "KVKK" ? l : t(PUBLIC_NAV_LABEL_KEYS[l])}</a>

@@ -107,7 +107,7 @@ export default function ChangelogPage() {
       </header>
 
       {/* ── Timeline ── */}
-      <div id="main-content" tabIndex={-1} className="max-w-[760px] mx-auto px-6 pb-24">
+      <main id="main-content" tabIndex={-1} className="max-w-[760px] mx-auto px-6 pb-24">
         {/* Arc filament spine */}
         <div className="relative">
           {/* Vertical gradient spine line */}
@@ -204,7 +204,7 @@ export default function ChangelogPage() {
           >{"github.com/kocakkmustafa/braavolabs/releases"}<span className="material-symbols-outlined" style={{ fontSize: 14 }}>open_in_new</span>
           </a>
         </p>
-      </div>
+      </main>
 
       {/* Ping keyframe injected inline (no extra CSS file needed) */}
       <style>{`

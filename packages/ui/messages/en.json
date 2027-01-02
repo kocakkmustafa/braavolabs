@@ -41,8 +41,7 @@
         "desc": "Multi-step workflows with cron scheduling, BullMQ-powered queues, and step-level rollback capability."
       },
       "governance": {
-        "title": "Governance Engine",
-        "desc": "Cost anomaly detection, loop prevention, spam protection, brand safety filters. Hard stops on budget overruns."
+        "title": "Governance Engine"
       },
       "analytics": {
         "title": "Analytics & CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client secret",
         "client_secret_rotate": "Rotate client secret",
-        "client_secret_hint_new": "Stored AES-256-GCM encrypted at rest with tenant-bound AAD.",
+        "client_secret_hint_new": "Stored encrypted (AES-256-GCM) and tied to your organization.",
         "client_secret_hint_rotate": "Leave blank to keep the existing secret. Paste a new value to rotate.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Register this URL in the IdP: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Name",
       "memberSince": "Member since {year}",
+      "referralAccepted": "Code accepted.",
       "saveFailedToast": "Couldn't save — try again.",
       "exportMyData": "Download my data",
       "exportMyDataHint": "Download your personal data as one or more JSON files. Passwords, tokens and keys are never included.",
@@ -549,7 +549,7 @@
       "agents": "Agents",
       "pipeline": "Pipeline",
       "byokTitle": "One last step — pick how your agents access an LLM",
-      "byokSubtitle": "You have two options. Both keep your data tenant-isolated and audit-logged.",
+      "byokSubtitle": "You have two options. Either way your data is kept apart from other customers' data and what happens is logged.",
       "byokCloudTitle": "☁ Cloud BYOK (any plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Self-hosted local model — configuration required",
@@ -799,6 +799,10 @@
       "viaSource": "· via {source}",
       "planUnavailable": "Your plan can't be shown right now.",
       "stripeBlocked": "Subscription details can't be shown: this server's outbound rules blocked the request to Stripe. Your subscription itself has not changed.",
+      "paymentFailed": "The last payment did not go through. Check the payment method where the plan was bought.",
+      "paymentBoughtAt": "Bought through {source}.",
+      "paymentReturns": "No plan is active right now. It comes back once the payment goes through.",
+      "noActivePlan": "No active plan",
       "portalUnavailable": "Billing portal is unavailable right now. Please try again later.",
       "manageBilling": "Manage Billing",
       "meterRuns": "Runs This Month",
@@ -980,22 +984,22 @@
     },
     "keptMedia": {
       "title": "Pictures, sounds and videos",
-      "note": "What the agents of this run made. A file is kept here for 30 days.",
+      "note": "Made by the agents in this run. Files are kept here for 30 days.",
       "picture": "Picture",
       "sound": "Sound",
       "video": "Video",
-      "attached": "Picture or video that goes with this",
+      "attached": "Attached picture or video",
       "until": "Kept until {date}",
       "listen": "Listen",
       "watch": "Watch",
-      "look": "Look again",
+      "look": "Check again",
       "again": "Try again",
       "loading": "Loading…",
       "making": "The video is still being made.",
-      "failed": "This video could not be made or fetched.",
+      "failed": "This video couldn't be made or downloaded.",
       "tooLarge": "The video was made, but it is too large to be kept here (16 MB at most).",
-      "gone": "This file is not kept here any more.",
-      "error": "The file could not be loaded.",
+      "gone": "This file is no longer kept here.",
+      "error": "The file couldn't be loaded.",
       "save": "Save"
     },
     "computerSteps": {
@@ -1278,8 +1282,8 @@
         "changed": "The entry has changed or too much time has passed. Read it again, then choose.",
         "failed": "It is not certain that this went through. Look at the lists before you try again."
       },
-      "rolesTitle": "Which agents may use this entry",
-      "rolesHelp": "An agent gets an entry by its role. The members of this workspace see every entry.",
+      "rolesTitle": "Which agents can use this entry?",
+      "rolesHelp": "Agents get entries based on their role. Members of this workspace can see every entry.",
       "roles": "Agent roles",
       "rolesAll": "Every agent role",
       "rolesOnly": "Only the roles I choose",
@@ -1288,8 +1292,8 @@
       "rolesGone": "no agent has this role now",
       "rolesChange": "Change",
       "rolesSave": "Save this choice",
-      "rolesSaved": "Saved. It holds from now on; a step that already has the entry keeps it.",
-      "rolesFirst": "The choice of agent roles above is still open. Finish it first; then you can allow use in replies.",
+      "rolesSaved": "Saved, and it applies from now on. A step that already has the entry keeps it.",
+      "rolesFirst": "Finish choosing the agent roles above first. Then you can allow use in replies.",
       "rolesOpen": "The choice of agent roles is still open. Save it or cancel it first.",
       "write": "Write something down",
       "writeHelp": "Your text waits for a review before it counts as saved. Do not enter passwords or keys.",
@@ -1301,23 +1305,23 @@
       "saving": "Saving…",
       "written": "Kept. The entry is now waiting for a review.",
       "writeFailed": "It is not certain that this was kept. Look at the waiting entries before you try again.",
-      "ask": "May this run remember something?",
-      "askHelp": "Without your yes, nothing is kept. A yes is good for one entry and for five minutes. The entry then waits for a review.",
-      "askRefused": "An agent wanted to remember something and did not have your yes.",
+      "ask": "Can this run save something to memory?",
+      "askHelp": "Nothing is saved unless you allow it. One permission covers one entry and lasts five minutes. The entry then waits for review.",
+      "askRefused": "An agent wanted to save something, but you hadn't allowed it.",
       "askAllow": "Allow once",
       "askRevoke": "Take back",
       "askUntil": "Allowed until {time}",
-      "askUsed": "Used. One entry was kept.",
-      "askExpired": "The time is over. Nothing was kept.",
-      "askOver": "There is nothing left to ask about this run.",
-      "askFailed": "This did not go through. Look at the state, then choose again.",
+      "askUsed": "Used. One entry was saved.",
+      "askExpired": "Time ran out. Nothing was saved.",
+      "askOver": "There's nothing else to decide for this run.",
+      "askFailed": "That didn't work. Check the current status and choose again.",
       "asks": {
         "store_memory_SEMANTIC": "A fact",
         "store_memory_EPISODIC": "An event",
         "store_memory_PROCEDURAL": "A way of working",
         "generate_brand_voice_SEMANTIC": "The brand voice",
         "generate_icp_SEMANTIC": "The customer profile",
-        "handoff_EPISODIC": "The hand-over note"
+        "handoff_EPISODIC": "The handoff note"
       }
     },
     "companyDetail": {
@@ -1397,6 +1401,15 @@
         "account_closed": "The workspace had no open account.",
         "unknown": "No reason was recorded."
       }
+    },
+    "firstRun": {
+      "title": "Your first run",
+      "body": "Nothing has run yet. Start “{pipeline}” in {workspace} once and see what comes back.",
+      "noInstruction": "No instruction yet: {names}. You can start anyway; without one, only the role and the task say what to do.",
+      "start": "Start the first run",
+      "starting": "Starting…",
+      "steps": "{done} of {total} finished",
+      "unread": "The run could not be read just now."
     },
     "companyNew": {
       "errDescribe": "Please describe your company idea before continuing.",
@@ -2442,7 +2455,7 @@
       "releaseTitle": "v0.1.0 — Public preview",
       "releaseDate": "May 2026",
       "items": [
-        "Tenant-owned BYOK and configured local routing fail closed when no eligible route exists.",
+        "If there is no usable route through your own AI key or your configured local model, the request is refused.",
         "Pipeline export DRM with offline JWT licenses.",
         "Google + GitHub OAuth sign-in.",
         "Hardened deploy: HMAC webhooks, account lockout, CSP, HSTS.",
@@ -2945,7 +2958,6 @@
     "me4fac2bbdc43": "Significance",
     "m4b9aae820c18": "View details",
     "m6e8b2ac90efc": "New experiment",
-    "m008ca53ea0d6": "Manifesto",
     "mf6caaee885a1": "Anyone can",
     "md7f19caf7275": "build an agent.",
     "m1bcc79112898": "Few can command one.",
@@ -3360,7 +3372,6 @@
     "mc63ed84605c0": "Activity records are not presented as an offline-verifiable signed evidence bundle until that contract is implemented and accepted.",
     "m16ca86ca2649": "Launch app",
     "m7945cffa32f0": "Report a security issue",
-    "m58a52b30df2b": "breadcrumb",
     "m17301d36c0f7": "Settings",
     "m04575c3aa05d": "Provider endpoint",
     "m4ac81f8d693d": "Redirect & scopes",
@@ -3628,7 +3639,7 @@
         "desc": "Understand companies, agents, pipelines, runs, decisions and recorded activity.",
         "blocks": {
           "0": {
-            "text": "A company groups a goal, agents and pipelines inside your authenticated workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or tenant."
+            "text": "A company groups a goal, agents and pipelines inside your signed-in workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or organization."
           },
           "1": {
             "text": "Nine building blocks"
@@ -4637,7 +4648,6 @@
     "m1cd72a8c1a04": "Route to customer success agent",
     "m797c03ac6662": "Referred",
     "ma571fa84edbc": "Converted",
-    "m48fa986d975f": "Rewards",
     "maabffdc5b99f": "{count, plural, one {# agent} other {# agents}}",
     "m4b89a821f42b": "{value0} pipeline",
     "madc0d2e17f7e": "acq.",

@@ -105,13 +105,20 @@ function addressHeaders(headers: unknown, names: readonly string[]): unknown {
     [name, names.includes(name.toLowerCase()) ? upToPath(value) : value]));
 }
 
+/** Request headers that hold an address: the page it came from, and the original address as a proxy passes it on. */
+const requestAddressHeaders = [
+  "referer", "referrer",
+  "x-original-url", "x-original-uri", "x-original-request-uri", "x-request-uri", "x-rewrite-url",
+  "x-forwarded-url", "x-forwarded-uri", "x-forwarded-path", "x-envoy-original-path",
+];
+
 /**
  * The request log writes the path. pino-http hands over what its standard serializers made of the request and the
  * response; every other field stays as it is, and the masks above still apply to the result.
  */
 export const httpLogSerializers = {
   req({ query: _query, ...req }: Record<string, unknown>) {
-    return { ...req, url: upToPath(req.url), headers: addressHeaders(req.headers, ["referer", "referrer"]) };
+    return { ...req, url: upToPath(req.url), headers: addressHeaders(req.headers, requestAddressHeaders) };
   },
   res(res: Record<string, unknown>) {
     return { ...res, headers: addressHeaders(res.headers, ["location", "content-location"]) };

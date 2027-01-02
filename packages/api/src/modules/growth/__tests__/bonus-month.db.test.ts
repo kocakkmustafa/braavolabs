@@ -89,6 +89,14 @@ describe.skipIf(!hasTestDb)("bonus runs belong to the UTC month, whatever the se
     expect((await call(referrer, "GET", "/stats")).body.bonusRuns).toBe(10);
   });
 
+  it("the redeem answer says the code was accepted, and an older client's `reward` text promises nothing", async () => {
+    const [referrer, redeemer] = [await owner("answer-a"), await owner("answer-b")];
+    const code = randomUUID();
+    await db.referral.create({ data: { referrerTenantId: referrer.tenantId, referralCode: code } });
+    const answer = await call(redeemer, "POST", "/referral/redeem", { code });
+    expect(answer).toEqual({ status: 200, body: { success: true, reward: "Referral code accepted" } });
+  });
+
   it.each(moments)("signing up with Google and a code, server in %s", async (tz, moment) => {
     const referrer = await owner("bonus-g");
     const code = randomUUID();

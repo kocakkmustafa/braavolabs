@@ -1,6 +1,6 @@
 import { isMakeReplay, type ControlReview } from "../../lib/inboxActions";
 import { blockedKey, onlyNoOf } from "../../lib/approvalOpen";
-import { contentCut, escapeTexts, externalControl, hiddenFields, outsideAsk, outsideBills, ownContent, yesFell, type ReadableApproval } from "../../lib/approvalReading";
+import { contentCut, escapeTexts, externalControl, hiddenFields, makeResumeForGood, outsideAsk, outsideBills, ownContent, yesFell, type ReadableApproval } from "../../lib/approvalReading";
 import { mediaIdOf } from "../../lib/kept-media";
 import { KeptMediaBox } from "../runs/KeptMedia";
 
@@ -10,7 +10,11 @@ const note: React.CSSProperties = { margin: 0, fontSize: 13, fontWeight: 600, ov
 const label: React.CSSProperties = { margin: 0, fontSize: 12, fontWeight: 600, color: "var(--color-on-surface-variant)" };
 
 /** What of an approval is not on its card, said on the card: the same on every web approval (`lib/approvalReading.ts`). */
-export default function ApprovalReading({ approval, t }: { approval: ReadableApproval & { controlReview?: ControlReview | null }; t: T }) {
+export default function ApprovalReading({ approval, t, undoShown = false }: {
+  approval: ReadableApproval & { description?: string | null; controlReview?: ControlReview | null }; t: T;
+  /** The card already has its own line about undoing (the approval centre's sheet). */
+  undoShown?: boolean;
+}) {
   const { target: escape, agentText } = escapeTexts(approval);
   const target = escape ?? externalControl(approval)?.target ?? null;
   const hidden = hiddenFields(approval);
@@ -21,7 +25,8 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
   const again = yesFell(approval);
   const bill = outsideBills(approval);
   const media = mediaIdOf(ownContent(approval.artifact));
-  if (!media && !again && !bill && !outside && !target && !agentText && !hidden && !cut && !replay) return null;
+  const forGood = !undoShown && makeResumeForGood(approval);
+  if (!forGood && !media && !again && !bill && !outside && !target && !agentText && !hidden && !cut && !replay) return null;
   const say = (key: string, values?: Record<string, string | number>) => t(`app.approvals.reading.${key}`, values);
   return (
     <div data-testid="approval-reading" style={{ display: "grid", gap: 8, margin: "10px 0" }}>
@@ -36,6 +41,7 @@ export default function ApprovalReading({ approval, t }: { approval: ReadableApp
         </div>
       )}
       {media && <KeptMediaBox key={media} id={media} />}
+      {forGood && <p role="note" data-testid="approval-no-undo" style={note}>{t("app.approvalCenter.reversibleNo")}</p>}
       {replay && <p role="note" data-testid="approval-make-replay" style={note}>{say("makeReplay")}</p>}
       {target && <div><p style={label}>{say("target")}</p><p style={{ ...text, fontFamily: "var(--font-mono, monospace)" }}><bdi dir="ltr">{target}</bdi></p></div>}
       {agentText && <div><p style={label}>{say("agentText")}</p><p dir="auto" style={text}>{agentText}</p></div>}

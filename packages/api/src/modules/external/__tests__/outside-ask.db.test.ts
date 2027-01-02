@@ -29,6 +29,8 @@ vi.mock("../../../lib/redis", async (orig) => {
   return { ...real, redis };
 });
 
+const woken = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/lock-wake", async (orig) => ({ ...await orig<object>(), wakeAfterClose: woken }));
 bindEnvToTestDb();
 
 type Reply = { status: number; body: any; headers: Headers; text: string };
@@ -150,9 +152,11 @@ describe.skipIf(!hasTestDb)("OTO-02 an outside flow asks for an approval (db)", 
     expect((await db.approval.findUniqueOrThrow({ where: { id: late.card.id } })).status).toBe("REJECTED");
     expect(await status(late.request)).toBe("expired");
 
+    woken.mockClear();
     const w = await flow({ op: "withdraw", request: back.request });
     expect(w.body.status).toBe("withdrawn");
     expect((await flow({ op: "withdraw", request: back.request })).body).toEqual(w.body);
+    expect(woken.mock.calls).toEqual([[a.tenantId]]); // the one that closed the card, not the one that found it closed
     expect((await db.run.findUniqueOrThrow({ where: { id: back.card.runId } })).status).toBe("CANCELLED");
     for (const answer of ["APPROVED", "REJECTED"]) expect(await decide(back.card.id, answer)).toMatchObject({ status: 409, body: { error: "Approval already decided", code: "APPROVAL_TAKEN_BACK" } });
     expect((await decide(no.card.id, "APPROVED")).body).toEqual({ error: "Approval already decided" }); // a person's no is no withdrawal

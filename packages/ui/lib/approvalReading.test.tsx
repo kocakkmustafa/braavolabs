@@ -42,6 +42,22 @@ describe("OTO-03: Make repeats an old execution on the scenario of today", () =>
   });
 });
 
+describe("N22: resuming a Make scenario that cannot be undone says so", () => {
+  const control = (action: string, platform: string, reversible: boolean | null) => row({ type: "EXTERNAL_CONTROL", description: `${action} ${platform} · c · 7 · r1`, details: { reversible } });
+  const groups = (a: any) => renderToStaticMarkup(<ApprovalGroups busyIds={new Set()} errorByApproval={{}} onDecide={() => {}} t={t} locale="en" groups={[{ runId: "r1", runTitle: null, approvals: [a] }]} />);
+  const shared = (a: any) => renderToStaticMarkup(<ApprovalReading approval={a} t={t} />);
+  const sheet = (a: any) => renderToStaticMarkup(<ApprovalSheet approval={a} t={t} legacyT={t as any} locale="en" usd={String} when={null} busy={false} error={null} onDecide={() => {}} onClose={() => {}} />);
+  it.each([["inbox", groups], ["part that the classic page shares", shared]])("the %s says so, and for nothing else", (_name, draw) => {
+    expect(draw(control("RESUME", "MAKE", false))).toContain("app.approvalCenter.reversibleNo");
+    for (const other of [control("RESUME", "MAKE", true), control("RESUME", "MAKE", null), control("RESUME", "N8N", false), control("PAUSE", "MAKE", false), row({ description: "RESUME MAKE · c · 7 · r1", details: { reversible: false } })]) {
+      expect(draw(other)).not.toContain("reversibleNo");
+    }
+  });
+  it("the sheet of the approval centre says it once, in its own field", () => {
+    expect(sheet(control("RESUME", "MAKE", false)).split("app.approvalCenter.reversibleNo")).toHaveLength(2);
+  });
+});
+
 describe("SH-RIGHTS2: asked again because the earlier yes fell with the right to give it", () => {
   it("every web approval says why; a reason it does not know is not guessed", () => {
     const draw = (a: any) => [renderToStaticMarkup(<ApprovalReading approval={a} t={t} />),

@@ -213,6 +213,61 @@ test("/settings billing tab, failed entitlement read: 'can't be shown right now'
   await expect(page.getByTestId("app-subscribe-box")).toHaveCount(0);
 });
 
+test.describe("a payment that failed", () => {
+  const FAILED = "The last payment did not go through. Check the payment method where the plan was bought.";
+  const RETURNS = "No plan is active right now. It comes back once the payment goes through.";
+  const notice = (page: Page) => page.getByTestId("billing-payment-failed");
+
+  for (const c of [
+    { name: "web", bought: "Stripe", state: { plan: "MANUAL_REVIEW", stripe: { status: "unpaid", end: past }, entitlement: NONE } },
+    { name: "App Store", bought: "App Store", state: { plan: "MANUAL_REVIEW", entitlement: { ...NONE, status: "inactive", paymentRetry: "apple", paymentFailed: "apple" } } },
+  ] satisfies { name: string; bought: string; state: State }[]) {
+    test(`${c.name}: the plan is off and comes back with the payment; not "No subscription", not "Ended", no second plan offered`, async ({ page }, testInfo) => {
+      await stub(page, c.state);
+      expect(await billingLine(page)).toBeNull();
+      await expect(notice(page).getByText(FAILED)).toHaveText(`${FAILED} Bought through ${c.bought}.`);
+      await expect(notice(page).getByText(RETURNS)).toBeVisible();
+      await expect(page.getByTestId("plan-summary-name")).toHaveText("No active plan");
+      await expect(page.locator("main")).not.toContainText(/No subscription|Ended|Renews/);
+      await expect(page.getByTestId("app-subscribe-box")).toHaveCount(0);
+      for (const width of [1280, 390, 320]) {
+        await page.setViewportSize({ width, height: 844 });
+        for (const text of [FAILED, RETURNS]) await expectWhole(page, notice(page).getByText(text), `${text} at ${width}`);
+        await shot(page, testInfo, `billing-payment-${c.bought === "Stripe" ? "web" : "store"}-${width}`);
+      }
+    });
+  }
+
+  test("/settings billing tab says the same", async ({ page }) => {
+    await stub(page, { plan: "MANUAL_REVIEW", stripe: { status: "unpaid", end: past }, entitlement: { ...NONE, status: "inactive" } });
+    await page.goto(`${UI}/settings?tab=billing`);
+    await expect(notice(page)).toHaveText(`${FAILED} Bought through Stripe.${RETURNS}`);
+    await expect(page.locator("main")).toContainText("No active plan");
+    await expect(page.locator("main")).not.toContainText(/No subscription|Ended|Renews/);
+    await expect(page.getByTestId("app-subscribe-box")).toHaveCount(0);
+  });
+
+  test("the plan goes on while the payment is tried again: said, and nothing about a plan that is off", async ({ page }) => {
+    await stub(page, { plan: "INDIVIDUAL", entitlement: { effectiveTier: "INDIVIDUAL", provider: "google", expiresAt: future, autoRenew: true, status: "in_grace_period", gracePeriodExpiresAt: future } });
+    expect(await billingLine(page)).toBeNull();
+    await expect(notice(page)).toHaveText(`${FAILED} Bought through Google Play.`);
+    await expect(page.getByTestId("plan-summary-card")).toContainText(/Individual.*active/i);
+  });
+
+  test("paid, and no plan: nothing is said, and only without a plan the app is offered", async ({ page, context }) => {
+    await stub(page, { plan: "INDIVIDUAL", entitlement: { effectiveTier: "INDIVIDUAL", provider: "apple", expiresAt: future, autoRenew: true, status: "active", gracePeriodExpiresAt: null } });
+    expect(await billingLine(page)).toMatch(/^Renews /);
+    await expect(notice(page)).toHaveCount(0);
+    await expect(page.getByTestId("app-subscribe-box")).toHaveCount(0);
+    const none = await context.newPage();
+    await stub(none, { plan: "MANUAL_REVIEW", entitlement: { ...NONE, status: "inactive" } });
+    expect(await billingLine(none)).toBeNull();
+    await expect(notice(none)).toHaveCount(0);
+    await expect(none.getByTestId("plan-summary-name")).toHaveText("No subscription");
+    await expect(none.getByTestId("app-subscribe-box")).toBeVisible();
+  });
+});
+
 test.describe("phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

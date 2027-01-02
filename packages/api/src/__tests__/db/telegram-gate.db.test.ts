@@ -17,6 +17,8 @@ type Tx = Prisma.TransactionClient;
 const paired = vi.hoisted(() => ({ review: vi.fn(), commit: vi.fn() }));
 vi.mock("../../lib/paired-outbox", () => ({ readPairedReview: paired.review, commitPairedDecision: paired.commit }));
 
+const woken = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/lock-wake", async (orig) => ({ ...await orig<object>(), wakeAfterClose: woken }));
 bindEnvToTestDb();
 const d = hasTestDb ? describe : describe.skip;
 const BOT = "7002";
@@ -141,9 +143,11 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   it("commits one decision from the stored event and link; a replay finds nothing", async () => {
     const s = await seed();
     signedWrite(s);
+    woken.mockClear();
     expect(await run(s, durable())).toMatchObject({ status: "APPROVED" });
     expect(await state(s)).toEqual({ decided: 1, consumed: true });
     expect(await run(s, durable())).toBeNull();
+    expect(woken).toHaveBeenCalledOnce();
     expect(await state(s)).toEqual({ decided: 1, consumed: true });
     expect(await outcome(s)).toBe("approved");
   });
@@ -160,11 +164,13 @@ d("telegramGate holds the durable channel link through commit (real Postgres)", 
   });
 
   it("answers a status request from the stored event without any decision", async () => {
+    woken.mockClear();
     const s = await seed("STATUS");
     expect(await run(s, durable(), null)).toMatchObject({ status: "PENDING" });
     expect(paired.commit).not.toHaveBeenCalled();
     expect(await outcome(s)).toBe("status_pending");
     expect(await state(s)).toEqual({ decided: 0, consumed: true });
+    expect(woken).not.toHaveBeenCalled();
   });
 
   it.each([["revoked", revoke], ["relinked", relink]] as const)(

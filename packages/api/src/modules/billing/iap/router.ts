@@ -96,6 +96,7 @@ import {
 } from "./manual-review.service";
 import { accountTokenCheck, isForAnotherWorkspace, isOthersPurchase, ownPaidTime, ownPeriodOnly, runsForAnotherWorkspace } from "./purchase-account";
 import { idDigest } from "../log-digest";
+import { noPaymentGrace } from "../payment-grace";
 import { runWithTenant } from "../../../lib/tenant-context";
 import { applyAppleUnclaim, observeAppleSeats, syncAppleSeats } from "../../team-seats/apple-seats";
 import { teamSeatsEnabled } from "../../team-seats/settings";
@@ -985,6 +986,15 @@ iapRouter.post("/verify", authMiddleware, iapVerifyRateLimit, async (req, res, n
       }
     }
 
+    if (verified.status === "in_grace_period" && noPaymentGrace()) {
+      // Recorded above, and it gives nothing until it is paid: the same answer as for any purchase that does not run.
+      res.json({
+        outcome: "inactive", receiptTier: null, effectiveTier: effectiveTierFromPlan(projectedPlan),
+        providerStatus: "inactive", expiresAt: verified.expiresAt,
+      });
+      return;
+    }
+
     res.json({
       outcome: "granted",
       receiptTier,
@@ -1236,6 +1246,7 @@ iapRouter.get("/entitlement", authMiddleware, iapEntitlementRateLimit, async (re
       ...(beside?.unrecordedPlan || beside?.storePlanRuns ? { unrecordedPlan: true } : {}),
       ...(beside?.storePlanPaused ? { storePlanPaused: beside.storePlanPaused } : {}),
       ...(beside?.paymentRetry ? { paymentRetry: beside.paymentRetry } : {}),
+      ...(beside?.paymentFailed ? { paymentFailed: beside.paymentFailed } : {}),
       ...(beside?.storeHoldEndsAt ? { storeHoldEndsAt: beside.storeHoldEndsAt } : {}),
       ...(hasPendingManualReview && !projection.hasManualReview && beside?.reviewsEnded ? { manualReviewEnded: true } : {}),
     });

@@ -63,7 +63,7 @@ export function EntryRoles({ connection, companyId, id, closed, onUndecided }: {
   const outcome = view.state === "shown" ? view.outcome : undefined;
   return (
     <div {...kept} role="group" aria-labelledby={title} className="grid gap-2 min-w-0" data-testid="entry-roles">
-      <h4 id={title} className="bv-title">{t("rolesTitle")}</h4>
+      <h3 id={title} className="bv-title">{t("rolesTitle")}</h3>
       <p className="bv-caption">{t("rolesHelp")}</p>
       <Said {...(outcome === "done" ? { good: t("rolesSaved") } : outcome ? { bad: t(outcome === "changed" ? "failures.changed" : "askFailed") } : {})} />
       {view.state === "loading" && <p role="status" className="bv-caption">{t("loading")}</p>}

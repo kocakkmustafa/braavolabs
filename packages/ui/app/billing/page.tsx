@@ -12,8 +12,9 @@ import { useTranslations as useLegacyTranslations } from "next-intl";
 import { useEffect, useState, useRef } from "react";
 import { useTranslations } from "next-intl";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
+import PaymentFailedNotice from "../../components/plan/PaymentFailedNotice";
 import PlanSummaryCard from "../../components/plan/PlanSummaryCard";
-import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, paymentNotice, type EntitlementView } from "../../lib/subscription-line";
 import TeamSeatsPanel from "../../components/plan/TeamSeatsPanel";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
 import { api } from "../../lib/api";
@@ -109,7 +110,9 @@ export default function BillingPage() {
   const showSubscribeBox = showAppSubscribeBox(usage != null, usage?.plan) && subscription != null && entitlement != null;
   // BRA-274: source and end date come from the records (Stripe + entitlement ledger); no record, no line.
   const line = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
-  const renewalText = line
+  // N074a: the plan that is off is not "no subscription", it has not ended, and the app sells no second one meanwhile.
+  const payment = paymentNotice({ stripe: subscription?.subscription, entitlement, planNone: planView.kind === "none" });
+  const renewalText = line && !payment
     ? subscriptionLineText(line, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))
     : null;
 
@@ -174,6 +177,8 @@ export default function BillingPage() {
         <div className="bv-stagger">
           {stripeRefused && <p role="status" className="bv-caption mb-3" data-testid="billing-stripe-blocked">{t("app.billing.stripeBlocked")}</p>}
 
+          {payment && <PaymentFailedNotice notice={payment} />}
+
           {/* ── Top 2-col grid: plan card + manage subscription ── */}
           <div className="grid grid-cols-1 lg:grid-cols-[1.3fr_1fr] gap-[18px] mb-[18px]">
 
@@ -182,7 +187,7 @@ export default function BillingPage() {
             <PlanSummaryCard
               view={planView}
               plan={plan}
-              noSubscriptionLabel={t("app.billing.noSubscription")}
+              noSubscriptionLabel={t(payment ? "app.billing.noActivePlan" : "app.billing.noSubscription")}
               activeLabel={uiText("m3ed9a01e9231")}
               priceSuffix={uiText("m36319a66e749")}
               runsRemainingLabel={uiText("m52ef97127549")}
@@ -190,7 +195,7 @@ export default function BillingPage() {
               unavailableText={unavailable ? t("app.billing.planUnavailable") : null}
               runsRemaining={limits.runs < 0 ? null : limits.runs - (usage?.live?.runs ?? 0)}
             />
-            {showSubscribeBox && (
+            {showSubscribeBox && !payment && (
               <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
             )}
             </div>

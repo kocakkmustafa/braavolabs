@@ -12,6 +12,8 @@
  * trial-eligible tenant sees the build proceed, and a trial-served build
  * commits the run-based counter.
  */
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const envMock = vi.hoisted(() => ({ SCHEDULER_TZ: "UTC", LLM_PROVIDER: "api" as "api" | "local" }));
@@ -477,6 +479,47 @@ describe("OTO-10 builder schedule preview", () => {
       .rejects.toMatchObject({ statusCode: 409, code: "STALE_BUILD_SCHEDULE" });
     expect(session.status).toBe("ready");
     if (change !== "during write") expect(companyCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe("local claude builder: environment and output", () => {
+  afterEach(() => {
+    envMock.LLM_PROVIDER = "api";
+    vi.doUnmock("node:child_process");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([0, 1])("exit %i: the program gets its sign-in, no other key and no tool of its own, and no key comes back", async (code) => {
+    tenantFindUnique.mockResolvedValue({ plan: "INDIVIDUAL", companies: [] });
+    entitlementFindMany.mockResolvedValue([]);
+    envMock.LLM_PROVIDER = "local";
+    vi.stubEnv("GROQ_API_KEY", "invented-groq");
+    vi.stubEnv("ANTHROPIC_API_KEY", "invented-sign-in");
+    vi.resetModules();
+    let got: Record<string, string> = {};
+    const spawn = vi.fn((_command: string, args: string[], options: { env: Record<string, string> }) => {
+      got = options.env;
+      expect(args[args.indexOf("--tools") + 1]).toBe("");
+      expect(JSON.parse(args[args.indexOf("--settings") + 1]!)).toMatchObject({ permissions: { deny: ["Read"] } });
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn() });
+      child.stdin.resume().on("end", () => {
+        // The sign-in first: the error keeps only the beginning.
+        const all = JSON.stringify({ ANTHROPIC_API_KEY: got.ANTHROPIC_API_KEY, ...got });
+        child.stdout.emit("data", Buffer.from(JSON.stringify({ result: "What is it for? " + all })));
+        child.stderr.emit("data", Buffer.from("refused " + all));
+        child.emit("close", code);
+      });
+      return child;
+    });
+    vi.doMock("node:child_process", () => ({ spawn }));
+    const local = await import("../builder");
+    const said = await local.startBuildSession("tenant-local", "local builder test").then(session => session.messages[1]!.content, (err: Error) => err.message);
+    expect(got).toMatchObject({ PATH: process.env.PATH, ANTHROPIC_API_KEY: "invented-sign-in" });
+    expect(got).not.toHaveProperty("GROQ_API_KEY");
+    expect(said).toContain(code ? "refused" : "What is it for?");
+    expect(said).toContain("[REDACTED]");
+    expect(said).not.toMatch(/invented/);
   });
 });
 

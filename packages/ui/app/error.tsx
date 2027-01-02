@@ -63,7 +63,7 @@ export default function GlobalError({
           <span className="material-symbols-outlined text-3xl" style={{ color: "var(--color-error)" }}>error</span>
         </div>
 
-        <h2 className="font-headline font-bold text-xl mb-2" style={{ color: "var(--color-on-surface)" }}>{uiText("m76d027d04e32")}</h2>
+        <h1 className="font-headline font-bold text-xl mb-2" style={{ color: "var(--color-on-surface)" }}>{uiText("m76d027d04e32")}</h1>
         <p className="text-sm mb-4" style={{ color: "var(--color-on-surface-variant)" }}>
           {copy}
         </p>

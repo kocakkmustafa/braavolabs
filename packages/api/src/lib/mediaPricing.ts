@@ -56,7 +56,7 @@ export const TTS_PRICES: {
     standardPerMChars: 4,
     neuralPerMChars: 16,
     studioPerMChars: 160,
-    freeTierNote: "kendi anahtarında aylık 1-4M karakter ücretsiz kota olabilir",
+    freeTierNote: "kendi anahtarınızda aylık 1-4M karakter ücretsiz kota olabilir",
   },
   // Kaynak: elevenlabs.io/pricing, Creator planı (captured ~2026-07).
   ELEVENLABS: {
