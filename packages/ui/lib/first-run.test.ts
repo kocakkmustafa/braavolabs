@@ -66,6 +66,18 @@ describe("the summary of the first run", () => {
       for (const status of ["COMPLETED", "FAILED"]) expect(summary({ steps: [{ stepIndex: 0, status: "COMPLETED", costUsd: "0.0123" }, { stepIndex: 1, status, costUsd }] })?.costPartial).toBe(true);
     expect(summary({ steps: [{ stepIndex: 0, status: "SKIPPED" }] })?.costPartial).toBe(false);
   });
+  it("counts a step left running by an ended run as one that ran", () => {
+    const steps = (costUsd: unknown) => [{ stepIndex: 0, status: "COMPLETED", costUsd: "0.0123" }, { stepIndex: 1, status: "RUNNING", costUsd }];
+    for (const status of ["COMPLETED", "FAILED", "CANCELLED"]) {
+      for (const costUsd of [0, "0", null, undefined]) expect(summary({ status, steps: steps(costUsd) })?.costPartial).toBe(true);
+      expect(summary({ status, steps: steps("0.004") })?.costPartial).toBe(false);
+    }
+    // While the run goes on, that step is still at work.
+    expect(summary({ status: "RUNNING", steps: steps(0) })?.costPartial).toBe(false);
+  });
+  it("adds nothing for a step that never ran", () => {
+    for (const status of ["PENDING", "ROLLED_BACK"]) expect(summary({ steps: [{ stepIndex: 0, status }] })?.costPartial).toBe(false);
+  });
   it("is nothing for an answer about something else", () => {
     for (const other of [null, [], {}, run({ id: "run-2" }), run({ status: 3 })]) expect(firstRunSummary(other, "run-1")).toBeNull();
   });

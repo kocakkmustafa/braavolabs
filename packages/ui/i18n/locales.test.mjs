@@ -27,6 +27,7 @@ function load(file, boundaries = {}) {
     require: name => {
       if (name in boundaries) return boundaries[name];
       if (name === "react/jsx-runtime") return jsx;
+      if (name === "@ai-company-os/core") return req(name); // the real plan catalog
       throw new Error(`Uncontrolled boundary: ${name} in ${file}`);
     }, ...boundaries.__globals,
   });

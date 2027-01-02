@@ -125,6 +125,46 @@ const UNSUPPORTED_METADATA_SOURCE_PATTERNS = new Map([
   ],
 ]);
 
+// The structured-data sentence takes its price from the plan catalog (renderedEnglishPricing
+// pins that figure); a figure typed into the page fails here.
+function assertStructuredDataPrice(layout) {
+  assert.ok(
+    layout.includes("`Subscriptions are sold in the iOS app through the App Store. Individual $${PLAN_PRICING.INDIVIDUAL.monthlyUsd}/month (US). Inference is not included.`"),
+    "layout: the structured-data price must come from PLAN_PRICING",
+  );
+  assert.match(layout, /import \{[^}]*\bPLAN_PRICING\b[^}]*\} from "@ai-company-os\/core"/);
+  assert.doesNotMatch(layout, /19[.,]99/, "layout: typed price");
+}
+
+// No number of connectors is published: the catalog page counts the entries it lists itself.
+const CONNECTOR_WORD = "(?:connector|integration|integraci|intégration|integrazion|integra[çc]|integracj|integrasi|entegrasyon|bağlayıcı|conector|connecteur|konnektor|connettor|konektor|интеграц|コネクタ|集成|连接器|커넥터|تكامل|موصل|कनेक्टर|एकीकरण)";
+const TYPED_CONNECTOR_COUNT = new RegExp(
+  `(?:\\p{Nd}+\\s*\\+?(?:['’]\\p{L}+)?(?:\\s*(?:[個件種个款개]|種類)(?:以上)?[の의]?)?|\\b(?:dozens|hundreds|thousands) of)\\s*(?:[\\p{L}\\p{M}-]+\\s+){0,2}${CONNECTOR_WORD}|${CONNECTOR_WORD}[\\p{L}\\p{M}]*\\s*[:：]\\s*\\p{Nd}+`,
+  "giu",
+);
+
+function publishedWebFiles(directory) {
+  return readdirSync(join(ROOT, directory), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) return publishedWebFiles(path);
+    return /\.(?:tsx?|json|mdx?|txt)$/.test(entry.name) && !/\.(?:test|spec)\./.test(entry.name) ? [path] : [];
+  });
+}
+
+test("the web publishes no typed number of connectors", () => {
+  const counts = (text) => [...text.matchAll(TYPED_CONNECTOR_COUNT)].map((match) => match[0]);
+  for (const typed of ["50+ integrations", "Connect 12 ready connectors", "Integrations: 40", "Hundreds of integrations", "30 hazır entegrasyon", "50'den fazla entegrasyon", "30’dan fazla hazır entegrasyon", "20個のコネクタ"]) {
+    assert.notDeepEqual(counts(typed), [], `the pattern misses ${typed}`);
+  }
+  for (const fine of ["{count} connected", "Integrations", "Connect your integrations"]) {
+    assert.deepEqual(counts(fine), [], `the pattern takes ${fine}`);
+  }
+  const files = ["app", "components", "lib", "messages", "public"].flatMap((name) => publishedWebFiles(`packages/ui/${name}`));
+  assert.ok(files.includes("packages/ui/messages/en.json") && files.includes("packages/ui/app/layout.tsx"), "corpus is incomplete");
+  const violations = files.flatMap((path) => counts(read(path)).map((match) => `${path}: ${JSON.stringify(match)}`));
+  assert.deepEqual(violations, [], `typed connector counts:\n${violations.join("\n")}`);
+});
+
 function read(path) {
   const absolute = join(ROOT, path);
   assert.ok(existsSync(absolute), `${path} must exist`);
@@ -221,7 +261,7 @@ test("authorized public sources expose only the frozen contract", () => {
   assert.doesNotMatch(layout, /name:\s*"(?:Free|Creator|Pro|Business|Enterprise)"/);
   assert.doesNotMatch(layout, /"@type":\s*"Offer"/);
   // JSON-LD: one subscription-channel line with the single Individual price; no Team plan.
-  assert.match(layout, /Subscriptions are sold in the iOS app through the App Store\. Individual \$19\.99\/month \(US\)\. Inference is not included\./);
+  assertStructuredDataPrice(layout);
   assert.doesNotMatch(layout, /Team|\$39|Planned pricing|not currently purchasable|Pricing preview/);
 });
 
@@ -266,7 +306,7 @@ test("web pricing says subscriptions are sold only in the iOS app, with one pric
   assert.doesNotMatch(source, /\bChoose (?:Individual|Team)\b/);
   assert.doesNotMatch(source, /Public pricing contract/);
   assert.doesNotMatch(layout, /"@type":\s*"Offer"/);
-  assert.match(layout, /Subscriptions are sold in the iOS app through the App Store\. Individual \$19\.99\/month \(US\)\. Inference is not included\./);
+  assertStructuredDataPrice(layout);
   assert.doesNotMatch(layout, /Team|\$39|Planned pricing|not currently purchasable/);
 
   for (const [path, metadata] of [
