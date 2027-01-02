@@ -55,6 +55,7 @@ import {
   isSealedBody, MAX_SEALED_COMMAND_CT_LEN, relaySealedEnvelopeEnabled, SealedInputSchema, SEALED_KEY, sealedOptIn,
   SealedRegistrationSchema, sealedKid, SEALED_APPROVAL_PLACEHOLDER,
 } from "./sealed";
+import { sharedChat, sharedChatsEnabled } from "./shared-chat";
 import { admitSealedFrame, liveHostKey, mayReadSealed, phonePeers, type SealedRefusal } from "./sealed-session";
 import {
   createRelayState,
@@ -535,6 +536,30 @@ relayRouter.get("/sessions/:id/events/poll", async (req, res) => {
   const events = buffered.filter(ev => deliverableTo(ev, included) || (may && isSealedBody(ev)));
   const record = getSession(relayState, sessionId);
   res.json({ events, lastSeq, ended: record?.status === "ended", ...(sealed && !may ? { sealed: "refused" } : {}) });
+});
+
+// GET /relay/sessions/:id/messages — SOH-03 (SHARED_CHATS, default OFF: 404): what the owner wrote into the chat of the own
+// computer, from whichever place (shared-chat.ts). Same owner gate as the events; a sealed session has nothing readable.
+relayRouter.get("/sessions/:id/messages", async (req, res, next) => {
+  try {
+    if (!sharedChatsEnabled()) throw new AppError(404, "Not found");
+    const sessionId = req.params.id as string;
+    const { tenantId, userId } = req.auth!;
+    await hydrateSession(relayState, registry, tenantId, sessionId, warnRegistry);
+    const record = getSession(relayState, sessionId);
+    if (!record || !canAccessSession(relayState, tenantId, userId, sessionId) || record.sealed || !isDaemonChat(record)) {
+      throw new AppError(404, "Session not found");
+    }
+    let commands: ControlCommandMessage[];
+    // An unreadable queue is no empty chat.
+    try { commands = await readControlCommands(sessionId, tenantId); }
+    catch (err) {
+      logger.warn({ sessionId, tenantId, err }, "relay chat messages could not be read");
+      throw new AppError(503, "Try again later");
+    }
+    res.set("Cache-Control", "private, no-store");
+    res.json(sharedChat(commands));
+  } catch (err) { next(err); }
 });
 
 /** Nothing was sent and nothing that waits was lost. A `5xx`, so the phone keeps the words and their id for another try. */

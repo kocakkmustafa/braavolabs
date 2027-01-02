@@ -14,6 +14,7 @@
  * Asistan yanıtı üretimi bu işte YOK (ENGEL/KARAR): ajan döngüsü yanıtlarını sohbete yazmaz; ayrı iş.
  */
 import { lockRunForSteering, refuseDuringSignedStep } from "./steering";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AppError } from "../../middleware/error";
 import { afterCursorWhere, decodeCursor, encodeCursor, LIST_ORDER, parseLimit } from "./list-cursor";
@@ -35,7 +36,18 @@ export const CHAT_RATE_LIMIT = {
 } as const;
 export { STEERABLE_STATUSES } from "./steering";
 
-export const chatBodySchema = z.object({ content: z.string().trim().min(1).max(CHAT_MAX_CONTENT) }).strict();
+const contentSchema = z.object({ content: z.string().trim().min(1).max(CHAT_MAX_CONTENT) }).strict();
+/** `clientId`: made by the writer, one per message it wrote. The same message sent again carries the same one. */
+export const chatBodySchema = contentSchema.extend({ clientId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional() });
+
+/**
+ * SOH-03, several places write into one chat: the row id of a message comes from its `clientId`, so the same message sent
+ * again (its answer was lost, a second tab, a double press) finds the row it already has. Bound to workspace, run and
+ * person: nobody meets somebody else's message with a guessed id. Needs no column of its own.
+ */
+export function chatMessageId(scope: { tenantId: string; runId: string; userId: string; clientId: string }): string {
+  return `cm_${createHash("sha256").update(JSON.stringify([scope.tenantId, scope.runId, scope.userId, scope.clientId])).digest("hex").slice(0, 40)}`;
+}
 
 /**
  * Ham sır/anahtar süzgeci: eşleşirse mesaj REDDEDİLİR (sessizce maskelemek anlamı bozar, sır yine de DB'ye girmesin).
@@ -102,15 +114,28 @@ export async function loadChat(db: any, input: { tenantId: string; userId: strin
   };
 }
 
-export async function postChat(db: any, input: { tenantId: string; userId: string; runId: string; body: unknown }): Promise<{ message: ChatMessageDto; queued: boolean }> {
+export async function postChat(db: any, input: { tenantId: string; userId: string; runId: string; body: unknown }): Promise<{ message: ChatMessageDto; queued: boolean; duplicate?: true }> {
   const parsed = chatBodySchema.safeParse(input.body);
-  if (!parsed.success) throw new AppError(400, `content is required (1-${CHAT_MAX_CONTENT} characters), no other fields.`);
-  const content = parsed.data.content;
+  if (!parsed.success) throw new AppError(400, `content is required (1-${CHAT_MAX_CONTENT} characters), with an optional clientId and no other fields.`);
+  const { content, clientId } = parsed.data;
   if (containsRawSecret(content)) throw new AppError(400, "Message looks like it contains a secret or API key. Remove it and send again.");
   const { tenantId, userId } = input;
 
   return db.$transaction(async (tx: any) => {
     const run = await lockRunForSteering(tx, tenantId, input.runId);
+    const id = clientId ? chatMessageId({ tenantId, runId: run.id, userId, clientId }) : undefined;
+    if (id) {
+      // Under the lock of the run, so of two requests at once the second finds the row of the first. Before every limit: a
+      // message that is already there is never refused. Compared with the words as sent, not with a later edit.
+      const before = await tx.jobMessage.findFirst({ where: { id, tenantId, runId: run.id, authorUserId: userId } });
+      if (before && before.content !== content) throw new AppError(409, "This clientId was already used for another message.", undefined, "chat_client_id_used");
+      if (before) {
+        const sent = await tx.activityLog.findFirst({
+          where: { tenantId, action: "run.chat.send", resourceId: run.id, details: { path: ["messageId"], equals: id } }, select: { details: true },
+        });
+        return { message: toChatDto(before, userId), queued: (sent?.details as { queued?: unknown } | null | undefined)?.queued === true, duplicate: true as const };
+      }
+    }
     const count = await tx.jobMessage.count({ where: { tenantId, runId: run.id } });
     if (count >= CHAT_MAX_MESSAGES_PER_RUN) throw new AppError(409, "Chat message limit reached for this job.", undefined, "chat_limit");
     const queued = run.steerable;
@@ -127,7 +152,7 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
       }
     }
     const created = await tx.jobMessage.create({
-      data: { tenantId, runId: run.id, role: "USER", content, authorUserId: userId },
+      data: { ...(id ? { id } : {}), tenantId, runId: run.id, role: "USER", content, authorUserId: userId },
     });
     if (queued) {
       await tx.steeringMessage.create({ data: { runId: run.id, kind: "STEER", content, targetAgentId: null, createdBy: userId } });
@@ -139,7 +164,7 @@ export async function postChat(db: any, input: { tenantId: string; userId: strin
   });
 }
 
-const editSchema = chatBodySchema.extend({ revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1) });
+const editSchema = contentSchema.extend({ revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1) });
 
 // Transcript only. Keep the original for steering/reply correlation (chat-reply.ts).
 // An edit neither replays instructions nor changes what the agent received.

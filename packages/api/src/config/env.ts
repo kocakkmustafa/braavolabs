@@ -359,6 +359,8 @@ const envShape = z.object({
   // MOB-07: relay commands v2 (modules/relay/relay-commands-v2.md). Default OFF; read from process.env per request,
   // declared here so a mistyped value stops the boot.
   RELAY_COMMAND_RECEIPTS: z.enum(["true", "false", ""]).optional(),
+  // SOH-03: the same chats on the web (docs/shared-chats.md). Default OFF; read from process.env per request.
+  SHARED_CHATS: z.enum(["true", "false", ""]).optional(),
   // BRA-P1-03-N1: /tenant-repos allowlist routes. Default-off (404). Needs the v* migration first.
   TENANT_REPOS_ENABLED: z.string().optional().default("false").transform((v) => v === "true"),
   // BRA-P2-02e: POST /agents/:id/worktree/plan (dry-run preview, no persistence). Default-off: 404 while false.
