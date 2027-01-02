@@ -7,13 +7,6 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
-- **A time zone for each schedule, and a mark for a missed start.** With `SCHEDULE_TIME_ZONES` a scheduled pipeline can
-  keep its own time zone (`timeZone` in `POST /pipelines` and `PATCH /pipelines/:id`, a name such as `Europe/Istanbul`; null is the
-  zone of the server), and its start keeps the time of day when the clocks change. A planned start that the server was not there for is
-  marked with its time and is not made up for. Both come as `scheduleClock` in the answers; the settings of a pipeline on the web
-  offer the choice and show the mark. `packages/api/src/modules/pipeline/schedule-clock.md`. OFF by default. Migration
-  `20270102100000_schedule_clock`: two empty columns.
-
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
@@ -44,6 +37,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
   same. The default model of Kimi is `kimi-k3.1-pro` and that of an own endpoint `gpt-6-sol`, asked in the
   form OpenAI's newer models take and, where the server refuses that, once more in the older one; stored names are not changed.
   No migration.
+
+- **A time zone for each schedule, and a mark for a missed start.** With `SCHEDULE_TIME_ZONES` a scheduled pipeline can
+  keep its own time zone (`timeZone` in `POST /pipelines` and `PATCH /pipelines/:id`, a name such as `Europe/Istanbul`; null is the
+  zone of the server), and its start keeps the time of day when the clocks change. A planned start that the server was not there for is
+  marked with its time and is not made up for. Both come as `scheduleClock` in the answers; the settings of a pipeline on the web
+  offer the choice and show the mark. `packages/api/src/modules/pipeline/schedule-clock.md`. OFF by default. Migration
+  `20270102100000_schedule_clock`: two empty columns.
 
 - **One way to write an address.** A header in which a proxy passes the original address on is written to the
   request log up to the path. The error for an address that cannot be read says `Invalid URL`, without the
