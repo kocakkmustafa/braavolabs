@@ -10,10 +10,24 @@ holds, but neither written nor read any more.
 A vector of another width is rejected with `EmbeddingDimensionError` (code `EMBEDDING_DIM_MISMATCH`) before any SQL runs.
 Whoever changes the model changes the column with it: a new column, never a cast.
 
-Without a provider key `generateEmbedding` throws `MemorySearchDisabledError` (code `MEMORY_SEARCH_DISABLED`):
+## Whose key
 
-- search: returns an empty result with header `X-Memory-Search-Disabled: true` and a warning log;
-- write (fire-and-forget embedding) and consolidation: skipped with a warning log.
+Vectors are made only with the person's own Voyage key. They register it for one team at
+`PUT /api/v1/member-provider-keys/:companyId/VOYAGE` (behind `MEMBER_PROVIDER_KEYS`, off). The server has no key for this: an
+environment variable with one is not read. The key is used for:
+
+- the words of a search this person makes;
+- a memory this person saved or allowed, right after it is stored;
+- a consolidation this person starts, and there only for memories whose text they wrote: saved
+  or corrected. Bringing back an earlier version of somebody else does not make the text theirs.
+
+It never pays for a run, and another member's text is never sent with it. A search compares with all vectors of the company,
+whoever made them: all come from the same model. Vectors from before stay as they are.
+
+Without a key `generateEmbedding` throws `MemorySearchDisabledError` (code `MEMORY_SEARCH_DISABLED`):
+
+- search: answers with plain text search (`similarity` 0) and the header `X-Memory-Search-Disabled: true`;
+- write (fire-and-forget embedding): skipped with a warning log; consolidation: skipped.
 
 The deterministic hash embedding is available only when `NODE_ENV=test` or
 `MEMORY_ALLOW_HASH_EMBEDDING=1`.
@@ -22,10 +36,8 @@ The deterministic hash embedding is available only when `NODE_ENV=test` or
 
 They stay, and text search and the list find them as before. Vector search passes over them. There is no job that fills them all:
 
-- a new memory gets its vector right after it is stored;
-- `POST /memory/consolidate`, which a person starts, fills up to 50 per company and call, and asks for none twice.
-
-The key is the server's (`VOYAGE_API_KEY`), so these calls are billed to whoever runs the server, not to a customer's own provider key.
+- a new memory gets its vector right after it is stored, when the person has a key;
+- `POST /memory/consolidate`, which a person starts, fills up to 50 of their own per company and call, and asks for none twice.
 
 ## No index
 
@@ -35,6 +47,8 @@ a company with about 5,000 of them got 18 results where 50 were asked for. Compa
 If a company grows far beyond that, look at the iterative scan of pgvector 0.8 before adding an index.
 
 ## Way back
+
+An earlier version does not know the provider `VOYAGE` in `member_provider_keys` and fails on such a row: delete those rows first.
 
 Deploy the earlier version. It names only the old column, so the migrated table serves it, and what was stored in the new column waits
 for the next update. Leave the old column nullable.
@@ -47,6 +61,6 @@ that index out of the drift check in `.github/workflows/ci.yml`. The earlier ver
 ## Verification checklist
 
 - `generateEmbedding` returns vectors whose length equals the column width.
-- Production without a key: search answers empty with the disabled header, no hash vectors stored.
+- Production without a key: search answers with text results and the disabled header, no hash vectors stored.
 - Golden recall test (`packages/memory/src/__tests__/embedding-disabled-and-recall.test.ts`) passes.
 - `packages/api/src/__tests__/db/memory-vectors.db.test.ts` passes on a PostgreSQL with pgvector.

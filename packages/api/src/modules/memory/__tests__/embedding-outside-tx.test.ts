@@ -10,6 +10,7 @@ const generateEmbedding = vi.hoisted(() => vi.fn());
 const searchMemory = vi.hoisted(() => vi.fn());
 const searchMemoryText = vi.hoisted(() => vi.fn());
 const embedMemoryItemOutsideTx = vi.hoisted(() => vi.fn());
+const ownMemoryKey = vi.hoisted(() => vi.fn());
 const tenantTxMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../lib/db", () => ({
@@ -25,6 +26,7 @@ vi.mock("../../../middleware/auth", () => ({
 vi.mock("../../../middleware/rateLimit", () => ({
   rateLimit: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
+vi.mock("../../../services/member-provider-key", () => ({ ownMemoryKey: (...a: unknown[]) => ownMemoryKey(...a) }));
 vi.mock("../../../lib/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("@ai-company-os/memory", () => ({
   generateEmbedding: (...a: unknown[]) => generateEmbedding(...a),
@@ -61,6 +63,7 @@ async function invokeSearch(body: Record<string, unknown>) {
 
 beforeEach(() => {
   events.length = 0;
+  ownMemoryKey.mockReset().mockResolvedValue("own-key");
   generateEmbedding.mockReset().mockImplementation(async () => { events.push("embed"); return [0.1, 0.2]; });
   searchMemory.mockReset().mockImplementation(async () => { events.push("search"); return []; });
   searchMemoryText.mockReset().mockResolvedValue([]);
@@ -77,15 +80,18 @@ describe("POST /memory/search (BRA-202)", () => {
     expect(nextErr).toBeUndefined();
     expect(res.body).toEqual([]);
     expect(events).toEqual(["embed", "tx:open", "search", "tx:close"]);
-    expect(generateEmbedding).toHaveBeenCalledWith("hello");
+    expect(generateEmbedding).toHaveBeenCalledWith("hello", "own-key");
+    expect(ownMemoryKey).toHaveBeenCalledWith({ tenantId: "tenant-1", userId: "u" }, "co-1");
     expect(searchMemory).toHaveBeenCalledWith(
       expect.objectContaining({ tenantId: "tenant-1", companyId: "co-1", queryEmbedding: [0.1, 0.2] }),
       expect.objectContaining({ tag: "tx" }),
     );
   });
 
-  it("BRA-222: no embedding key -> empty result with the disabled flag, no search, no tx, no error", async () => {
+  it.each(["vector", "hybrid"])("BRA-222: no key of the person (%s) -> text search and a header that says so", async (mode) => {
+    ownMemoryKey.mockResolvedValue(undefined);
     generateEmbedding.mockRejectedValueOnce(Object.assign(new Error("disabled"), { code: "MEMORY_SEARCH_DISABLED" }));
+    searchMemoryText.mockResolvedValue([{ id: "m", type: "SEMANTIC", content: "hello", confidence: 1, similarity: 0 }]);
     const headers: Record<string, string> = {};
     const res: any = {
       body: undefined,
@@ -94,15 +100,15 @@ describe("POST /memory/search (BRA-202)", () => {
     };
     let nextErr: any;
     await getPost(memoryRouter, "/search")(
-      { auth: { tenantId: "tenant-1", userId: "u" }, body: { companyId: "co-1", query: "hello" } },
+      { auth: { tenantId: "tenant-1", userId: "u" }, body: { companyId: "co-1", query: "hello", mode } },
       res,
       (e?: any) => { nextErr = e; },
     );
     expect(nextErr).toBeUndefined();
-    expect(res.body).toEqual([]);
+    expect(generateEmbedding).toHaveBeenCalledWith("hello", undefined);
+    expect(res.body).toEqual([{ id: "m", type: "SEMANTIC", content: "hello", confidence: 1, similarity: 0 }]);
     expect(headers["X-Memory-Search-Disabled"]).toBe("true");
     expect(searchMemory).not.toHaveBeenCalled();
-    expect(tenantTxMock).not.toHaveBeenCalled();
   });
 
   it("text mode: no embedding is generated", async () => {
@@ -123,11 +129,12 @@ describe("POST /memory/search (BRA-202)", () => {
 
 describe("embedInBackground (BRA-202)", () => {
   it("delegates to the outside-tx embedder with a tenantTx runner", async () => {
-    embedInBackground("tenant-1", "mem-1");
-    await Promise.resolve();
+    embedInBackground("tenant-1", "mem-1", { userId: "u", companyId: "co-1" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ownMemoryKey).toHaveBeenCalledWith({ tenantId: "tenant-1", userId: "u" }, "co-1");
     expect(embedMemoryItemOutsideTx).toHaveBeenCalledTimes(1);
-    const [tenantId, memoryId, runInTx] = embedMemoryItemOutsideTx.mock.calls[0];
-    expect([tenantId, memoryId]).toEqual(["tenant-1", "mem-1"]);
+    const [tenantId, memoryId, runInTx, key] = embedMemoryItemOutsideTx.mock.calls[0];
+    expect([tenantId, memoryId, key]).toEqual(["tenant-1", "mem-1", "own-key"]);
     // the runner opens a real tenantTx per call
     await runInTx(async () => "ok");
     expect(tenantTxMock).toHaveBeenCalledTimes(1);
@@ -135,7 +142,7 @@ describe("embedInBackground (BRA-202)", () => {
 
   it("never throws: a failing embed is logged, not propagated", async () => {
     embedMemoryItemOutsideTx.mockRejectedValueOnce(new Error("boom"));
-    expect(() => embedInBackground("tenant-1", "mem-1")).not.toThrow();
+    expect(() => embedInBackground("tenant-1", "mem-1", { userId: "u", companyId: "co-1" })).not.toThrow();
     await new Promise((r) => setTimeout(r, 0));
   });
 });

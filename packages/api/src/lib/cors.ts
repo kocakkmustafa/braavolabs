@@ -22,7 +22,8 @@ export function createCorsOptions(
     // BRA-P0-04b: tarayıcı web istemcisi sayfalı /approvals yanıtının imlecini okuyabilsin.
     // BRA-121: sayfasız listelerde 100 satır tavanı kesildiğinde X-Result-Truncated da okunabilsin.
     // paid-once.ts: whether a refusal is the answer to the first request of a press.
-    exposedHeaders: ["X-Next-Cursor", "X-Result-Truncated", "Idempotency-Replayed"],
+    // memory/router.ts: the answer is plain text search, because the person has no key for memory vectors.
+    exposedHeaders: ["X-Next-Cursor", "X-Result-Truncated", "Idempotency-Replayed", "X-Memory-Search-Disabled"],
     maxAge: 86400,
   };
 }

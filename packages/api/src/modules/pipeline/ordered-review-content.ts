@@ -103,7 +103,8 @@ export async function loadModels(tx: Tx, tenantId: string, companyId: string, co
   const rows = await tx.userAIConfig.findMany({ where: { tenantId } });
   const own = process.env.MEMBER_PROVIDER_KEYS === "true" && process.env.PROVIDER_SPEND_CAP === "true";
   const keys = own && ownerUserId ? await tx.memberProviderKey.findMany({
-    where: { tenantId, membership: { tenantId, companyId, userId: ownerUserId } }, select: { provider: true } }) : [];
+    // The memory key answers no step.
+    where: { tenantId, provider: { not: "VOYAGE" }, membership: { tenantId, companyId, userId: ownerUserId } }, select: { provider: true } }) : [];
   return { ...companyModels(companyConfig), localEngine: env.LLM_PROVIDER === "local",
     providers: signedProviders(tenantProviderChain(rows as unknown as UserAIConfigRow[], tenantId)), ownerKeys: own ? keys.map(k => String(k.provider)).sort() : null };
 }

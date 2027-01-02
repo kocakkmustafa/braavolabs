@@ -19,13 +19,13 @@ import { rateLimit } from "../../middleware/rateLimit";
 import {
   listOwnMemberProviders,
   registerOwnMemberProviderKey,
-  MEMBER_PROVIDERS,
-  type MemberProvider,
+  STORED_PROVIDERS,
+  type StoredProvider,
 } from "../../services/member-provider-key";
 
 export const memberProviderKeysEnabled = () => process.env.MEMBER_PROVIDER_KEYS === "true";
 
-const providerParam = z.enum(MEMBER_PROVIDERS);
+const providerParam = z.enum(STORED_PROVIDERS);
 const putBody = z.object({ apiKey: z.string().min(1).max(8192) }).strict();
 const UNAVAILABLE = "Member credential unavailable";
 
@@ -47,7 +47,7 @@ function session(req: Request) {
   return { tenantId, userId };
 }
 
-function provider(req: Request): MemberProvider {
+function provider(req: Request): StoredProvider {
   const parsed = providerParam.safeParse(req.params.provider);
   if (!parsed.success) throw new AppError(404, UNAVAILABLE);
   return parsed.data;

@@ -1,4 +1,5 @@
 import { embedMemoryItemOutsideTx } from "@ai-company-os/memory";
+import { ownMemoryKey } from "../../services/member-provider-key";
 import { tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 
@@ -8,14 +9,18 @@ import { logger } from "../../lib/logger";
  * transaction (it would run before commit and outlive the tx), so callers invoke
  * this AFTER the storing tx resolved.
  *
+ * `owner` is the person who saved it. Their own key makes the vector; without one there is none.
+ *
  * BRA-202: the provider call (Voyage fetch, bounded by a timeout) runs OUTSIDE any
  * transaction: a short tenantTx reads the content, the embedding is generated with
  * no connection held, and a second short tenantTx stores it (app.tenant_id bound
  * both times; the package re-verifies item -> tenant). Failures are logged, never
  * thrown — same non-blocking contract as before.
  */
-export function embedInBackground(tenantId: string, memoryId: string): void {
-  void embedMemoryItemOutsideTx(tenantId, memoryId, (fn) => tenantTx(fn)).catch((err: unknown) => {
+export function embedInBackground(tenantId: string, memoryId: string, owner: { userId: string; companyId: string }): void {
+  void ownMemoryKey({ tenantId, userId: owner.userId }, owner.companyId).then(
+    (key) => embedMemoryItemOutsideTx(tenantId, memoryId, (fn) => tenantTx(fn), key),
+  ).catch((err: unknown) => {
     // BRA-222: a dimension mismatch (the model's width is not the column's) is a configuration fault that
     // affects EVERY write, not a transient error: it is logged under its own code and message
     // so it is findable, never folded into a generic "Failed to embed" line.
@@ -23,7 +28,7 @@ export function embedInBackground(tenantId: string, memoryId: string): void {
     if ((err as { code?: unknown } | null)?.code === "MEMORY_SEARCH_DISABLED") {
       logger.warn(
         { memoryId, tenantId, code: "MEMORY_SEARCH_DISABLED" },
-        "Memory not embedded: memory search is disabled (no embedding key)",
+        "Memory not embedded: the person has no embedding key of their own",
       );
       return;
     }

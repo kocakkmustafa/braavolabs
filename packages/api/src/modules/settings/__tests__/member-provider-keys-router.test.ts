@@ -9,7 +9,7 @@ const svc = vi.hoisted(() => ({ list: vi.fn(), register: vi.fn() }));
 vi.mock("../../../services/member-provider-key", () => ({
   listOwnMemberProviders: (...a: unknown[]) => svc.list(...a),
   registerOwnMemberProviderKey: (...a: unknown[]) => svc.register(...a),
-  MEMBER_PROVIDERS: ["ANTHROPIC", "OPENAI"],
+  STORED_PROVIDERS: ["ANTHROPIC", "OPENAI"],
 }));
 vi.mock("../../../middleware/auth", () => ({
   authMiddleware: (req: { auth?: unknown }, _res: unknown, next: () => void) => {

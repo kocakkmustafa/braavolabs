@@ -10,6 +10,7 @@ import { z } from "zod";
 import { tenantTx } from "../lib/db";
 import { decryptForTenant, encryptForTenant } from "../lib/encryption";
 import { currentJobPlan, currentRunRequester } from "../lib/member-key-scope";
+import { logger } from "../lib/logger";
 import { currentTenantId } from "../lib/tenant-context";
 
 const id = z.string().min(1).max(256).regex(/^\S+$/);
@@ -18,8 +19,11 @@ const binding = z.object({
   provider: z.enum(["ANTHROPIC", "OPENAI", "GOOGLE", "MISTRAL", "GROQ",
     "OPENROUTER", "DEEPSEEK", "KIMI", "QWEN", "CEREBRAS", "ZHIPU"]),
 }).strict();
-type Binding = z.infer<typeof binding>;
 const runBinding = binding.extend({ runId: id });
+/** Makes memory vectors and nothing else: a run never selects, quotes or signs this key. */
+export const MEMORY_KEY_PROVIDER = "VOYAGE" as const;
+const stored = binding.extend({ provider: z.enum([...binding.shape.provider.options, MEMORY_KEY_PROVIDER]) });
+type Binding = z.infer<typeof stored>;
 const secret = z.string().min(1).max(8192).regex(/^[!-~]+$/);
 
 // Pass the verified session separately from the queued binding. A complete
@@ -45,8 +49,12 @@ async function guarded(work: () => Promise<void>) {
 }
 
 type Tx = Prisma.TransactionClient;
-export type MemberProvider = Binding["provider"];
+/** What a run may be paid with. */
+export type MemberProvider = z.infer<typeof binding>["provider"];
 export const MEMBER_PROVIDERS = binding.shape.provider.options;
+/** What a member may register: the above and the memory key. */
+export type StoredProvider = Binding["provider"];
+export const STORED_PROVIDERS = stored.shape.provider.options;
 
 /** Inside the caller's transaction: the membership row must still be exactly this binding. */
 async function writeKey(tx: Tx, b: Binding, key: string | null): Promise<boolean> {
@@ -72,7 +80,7 @@ async function writeKey(tx: Tx, b: Binding, key: string | null): Promise<boolean
 /** Replace only the authenticated member's key. Null explicitly revokes it. */
 export function setMemberProviderKey(auth: Session, input: Binding, key: string | null): Promise<void> {
   return guarded(async () => {
-    const b = binding.parse(input);
+    const b = stored.parse(input);
     requireActor(auth, b);
     if (key !== null) secret.parse(key);
     await tenantTx(async tx => { await writeKey(tx, b, key); });
@@ -82,7 +90,7 @@ export function setMemberProviderKey(auth: Session, input: Binding, key: string 
 /** EKP-03 entry points refuse while MEMBER_PROVIDER_KEYS is off, whoever the caller is. */
 const enabled = () => process.env.MEMBER_PROVIDER_KEYS === "true";
 
-const ownScope = z.object({ companyId: id, provider: binding.shape.provider }).strict();
+const ownScope = z.object({ companyId: id, provider: stored.shape.provider }).strict();
 
 /**
  * EKP-03 trusted registration. The caller names only the team and provider;
@@ -104,7 +112,7 @@ export function registerOwnMemberProviderKey(
         select: { id: true },
       });
       if (!member) throw new Error();
-      const changed = await writeKey(tx, binding.parse({ tenantId, userId, companyId, membershipId: member.id, provider }), key);
+      const changed = await writeKey(tx, stored.parse({ tenantId, userId, companyId, membershipId: member.id, provider }), key);
       // Who changed which provider for which team; never key material. A revoke of nothing is not logged.
       if (changed) await tx.activityLog.create({
         data: {
@@ -117,8 +125,8 @@ export function registerOwnMemberProviderKey(
 }
 
 /** Which providers the caller's own current membership holds a key for. Never key material. */
-export async function listOwnMemberProviders(auth: Session, companyId: string): Promise<MemberProvider[]> {
-  let out: MemberProvider[] = [];
+export async function listOwnMemberProviders(auth: Session, companyId: string): Promise<StoredProvider[]> {
+  let out: StoredProvider[] = [];
   await guarded(async () => {
     if (!enabled()) throw new Error();
     const team = id.parse(companyId);
@@ -133,10 +141,35 @@ export async function listOwnMemberProviders(auth: Session, companyId: string): 
       const rows = await tx.memberProviderKey.findMany({
         where: { tenantId, membershipId: member.id }, select: { provider: true }, orderBy: { provider: "asc" },
       });
-      return rows.map(r => r.provider as MemberProvider);
+      return rows.map(r => r.provider as StoredProvider);
     });
   });
   return out;
+}
+
+/**
+ * The caller's own key for memory vectors in one team, or undefined: none registered, no AI consent, team not active
+ * or membership gone. There is no key of the server behind it. Use it only for this person's own text, and never keep it.
+ */
+export async function ownMemoryKey(auth: Session, companyId: string): Promise<string | undefined> {
+  const { tenantId, userId } = auth;
+  if (!enabled() || !tenantId || !userId || !companyId || tenantId !== currentTenantId()) return undefined;
+  const row = await tenantTx(tx => tx.memberProviderKey.findFirst({
+    where: { tenantId, provider: MEMORY_KEY_PROVIDER, membership: {
+      tenantId, companyId, userId, company: { tenantId, status: "ACTIVE" }, user: { tenantId, aiConsentAt: { not: null } },
+    } },
+    select: { ciphertext: true, membershipId: true },
+  }));
+  if (!row) return undefined;
+  try {
+    if (!row.ciphertext.startsWith("v4:")) throw new Error();
+    const b = stored.parse({ tenantId, userId, companyId, membershipId: row.membershipId, provider: MEMORY_KEY_PROVIDER });
+    return secret.parse(decryptForTenant(row.ciphertext, tenantId, aad(b)));
+  } catch {
+    // Never forward the cause. An unreadable key is no key: text search goes on and says so.
+    logger.warn({ tenantId, companyId }, "Memory key unreadable");
+    return undefined;
+  }
 }
 
 /**
@@ -147,7 +180,7 @@ export async function listOwnMemberProviders(auth: Session, companyId: string): 
 export function useMemberProviderKey(
   auth: Session,
   input: z.infer<typeof runBinding>,
-  handoff: (provider: Binding["provider"], key: string) => undefined,
+  handoff: (provider: MemberProvider, key: string) => undefined,
 ): Promise<void> {
   return guarded(async () => {
     const b = runBinding.parse(input);
