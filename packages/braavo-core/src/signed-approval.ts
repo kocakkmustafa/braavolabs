@@ -40,19 +40,37 @@ const envelope = z.strictObject({
   signature: z.string().regex(/^[A-Za-z0-9_-]{85}[AQgw]$/),
 });
 
+// Version 2 is a rejection with words, and nothing else: the SHA-256 of the exact words is signed too. Every
+// other answer stays version 1. Neither version ever verifies as the other.
+const wordsPayload = payload.extend({
+  decision: z.literal("REJECTED"),
+  wordsDigest: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const wordsEnvelope = envelope.extend({ version: z.literal(2), payload: wordsPayload });
+
 export type Decision = Readonly<z.infer<typeof payload>>;
 export type Envelope = z.infer<typeof envelope>;
+export type WordsDecision = Readonly<z.infer<typeof wordsPayload>>;
+export type WordsEnvelope = z.infer<typeof wordsEnvelope>;
+type Key = Parameters<typeof globalThis.crypto.subtle.verify>[1];
 
-function encode(d: Decision): string {
+function encode(d: Decision | WordsDecision): string {
   return JSON.stringify([
-    protocol, version, algorithm, d.tenantId, d.userId, d.deviceId, d.keyId, d.sessionId,
+    protocol, "wordsDigest" in d ? 2 : version, algorithm, d.tenantId, d.userId, d.deviceId, d.keyId, d.sessionId,
     d.runId, d.approvalId, d.actionId, d.actionHash, d.nonce, d.expiresAtMs, d.decision,
+    ...("wordsDigest" in d ? [d.wordsDigest] : []),
   ]);
 }
 
 /** Sign the UTF-8 bytes of this exact array. No object ordering or locale rules. */
 export function signingInput(value: unknown): string | null {
   const parsed = payload.safeParse(value);
+  return parsed.success ? encode(parsed.data) : null;
+}
+
+/** The same for a rejection with words (version 2): one more element, the digest of the words. */
+export function wordsSigningInput(value: unknown): string | null {
+  const parsed = wordsPayload.safeParse(value);
   return parsed.success ? encode(parsed.data) : null;
 }
 
@@ -66,16 +84,32 @@ export function signingInput(value: unknown): string | null {
 export async function verifySignature(
   value: unknown,
   expected: Decision,
-  publicKey: Parameters<typeof globalThis.crypto.subtle.verify>[1],
+  publicKey: Key,
   nowMs: number,
 ): Promise<Decision | null> {
+  return verify(envelope, () => signingInput(expected), value, publicKey, nowMs);
+}
+
+/** The same for version 2. The caller hashes the words it received; the envelope only carries the signed digest. */
+export async function verifyWordsSignature(
+  value: unknown,
+  expected: WordsDecision,
+  publicKey: Key,
+  nowMs: number,
+): Promise<WordsDecision | null> {
+  return verify(wordsEnvelope, () => wordsSigningInput(expected), value, publicKey, nowMs);
+}
+
+async function verify<D extends Decision | WordsDecision>(
+  shape: z.ZodType<{ payload: D; signature: string }>, expected: () => string | null, value: unknown, publicKey: Key, nowMs: number,
+): Promise<D | null> {
   try {
-    const parsed = envelope.safeParse(value);
+    const parsed = shape.safeParse(value);
     if (!parsed.success || !timestamp.safeParse(nowMs).success) return null;
     const { payload: decision, signature } = parsed.data;
     if (decision.expiresAtMs <= nowMs) return null;
     const text = encode(decision);
-    if (signingInput(expected) !== text) return null;
+    if (expected() !== text) return null;
     const alg = publicKey.algorithm;
     if (publicKey.type !== "public" || alg.name !== "ECDSA" || !("namedCurve" in alg) || alg.namedCurve !== "P-256") return null;
     const raw = atob(signature.replace(/-/g, "+").replace(/_/g, "/") + "==");

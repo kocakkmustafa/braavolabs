@@ -23,6 +23,15 @@ export const receiptV1 = subjects.extend({
   decision: z.enum(["APPROVED", "REJECTED"]),
 }).refine(r => r.sessionRef !== r.phoneSessionRef);
 
+// The receipt of a rejection with words (signed approval version 2): the same fields and the digest that was signed.
+export const receiptV2 = subjects.extend({
+  ...claim.shape,
+  protocol: z.literal("braavo.decision-audit"),
+  version: z.literal(2),
+  decision: z.literal("REJECTED"),
+  wordsDigest: z.string().regex(/^[0-9a-f]{64}$/),
+}).refine(r => r.sessionRef !== r.phoneSessionRef);
+
 // MOB-12: the same fields under a name of its own; deviceRef names the Watch. A phone claim
 // (decisionReceipt below) never yields it, and it never stands in for a phone's receipt.
 export const watchReceiptV1 = subjects.extend({
@@ -36,6 +45,7 @@ export const auditedDecision = z.union([receiptV1, watchReceiptV1]);
 type BoundDecision = Readonly<Scope & Binding & {
   decision: "APPROVED" | "REJECTED";
   expiresAtMs: number;
+  wordsDigest?: string;
 }>;
 
 // Supply #584 signedApproval directly. No alternate encoder or signature format.
@@ -68,7 +78,7 @@ export interface DecisionAuthority<D extends BoundDecision> {
 // A missing receipt is not permission to retry, execute or fall back to unsigned.
 export async function decisionReceipt<D extends BoundDecision>(
   protocol: SignedApproval<D>, authority: DecisionAuthority<D>, envelope: unknown,
-): Promise<z.infer<typeof receiptV1> | null> {
+): Promise<z.infer<typeof receiptV1> | z.infer<typeof receiptV2> | null> {
   try {
     const origin = Object.freeze(scopeSchema.parse(authority.origin));
     const phone = Object.freeze(scopeSchema.parse(authority.phone));
@@ -92,10 +102,10 @@ export async function decisionReceipt<D extends BoundDecision>(
         row.decidedAtMs >= verified.expiresAtMs) return null;
     const stored = subjects.parse(row.references);
     if (!isDeepStrictEqual(stored, refs)) return null;
-    return receiptV1.parse({
-      protocol: "braavo.decision-audit", version: 1, decision: verified.decision,
-      receiptRef: row.receiptRef, decidedAtMs: row.decidedAtMs, ...stored,
-    });
+    const receipt = { protocol: "braavo.decision-audit", decision: verified.decision,
+      receiptRef: row.receiptRef, decidedAtMs: row.decidedAtMs, ...stored };
+    return verified.wordsDigest === undefined ? receiptV1.parse({ ...receipt, version: 1 })
+      : receiptV2.parse({ ...receipt, version: 2, wordsDigest: verified.wordsDigest });
   } catch {
     return null;
   }
