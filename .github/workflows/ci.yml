@@ -14,6 +14,8 @@ env:
   # Required proof uploads remain bounded; this optional Docker Desktop record is not.
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   NODE_VERSION: "24.22.0"
+  # The command line commit the database tests run against; cli-current.yml runs the same files against the newest one.
+  CLI_COMMIT: "237ca6856d7debc28ddcb5dd96db41a0707b841e"
 
 # A newer push to a pull request replaces its unfinished run. Runs on main and scheduled runs are never cancelled.
 concurrency:
@@ -310,11 +312,11 @@ jobs:
           echo "Boot smoke passed — container booted and served /api/v1/health."
           docker rm -f boot-smoke-api >/dev/null 2>&1 || true
 
-  db-migration-check:
-    name: DB Migration Check
+  db-owner:
+    name: Database (schema and owner)
     runs-on: ubuntu-latest
-    # The two passes over all database tests took 17 to 24 minutes on 2027-01-01.
-    timeout-minutes: 30
+    # Split in two because one job came near its limit: this half is the schema checks and the owner pass.
+    timeout-minutes: 25
     needs: lint-and-typecheck
     services:
       postgres:
@@ -412,12 +414,12 @@ jobs:
       # KOD-09, EK2-08, EK2-04, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, executor-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database; managed-decision, signed-bundle and skill-registry-path (.db.test.ts) run the built command line (BRAAVO_CLI_DIST below). The public
       # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
       # the steps that make the role passwords, and no package script runs, so the install sees no secret.
-      # cli-current.yml runs the same files against the newest command line; raise the commit here when it has moved on.
+      # cli-current.yml runs the same files against the newest command line; raise CLI_COMMIT above when it has moved on.
       - name: Check out the CLI (pinned)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kocakkmustafa/braavolabs-cli
-          ref: 237ca6856d7debc28ddcb5dd96db41a0707b841e
+          ref: ${{ env.CLI_COMMIT }}
           path: .braavo-cli
           persist-credentials: false
       # The compiler is called directly: no package script of the command line runs here either.
@@ -462,9 +464,100 @@ jobs:
           DB_TEST_ALLOW_SKIPPED_FILES: app-role.db.test.ts
         run: node scripts/require-db-test-count.mjs "$RUNNER_TEMP/db-tests-owner.json"
 
+  db-role:
+    name: Database (restricted role)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: lint-and-typecheck
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: aicos
+          POSTGRES_PASSWORD: aicos_ci
+          POSTGRES_DB: aicos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run migrations
+        env:
+          DATABASE_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci?schema=public
+        run: pnpm --filter @ai-company-os/db exec prisma migrate deploy
+
+      # BRA-P0-02c-6: real-Postgres tests (CAS races, RLS, A/B write-skew) against the
+      # SAME throwaway database the migrations were just applied to.
+      - name: Generate Prisma Client
+        run: pnpm --filter @ai-company-os/db exec prisma generate
+      - name: Build deps for DB tests
+        run: |
+          pnpm --filter @braavo/core --filter @ai-company-os/core build
+          pnpm --filter @ai-company-os/memory build
+          pnpm --filter @ai-company-os/integrations build
+          pnpm --filter @ai-company-os/connector-sdk build
+      # KOD-09, EK2-08, EK2-04, KOD-10, SOH-04, ONY-15: code-completion-cli, run-accounts-cli, executor-cli, session-holds-cli, relay-commands-cli and relay-sealed-cli (.db.test.ts) run the real CLI source against these routes and this database; managed-decision, signed-bundle and skill-registry-path (.db.test.ts) run the built command line (BRAAVO_CLI_DIST below). The public
+      # CLI repository at one fixed commit, in a folder only those tests read (BRAAVO_CLI_DIR below). Both steps stay above
+      # the steps that make the role passwords, and no package script runs, so the install sees no secret.
+      # cli-current.yml runs the same files against the newest command line; raise CLI_COMMIT above when it has moved on.
+      - name: Check out the CLI (pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kocakkmustafa/braavolabs-cli
+          ref: ${{ env.CLI_COMMIT }}
+          path: .braavo-cli
+          persist-credentials: false
+      # The compiler is called directly: no package script of the command line runs here either.
+      - name: Install and build the CLI (frozen lockfile, no scripts)
+        working-directory: .braavo-cli
+        run: |
+          pnpm --ignore-workspace install --frozen-lockfile --ignore-scripts
+          node node_modules/typescript/bin/tsc -p tsconfig.build.json
+      - name: Provision disposable restricted pairing executor
+        env:
+          OWNER_URL: postgresql://aicos:aicos_ci@localhost:5432/aicos_ci
+        run: |
+          set -euo pipefail
+          PAIR_PW="$(openssl rand -hex 20)"
+          echo "::add-mask::$PAIR_PW"
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/pairing-role-setup.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/paired-delivery-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/watch-decision-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/telegram-gate-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/artifact-review-grants.sql
+          psql "$OWNER_URL" -X -v ON_ERROR_STOP=1 -f packages/db/scripts/phone-installation-grants.sql
+          echo "ALTER ROLE aicos_pairing LOGIN PASSWORD '$PAIR_PW'" | psql "$OWNER_URL" -X -v ON_ERROR_STOP=1
+          echo "TEST_PAIRING_DATABASE_URL=postgresql://aicos_pairing:$PAIR_PW@localhost:5432/aicos_ci?schema=public" >> "$GITHUB_ENV"
+
       # BRA-174: the restricted runtime role `aicos_app` on the SAME PostgreSQL 16 image as
-      # production (pgvector/pgvector:pg16). Everything above ran as the schema owner, which is
-      # a superuser in this container, so row-level security never applied to the code under
+      # production (pgvector/pgvector:pg16). The other database job runs as the schema owner, which is
+      # a superuser in its container, so row-level security never applies to the code under
       # test. The steps below prove (1) the setup script is idempotent and its verify output
       # matches the documented values, and (2) the API's real DB tests and the cross-tenant
       # matrix pass when the code connects as `aicos_app`. The role password is generated per run
@@ -589,10 +682,32 @@ jobs:
           psql "$OWNER_URL" -X -q -1 -v ON_ERROR_STOP=1 -v new_owner=aicos -f packages/db/scripts/rls-owner.sql
           state | diff -u "$RUNNER_TEMP/owner-before.txt" -
 
-  e2e:
-    name: E2E (Playwright)
+  db-migration-check:
+    # Required check name: green only when both database parts are green. `always()` so that a failed part turns it
+    # red instead of skipping it (a skipped required check counts as passed).
+    name: DB Migration Check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 2
+    needs: [db-owner, db-role]
+    if: always()
+    steps:
+      - name: Verify database parts
+        env:
+          OWNER_RESULT: ${{ needs.db-owner.result }}
+          ROLE_RESULT: ${{ needs.db-role.result }}
+        run: |
+          echo "owner: $OWNER_RESULT, restricted role: $ROLE_RESULT"
+          test "$OWNER_RESULT" = success && test "$ROLE_RESULT" = success
+
+  e2e:
+    # The browser tests in two halves, each with its own database and servers (one worker each, as before).
+    name: E2E part (${{ matrix.part }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     needs: lint-and-typecheck
     services:
       postgres:
@@ -662,6 +777,7 @@ jobs:
       # every CI run too, so the suite contributed ZERO assurance where it
       # matters most. It runs here, against the same throwaway Postgres.
       - name: Cross-tenant isolation matrix
+        if: matrix.part == 1
         run: pnpm --filter @ai-company-os/api test:xtenant
         env:
           XTENANT_DATABASE_URL: postgresql://test:test@localhost:5432/aicos_e2e
@@ -677,7 +793,7 @@ jobs:
           if [ -d packages/ui/public ]; then cp -R packages/ui/public "$SA/public"; fi
       - run: pnpm exec playwright install --with-deps chromium
       - name: Run E2E
-        run: pnpm exec playwright test
+        run: pnpm exec playwright test --shard=${{ matrix.part }}/2
       # Retain every proof file; reject oversize evidence before any upload.
       - name: Bound Playwright evidence
         id: playwright-evidence
@@ -688,11 +804,26 @@ jobs:
         # success too. Existing trace/video capture remains failure-only.
         if: always() && steps.playwright-evidence.outcome == 'success'
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.part }}
           path: ${{ runner.temp }}/bounded-playwright/evidence.tar
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
+
+  e2e-result:
+    # Required check name: green only when both parts are green (`always()`, as for "DB Migration Check").
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: e2e
+    if: always()
+    steps:
+      - name: Verify browser test parts
+        env:
+          PARTS_RESULT: ${{ needs.e2e.result }}
+        run: |
+          echo "parts: $PARTS_RESULT"
+          test "$PARTS_RESULT" = success
 
   release-artifacts:
     name: SBOM + checksums
@@ -808,8 +939,11 @@ jobs:
       - build
       - docker
       - boot-smoke
+      - db-owner
+      - db-role
       - db-migration-check
       - e2e
+      - e2e-result
       - release-artifacts
       - release-contracts
     steps:
@@ -820,7 +954,7 @@ jobs:
           echo "$REQUIRED_JOB_RESULTS" | jq -r \
             'to_entries[] | "  \(.key): \(.value.result)"'
           if ! echo "$REQUIRED_JOB_RESULTS" | jq -e \
-            'to_entries | length == 9 and all(.value.result == "success")' \
+            'to_entries | length == 12 and all(.value.result == "success")' \
             >/dev/null; then
             echo "RESULT: at least one required CI sibling did not succeed." >&2
             exit 1
