@@ -455,18 +455,18 @@ describe("closedWithoutMark (FREE_CONNECTOR_MARK)", () => {
   const on = { FREE_CONNECTOR_MARK: "true", PROVIDER_SPEND_CAP: "true" } as unknown as NodeJS.ProcessEnv;
   const free = { spendCapUsd: null, markedFree: true };
   it("under the spend cap only a connector with a cap, or a marked one that never cost anything, stays open", () => {
-    expect(closedWithoutMark({ spendCapUsd: null, markedFree: false }, 0, on)).toBe(true);
-    expect(closedWithoutMark({}, 0, on)).toBe(true);
+    expect(closedWithoutMark({ spendCapUsd: null, markedFree: false, costReported: false }, 0, on)).toBe(true);
+    expect(closedWithoutMark({ markedFree: false, costReported: false }, 0, on)).toBe(true);
     expect(closedWithoutMark(free, 0, on)).toBe(false);
     expect(closedWithoutMark(free, 0.000001, on)).toBe(true);
     expect(closedWithoutMark({ ...free, costReported: true }, 0, on)).toBe(true); // a report the total does not hold
     expect(closedWithoutMark(free, Number.POSITIVE_INFINITY, on)).toBe(true); // an amount nobody can read
-    expect(closedWithoutMark({ spendCapUsd: "4.00", markedFree: false }, 9, on)).toBe(false);
-    expect(closedWithoutMark({ spendCapUsd: "0", markedFree: false }, 0, on)).toBe(true);
+    expect(closedWithoutMark({ spendCapUsd: "4.00", markedFree: false, costReported: false }, 9, on)).toBe(false);
+    expect(closedWithoutMark({ spendCapUsd: "0", markedFree: false, costReported: false }, 0, on)).toBe(true);
   });
   it("needs both switches, each with the word true", () => {
     for (const env of [{}, { ...on, FREE_CONNECTOR_MARK: "false" }, { ...on, PROVIDER_SPEND_CAP: "" }, { ...on, FREE_CONNECTOR_MARK: "1" }]) {
-      expect(closedWithoutMark({ spendCapUsd: null, markedFree: false }, 0, env as NodeJS.ProcessEnv)).toBe(false);
+      expect(closedWithoutMark({ spendCapUsd: null, markedFree: false, costReported: false }, 0, env as NodeJS.ProcessEnv)).toBe(false);
     }
   });
 });
