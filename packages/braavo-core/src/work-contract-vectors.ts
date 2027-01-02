@@ -627,7 +627,7 @@ function buildRuleVectors() {
     ["step", "waiting", ["running", "failed", "stopped", "unknown"], ["waiting", "completed"]],
     ...["completed", "failed", "stopped"].map((last): ["step", string, string[], string[]] => ["step", last, [], [...p.RUN_STEP_STATES]]),
     ["step", "unknown", ["completed", "failed"], ["running", "waiting", "stopped", "unknown"]],
-    ["call", "none", ["started", "succeeded", "failed"], ["unknown"]],
+    ["call", "none", [...p.RUN_CALL_STATES], []],
     ["call", "started", ["succeeded", "failed", "unknown"], ["started"]],
     ["call", "succeeded", [], [...p.RUN_CALL_STATES]],
     ["call", "failed", [], [...p.RUN_CALL_STATES]],
@@ -639,11 +639,28 @@ function buildRuleVectors() {
     FOLLOW.flatMap(([of, last, yes, no]) => [...yes, ...no].map((state): [string, { of: "step" | "call"; last: string; state: string }, boolean] =>
       [`${of}: ${state} after ${last}`, { of, last, state }, yes.includes(state)])));
 
+  const IN_STEP: [rules.Spoken, last: string[]][] = [
+    [{ type: "run-step", state: "completed" }, ["running", "unknown"]],
+    [{ type: "run-call", state: "started" }, ["running"]],
+    [{ type: "run-card" }, ["running", "waiting"]],
+    ...(["run-call", "run-settle"] as const).map((type): [rules.Spoken, string[]] => [type === "run-call" ? { type, state: "succeeded" } : { type }, ["none", ...p.RUN_STEP_STATES]]),
+  ];
+  const steps = table((i: { message: rules.Spoken; last: string }) => rules.fitsStep(i.message, i.last),
+    IN_STEP.flatMap(([msg, fits]) => ["none", ...p.RUN_STEP_STATES].map((last): [string, { message: rules.Spoken; last: string }, boolean] =>
+      [`${msg.type}${msg.state ? ` ${msg.state}` : ""}, the step said ${last}`, { message: msg, last }, fits.includes(last)])));
+  const ends = table((i: { outcome: string; steps: string[] }) => rules.mayEndAs(i.outcome, i.steps), [
+    ["every step is completed", { outcome: "completed", steps: ["completed", "completed"] }, true],
+    ["a step never began", { outcome: "completed", steps: ["completed", "none"] }, false],
+    ["a step failed", { outcome: "completed", steps: ["failed"] }, false],
+    ["a step has no end", { outcome: "completed", steps: ["running"] }, false],
+    ...p.RUN_END_OUTCOMES.filter(o => o !== "completed").map((outcome): [string, { outcome: string; steps: string[] }, boolean] => [`${outcome} while a step has no end`, { outcome, steps: ["running"] }, true]),
+  ]);
+
   const yes: rules.CardNow = { stepId: "step_1", actionHash: HASH, kind: "action", amountMicros: null, state: "approved", used: false, decidedAgoMs: 60_000, deciderStands: true };
   const paid: rules.CardNow = { ...yes, kind: "spend", amountMicros: 2_500_000 };
-  const outside = { stepId: "step_1", outside: true, actionHash: HASH as string | null, maxMicros: 0 as number | null, cardId: CARD as string | null };
+  const outside = { stepId: "step_1", kind: "tool" as "tool" | "model", outside: true, actionHash: HASH as string | null, maxMicros: 0 as number | null, cardId: CARD as string | null };
   const buys = { ...outside, maxMicros: 2_500_000 };
-  const asksModel = { stepId: "step_1", outside: false, actionHash: null, maxMicros: 90_000, cardId: null };
+  const asksModel = { stepId: "step_1", kind: "model" as const, outside: false, actionHash: null, maxMicros: 90_000, cardId: null };
   type Start = { call: typeof outside; card: rules.CardNow | null; roomMicros: number | null };
   const starting = (call: typeof outside, card: rules.CardNow | null = null, roomMicros: number | null = null): Start => ({ call, card, roomMicros });
   const starts = table((i: Start) => rules.decideStart(i.call, i.card, i.roomMicros) as string, [
@@ -667,6 +684,10 @@ function buildRuleVectors() {
     ["a purchase of unknown cost, and the card said so", starting({ ...buys, maxMicros: null }, { ...paid, amountMicros: null }), "ack"],
     ["a purchase on a card that spoke of no money", starting(buys, yes), "no-approval"],
     ["a purchase without a card", starting({ ...buys, cardId: null }), "no-approval"],
+    ["a paid tool that changes nothing outside, without a card", starting({ ...buys, outside: false, actionHash: null, cardId: null }), "no-approval"],
+    ["a tool of unknown price without a card", starting({ ...buys, outside: false, actionHash: null, cardId: null, maxMicros: null }), "no-approval"],
+    ["a paid tool that changes nothing outside, with its yes", starting({ ...buys, outside: false }, paid), "ack"],
+    ["a free tool that changes nothing outside", starting({ ...outside, outside: false, actionHash: null, cardId: null }), "ack"],
     ["a purchase with its yes, but the limit has no room", starting(buys, paid, 2_499_999), "no-room"],
     ["a model call that just fits", starting(asksModel, null, 90_000), "ack"],
     ["a model call that could pass the limit", starting(asksModel, null, 89_999), "no-room"],
@@ -674,6 +695,29 @@ function buildRuleVectors() {
     ["a model call of unknown price without a limit", starting({ ...asksModel, maxMicros: null }), "ack"],
     ["a free call at a used up limit", starting({ ...asksModel, maxMicros: 0 }, null, 0), "ack"],
     ["a free call past a limit that was lowered", starting({ ...asksModel, maxMicros: 0 }, null, -1), "ack"],
+  ]);
+  type CallEnd = { call: { outside: boolean; maxMicros: number | null; cardId: string | null }; last: string; state: string };
+  const harmless = { outside: false, maxMicros: 0, cardId: null }, sends = { ...harmless, outside: true };
+  const callEnds = table((i: CallEnd) => rules.decideCallEnd(i.call, i.last, i.state) as string, [
+    ["it was started", { call: sends, last: "started", state: "succeeded" }, "ack"],
+    ["a free call inside, without a start", { call: harmless, last: "none", state: "succeeded" }, "ack"],
+    ["a call outside, without a start", { call: sends, last: "none", state: "succeeded" }, "unasked"],
+    ["a call outside of unknown end, without a start", { call: sends, last: "none", state: "unknown" }, "unasked"],
+    ["a paid call, without a start", { call: { ...harmless, maxMicros: 1 }, last: "none", state: "failed" }, "unasked"],
+    ["a call of unknown price, without a start", { call: { ...harmless, maxMicros: null }, last: "none", state: "succeeded" }, "unasked"],
+    ["a call with a card, without a start", { call: { ...harmless, cardId: CARD }, last: "none", state: "succeeded" }, "unasked"],
+    ["another end after its end", { call: sends, last: "succeeded", state: "failed" }, "conflict"],
+    ["a person said it did not happen", { call: sends, last: "did-not-happen", state: "succeeded" }, "conflict"],
+  ]);
+  type Close = { card: Pick<rules.CardNow, "state" | "used"> | null; reason: "decided-here" | "not-needed" };
+  const closes = table((i: Close) => rules.decideClose(i.card, i.reason) as string, [
+    ["an open card, decided at the computer", { card: { state: "open", used: false }, reason: "decided-here" }, "ack"],
+    ["an open card nobody needs", { card: { state: "open", used: false }, reason: "not-needed" }, "ack"],
+    ["a yes nobody needs", { card: { state: "approved", used: false }, reason: "not-needed" }, "ack"],
+    ["a yes that was used", { card: { state: "approved", used: true }, reason: "not-needed" }, "conflict"],
+    ["a yes came first", { card: { state: "approved", used: false }, reason: "decided-here" }, "conflict"],
+    ...(["rejected", "answered", "withdrawn", "decided-here", "not-needed"] as const).flatMap(state => (["decided-here", "not-needed"] as const).map((reason): [string, Close, string] => [`${reason} after ${state}`, { card: { state, used: false }, reason }, "conflict"])),
+    ["a card that never came", { card: null, reason: "decided-here" }, "conflict"],
   ]);
   type Counted = { maxMicros: number | null; resolved: "happened" | "did-not-happen" | null };
   const counted = table((i: Counted) => rules.countsAsUsed(i.maxMicros, i.resolved), [
@@ -761,7 +805,7 @@ function buildRuleVectors() {
     ["a model call", { call: { outside: false, last: "started" }, claim: "over" }, "not-newest"],
   ]);
 
-  return { afterClaim, claims, messages, order, follows, starts, counted, settlements, decisions, continues, goOns, resolves };
+  return { afterClaim, claims, messages, order, follows, steps, ends, starts, callEnds, closes, counted, settlements, decisions, continues, goOns, resolves };
 }
 
 /** The additive relay types behind RELAY_COMMAND_RECEIPTS (relay-commands-v2.md), refused while it is off. */

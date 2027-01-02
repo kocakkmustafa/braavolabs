@@ -77,6 +77,19 @@ export function mayFollow(what: "step" | "call", last: string, state: string): b
   return Object.hasOwn(table, last) && table[last].includes(state);
 }
 
+/** Whether the step attempt it names fits; `last` is its last state. Ends and money are taken for every step. */
+export function fitsStep(msg: Spoken, last: string): boolean {
+  if (msg.type === "run-step") return mayFollow("step", last, msg.state ?? "");
+  if (msg.type === "run-call" && msg.state === "started") return last === "running";
+  if (msg.type === "run-card") return last === "running" || last === "waiting";
+  return true;
+}
+
+/** `completed` is only taken when the newest attempt of every step of the run is completed. */
+export function mayEndAs(outcome: string, steps: readonly string[]): boolean {
+  return outcome !== "completed" || steps.every(state => state === "completed");
+}
+
 // ---- the start of a call --------------------------------------------------------------------------------------
 type Call = Extract<ComputerMessage, { type: "run-call" }>;
 export interface CardNow {
@@ -107,12 +120,21 @@ export function cardAllows(card: CardNow, call: Pick<Call, "stepId" | "actionHas
  * `started`, before the call is sent out. `card` null: the message names none, or none of this run. `roomMicros`: what the
  * money limits over the run leave now, every open call at its most; null: there is no money limit.
  */
-export function decideStart(call: Pick<Call, "stepId" | "outside" | "actionHash" | "maxMicros" | "cardId">, card: CardNow | null, roomMicros: number | null): "ack" | "no-approval" | "no-room" {
-  // An action outside that costs money always has its card.
-  if (call.cardId === null && call.outside && call.maxMicros !== 0) return "no-approval";
+export function decideStart(call: Pick<Call, "stepId" | "kind" | "outside" | "actionHash" | "maxMicros" | "cardId">, card: CardNow | null, roomMicros: number | null): "ack" | "no-approval" | "no-room" {
+  // A tool that costs money, or may cost some, always has its card. Model calls run under the limits alone.
+  if (call.cardId === null && call.kind === "tool" && call.maxMicros !== 0) return "no-approval";
   if (call.cardId !== null && (card === null || !cardAllows(card, call))) return "no-approval";
   if (roomMicros !== null && call.maxMicros !== 0 && (call.maxMicros === null || call.maxMicros > roomMicros)) return "no-room";
   return "ack";
+}
+
+/**
+ * The end of a call; `last` is its last state, `none` when its `started` never came. unasked: it needed a `started` and had
+ * none. It is taken all the same, because it has happened, and shown to the person as done without being asked.
+ */
+export function decideCallEnd(call: Pick<Call, "outside" | "maxMicros" | "cardId">, last: string, state: string): "ack" | "unasked" | "conflict" {
+  if (!mayFollow("call", last, state)) return "conflict";
+  return last === "none" && (call.outside || call.maxMicros !== 0 || call.cardId !== null) ? "unasked" : "ack";
 }
 
 /** What a call counts as used while it has no settlement. null: not known. */
@@ -144,6 +166,12 @@ export function mayDecide(card: { kind: string; hidden: boolean; open: boolean }
   if (!card.open) return false;
   if (decision === "answered") return card.kind === "question";
   return decision === "rejected" || (card.kind !== "question" && !card.hidden);
+}
+
+/** `run-card-close`. `card` null: none of this run. The first decision stays; only a yes nobody used is given back. */
+export function decideClose(card: Pick<CardNow, "state" | "used"> | null, reason: "decided-here" | "not-needed"): "ack" | "conflict" {
+  if (card?.state === "open") return "ack";
+  return card?.state === "approved" && !card.used && reason === "not-needed" ? "ack" : "conflict";
 }
 
 // ---- going on -------------------------------------------------------------------------------------------------

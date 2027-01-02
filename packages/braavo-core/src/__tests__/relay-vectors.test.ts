@@ -113,6 +113,10 @@ describe("relay contract vectors: consumer replay (what every client test does)"
     for (const c of r.claims) expect(rules.decideClaim(c.input.run, c.input.computerId), c.name).toEqual(c.output);
     for (const c of r.afterClaim) expect(rules.afterClaim(c.input.how, c.input.asked), c.name).toBe(c.output);
     for (const c of r.starts) expect(rules.decideStart(c.input.call, c.input.card, c.input.roomMicros), c.name).toBe(c.output);
+    for (const c of r.steps) expect(rules.fitsStep(c.input.message, c.input.last), c.name).toBe(c.output);
+    for (const c of r.ends) expect(rules.mayEndAs(c.input.outcome, c.input.steps), c.name).toBe(c.output);
+    for (const c of r.callEnds) expect(rules.decideCallEnd(c.input.call, c.input.last, c.input.state), c.name).toBe(c.output);
+    for (const c of r.closes) expect(rules.decideClose(c.input.card, c.input.reason), c.name).toBe(c.output);
     for (const c of r.counted) expect(rules.countsAsUsed(c.input.maxMicros, c.input.resolved), c.name).toBe(c.output);
     for (const c of r.goOns) expect(rules.decideGoOn(c.input.now, c.input.pauseId), c.name).toBe(c.output);
     for (const c of r.resolves) expect(rules.decideResolve(c.input.call, c.input.claim), c.name).toBe(c.output);
@@ -227,6 +231,15 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
       expect(ComputerMessageSchema.safeParse({ ...step, summary }).success).toBe(false);
     }
     expect(ComputerMessageSchema.safeParse({ ...step, summary: "\ud83d\ude00" }).success).toBe(true);
+  });
+
+  it("the largest run fits: each step with its own agent and every kind of limit", () => {
+    const claimed = w.serverMessages.find(r => r.name === "run-claimed")!.input as { work: { steps: object[]; agents: object[] }; limits: object[] };
+    const ids = Array.from({ length: w.constants.limits.maxSteps }, (_, i) => `s${i}`);
+    const kinds = w.constants.limitKinds.filter(limit => limit !== "money");
+    const limits = [["run", "run_1"], ...ids.map(id => ["step", id])].flatMap(([scope, ownerId]) => kinds.map(limit => ({ limit, scope, ownerId, limitValue: 30, used: 0 })));
+    const work = { ...claimed.work, steps: ids.map(stepId => ({ ...claimed.work.steps[0], stepId, agentId: stepId })), agents: ids.map(id => ({ ...claimed.work.agents[0], id })) };
+    expect(ServerMessageSchema.safeParse({ ...claimed, work, limits }).success).toBe(true);
   });
 
   it("the work of a run stays inside its borders", () => {

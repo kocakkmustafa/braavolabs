@@ -2,7 +2,7 @@
 
 One description of project, session, agent, connection, the computer that runs the work, and "limit reached", for server, web, phone, desktop and command line. **Definitions only:** no route, stream, table or client uses them, and the relay refuses every new type like any unknown one.
 
-Source: `protocol.ts` (its copy in `@braavo/core` is byte-identical). Examples for every language: `packages/braavo-core/vectors/relay-contract.json`, section `work`; its constants hold every list of values and every border. The server's decisions are pure functions in `packages/braavo-core/src/work-rules.ts`, their tables are `work.rules`. What screens read is also in `packages/core/src/types/work.ts`.
+Source: `protocol.ts` (its copy in `@braavo/core` is the same below the header). Examples for every language: `packages/braavo-core/vectors/relay-contract.json`, section `work`; its constants hold every list of values and every border. The server's decisions are pure functions in `packages/braavo-core/src/work-rules.ts`, their tables are `work.rules`. What screens read is also in `packages/core/src/types/work.ts`.
 
 ## Values
 
@@ -12,6 +12,7 @@ Source: `protocol.ts` (its copy in `@braavo/core` is byte-identical). Examples f
 - Money: whole millionths of a US dollar. Time: milliseconds. Instants: ISO 8601 with seconds and `Z`; those of a computer are for display, its clock decides nothing.
 - Free text (names, titles, labels, model names, `reasoning`, `summary`, `text`, `words`): outer white space is taken off first, then the length is counted in Unicode code points, not bytes. Refused: text that is empty or invisible then, NUL and other control characters (tab and line ends are allowed), half a surrogate pair, and the marks that turn the reading direction. U+2068 and U+2069 are allowed, Arabic sentences wrap values in them.
 - Ids, hashes and the names of tools and calls are **not redacted**. Nobody may put text of a person or a model into them: a computer uses its own random ids and the registered name of the tool.
+- **What does not fit is never cut.** A run with more steps, agents or tools, or with a longer task, instructions or input than the borders is not offered to a computer; the server works on it. Only names and titles are shortened, they are for display.
 - Unknown fields are dropped. An unknown value of a list makes the message unreadable: a screen then shows "stopped" or "unknown", never "done".
 - No message or record carries a key, a path or an address, or the input and output of a tool. The one exception is `run-claimed.work`: what a person wrote as the task stands there word for word.
 
@@ -97,9 +98,9 @@ That contract hands **one approved step** of a run the **server** works on to a 
 - One claim at a time holds a run; the server does not work on it meanwhile. Each later message names the `claimId`.
 - An offer is only a hint. What the run is now decides (`decideClaim`), so an old offer never goes around a limit, a pause or an end.
 - **`run-claimed.goesOnFrom` binds:** the newest checkpoint, every finished step and the calls that happened outside in steps which are not finished (`doneCalls`), also after a lost lease or a `continue` that came after the offer. `null`, and only that, means from the beginning.
-- **`doneCalls`:** the same action (`actionHash`) in the same step is not done again, unless the person says yes to it again on a new card. Without this a step that begins anew would send the same message twice. A run has at most 500 calls outside; the next one is `refused`.
-- `work.steps[].attempt` is the number the next attempt of that step has. The server closes attempts a lost claim left open as `unknown`.
-- `limits` are the limits other than money, with what is used. After a `continue` the allowance counts from 0 again. The computer stops by them.
+- **`doneCalls`:** the same action (`actionHash`) in the same step is not done again, unless the person says yes to it again on a new card. Without this a step that begins anew would send the same message twice. A run has at most 500 calls outside; the next `started` is `refused`.
+- `work.steps[].attempt` is the number the next attempt of that step has. When a claim ends, by its lease or by any `run-end`, the server closes the attempts it left open as `unknown`.
+- `limits` are all limits of the run and of its steps other than money, with what is used; there is room for every kind in every step. After a `continue` the allowance counts from 0 again. The computer stops by them.
 - A checkpoint made by a computer exists on that computer only. Another one gets `other-computer`; the person goes on there or starts anew. The same answer comes when the person chose another computer for the run. One without a checkpoint but with finished steps goes on after them, on any computer.
 - `work` is what the run has to do: its input, its steps in order (the same `group` may run side by side) and its agents with instructions, model, effort and tools. It is sent only in the answer to a claim, is not redacted, and is not buffered for or sent to any other device. A tool in the list is allowed to be asked for; whether it needs a yes stays the rule of the computer and the person.
 - Order of refusals: `refused`, then `taken`, `limit`, `paused` or `ended`, then `unknown-call`, `other-computer`.
@@ -119,6 +120,7 @@ That contract hands **one approved step** of a run the **server** works on to a 
 - **States** follow only the tables `stepNext` and `callNext` in the constants. A late `running` after `completed` is a `conflict` and changes nothing. A step that failed, stopped or has to be done again goes on as the next `attempt`.
 - **`callId`:** every `run-call` of one call keeps `stepId`, `attempt`, `kind`, `name`, `outside`, `actionHash`, `maxMicros` and `cardId`. It is booked once: `run-settle` must name the `stepId`, `attempt` and `cardId` of its `run-call`, and compares `stepId`, `attempt`, `cardId`, `model`, both token counts, `costMicros` and `basis`. All the same: a duplicate, whatever `messageId` or claim brings it.
 - **`cardId`** opens one card: `stepId`, `attempt`, `kind`, `text`, `hidden`, `actionHash` and `amountMicros` are compared, as they were sent.
+- **When the message before never came:** a gap in `sequence` shows it, and the computer sends what is missing. If it was never written, nothing is assumed. A step cannot begin with its end, a `started` needs its step `running`, a card needs it `running` or `waiting` (`fitsStep`), a `run-card-close` needs its card (`decideClose`), and `completed` needs every step completed (`mayEndAs`): otherwise `conflict`, and nothing changes. The end of a call and a settlement are taken all the same, see "Calls" and "Money".
 - Only what was taken counts here: a refused `started` leaves its `callId` unused.
 - Other content under one of these ids is a `conflict`, and the first stays.
 - **Order of looking:** who speaks; the kept answer; `sequence`; the table below; the state or id it continues; for `started` the card and the money. The first refusal is the answer.
@@ -136,16 +138,17 @@ That contract hands **one approved step** of a run the **server** works on to a 
 | `run-card` | ack | `stopped` | `stale-claim` |
 | `run-card-close`, `run-end` | ack | ack | `stale-claim` |
 
-What was spent and how a call went is never lost because a claim is over. A late end still has to name a call that the old claim began; it changes that call and never a step of the next claim.
+What was spent and how a call went is never lost because a claim is over. A late end changes that call and never a step of the next claim.
 
 ### Calls
 
 - **`outside`:** the call changes something outside the computer's own work: it sends, publishes, buys, deletes or writes elsewhere. In doubt it is `true`. A model call never is.
 - A call with a cost, with a card or with `outside` waits for the `run-ack` of its `started`, then begins at once and only while the lease lasts. Did the computer sleep or restart in between and it is certain that nothing was sent, the call ends as `failed`. Only a call without all three may begin with its end.
+- **An end without its `started`** (`decideCallEnd`), in a living claim or a later one: the call has happened, so it is taken, counts as money and joins `doneCalls`, or asks the person when its end is `unknown`. If it needed a `started`, the server marks it and shows the person that it was done without asking; a yes it names is used up. A refusal would hide it, and the next claim would do it again.
 - At `started` the server looks at the card, then at the money (`decideStart`), and takes both together with the message: the yes is used up and the amount counted. `no-approval`: the computer asks with a new card or takes another way. `no-room`: it stops at the limit; the server shows the person its own newest values of that limit.
 - **A call outside without a known end** is `unknown`, also when its claim is over and no end came. It is not repeated by itself, and the run cannot be claimed (`unknown-call`).
 - **Any other call without a known end**, above all a model call, holds nothing up: the step may ask the model again. Its highest cost stays counted until a settlement comes.
-- A call outside is freed by its late end, or by a person who looked and says so with `resolve-call`: `happened` (not done again) or `did-not-happen` (it may be done again). That also works after `run-end`. Whoever may run the work may say it. Only a call that is `unknown`, or whose claim is over, is asked about; otherwise `not-newest`. The answer is recorded as the person's. `did-not-happen` also takes its amount out of what is used; after `happened` it stays counted until it is settled. A late end that says something else is a `conflict` and is shown to them; its cost is booked all the same.
+- A call outside is freed by its late end, or by a person who looked and says so with `resolve-call`: `happened` (not done again) or `did-not-happen` (it may be done again). That also works after `run-end`. Whoever may run the work may say it. Only a call that is `unknown`, or whose claim is over, is asked about; otherwise `not-newest`. The answer is recorded as the person's. `did-not-happen` also takes its amount out of what is used; after `happened` it stays counted until it is settled. A late end that says something else is a `conflict` and is shown to them; its cost is booked all the same, and a late `succeeded` joins `doneCalls`.
 
 ### Money
 
@@ -153,11 +156,12 @@ What was spent and how a call went is never lost because a claim is over. A late
 - `run-settle` is what the computer reports, and the server marks it so. A cut call costs its highest possible amount.
 - **A price nobody knows** is `unknown`, not 0. With a money limit over the run such a call (`maxMicros: null`) is not started: the work stops with limit `money` and `used: null`, as the server does today. A raise does not help there, another model does. Without a money limit it runs.
 - **A price that is known later:** the same `callId` once more. After `unknown` any known cost is taken, after `worst-case` only the provider's. It is written as a new line, the old one stays, and the newest line is the one that counts and is compared. A known cost never changes.
-- A paid tool call names in `run-settle` the `cardId` whose yes allowed it. So every approved spend can be followed from the card to the booking. A call outside that costs money always has a `spend` card; its highest cost may not be above the amount shown there. A settlement without a known call is booked and shown, money is never lost.
+- A paid tool call names in `run-settle` the `cardId` whose yes allowed it. So every approved spend can be followed from the card to the booking. Every tool call that costs money, or whose price nobody knows, has a `spend` card, also when it changes nothing outside; model calls run under the limits alone. Its highest cost may not be above the amount shown there. A settlement without a known call is booked and shown, money is never lost.
 
 ### Cards
 
-- **Who answers:** a signed-in person with the right to approve, on another device. Never the connection of the computer that asked, and no agent. What the person decides at the computer itself is not sent as a decision: the computer closes the card with `run-card-close` `decided-here`, and the server records it as said by the computer, not as an approval of its own. `not-needed`: the work took another way.
+- **Who answers:** a signed-in person with the right to approve, on another device. Never the connection of the computer that asked, and no agent. What the person decides at the computer itself is not sent as a decision: the computer closes the card with `run-card-close` `decided-here`, and the server records it as said by the computer, not as an approval of its own. `not-needed`: the work took another way; that also gives back a yes nobody used. Any other close of a decided card is a `conflict`: the first decision stays, and the computer goes by it.
+- **At most 50 cards** of a run are open or still usable. The next `run-card` is `refused` and opens nothing; the computer waits for a decision or closes a card first.
 - **The hash** has one form with the existing approvals (`../approval/exact-action.ts`): `v1:` and the SHA-256 of the canonical action, its amount included. An action that costs money is always a `spend` card. To the server the hash is opaque; the computer acts only when it equals the action in front of it.
 - **How long a yes counts:** 30 minutes after the decision, by the server's clock, like the existing approvals (`CARD_USE_MS`, `cardAllows`), and only while the person who gave it may still give it. This holds for `decided-here` too, from the time its message was taken. It is looked at when the call starts, never by the computer's clock. An unused yes that ran out closes the card: the computer gets `run-decision` `withdrawn`, the next claim does not see the card, and the action needs a new card. A no and an answer do not run out, they allow nothing. An open card waits without an end.
 - **A yes is used once,** for one call with the same `stepId` and `actionHash`, in whatever claim or attempt.

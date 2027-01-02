@@ -387,11 +387,10 @@ const ModelName = freeText(200);
 
 export const MAX_LEASE_MS = 600_000;
 export const MAX_WORK_STEPS = 100;
-export const MAX_WORK_AGENTS = 50;
+export const MAX_WORK_AGENTS = MAX_WORK_STEPS;
 export const MAX_WORK_TOOLS = 200;
 export const MAX_WORK_CARDS = 50;
 export const MAX_WORK_CALLS = 500;
-export const MAX_WORK_LIMITS = 20;
 /** A yes is used within this time after its decision, by the server's clock, as the existing approvals are. */
 export const CARD_USE_MS = 1_800_000;
 export const MAX_INSTRUCTIONS_LEN = 20_000;
@@ -405,6 +404,8 @@ export const LIMIT_REACHED = "limit-reached";
  * fits the model. tokens: all tokens of the work together.
  */
 export const LIMIT_KINDS = ["turns", "steps", "retries", "time", "money", "output", "context", "tokens"] as const;
+/** Room for every kind except money, for the run and for each of its steps. */
+export const MAX_WORK_LIMITS = (LIMIT_KINDS.length - 1) * (MAX_WORK_STEPS + 1);
 /** Whose limit it was. The server's reservation scopes `job` and `tenant` are `run` and `account` here. */
 export const LIMIT_SCOPES = ["step", "run", "chat", "agent", "project", "company", "account"] as const;
 const WIDE_SCOPES: readonly string[] = ["agent", "project", "company", "account"];
@@ -629,9 +630,9 @@ export const RunStepSchema = z.object({
 
 export const RUN_CALL_KINDS = ["model", "tool"] as const;
 export const RUN_CALL_STATES = ["started", "succeeded", "failed", "unknown"] as const;
-/** What may follow for one `callId`. A call without cost and outside effect may begin with its end. */
+/** What may follow for one `callId`. Who may begin with the end: work-contract.md, "Calls". */
 export const RUN_CALL_NEXT = {
-  none: ["started", "succeeded", "failed"],
+  none: ["started", "succeeded", "failed", "unknown"],
   started: ["succeeded", "failed", "unknown"],
   succeeded: [],
   failed: [],
