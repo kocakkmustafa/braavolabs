@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Page, type TestInfo, type Locator } from "@playwright/test";
 import { UI } from "./ports";
 
 /** GUV-01: the code after the first proof, and its settings. Every API call is answered in the browser. */
@@ -64,6 +64,8 @@ async function signIn(page: Page) {
   await form.locator('button[type="submit"]').click();
 }
 
+/** The card ignores Enter while it is still busy reading what is true now, which can be after the next view already shows. */
+const ready = (card: Locator) => expect(card.locator('button[type="submit"]')).toHaveAttribute("aria-disabled", "false");
 const storedToken = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("aicos-auth") ?? "{}").state?.token ?? null);
 const step = (call: Call): Answer | undefined => {
   if (call.path === "/auth/login") return ASKED;
@@ -181,10 +183,12 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
     await expect(card.getByRole("img", { name: copy.qr })).toBeVisible();
     await expect(card.getByLabel(copy.firstCode)).toBeFocused();
     await shot(page, info, `key-${locale}`);
+    await ready(card);
     await page.keyboard.type("111111");
     await page.keyboard.press("Enter");
     await expect(card.getByRole("alert")).toHaveText(copy.wrong);
     await expect(card.getByLabel(copy.firstCode)).toBeFocused();
+    await ready(card);
     await page.keyboard.type(GOOD);
     await page.keyboard.press("Enter");
 
@@ -197,11 +201,14 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
     expect(readFileSync(await (await download).path(), "utf8")).toBe(`${paper.join("\n")}\n`);
     // Another tab of the settings does not lose what is shown once.
     const tabs = page.getByTestId("settings-nav").getByRole("button");
-    await tabs.nth(1).press("Enter");
+    // On a phone the focus follows to the panel's heading, a frame later: before that it can take the next key from its place.
+    const openTab = async (index: number) => {
+      await tabs.nth(index).press("Enter");
+      if (width < 640) await expect(page.locator("h2:focus")).toHaveCount(1);
+    };
+    await openTab(1);
     await expect(card).toHaveCount(0);
-    // On a phone the focus follows to the panel's heading, a frame later: before that it can take the next key from the tab.
-    if (width < 640) await expect(page.locator("h2:focus")).toHaveCount(1);
-    await tabs.nth(0).press("Enter");
+    await openTab(0);
     await expect(list.getByRole("listitem")).toHaveText(paper);
     await press(copy.saved);
     await expect(list).toHaveCount(0);
@@ -210,6 +217,7 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
 
     await press(copy.renew);
     await expect(card.getByLabel(copy.codeLabel)).toBeFocused();
+    await ready(card);
     await page.keyboard.type(GOOD);
     await page.keyboard.press("Enter");
     await expect(list.getByRole("listitem")).toHaveCount(10);
@@ -221,6 +229,7 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
     await expect(heading).toBeFocused();
     expect(on).toBe(true);
     await press(copy.turnOff);
+    await ready(card);
     await page.keyboard.type(GOOD);
     await page.keyboard.press("Enter");
     await expect(card.getByTestId("second-step-state")).toHaveText(copy.isOff);
@@ -241,6 +250,7 @@ for (const renew of [false, true]) test(`a lost answer with the ${renew ? "new" 
   const card = page.getByTestId("second-step-settings");
   await card.getByRole("button", { name: renew ? copy.renew : copy.turnOn, exact: true }).press("Enter");
   await expect(card.getByLabel(renew ? copy.codeLabel : copy.firstCode)).toBeFocused();
+  await ready(card);
   await page.keyboard.type(GOOD);
   await page.keyboard.press("Enter");
   await expect(card.getByRole("alert")).toHaveText(copy.codesUnseen);
