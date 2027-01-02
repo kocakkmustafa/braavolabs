@@ -4,13 +4,13 @@ A memory item belongs to one company. It is a `CANDIDATE` when it is stored, `AP
 
 | Switch (off unless `true`) | Where | What it opens |
 |---|---|---|
-| `MEMORY_CAPTURE_ASK` | API | the web asks a person before something is remembered (`GET /memory/options` says so) |
+| `MEMORY_CAPTURE_ASK` | API | the web asks a person before something is remembered (`GET /memory/options` says so); needs `MEMORY_CONSENT` and `MEMORY_SAVED_READ` first, without them what is stored can be neither decided nor opened in full |
 | `MEMORY_CONSENT` | API | review of candidates |
 | `MEMORY_SAVED_READ` | API | one saved item in full |
 | `MEMORY_SAVED_EDIT` | API | a correction and its withdrawal; needs the two above |
 | `MEMORY_EDIT_RECOVERY` | API | open corrections and the earlier version; needs the one above |
 | `MEMORY_ROLE_LIMIT` | API | which agent roles read an item; needs `MEMORY_SAVED_READ` |
-| `MEMORY_IN_PROMPT` | worker | an agent gets the approved items of its company with a step |
+| `MEMORY_IN_PROMPT` | API and worker, same value | an agent gets the approved items of its company with a step; needs `MEMORY_CONSENT`, without it nothing is ever approved |
 
 ## Before something is remembered
 

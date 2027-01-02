@@ -488,6 +488,20 @@ describe.skipIf(!hasTestDb)("a stopped run starts no further tool", () => {
     expect(answers.every(answer => answer === undefined)).toBe(true);
   }, 30_000);
 
+  it("a pause that is over before the turn is saved: the tool's row holds the plain reason, and the model is told to call it again", async () => {
+    const s = await setup();
+    wire.turns = [[["halt_plain", { q: "a" }]]];
+    wire.during = async () => { wire.during = undefined; await s.set("PAUSED"); };
+    found.stopped = () => s.set("RUNNING");
+    await s.work();
+    await s.work();
+    const rows = await db.toolCall.findMany({ where: { runStep: { runId: s.runId }, status: "FAILED" } });
+    expect(rows.map(row => row.error)).toEqual(["Run stopped before dispatch; the action was not started"]);
+    const { refusalReason } = await import("../../modules/spend-cap/refusal-reason");
+    expect(refusalReason(rows[0].error)).toMatchObject({ code: "ACTION_NOT_RUN" });
+    expect(JSON.stringify(wire.sent.map(sent => sent.messages))).toContain("the action was not started. Call it again with exactly the same input if it is still needed");
+  }, 30_000);
+
   it("a step without a turn left does not end as done when its tool was not started", async () => {
     const s = await setup({ budgetUsd: 0.000001 }); // the first answer uses it up
     wire.turns = [[["halt_plain", { q: "a" }]]];

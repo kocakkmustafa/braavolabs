@@ -56,9 +56,14 @@ export function freeMarkAsked(env: NodeJS.ProcessEnv = process.env): boolean {
  * marked as free and has never reported a cost. One with a cap follows the rules for its cap, whatever the mark says. A cap of 0 is no cap:
  * nobody can set it, it is what a first cost below one cent leaves behind.
  */
-export function closedWithoutMark(install: { spendCapUsd?: unknown; markedFree?: boolean; costReported?: boolean }, spentUsd: number, env: NodeJS.ProcessEnv = process.env): boolean {
+export function closedWithoutMark(install: { spendCapUsd?: unknown; markedFree: boolean; costReported: boolean }, spentUsd: number, env: NodeJS.ProcessEnv = process.env): boolean {
   return freeMarkAsked(env) && finitePositive(install.spendCapUsd) === null && !(install.markedFree === true && !install.costReported && spentUsd === 0);
 }
+
+/** Compile-time only: a call that leaves out what was read about the mark or the cost must not compile. */
+type MustBeRead<T extends Record<"markedFree" | "costReported", boolean>> = T;
+export type FreeMarkInstall = MustBeRead<Parameters<typeof closedWithoutMark>[0]>;
+
 
 /** Does an answer say, in either of its two fields, that the call was not free? What nobody can read (a text, a negative) is no proof of free. */
 export function saysItCosts(...metas: (Record<string, unknown> | undefined)[]): boolean {
