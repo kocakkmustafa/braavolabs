@@ -157,7 +157,7 @@ export default function RegisterPage() {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/braavolabs-logo.png"
-            alt="Braavolabs"
+            alt=""
             className="w-9 h-9 rounded-full"
           />
           <span
@@ -232,7 +232,7 @@ export default function RegisterPage() {
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/braavolabs-logo.png"
-              alt="Braavolabs"
+              alt=""
               className="w-8 h-8 rounded-lg"
             />
             <span

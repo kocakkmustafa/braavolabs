@@ -328,6 +328,69 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
     });
 
+    it("a noted cost closes it also where a mark stands beside the note", async () => {
+      const c = await installed();
+      await c.mark(true);
+      const { tool } = await c.offer();
+      await db.tenantConnector.update({ where: { id: c.id }, data: { costReported: true } });
+      expect(await c.offer()).toEqual({ tool: undefined, left: [c.name] });
+      expect(await c.seen()).toMatchObject({ state: "billed", closed: true });
+      expect(await callOf(tool!)).toMatchObject({ status: "FAILED", error: expect.stringMatching(REFUSED) });
+      expect(calls).toEqual([]);
+    });
+
+    describe("a mark and a noted cost at the same moment", () => {
+      /** Holds the row, changes it and lets go only when `second` waits for it. */
+      async function behind<T>(id: string, change: Prisma.TenantConnectorUpdateInput, second: () => Promise<T>): Promise<T> {
+        let going: Promise<T> | undefined;
+        await db.$transaction(async tx => {
+          const [holder] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid FROM tenant_connectors WHERE id = ${id} FOR UPDATE`;
+          going = second();
+          going.catch(() => undefined);
+          await vi.waitFor(async () => {
+            const [{ waiting }] = await db.$queryRaw<{ waiting: boolean }[]>`
+              SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`;
+            expect(waiting).toBe(true);
+          }, { timeout: 10_000, interval: 10 });
+          await tx.tenantConnector.update({ where: { id }, data: change });
+        }, { timeout: 20_000 });
+        return going!;
+      }
+      const note = async (c: { id: string; slug: string }) => {
+        const { noteConnectorCost } = await import("../../modules/marketplace/free-mark");
+        await runWithTenant(mine.tenantId, () => noteConnectorCost(mine.tenantId, c.id, c.slug, 0.004));
+      };
+
+      it("the mark is first: the note ends it and writes that down", async () => {
+        const c = await installed();
+        await behind(c.id, { markedFree: true }, () => note(c));
+        expect(await c.row()).toMatchObject({ markedFree: false, costReported: true });
+        expect((await events(c.id)).map(e => [e.actor, e.details])).toEqual([["system", { slug: c.slug, markedFree: false, costUsd: 0.004 }]]);
+      });
+
+      it("the note is first: the mark is refused", async () => {
+        const c = await installed();
+        expect(await behind(c.id, { costReported: true }, () => c.mark(true))).toMatchObject({ status: 409, body: { code: "CONNECTOR_CHANGED" } });
+        expect(await c.row()).toMatchObject({ markedFree: false, costReported: true });
+        expect(await events(c.id)).toEqual([]);
+      });
+
+      it("in whatever order they come, one state is left and no further call is sent", async () => {
+        for (let round = 0; round < 25; round++) {
+          vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+          const c = await installed();
+          const { tool } = await c.offer();
+          const pause = (ms: number) => new Promise(done => setTimeout(done, ms));
+          await Promise.all([pause(round % 5).then(() => note(c)), pause(Math.floor(round / 5)).then(() => c.mark(true))]);
+          expect(await c.row(), `round ${round}`).toMatchObject({ markedFree: false, costReported: true });
+          vi.stubEnv("PROVIDER_SPEND_CAP", "true");
+          expect(await c.offer()).toEqual({ tool: undefined, left: [c.name] });
+          expect(await callOf(tool!)).toMatchObject({ status: "FAILED", error: expect.stringMatching(REFUSED) });
+        }
+        expect(calls).toEqual([]);
+      }, LONG);
+    });
+
     it("a cost in one of the two fields counts when the other says zero", async () => {
       const c = await installed();
       await c.mark(true);
@@ -348,6 +411,34 @@ describe.skipIf(!hasTestDb || !TEST_REDIS_URL)("FREE_CONNECTOR_MARK", () => {
       // Connected anew it stays so, as the total does: only a limit opens it.
       await c.install();
       expect(await c.seen()).toMatchObject({ state: "billed" });
+    });
+
+    it("the note stays when the connector is revoked and connected anew; removed and installed again it is a new install that can be marked", async () => {
+      const c = await installed();
+      const { noteConnectorCost } = await import("../../modules/marketplace/free-mark");
+      const note = () => runWithTenant(mine.tenantId, () => noteConnectorCost(mine.tenantId, c.id, c.slug, 0.004));
+      await c.mark(true);
+      await note();
+      expect((await as("ADMIN", "POST", `/marketplace/connectors/${c.slug}/revoke`, {})).status).toBe(200);
+      expect(await c.install()).toBe(c.id);
+      expect(await c.seen()).toMatchObject({ state: "billed", closed: true });
+      expect(await c.mark(true)).toMatchObject({ status: 409, body: { code: "CONNECTOR_COSTS_MONEY" } });
+
+      expect((await as("ADMIN", "POST", `/marketplace/connectors/${c.slug}/uninstall`, {})).status).toBe(200);
+      const id = await c.install();
+      expect(id).not.toBe(c.id);
+      const row = () => db.tenantConnector.findUniqueOrThrow({ where: { id } });
+      const seen = async () => (await as("ADMIN", "GET", "/marketplace/free-marks")).body.connectors.find((i: { id: string }) => i.id === id);
+      expect(await seen()).toMatchObject({ state: "unmarked", closed: true });
+      expect(await c.offer()).toEqual({ tool: undefined, left: [c.name] });
+      const { accountRevision } = await row();
+      expect((await as("ADMIN", "PUT", `/marketplace/free-marks/${id}`, { markedFree: true, accountRevision })).status).toBe(200);
+      // A late note of the removed install is not about this one.
+      await note();
+      expect(await row()).toMatchObject({ markedFree: true, costReported: false });
+      expect(await seen()).toMatchObject({ state: "free", closed: false });
+      expect(await callOf((await c.offer()).tool!)).toMatchObject({ status: "COMPLETED" });
+      expect(calls).toEqual(["lookup"]);
     });
 
     it("while the marks are collected a cost in _meta is already noted; with the switch off it is not read, as before", async () => {

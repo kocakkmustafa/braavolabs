@@ -18,6 +18,7 @@ const envShape = z.object({
   PAIRING_PASSWORD_SESSIONS: z.enum(["true", "false"]).optional(),
   PAIRED_APPROVAL_OUTBOX: z.enum(["true", "false"]).optional(),
   ARTIFACT_REVIEW: z.string().optional(), // KOD-07: only "true" opens it
+  ARTIFACT_REVIEW_WORDS: z.enum(["true", "false", ""]).optional(), // KOD-07: words with a rejection (approval/artifact-review.md)
   // Once provisioned this separate pool is required on every API, including
   // during rollback, to retire sessions on logout. Never echo a supplied URL.
   PAIRING_DATABASE_URL: z.string().optional().refine(value => {
@@ -80,6 +81,9 @@ const envShape = z.object({
   STRIPE_BUSINESS_YEARLY_PRICE_ID: z.string().optional(),
   STRIPE_ENTERPRISE_PRICE_ID: z.string().optional(),
   STRIPE_ENTERPRISE_YEARLY_PRICE_ID: z.string().optional(),
+  // Only "true" lets POST /billing/checkout sell a plan (modules/billing/router.ts). Default OFF; read from process.env per
+  // request, declared here so a mistyped value stops the boot.
+  WEB_CHECKOUT: z.enum(["true", "false", ""]).optional(),
   // Number of trusted reverse-proxy hops between the client and Express.
   //   0 → no proxy (dev)
   //   1 → nginx only (prod default)
@@ -377,6 +381,9 @@ const envShape = z.object({
   // A store purchase is compared with the account whose token it carries (modules/billing/iap/purchase-account.ts). Default OFF;
   // read from process.env per request, declared here so a mistyped value stops the boot.
   IAP_ACCOUNT_TOKEN_CHECK: z.enum(["true", "false", ""]).optional(),
+  // No access while a store or Stripe tries a failed renewal again (modules/billing/payment-grace.ts). Default OFF; read from
+  // process.env per request, declared here so a mistyped value stops the boot. Same value on api and worker.
+  NO_PAYMENT_GRACE: z.enum(["true", "false", ""]).optional(),
   // BRA-297a: periodic Apple re-verification sweeper (modules/billing/iap/reverify-sweeper.ts).
   // OFF by default: with ENABLED unset/false the API behaves exactly as before (no timer, no query,
   // no Apple call). While ENABLED=true the sweeper stays in DRY-RUN (counts only, buckets in the log,

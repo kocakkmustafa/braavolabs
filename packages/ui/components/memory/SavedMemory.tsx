@@ -38,7 +38,7 @@ function Editor({ entry, editor, wait, ...draft }: { entry: Entry; editor: EditV
   if (editor.stage === "draft") return <Draft entry={entry} editor={editor} {...draft} />;
   if (editor.stage === "busy") return <p role="status" className="bv-caption">{t("loading")}</p>;
   return <>
-    <h4 className="bv-title">{t(editor.stage === "confirm" && editor.action === "RESTORE" ? "previous" : "proposed")}</h4>
+    <h3 className="bv-title">{t(editor.stage === "confirm" && editor.action === "RESTORE" ? "previous" : "proposed")}</h3>
     <Exact text={editor.content} />
     {editor.stage === "pending" && <Row>
       <Action primary onClick={editor.review}>{t("reviewEdit")}</Action>
@@ -70,13 +70,16 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
   const [view, setView] = useState<SavedView>({ state: "loading" });
   /** The entry whose choice of roles is open. */
   const [choosing, setChoosing] = useState<string | null>(null);
+  /** The same, known at once: the reader asks between two drawings. */
+  const open = useRef(false);
+  const choose = (id: string | null) => { open.current = id !== null; setChoosing(id); };
   const reader = useRef<ReturnType<typeof savedReader> | null>(null);
   const shown = useRef(view);
   shown.current = view;
   // What somebody has written into an entry outlives a refusal; it is gone with the page.
   const drafts = useRef(new Map<string, string>());
   useEffect(() => {
-    const current = reader.current = savedReader(companyId, connection.saved({ edit, recovery }), connection.valid, setView);
+    const current = reader.current = savedReader(companyId, connection.saved({ edit, recovery }), connection.valid, setView, () => open.current);
     drafts.current.clear();
     void current.list();
     return () => current.dispose();
@@ -109,7 +112,7 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
         {recovery && <Row><Action onClick={() => void reader.current?.pending?.(view)}>{t("pending")}</Action></Row>}
       </>}
       {view.state === "pending" && <>
-        <h4 className="bv-title">{t("pending")}</h4>
+        <h3 className="bv-title">{t("pending")}</h3>
         {view.items.length === 0 && <p className="bv-caption">{t("noPending")}</p>}
         <Row>
           {view.items.map((item, index) => <Action key={item.candidateId} onClick={() => void reader.current?.open(view, item.id)}>{t("pendingItem", { number: index + 1 })}</Action>)}
@@ -120,10 +123,15 @@ export function SavedMemory({ connection, companyId, edit, recovery, roles, stam
       {view.state === "detail" && <>
         <About entry={view.entry} />
         <Exact text={view.entry.content} />
+        {/* The time of a review ran out, or a step was refused, beside an open choice of roles: the choice stays where it is. */}
+        {view.outcome && <div className="grid gap-2" data-testid="edit-ended">
+          <Said {...said(t, view.outcome)} />
+          {roles && choosing === view.entry.id && <p role="status" className="bv-caption">{t("rolesOpen")}</p>}
+        </div>}
         {view.editor && <Editor key={view.entry.id} entry={view.entry} editor={view.editor} wait={roles && choosing === view.entry.id}
           kept={drafts.current.get(view.entry.id) ?? view.entry.content} keep={text => { drafts.current.set(view.entry.id, text); }} />}
         {roles && <EntryRoles key={`roles-${view.entry.id}`} connection={connection} companyId={companyId} id={view.entry.id}
-          closed={view.editor?.stage === "busy"} onUndecided={open => setChoosing(open ? view.entry.id : null)} />}
+          closed={view.editor?.stage === "busy"} onUndecided={undecided => choose(undecided ? view.entry.id : null)} />}
         {back}
       </>}
     </Section>

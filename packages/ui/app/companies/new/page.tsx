@@ -16,6 +16,7 @@ import { consumeOnboardingHandoff } from "../../../lib/onboarding-handoff";
 import { useAppStore } from "../../../lib/store";
 import { useAuthGuard } from "../../../lib/useAuthGuard";
 import StarterPicker from "../../../components/StarterPicker";
+import FirstRun from "../../../components/start/FirstRun";
 import BrandMotion from "../../../components/BrandMotion";
 import { wizardMotion } from "../../../lib/brandMotion";
 import { useTranslations } from "next-intl";
@@ -1146,6 +1147,8 @@ function CompanyBuilderWizardInner({ owner }: { owner: { tenantId: string | null
           <p className="bv-body mb-8" style={{ color: "var(--color-on-surface-variant)" }}>
             {t("app.companyNew.doneBody", { name: session.companySpec?.name ?? "" })}
           </p>
+
+          {session.companyId && <FirstRun companyId={session.companyId} />}
 
           <button
             onClick={() => router.push("/companies")}

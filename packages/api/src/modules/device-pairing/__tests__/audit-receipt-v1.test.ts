@@ -121,3 +121,12 @@ it("suppresses receipts on rollback, stale decisions and mismatched committed fa
     expect(await run()).toBeNull();
   }
 });
+
+it("names the signed digest in a receipt of its own version when words were signed", async () => {
+  const { authority, row, key } = await committedFixture(cases[1]);
+  const expected = { ...cases[1].expected, wordsDigest: "e".repeat(64) };
+  const claim = vi.fn(async () => ({ ...row, decision: expected }));
+  const signed = { signingInput: (value: unknown) => JSON.stringify(value), verifySignature: async () => expected };
+  const receipt = await decisionReceipt(signed, { ...authority, expected, activeKey: async () => key, claimOnce: claim }, {});
+  expect(receipt).toEqual({ ...cases[1].receipt, version: 2, wordsDigest: expected.wordsDigest });
+});

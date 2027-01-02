@@ -41,8 +41,7 @@
         "desc": "Fluxos de trabalho em várias etapas, com agendamento cron, filas com BullMQ e reversão por etapa."
       },
       "governance": {
-        "title": "Mecanismo de governança",
-        "desc": "Detecção de anomalias de custo, prevenção de ciclos, proteção contra spam e filtros de segurança da marca. Interrupções quando o orçamento é excedido."
+        "title": "Mecanismo de governança"
       },
       "analytics": {
         "title": "Análises e CRM",
@@ -396,7 +395,7 @@
         "client_id": "ID do cliente",
         "client_secret": "Segredo do cliente",
         "client_secret_rotate": "Trocar segredo do cliente",
-        "client_secret_hint_new": "Armazenado com criptografia AES-256-GCM e AAD vinculado ao tenant.",
+        "client_secret_hint_new": "Armazenado com criptografia (AES-256-GCM) e vinculado à sua organização.",
         "client_secret_hint_rotate": "Deixe em branco para manter o segredo existente. Cole um novo valor para trocá-lo.",
         "redirect_uri": "URI de redirecionamento",
         "redirect_uri_hint": "Registre esta URL no IdP: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Nome",
       "memberSince": "Membro desde {year}",
+      "referralAccepted": "Código aceito.",
       "saveFailedToast": "Não foi possível salvar — tente novamente.",
       "exportMyData": "Baixar meus dados",
       "exportMyDataHint": "Baixe seus dados pessoais em um ou mais arquivos JSON. Senhas, tokens e chaves nunca são incluídos.",
@@ -549,7 +549,7 @@
       "agents": "Agentes",
       "pipeline": "Pipeline",
       "byokTitle": "Última etapa — escolha como seus agentes acessam um LLM",
-      "byokSubtitle": "Você tem duas opções. Ambas mantêm o isolamento dos dados por tenant e os registros de auditoria.",
+      "byokSubtitle": "Você tem duas opções. Nos dois casos, seus dados ficam separados dos de outros clientes e o que acontece é registrado.",
       "byokCloudTitle": "☁ BYOK na nuvem (qualquer plano)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modelo local em infraestrutura própria — requer configuração",
@@ -799,6 +799,10 @@
       "viaSource": "· via {source}",
       "planUnavailable": "Não é possível mostrar seu plano agora.",
       "stripeBlocked": "Não é possível mostrar os detalhes da assinatura: as regras de conexões de saída deste servidor bloquearam a solicitação ao Stripe. Sua assinatura não mudou.",
+      "paymentFailed": "O último pagamento não foi concluído. Verifique a forma de pagamento onde o plano foi comprado.",
+      "paymentBoughtAt": "Comprado por meio de {source}.",
+      "paymentReturns": "Nenhum plano está ativo no momento. Ele volta quando o pagamento for concluído.",
+      "noActivePlan": "Nenhum plano ativo",
       "portalUnavailable": "O portal de cobrança está indisponível no momento. Tente novamente mais tarde.",
       "manageBilling": "Gerenciar cobrança",
       "meterRuns": "Execuções neste mês",
@@ -845,7 +849,7 @@
         "ask": "Mudar de {from} para {to} lugares? Isso muda sua fatura.",
         "askYes": "Sim, mudar",
         "cancel": "Cancelar",
-        "inUse": "Mais pessoas têm um lugar. Retire lugares primeiro.",
+        "inUse": "Há mais pessoas com lugar do que isso. Retire lugares primeiro.",
         "stale": "Os lugares mudaram nesse meio-tempo. Confira e tente de novo."
       }
     },
@@ -1398,6 +1402,15 @@
         "unknown": "Nenhum motivo foi registrado."
       }
     },
+    "firstRun": {
+      "title": "Sua primeira execução",
+      "body": "Nada foi executado ainda. Inicie “{pipeline}” em {workspace} uma vez e veja o que volta.",
+      "noInstruction": "Ainda sem instruções: {names}. Você pode iniciar mesmo assim; sem elas, só a função e a tarefa dizem o que fazer.",
+      "start": "Iniciar a primeira execução",
+      "starting": "Iniciando…",
+      "steps": "{done} de {total} concluídas",
+      "unread": "Não foi possível ler a execução agora."
+    },
     "companyNew": {
       "errDescribe": "Descreva sua ideia de empresa antes de continuar.",
       "specReady": "A especificação da sua empresa está pronta! Revise abaixo.",
@@ -1943,7 +1956,7 @@
       "run": "Executar",
       "cancel": "Cancelar",
       "starting": "Iniciando…",
-      "approvalGate": "Este trabalho exige aprovação; no momento está desativada.",
+      "approvalGate": "Este trabalho exige aprovação; a etapa de aprovação está desativada no momento.",
       "planChanged": "O plano mudou. Sugira um plano novamente.",
       "workspaceRequired": "Escolha primeiro um espaço de trabalho.",
       "replan": "Sugerir o plano novamente",
@@ -2489,7 +2502,7 @@
       "releaseTitle": "v0.1.0 — Prévia pública",
       "releaseDate": "Maio de 2026",
       "items": [
-        "BYOK do tenant e roteamento local configurado bloqueiam a execução quando não há uma rota elegível.",
+        "Se não houver um caminho utilizável pela sua própria chave de IA ou pelo modelo local que você configurou, a solicitação é recusada.",
         "DRM para exportação de pipelines com licenças JWT offline.",
         "Login OAuth com Google e GitHub.",
         "Implantação reforçada: webhooks HMAC, bloqueio de contas, CSP e HSTS.",
@@ -2992,7 +3005,6 @@
     "me4fac2bbdc43": "Significância",
     "m4b9aae820c18": "Ver detalhes",
     "m6e8b2ac90efc": "Novo experimento",
-    "m008ca53ea0d6": "Manifesto",
     "mf6caaee885a1": "Qualquer pessoa pode",
     "md7f19caf7275": "criar um agente.",
     "m1bcc79112898": "Poucas sabem comandá-lo.",
@@ -3407,7 +3419,6 @@
     "mc63ed84605c0": "Os registros de atividade não são apresentados como um pacote de evidências assinado e verificável offline até que esse contrato seja implementado e aceito.",
     "m16ca86ca2649": "Abrir aplicativo",
     "m7945cffa32f0": "Relatar um problema de segurança",
-    "m58a52b30df2b": "caminho de navegação",
     "m17301d36c0f7": "Configurações",
     "m04575c3aa05d": "Endpoint do provedor",
     "m4ac81f8d693d": "Redirecionamento e escopos",
@@ -3675,7 +3686,7 @@
         "desc": "Entenda empresas, agentes, pipelines, execuções, decisões e atividades registradas.",
         "blocks": {
           "0": {
-            "text": "Uma empresa reúne um objetivo, agentes e pipelines no espaço de trabalho em que você entrou. Um agente desempenha uma função; um pipeline organiza o trabalho; uma execução é uma realização desse pipeline. Várias empresas podem pertencer à mesma conta ou ao mesmo tenant."
+            "text": "Uma empresa reúne um objetivo, agentes e pipelines no espaço de trabalho em que você entrou. Um agente desempenha uma função; um pipeline organiza o trabalho; uma execução é uma realização desse pipeline. Várias empresas podem pertencer à mesma conta ou organização."
           },
           "1": {
             "text": "Nove componentes básicos"
@@ -3699,7 +3710,7 @@
             "text": "Os registros de atividades e etapas ajudam a entender o estado, os resultados, os dados de custo disponíveis e os resumos de decisões. Dados ausentes são desconhecidos, não zero. Uma solicitação registrada não comprova que seu efeito externo foi concluído. Preserve resultados importantes e confira os sistemas externos antes de repetir um trabalho com resultado incerto."
           },
           "8": {
-            "text": "Um nome de empresa ou um endpoint de modelo local, por si só, não estabelece um tenant separado, um sandbox do sistema operacional nem um caminho de dados totalmente offline."
+            "text": "Um nome de empresa ou o endereço de um modelo local, por si só, não cria uma organização separada, uma área isolada no seu computador nem um caminho totalmente offline para os seus dados."
           }
         }
       },
@@ -4684,7 +4695,6 @@
     "m1cd72a8c1a04": "Encaminhar ao agente de sucesso do cliente",
     "m797c03ac6662": "Indicado",
     "ma571fa84edbc": "Convertido",
-    "m48fa986d975f": "Recompensas",
     "maabffdc5b99f": "{count, plural, one {# agente} other {# agentes}}",
     "m4b89a821f42b": "Pipelines: {value0}",
     "madc0d2e17f7e": "aquis.",

@@ -524,7 +524,7 @@ export default function AbTestsPage() {
             <div className="flex items-center justify-between mb-5">
               <div>
                 <p className="bv-micro mb-0.5" style={{ color: "var(--color-outline)" }}>{uiText("m6e8b2ac90efc")}</p>
-                <h3 id="ab-new-title" className="bv-title" style={{ fontSize: 16 }}>{t("app.abTests.modalTitle")}</h3>
+                <h2 id="ab-new-title" className="bv-title" style={{ fontSize: 16 }}>{t("app.abTests.modalTitle")}</h2>
               </div>
               <button
                 onClick={() => setShowCreate(false)}

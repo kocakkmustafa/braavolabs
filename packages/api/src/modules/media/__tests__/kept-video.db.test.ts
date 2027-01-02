@@ -220,6 +220,9 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("a video an agent sta
     download.mockImplementation(async () => { throw new SsrfResponseTooLargeError(); });
     const id = await started();
     await kept.fetchFinishedVideos();
+    // nothing is left in the row that could be handed out, also by a server that knows no such mark
+    const { bytes, sizeBytes } = await row(id);
+    expect([bytes.length, sizeBytes]).toEqual([0, 0]);
     const res = await open(id);
     expect([res.status, await res.json()]).toEqual([410, { error: expect.stringContaining("was made"), code: "MEDIA_FAILED", details: { reason: "TOO_LARGE" } }]);
     expect((await open(id, await bearer(sister))).status).toBe(404);

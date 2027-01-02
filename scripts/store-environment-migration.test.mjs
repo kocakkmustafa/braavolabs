@@ -36,7 +36,9 @@ function runGate(sql, previous = "a".repeat(40)) {
     const source = readFileSync(join(ROOT, "scripts/deploy-platform.sh"), "utf8");
     const entrypoint = source.lastIndexOf('\nif test "${1:-}" = --remote;');
     assert.ok(entrypoint > 0, "isolate definitions without invoking a deployment entrypoint");
-    return spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\nmigration_is_eligible "$STAGED" "$STAGED/migration-delta.sha256"`], {
+    // As a file, not as `bash -c`: one argument may hold 128 KiB at most, and the script is longer.
+    writeFileSync(join(dir, "isolated.sh"), `${source.slice(0, entrypoint)}\nmigration_is_eligible "$STAGED" "$STAGED/migration-delta.sha256"`);
+    return spawnSync("bash", [join(dir, "isolated.sh")], {
       cwd: ROOT, encoding: "utf8", timeout: 20_000,
       env: { PATH: "/usr/bin:/bin:/opt/homebrew/bin", STAGED: dir, PREVIOUS_RELEASE_COMMIT: previous },
     });

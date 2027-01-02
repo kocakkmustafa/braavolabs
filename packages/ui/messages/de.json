@@ -41,8 +41,7 @@
         "desc": "Mehrstufige Workflows mit Cron-Scheduling, BullMQ-basierten Queues und Rollback auf Step-Ebene."
       },
       "governance": {
-        "title": "Governance-Engine",
-        "desc": "Kostenanomalie-Erkennung, Loop-Schutz, Spam-Schutz, Markensicherheitsfilter. Harte Stopps bei Budgetüberschreitungen."
+        "title": "Governance-Engine"
       },
       "analytics": {
         "title": "Analytics & CRM",
@@ -63,7 +62,7 @@
   "app": {
     "connectorCost": {
       "title": "Was Konnektoren kosten dürfen",
-      "subtitle": "Konnektoren sind externe Dienste, die Ihre Agenten nutzen. Manche berechnen jeden Aufruf, und vor der ersten Rechnung ist das nirgends zu sehen.",
+      "subtitle": "Konnektoren sind externe Dienste, die deine Agenten nutzen. Manche berechnen jeden Aufruf, und vor der ersten Rechnung ist das nirgends zu sehen.",
       "askedOn": "Die Ausgabengrenze ist aktiv: Ein Konnektor ohne eigene Grenze wird nur genutzt, wenn ein Administrator ihn als kostenlos markiert hat.",
       "askedOff": "Die Ausgabengrenze ist noch nicht aktiv. Sobald sie es ist, wird ein Konnektor ohne eigene Grenze nur genutzt, wenn ein Administrator ihn als kostenlos markiert hat.",
       "limited": "Eigene Grenze: {limit}",
@@ -71,7 +70,7 @@
       "free": "Als kostenlos markiert",
       "unmarked": "Keine Grenze und nicht als kostenlos markiert",
       "closed": "Wird zurzeit nicht genutzt.",
-      "sure": "Markieren Sie ihn nur, wenn der Dienst dahinter nie etwas für einen Aufruf berechnet. Was er berechnet, würde nicht auf Ihre Ausgabengrenze angerechnet.",
+      "sure": "Markiere ihn nur, wenn der Dienst dahinter nie etwas für einen Aufruf berechnet. Was er berechnet, würde nicht auf deine Ausgabengrenze angerechnet.",
       "mark": "Als kostenlos markieren",
       "confirm": "Ja, er kostet nichts",
       "unmark": "Markierung entfernen",
@@ -80,16 +79,16 @@
       "markGone": "{name} ist nicht mehr als kostenlos markiert.",
       "loadFailed": "Die Kosten der Konnektoren konnten nicht geladen werden.",
       "retry": "Erneut versuchen",
-      "errChanged": "Dieser Konnektor wurde inzwischen geändert. Prüfen Sie ihn und versuchen Sie es erneut.",
+      "errChanged": "Dieser Konnektor wurde inzwischen geändert. Prüfe ihn und versuche es erneut.",
       "errCosts": "Ein Konnektor mit einer Grenze oder gemeldeten Kosten kann nicht als kostenlos markiert werden."
     },
     "egress": {
       "title": "Freigegebene Ziele",
-      "subtitle": "Webadressen, die Ihre eigenen Einstellungen kontaktieren dürfen, etwa ein eigenes Modell, ein Anmeldeanbieter oder ein Konnektor.",
+      "subtitle": "Webadressen, die deine eigenen Einstellungen kontaktieren dürfen, etwa ein eigenes Modell, ein Anmeldeanbieter oder ein Konnektor.",
       "enforcedOn": "Aktiv: Nur freigegebene Adressen können kontaktiert werden. Alles andere wird abgelehnt.",
-      "enforcedOff": "Noch nicht aktiv: Anfragen gehen weiterhin wie bisher hinaus. Geben Sie die genutzten Adressen jetzt frei, damit sie nach dem Einschalten weiter funktionieren.",
+      "enforcedOff": "Noch nicht aktiv: Anfragen gehen weiterhin wie bisher hinaus. Gib die genutzten Adressen jetzt frei, damit sie nach dem Einschalten weiter funktionieren.",
       "pendingTitle": "In Verwendung, nicht freigegeben",
-      "pendingHelp": "Diese stammen aus Ihren aktuellen Einstellungen. Solange die Prüfung aktiv ist, funktionieren sie erst nach Freigabe durch den Inhaber.",
+      "pendingHelp": "Diese stammen aus deinen aktuellen Einstellungen. Solange die Prüfung aktiv ist, funktionieren sie erst nach Freigabe durch den Inhaber.",
       "notApprovable": "Diese Adresse kann nicht freigegeben werden. Erlaubt sind nur öffentliche https-Adressen ohne Port.",
       "approve": "Freigeben",
       "approveNamed": "{url} freigeben",
@@ -102,16 +101,16 @@
       "addTitle": "Weitere Adresse freigeben",
       "purposeLabel": "Verwendet für",
       "addressLabel": "Adresse",
-      "addressHelp": "Öffentliche https-Adresse. Alles unterhalb dieses Pfads ist eingeschlossen. Lassen Sie Anmeldedaten, Ports und alles nach einem Fragezeichen weg.",
+      "addressHelp": "Öffentliche https-Adresse. Alles unterhalb dieses Pfads ist eingeschlossen. Lass Anmeldedaten, Ports und alles nach einem Fragezeichen weg.",
       "ownerOnly": "Nur der Inhaber des Arbeitsbereichs kann Adressen freigeben.",
       "approved": "Adresse freigegeben.",
       "removed": "Adresse entfernt. Sie kann nicht mehr kontaktiert werden, solange die Prüfung aktiv ist.",
       "loadFailed": "Freigegebene Ziele konnten nicht geladen werden.",
       "retry": "Erneut versuchen",
-      "errInvalid": "Geben Sie eine öffentliche https-Adresse ohne Port, Anmeldedaten oder Angaben nach einem Fragezeichen ein.",
-      "errExists": "Diese Adresse ist für diese Verwendung bereits freigegeben. Entfernen Sie sie zuerst, um sie zu ändern.",
-      "errLimit": "Zu viele freigegebene Adressen. Entfernen Sie zuerst eine.",
-      "errConflict": "Gleichzeitig wurde eine andere Änderung gespeichert. Versuchen Sie es erneut.",
+      "errInvalid": "Gib eine öffentliche https-Adresse ohne Port, Anmeldedaten oder Angaben nach einem Fragezeichen ein.",
+      "errExists": "Diese Adresse ist für diese Verwendung bereits freigegeben. Entferne sie zuerst, um sie zu ändern.",
+      "errLimit": "Zu viele freigegebene Adressen. Entferne zuerst eine.",
+      "errConflict": "Gleichzeitig wurde eine andere Änderung gespeichert. Versuche es erneut.",
       "purpose_llm": "KI-Modellanbieter",
       "purpose_sso": "Single Sign-on",
       "purpose_external": "Externe Automatisierung",
@@ -220,7 +219,7 @@
       "statsFailedRuns": "FEHLGESCHLAGENE RUNS",
       "tabRisks": "Risikoereignisse",
       "tabActivity": "Aktivitätsprotokoll",
-      "labelHardStop": "Notbremse",
+      "labelHardStop": "Harter Stopp",
       "labelLoopDetected": "Loop erkannt",
       "labelCostAnomaly": "Kostenanomalie",
       "labelSpamProtection": "Spam-Schutz",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Client Secret",
         "client_secret_rotate": "Client Secret rotieren",
-        "client_secret_hint_new": "Verschlüsselt mit AES-256-GCM ruhend gespeichert, mit Tenant-gebundener AAD.",
+        "client_secret_hint_new": "Verschlüsselt gespeichert (AES-256-GCM) und an deine Organisation gebunden.",
         "client_secret_hint_rotate": "Leer lassen, um das bestehende Secret zu behalten. Neuen Wert einfügen zum Rotieren.",
         "redirect_uri": "Redirect URI",
         "redirect_uri_hint": "Registriere diese URL beim IdP: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Name",
       "memberSince": "Mitglied seit {year}",
+      "referralAccepted": "Code angenommen.",
       "saveFailedToast": "Speichern fehlgeschlagen — erneut versuchen.",
       "exportMyData": "Meine Daten herunterladen",
       "exportMyDataHint": "Lade deine persönlichen Daten als eine oder mehrere JSON-Dateien herunter. Passwörter, Tokens und Schlüssel sind nie enthalten.",
@@ -549,7 +549,7 @@
       "agents": "Agenten",
       "pipeline": "Pipeline",
       "byokTitle": "Ein letzter Schritt — wähle, wie deine Agenten auf ein LLM zugreifen",
-      "byokSubtitle": "Du hast zwei Optionen. Beide halten deine Daten tenant-isoliert und audit-protokolliert.",
+      "byokSubtitle": "Du hast zwei Optionen. In beiden Fällen bleiben deine Daten von den Daten anderer Kunden getrennt, und was geschieht, wird protokolliert.",
       "byokCloudTitle": "☁ Cloud BYOK (jeder Plan)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Selbst gehostetes lokales Modell — Konfiguration erforderlich",
@@ -740,7 +740,7 @@
         "set_budget": "Budget festlegen",
         "spent_so_far": "In {days} Tagen diesen Monat ausgegeben",
         "projected_to_eom": "Prognose Monatsende: {amount} (Ø {daily}/Tag)",
-        "of_budget": "des prognostizierten Budgets",
+        "of_budget": "des Budgets prognostiziert",
         "over_budget_warning": "Über dem Budget. Automatische Ausgabenfreigaben sind gesperrt, bis du das Limit erhöhst oder ein neuer Monat beginnt.",
         "monthly_budget_usd": "Monatliches Budget (USD)",
         "save": "Speichern",
@@ -762,7 +762,7 @@
       "searchPlaceholder": "Integrationen suchen...",
       "resultCountTemplate": "{count, plural, one {# Integration gefunden} other {# Integrationen gefunden}}",
       "noResults": "Keine Integrationen entsprechen deiner Suche.",
-      "note": "Dienste, die Ihr Arbeitsbereich wirklich verbinden kann. Der Verbindungsstatus kommt aus Ihrem Konto.",
+      "note": "Dienste, die dein Arbeitsbereich wirklich verbinden kann. Der Verbindungsstatus kommt aus deinem Konto.",
       "companyLabel": "Arbeitsbereich",
       "statusConnected": "Verbunden",
       "statusPending": "Test ausstehend",
@@ -776,13 +776,13 @@
       "loadError": "Die Integrationsliste konnte nicht geladen werden.",
       "statusLoadError": "Der Verbindungsstatus konnte nicht geladen werden.",
       "emptyProviders": "Derzeit sind keine Integrationen verfügbar.",
-      "requestTitle": "Sie brauchen eine weitere Integration?",
-      "requestBody": "Sagen Sie uns, welchen Dienst Sie verbinden möchten. Wir lesen jede Anfrage.",
+      "requestTitle": "Du brauchst eine weitere Integration?",
+      "requestBody": "Sag uns, welchen Dienst du verbinden möchtest. Wir lesen jede Anfrage.",
       "requestCta": "Anfragen",
       "loading": "Integrationen werden geladen",
       "connectedCountTemplate": "{count} verbunden",
       "statusExpired": "Erneute Autorisierung nötig",
-      "noCompany": "Legen Sie zuerst einen Arbeitsbereich an und verbinden Sie dann Dienste damit.",
+      "noCompany": "Lege zuerst einen Arbeitsbereich an und verbinde dann Dienste damit.",
       "companiesLoadError": "Die Liste der Arbeitsbereiche konnte nicht geladen werden."
     },
     "billing": {
@@ -797,8 +797,12 @@
       "ends": "Endet am",
       "ended": "Beendet am",
       "viaSource": "· über {source}",
-      "planUnavailable": "Ihr Tarif kann gerade nicht angezeigt werden.",
-      "stripeBlocked": "Abodetails können nicht angezeigt werden: Die Regeln dieses Servers für ausgehende Verbindungen haben die Anfrage an Stripe blockiert. Ihr Abo selbst ist unverändert.",
+      "planUnavailable": "Dein Tarif kann gerade nicht angezeigt werden.",
+      "stripeBlocked": "Abodetails können nicht angezeigt werden: Die Regeln dieses Servers für ausgehende Verbindungen haben die Anfrage an Stripe blockiert. Dein Abo selbst ist unverändert.",
+      "paymentFailed": "Die letzte Zahlung ist fehlgeschlagen. Bitte die Zahlungsmethode dort prüfen, wo der Tarif gekauft wurde.",
+      "paymentBoughtAt": "Gekauft über {source}.",
+      "paymentReturns": "Zurzeit ist kein Tarif aktiv. Er kommt zurück, sobald die Zahlung eingeht.",
+      "noActivePlan": "Kein aktiver Tarif",
       "portalUnavailable": "Das Abrechnungsportal ist derzeit nicht verfügbar. Bitte versuche es später erneut.",
       "manageBilling": "Abrechnung verwalten",
       "meterRuns": "Runs diesen Monat",
@@ -845,7 +849,7 @@
         "ask": "Von {from} auf {to} Plätze ändern? Das ändert deine Rechnung.",
         "askYes": "Ja, ändern",
         "cancel": "Abbrechen",
-        "inUse": "Mehr Personen haben einen Platz. Nimm zuerst Plätze zurück.",
+        "inUse": "Mehr Personen als diese Zahl haben einen Platz. Nimm zuerst Plätze zurück.",
         "stale": "Die Plätze haben sich inzwischen geändert. Prüfe sie und versuche es erneut."
       }
     },
@@ -953,9 +957,9 @@
     },
     "computerScope": {
       "seat": "Nicht gespeichert. Damit ein Schritt deinen Computer nutzen darf, brauchst du einen Platz in diesem Team. Bitte einen Admin des Arbeitsbereichs darum.",
-      "title": "Aktionen auf Ihrem Computer",
-      "note": "Nennen Sie die Apps, in denen der Agent eines Schritts auf Ihrem eigenen Computer um einen Klick, einen Text, eine Taste oder ein Scrollen bitten darf. Damit ist nichts genehmigt: Jede Aktion wartet auf Ihr Ja auf dem Telefon.",
-      "reads": "Was Sie erlauben: dieser Schritt und sein Agent, wie sie jetzt sind",
+      "title": "Aktionen auf deinem Computer",
+      "note": "Nenne die Apps, in denen der Agent eines Schritts auf deinem eigenen Computer um einen Klick, einen Text, eine Taste oder ein Scrollen bitten darf. Damit ist nichts genehmigt: Jede Aktion wartet auf dein Ja auf dem Telefon.",
+      "reads": "Was du erlaubst: dieser Schritt und sein Agent, wie sie jetzt sind",
       "agent": "Agent",
       "model": "Modell",
       "tools": "Werkzeuge",
@@ -967,15 +971,15 @@
       "choose": "Computer auswählen",
       "gone": "Ein Computer, der nicht mehr verbunden ist",
       "look": "Der Agent darf diese Apps auch ansehen",
-      "lookNote": "Nur eine App, die auf Ihrem Computer als Test geöffnet ist, und nur ihr Fenster. Sie werden zuerst am Computer gefragt. Die Bilder gehen über unseren Server an die Firma, die das Modell des Schritts betreibt (derzeit nur Anthropic). Passwortfelder und bekannte Schlüsselformen werden geschwärzt; Namen, Nachrichten und andere private Texte werden nicht erkannt. Ist dies an, muss der Agent vor jeder Aktion hinsehen.",
+      "lookNote": "Nur eine App, die auf deinem Computer als Test geöffnet ist, und nur ihr Fenster. Du wirst zuerst am Computer gefragt. Die Bilder gehen über unseren Server an die Firma, die das Modell des Schritts betreibt (derzeit nur Anthropic). Passwortfelder und bekannte Schlüsselformen werden geschwärzt; Namen, Nachrichten und andere private Texte werden nicht erkannt. Ist dies an, muss der Agent vor jeder Aktion hinsehen.",
       "save": "Speichern",
       "remove": "Entfernen",
       "saved": "Gespeichert.",
       "removed": "Entfernt. Dieser Schritt kann nicht mehr fragen.",
-      "invalid": "Geben Sie 1 bis 20 Bundle-IDs ein, zum Beispiel com.apple.Notes.",
-      "pick": "Wählen Sie den Computer, den dieser Schritt nutzen darf.",
-      "stepChanged": "Angehalten: Dieser Schritt, sein Agent oder dessen Einstellungen haben sich geändert, seit Sie es erlaubt haben. Lesen Sie den Schritt und seinen Agenten und speichern Sie erneut, um es zu erlauben.",
-      "changed": "Nicht gespeichert. Ihre Computer oder die Schritte haben sich geändert. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
+      "invalid": "Gib 1 bis 20 Bundle-IDs ein, zum Beispiel com.apple.Notes.",
+      "pick": "Wähle den Computer, den dieser Schritt nutzen darf.",
+      "stepChanged": "Angehalten: Dieser Schritt, sein Agent oder dessen Einstellungen haben sich geändert, seit du es erlaubt hast. Lies den Schritt und seinen Agenten und speichere erneut, um es zu erlauben.",
+      "changed": "Nicht gespeichert. Deine Computer oder die Schritte haben sich geändert. Lade die Seite neu und versuche es noch einmal.",
       "failed": "Nicht gespeichert. Das kann nur ein Inhaber oder Admin mit bestätigter E-Mail-Adresse erlauben."
     },
     "keptMedia": {
@@ -1088,14 +1092,14 @@
         "none": "Keine Prüfenden: Der Schritt beginnt ohne Unterschriften.",
         "add": "Prüfende Person hinzufügen",
         "nobody": "Noch kann niemand ausgewählt werden. Wer prüft, gehört zu diesem Unternehmen, darf genehmigen und hat eine bestätigte E-Mail-Adresse.",
-        "lost": "Darf nicht mehr genehmigen. Ersetzen Sie diese Person, sonst läuft der Schritt nicht.",
-        "unreadable": "Die gespeicherten Prüfenden sind nicht lesbar. Der Schritt läuft erst, wenn Sie sie entfernen oder neu auswählen.",
-        "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließen Sie den Editor und öffnen Sie ihn erneut.",
+        "lost": "Darf nicht mehr genehmigen. Ersetze diese Person, sonst läuft der Schritt nicht.",
+        "unreadable": "Die gespeicherten Prüfenden sind nicht lesbar. Der Schritt läuft erst, wenn du sie entfernst oder neu auswählst.",
+        "loadFailed": "Die Personenliste konnte nicht geladen werden. Schließe den Editor und öffne ihn erneut.",
         "pill": "Prüfende: {count}",
-        "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeiten Sie die Schritte und ersetzen Sie sie.",
-        "errorRequester": "Sie sind für die Läufe dieses Workflows verantwortlich und können sie daher nicht prüfen. Wählen Sie jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten.",
-        "errorUnconfirmed": "Bestätigen Sie zuerst Ihre eigene E-Mail-Adresse. Sonst können Sie keinen Workflow mit prüfenden Personen starten.",
-        "errorChanged": "Nicht gespeichert. Die Schritte wurden inzwischen geändert. Laden Sie die Seite neu und nehmen Sie Ihre Änderung noch einmal vor."
+        "errorNotAllowed": "Eine ausgewählte prüfende Person darf in diesem Unternehmen nicht mehr genehmigen. Bearbeite die Schritte und ersetze sie.",
+        "errorRequester": "Du bist für die Läufe dieses Workflows verantwortlich und kannst sie daher nicht prüfen. Wähle jemand anderen. Wird er von Hand gestartet, kann ihn eine andere Person starten.",
+        "errorUnconfirmed": "Bestätige zuerst deine eigene E-Mail-Adresse. Sonst kannst du keinen Workflow mit prüfenden Personen starten.",
+        "errorChanged": "Nicht gespeichert. Die Schritte wurden inzwischen geändert. Lade die Seite neu und nimm deine Änderung noch einmal vor."
       }
     },
     "connections": {
@@ -1398,6 +1402,15 @@
         "unknown": "Es wurde kein Grund festgehalten."
       }
     },
+    "firstRun": {
+      "title": "Der erste Lauf",
+      "body": "Bisher ist nichts gelaufen. „{pipeline}“ in {workspace} einmal starten und sehen, was herauskommt.",
+      "noInstruction": "Noch ohne Anweisung: {names}. Der Start ist trotzdem möglich; ohne Anweisung sagen nur Rolle und Aufgabe, was zu tun ist.",
+      "start": "Ersten Lauf starten",
+      "starting": "Wird gestartet…",
+      "steps": "{done} von {total} abgeschlossen",
+      "unread": "Der Lauf konnte gerade nicht gelesen werden."
+    },
     "companyNew": {
       "errDescribe": "Bitte beschreibe deine Unternehmensidee, bevor du fortfährst.",
       "specReady": "Deine Unternehmensspezifikation ist fertig! Sieh sie dir unten an.",
@@ -1645,7 +1658,7 @@
     },
     "inbox": {
       "title": "Posteingang",
-      "subtitle": "Alle Aufträge an einem Ort: laufend, wartend auf Sie, erledigt und hängend.",
+      "subtitle": "Alle Aufträge an einem Ort: laufend, wartend auf dich, erledigt und hängend.",
       "tabsLabel": "Auftragsgruppen",
       "bucket": {
         "working": "Läuft",
@@ -1730,16 +1743,16 @@
       },
       "artifactLabel": "Zu genehmigender Inhalt",
       "expires": "Läuft ab {value}",
-      "answerLabel": "Ihre Antwort an den Agenten (erforderlich)",
-      "claimFailed": "Ihre Freigabe für {run} wurde gespeichert, aber der Auftrag konnte nicht fortgesetzt werden und bleibt möglicherweise fehlgeschlagen. Unter Hängt prüfen und wiederholen.",
+      "answerLabel": "Deine Antwort an den Agenten (erforderlich)",
+      "claimFailed": "Deine Freigabe für {run} wurde gespeichert, aber der Auftrag konnte nicht fortgesetzt werden und bleibt möglicherweise fehlgeschlagen. Unter Hängt prüfen und wiederholen.",
       "dismiss": "Schließen",
-      "approvalForbidden": "Sie haben keine Berechtigung, Freigaben zu entscheiden.",
+      "approvalForbidden": "Du hast keine Berechtigung, Freigaben zu entscheiden.",
       "actionRejected": "Der Auftrag befindet sich in keinem Zustand, der diese Aktion erlaubt.",
-      "waitingTitle": "Wartet auf Sie",
-      "waitingNone": "Nichts wartet auf Sie.",
+      "waitingTitle": "Wartet auf dich",
+      "waitingNone": "Nichts wartet auf dich.",
       "waitingApprovals": "Offene Freigaben: {count}",
       "waitingStuck": "Hängende oder fehlgeschlagene Aufgaben (letzte 24 Std.): {count}",
-      "waitingError": "Es konnte nicht geprüft werden, was auf Sie wartet."
+      "waitingError": "Es konnte nicht geprüft werden, was auf dich wartet."
     },
     "jobs": {
       "title": "Aufgaben",
@@ -1792,7 +1805,7 @@
         "unknown": "k. A.",
         "later": "Routing- und Berechtigungsdetails folgen in einer späteren Version.",
         "runErrorTitle": "Dieser Auftrag wurde mit einem Fehler beendet",
-        "runErrorPlain": "Mit der Schaltfläche „Erneut versuchen“ unter dem Auftrag kannst du es noch einmal probieren.",
+        "runErrorPlain": "Mit der Schaltfläche „Wiederholen“ unter dem Auftrag kannst du es noch einmal probieren.",
         "budget": "Budget genutzt: {cost} / {budget} ({percent})",
         "agent": "Agentenrolle",
         "duration": "Dauer",
@@ -1943,7 +1956,7 @@
       "run": "Ausführen",
       "cancel": "Abbrechen",
       "starting": "Wird gestartet …",
-      "approvalGate": "Dieser Auftrag braucht eine Freigabe; sie ist derzeit ausgeschaltet.",
+      "approvalGate": "Dieser Auftrag braucht eine Freigabe; die Freigabesperre für Schritte ist derzeit ausgeschaltet.",
       "planChanged": "Der Plan hat sich geändert. Bitte erneut einen Plan vorschlagen.",
       "workspaceRequired": "Bitte zuerst einen Arbeitsbereich wählen.",
       "replan": "Plan erneut vorschlagen",
@@ -2000,14 +2013,14 @@
       "labelSep": ": ",
       "pairSep": " · ",
       "title": "Modelle und Verbindungen",
-      "subtitle": "Welche Modelle Ihr Unternehmen nutzt, wer darauf zugreifen kann und was sie diesen Monat kosten. Nur Lesen.",
+      "subtitle": "Welche Modelle dein Unternehmen nutzt, wer darauf zugreifen kann und was sie diesen Monat kosten. Nur Lesen.",
       "company": "Unternehmen",
       "live": "{count, plural, one {# Modell aufgelistet} other {# Modelle aufgelistet}}",
       "errorTitle": "Modelle konnten nicht geladen werden",
-      "errorBody": "Die Modellliste konnte nicht gelesen werden. Versuchen Sie es erneut.",
+      "errorBody": "Die Modellliste konnte nicht gelesen werden. Versuche es erneut.",
       "retry": "Erneut versuchen",
       "noCompanyTitle": "Noch kein Unternehmen",
-      "noCompanyBody": "Erstellen Sie ein Unternehmen, um seine Modelle hier zu sehen.",
+      "noCompanyBody": "Erstelle ein Unternehmen, um seine Modelle hier zu sehen.",
       "loading": "Modelle werden geladen …",
       "autoLabel": "Automatische Modellauswahl",
       "autoOn": "An",
@@ -2089,7 +2102,7 @@
       "live": "{approvals} warten auf Freigabe, {stuck} hängen",
       "loading": "Unternehmensstatus wird geladen …",
       "errorTitle": "Unternehmen konnte nicht geladen werden",
-      "errorBody": "Der Unternehmensstatus konnte nicht gelesen werden. Versuchen Sie es erneut.",
+      "errorBody": "Der Unternehmensstatus konnte nicht gelesen werden. Versuche es erneut.",
       "retry": "Erneut versuchen",
       "summaryLabel": "Unternehmensübersicht",
       "working": "Läuft",
@@ -2099,7 +2112,7 @@
       "cost": "Kosten",
       "unknown": "Unbekannt",
       "atLeast": "mindestens {count}",
-      "note": "Die Zahlen stammen von der ersten Seite jedes Status in Ihrer Auftragsliste (25 Aufträge je Status); „mindestens“ heißt, es gibt mehr. Die Kosten summieren nur diese Aufträge.",
+      "note": "Die Zahlen stammen von der ersten Seite jedes Status in deiner Auftragsliste (25 Aufträge je Status); „mindestens“ heißt, es gibt mehr. Die Kosten summieren nur diese Aufträge.",
       "costUnknownRuns": "Bei {count} Auftrag/Aufträgen sind die Kosten nicht lesbar; sie fehlen in der Summe.",
       "agents": "Agenten",
       "agentsEmpty": "In diesem Unternehmen gibt es noch keine Agenten.",
@@ -2112,7 +2125,7 @@
         },
         "approvals": {
           "title": "Freigaben",
-          "body": "Prüfen Sie, was auf Sie wartet."
+          "body": "Prüfe, was auf dich wartet."
         },
         "risks": {
           "title": "Risiken",
@@ -2162,11 +2175,11 @@
     },
     "pilotEntry": {
       "error": {
-        "auth": "Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.",
-        "forbidden": "Sie dürfen dieses Unternehmen nicht exportieren.",
+        "auth": "Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.",
+        "forbidden": "Du darfst dieses Unternehmen nicht exportieren.",
         "notFound": "Unternehmen nicht gefunden.",
-        "network": "Netzwerkproblem. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
-        "generic": "Das Pilotpaket konnte nicht exportiert werden. Versuchen Sie es erneut."
+        "network": "Netzwerkproblem. Prüfe deine Verbindung und versuche es erneut.",
+        "generic": "Das Pilotpaket konnte nicht exportiert werden. Versuche es erneut."
       },
       "title": "Mikro-App-Paket (Pilot)",
       "description": "Ein portables Paket der Konfiguration dieses Unternehmens (Agenten, Pipelines, angeforderte Verbindungsbezeichnungen) samt Beispieldaten.",
@@ -2182,7 +2195,7 @@
       "previewConnectors": "Angeforderte Verbindungen",
       "noConnectors": "Keine",
       "moreConnectors": "+{count} weitere",
-      "noData": "Noch keine Daten. Exportieren Sie das Paket für die Vorschau.",
+      "noData": "Noch keine Daten. Exportiere das Paket für die Vorschau.",
       "connectorsNote": "Die Vorschau zeigt, welche Verbindungen das Paket anfordert; Details zu Aktionen und Scopes stehen in der Datei. Sende- oder Schreibrechte werden durch den Connector-Scope begrenzt; dieses Paket erzwingt das nicht."
     },
     "codeChange": {
@@ -2308,10 +2321,10 @@
         "timeout": "Die Anfrage hat zu lange gedauert.",
         "network": "Der Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
         "noProvider": "Kein KI-Anbieter eingerichtet. Füge in den Einstellungen einen hinzu und versuche es erneut.",
-        "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfen Sie zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
+        "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfe zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
         "badDraft": "Der Entwurf wurde nicht akzeptiert. Beschreibe den Agenten anders und erstelle einen neuen Entwurf.",
         "badResponse": "Die Serverantwort wurde nicht verstanden. Nichts wurde als gespeichert angezeigt.",
-        "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuchen Sie es dann erneut.",
+        "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
         "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut."
       },
       "refreshList": "Liste aktualisieren",
@@ -2332,21 +2345,21 @@
       "waitingCount": "Warten auf Unterschriften: {count}",
       "empty": "Keine Prüfung wartet.",
       "more": "Nur die ersten {count} werden angezeigt.",
-      "unavailable": "Diese Prüfung ist nicht verfügbar. Sie ist beendet oder Sie sind darin nicht genannt.",
-      "loadError": "Laden fehlgeschlagen. Versuchen Sie es erneut.",
-      "yourTurn": "Sie sind mit der Unterschrift an der Reihe.",
-      "youAnswer": "Sie sind für diesen Lauf verantwortlich.",
+      "unavailable": "Diese Prüfung ist nicht verfügbar. Sie ist beendet oder du bist darin nicht genannt.",
+      "loadError": "Laden fehlgeschlagen. Versuche es erneut.",
+      "yourTurn": "Du bist mit der Unterschrift an der Reihe.",
+      "youAnswer": "Du bist für diesen Lauf verantwortlich.",
       "paused": "Der Lauf ist pausiert.",
       "progress": "{done} von {total} unterschrieben",
       "openUntil": "Offen bis {time}",
-      "outdated": "Nach dem Erstellen dieser Prüfung hat sich etwas geändert. Sie kann nicht mehr unterschrieben werden; starten Sie einen neuen Lauf.",
+      "outdated": "Nach dem Erstellen dieser Prüfung hat sich etwas geändert. Sie kann nicht mehr unterschrieben werden; starte einen neuen Lauf.",
       "changed": "Was hier steht, hat sich nach dem Ende dieser Prüfung geändert. Es ist nicht genau das, was unterschrieben wurde.",
       "stateWaiting": "Wartet auf Unterschriften",
       "stateApproved": "Genehmigt",
       "stateRejected": "Abgelehnt",
       "stateUsed": "Genehmigt, der Schritt hat begonnen",
       "stateExpired": "Ohne alle Unterschriften beendet",
-      "signOnPhone": "Zum Unterschreiben wird der Schlüssel auf Ihrem Telefon benötigt. Öffnen Sie diese Prüfung in der Telefon-App.",
+      "signOnPhone": "Zum Unterschreiben wird der Schlüssel auf deinem Telefon benötigt. Öffne diese Prüfung in der Telefon-App.",
       "attempt": "Versuch {count}. Der Schritt wurde zuvor unterbrochen. Was er bereits getan haben kann:",
       "attemptNone": "Kein Werkzeugaufruf erfasst.",
       "step": "Schritt",
@@ -2379,11 +2392,11 @@
     "runCost": {
       "title": "Kostenlimit dieses Laufs bestätigen",
       "verifiedLabel": "Geprüfte Obergrenze",
-      "verifiedBody": "Dieser Lauf kann mit Ihren Anbieter-Schlüsseln nicht mehr als diesen Betrag ausgeben.",
+      "verifiedBody": "Dieser Lauf kann mit deinen Anbieter-Schlüsseln nicht mehr als diesen Betrag ausgeben.",
       "limitLabel": "Obergrenze",
       "unknown": "Unbekannt",
-      "unverifiedBody": "Die Obergrenze konnte nicht geprüft werden. Dieser Lauf kann mehr kosten als Ihr Aufgabenbudget.",
-      "budgetLabel": "Ihr Aufgabenbudget",
+      "unverifiedBody": "Die Obergrenze konnte nicht geprüft werden. Dieser Lauf kann mehr kosten als dein Aufgabenbudget.",
+      "budgetLabel": "Dein Aufgabenbudget",
       "budgetNote": "kein garantiertes Limit",
       "noLimit": "Keine Obergrenze",
       "limitOf": {
@@ -2394,7 +2407,7 @@
         "run": "Es ist das Limit dieses Laufs.",
         "job": "Es ist das Budget der Aufgabe."
       },
-      "unboundedBody": "Es ist kein Aufgabenbudget festgelegt, daher begrenzt nichts, was dieser Lauf mit Ihren Anbieter-Schlüsseln ausgibt.",
+      "unboundedBody": "Es ist kein Aufgabenbudget festgelegt, daher begrenzt nichts, was dieser Lauf mit deinen Anbieter-Schlüsseln ausgibt.",
       "reasonsHead": "Warum nicht geprüft",
       "reason": {
         "capOff": "Das Ausgabenlimit ist aus; das Budget wird nur zwischen den Schritten geprüft.",
@@ -2411,16 +2424,16 @@
       "approveUnverified": "Ohne geprüftes Limit genehmigen und starten",
       "cancel": "Abbrechen",
       "close": "Schließen",
-      "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfen Sie das neue Angebot.",
-      "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb ging es nicht weiter. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie den Lauf erneut starten; dann sehen Sie das aktuelle Limit.",
+      "stale": "Das Limit hat sich geändert oder das Angebot ist abgelaufen; es wurde nichts gestartet. Prüfe das neue Angebot.",
+      "limitLost": "Das genehmigte Kostenlimit kann nicht mehr garantiert werden, deshalb ging es nicht weiter. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sieh sie dir an, bevor du den Lauf erneut startest; dann siehst du das aktuelle Limit.",
       "limitReached": "Dieser Lauf wurde gestoppt, weil ein Ausgabenlimit erreicht wurde.",
       "stepLimitReached": "Ein Ausgabenlimit wurde erreicht.",
-      "loopLimitReached": "Das Limit dafür, wie viel die Agenten in einem Lauf tun dürfen, wurde erreicht. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie die Aufgabe als neuen Lauf starten.",
-      "loopLimitsChanged": "Die Limits für KI-Runden und Nachrichten wurden nach dem Start dieses Laufs geändert, deshalb kann er nicht weitermachen. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sehen Sie sie sich an, bevor Sie die Aufgabe als neuen Lauf starten.",
-      "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließen Sie dieses Fenster und starten Sie erneut, um ein neues zu erhalten.",
+      "loopLimitReached": "Das Limit dafür, wie viel die Agenten in einem Lauf tun dürfen, wurde erreicht. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sieh sie dir an, bevor du die Aufgabe als neuen Lauf startest.",
+      "loopLimitsChanged": "Die Limits für KI-Runden und Nachrichten wurden nach dem Start dieses Laufs geändert, deshalb kann er nicht weitermachen. Bereits ausgeführte Arbeit kann Geld gekostet haben. Sieh sie dir an, bevor du die Aufgabe als neuen Lauf startest.",
+      "expired": "Dieses Angebot ist abgelaufen und es wurde nichts gestartet. Schließe dieses Fenster und starte erneut, um ein neues zu erhalten.",
       "noticeTitle": "Problem beim Starten des Laufs",
-      "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Laden Sie die Seite neu und versuchen Sie es noch einmal.",
-      "failed": "Die Startanfrage ist fehlgeschlagen. Prüfen Sie Ihre Läufe, bevor Sie es erneut versuchen – der Lauf könnte gestartet sein.",
+      "malformed": "Das Kostenlimit dieses Laufs konnte nicht gelesen werden. Es wurde nichts gestartet. Lade die Seite neu und versuche es noch einmal.",
+      "failed": "Die Startanfrage ist fehlgeschlagen. Prüfe deine Läufe, bevor du es erneut versuchst – der Lauf könnte gestartet sein.",
       "recordedVerified": "Kosten bis {amount} genehmigt am {date}",
       "recordedUnverified": "Kosten ohne geprüftes Limit genehmigt am {date}"
     },
@@ -2489,7 +2502,7 @@
       "releaseTitle": "v0.1.0 — Öffentliche Preview",
       "releaseDate": "Mai 2026",
       "items": [
-        "Mandanteneigenes BYOK und konfigurierte lokale Routen schlagen ohne geeignete Route sicher fehl.",
+        "Gibt es über deinen eigenen KI-Schlüssel oder dein eingerichtetes lokales Modell keinen nutzbaren Weg, wird die Anfrage abgelehnt.",
         "Pipeline-Export-DRM mit Offline-JWT-Lizenzen.",
         "Google- + GitHub-OAuth-Anmeldung.",
         "Gehärteter Deploy: HMAC-Webhooks, Account-Lockout, CSP, HSTS.",
@@ -2855,7 +2868,7 @@
     },
     "adultsOnly": "Braavolabs ist nur für Personen ab 18 Jahren.",
     "closed": {
-      "apple": "Ihre Verbindung für „Mit Apple anmelden“ wurde nicht automatisch entfernt. Folgen Sie Apples Anleitung, um „Mit Apple anmelden“ für Braavolabs nicht mehr zu verwenden. Die Löschung Ihres Braavolabs-Kontos ist bereits abgeschlossen. Store-Abonnements müssen separat gekündigt werden.",
+      "apple": "Deine Verbindung für „Mit Apple anmelden“ wurde nicht automatisch entfernt. Folge Apples Anleitung, um „Mit Apple anmelden“ für Braavolabs nicht mehr zu verwenden. Die Löschung deines Braavolabs-Kontos ist bereits abgeschlossen. Store-Abonnements müssen separat gekündigt werden.",
       "appleLink": "Apple-Zugriff entfernen",
       "title": "Konto geschlossen",
       "body": "Dieses Konto ist geschlossen, weil Braavolabs nur für Personen ab 18 Jahren ist. Du kannst deine Daten weiterhin herunterladen und dein Konto löschen.",
@@ -2977,9 +2990,9 @@
       "support": "Support"
     },
     "appSubscribeTitle": "In der App abonnieren",
-    "appSubscribeBody": "Braavolabs-Abonnements werden nur in der iOS-App über den App Store verkauft. Individual — {price} (US-Preis; der Preis in Ihrem Land wird vor dem Kauf in der App angezeigt). Inferenz ist nicht enthalten. Ein Kauf im Web oder unter Android ist noch nicht möglich.",
+    "appSubscribeBody": "Braavolabs-Abonnements werden nur in der iOS-App über den App Store verkauft. Individual — {price} (US-Preis; der Preis in deinem Land wird vor dem Kauf in der App angezeigt). Inferenz ist nicht enthalten. Ein Kauf im Web oder unter Android ist noch nicht möglich.",
     "appSubscribeCta": "iOS-App laden",
-    "appSubscribeSignedIn": "Bereits abonniert? Melden Sie sich an – Ihr Tarif erscheint automatisch."
+    "appSubscribeSignedIn": "Bereits abonniert? Melde dich an – dein Tarif erscheint automatisch."
   },
   "uiCopy": {
     "mbb0e90463fc8": "liegt vorn",
@@ -2992,7 +3005,6 @@
     "me4fac2bbdc43": "Signifikanz",
     "m4b9aae820c18": "Details anzeigen",
     "m6e8b2ac90efc": "Neues Experiment",
-    "m008ca53ea0d6": "Manifest",
     "mf6caaee885a1": "Jeder kann",
     "md7f19caf7275": "einen Agenten bauen.",
     "m1bcc79112898": "Wenige können ihn führen.",
@@ -3407,7 +3419,6 @@
     "mc63ed84605c0": "Aktivitätsprotokolle werden erst dann als offline verifizierbares, signiertes Nachweispaket dargestellt, wenn dieser Vertrag implementiert und abgenommen ist.",
     "m16ca86ca2649": "App öffnen",
     "m7945cffa32f0": "Sicherheitsproblem melden",
-    "m58a52b30df2b": "Brotkrumennavigation",
     "m17301d36c0f7": "Einstellungen",
     "m04575c3aa05d": "Anbieter-Endpunkt",
     "m4ac81f8d693d": "Weiterleitung und Bereiche",
@@ -3675,7 +3686,7 @@
         "desc": "Lerne Unternehmen, Agenten, Pipelines, Läufe, Entscheidungen und aufgezeichnete Aktivitäten kennen.",
         "blocks": {
           "0": {
-            "text": "Ein Unternehmen bündelt ein Ziel, Agenten und Pipelines im Arbeitsbereich deines angemeldeten Kontos. Ein Agent übernimmt eine Rolle; eine Pipeline legt die Reihenfolge der Arbeit fest; ein Lauf ist eine einzelne Ausführung dieser Pipeline. Mehrere Unternehmen können zu demselben Konto oder Mandanten gehören."
+            "text": "Ein Unternehmen bündelt ein Ziel, Agenten und Pipelines im Arbeitsbereich deines angemeldeten Kontos. Ein Agent übernimmt eine Rolle; eine Pipeline legt die Reihenfolge der Arbeit fest; ein Lauf ist eine einzelne Ausführung dieser Pipeline. Mehrere Unternehmen können zu demselben Konto oder derselben Organisation gehören."
           },
           "1": {
             "text": "Neun Bausteine"
@@ -3690,7 +3701,7 @@
             "text": "Unterstützte Aktionen können ausstehende Freigaben erzeugen. Eine ask_user-Entscheidung fragt Informationen ab und erteilt keine Ausgabenerlaubnis. Lies die Frage und ihren Umfang, bevor du etwas erlaubst, ablehnst oder beantwortest. Die Inferenz des Anbieters wird separat abgerechnet und wartet nicht zwangsläufig auf einen Eintrag in der Freigabeliste."
           },
           "5": {
-            "text": "Zu den Governance-Prüfungen gehören die Stopps hard, loop, cost, spam und brand. Ihre Abdeckung hängt vom Ausführungspfad und der Konfiguration ab. Ein Stopp verhindert an einer Prüfgrenze weitere unterstützte Arbeit; er kann eine bereits gesendete Anfrage nicht zurücknehmen."
+            "text": "Zu den Governance-Prüfungen gehören der harte Stopp sowie Schleifen-, Kosten-, Spam- und Markenstopps. Ihre Abdeckung hängt vom Ausführungspfad und der Konfiguration ab. Ein Stopp verhindert an einer Prüfgrenze weitere unterstützte Arbeit; er kann eine bereits gesendete Anfrage nicht zurücknehmen."
           },
           "6": {
             "text": "Den aufgezeichneten Zustand lesen"
@@ -3699,7 +3710,7 @@
             "text": "Aktivitäts- und Schrittaufzeichnungen helfen, Status, Ergebnisse, verfügbare Kostendaten und Entscheidungszusammenfassungen zu verstehen. Fehlende Daten sind unbekannt, nicht null. Eine aufgezeichnete Anfrage beweist nicht, dass ihre externe Wirkung abgeschlossen ist. Bewahre wichtige Ergebnisse auf und gleiche externe Systeme ab, bevor du Arbeit mit ungewissem Ausgang erneut versuchst."
           },
           "8": {
-            "text": "Ein Unternehmensname oder ein lokaler Modellendpunkt allein schafft weder einen getrennten Mandanten noch eine Sandbox des Betriebssystems oder einen vollständig netzunabhängigen Datenpfad."
+            "text": "Ein Unternehmensname oder die Adresse eines lokalen Modells allein schafft weder eine getrennte Organisation noch einen abgeschotteten Bereich auf deinem Computer oder einen vollständig netzunabhängigen Weg für deine Daten."
           }
         }
       },
@@ -3914,8 +3925,8 @@
       },
       "five-risk-stops-explained": {
         "title": "Die fünf Risiko-Stopps und ihre Grenzen",
-        "desc": "Prüfungen für hard, loop, cost, spam und brand helfen, unterstützte Ausführungspfade zu kontrollieren.",
-        "body": "Braavolabs benennt fünf Governance-Prüfungen: hard, loop, cost, spam und brand. Um ihren Zweck zu verstehen, muss man auch wissen, wann sie eingreifen können.\n\n## Fünf Prüfungen\n\nDer hard-Stopp prüft eine Stoppbedingung. Die loop-Prüfung sucht nach wiederholtem Verhalten. Die cost-Prüfung vergleicht aufgezeichnete Nutzung mit konfigurierten Grenzwerten. Spam- und brand-Prüfungen wenden Richtlinien auf unterstützte Kontaktaufnahme- und Inhaltspfade an. Prüfe die Konfiguration und den Ausführungspfad, statt anzunehmen, dass jedes Werkzeug dieselben Prüfungen durchläuft.\n\n## Grenzen sind entscheidend\n\nEine Prüfung kann weitere unterstützte Arbeit verhindern, sobald die Ausführung sie erreicht. Sie kann weder eine bereits an einen Anbieter gesendete Anfrage zurückrufen noch eine externe Wirkung rückgängig machen. Nutzungsdaten können erst nach einer Belastung eintreffen; ein konfiguriertes Budget garantiert daher nicht, dass die Anbieterrechnung es niemals übersteigt.\n\n## Das Ergebnis lesen\n\nWenn eine Prüfung den Laufzustand ändert, untersuche den aufgezeichneten Grund und den betreffenden Schritt. Fehlende Status- oder Kostendaten sind unbekannt und kein Beleg dafür, dass der Lauf sicher oder kostenlos ist. Benachrichtigungen hängen von Berechtigung und Zustellung ab; bestätige den Zustand im aktuellen Laufdatensatz. Prüfe vor dem Fortsetzen sowohl das lokale Ergebnis als auch jeden beteiligten externen Dienst."
+        "desc": "Harter Stopp sowie Schleifen-, Kosten-, Spam- und Markenprüfungen helfen, unterstützte Ausführungspfade zu kontrollieren.",
+        "body": "Braavolabs benennt fünf Governance-Prüfungen: harter Stopp, Schleifen-, Kosten-, Spam- und Markenprüfung. Um ihren Zweck zu verstehen, muss man auch wissen, wann sie eingreifen können.\n\n## Fünf Prüfungen\n\nDer harte Stopp prüft eine Stoppbedingung. Die Schleifenprüfung sucht nach wiederholtem Verhalten. Die Kostenprüfung vergleicht aufgezeichnete Nutzung mit konfigurierten Grenzwerten. Spam- und Markenprüfungen wenden Richtlinien auf unterstützte Kontaktaufnahme- und Inhaltspfade an. Prüfe die Konfiguration und den Ausführungspfad, statt anzunehmen, dass jedes Werkzeug dieselben Prüfungen durchläuft.\n\n## Grenzen sind entscheidend\n\nEine Prüfung kann weitere unterstützte Arbeit verhindern, sobald die Ausführung sie erreicht. Sie kann weder eine bereits an einen Anbieter gesendete Anfrage zurückrufen noch eine externe Wirkung rückgängig machen. Nutzungsdaten können erst nach einer Belastung eintreffen; ein konfiguriertes Budget garantiert daher nicht, dass die Anbieterrechnung es niemals übersteigt.\n\n## Das Ergebnis lesen\n\nWenn eine Prüfung den Laufzustand ändert, untersuche den aufgezeichneten Grund und den betreffenden Schritt. Fehlende Status- oder Kostendaten sind unbekannt und kein Beleg dafür, dass der Lauf sicher oder kostenlos ist. Benachrichtigungen hängen von Berechtigung und Zustellung ab; bestätige den Zustand im aktuellen Laufdatensatz. Prüfe vor dem Fortsetzen sowohl das lokale Ergebnis als auch jeden beteiligten externen Dienst."
       },
       "byok-routing-without-lock-in": {
         "title": "Cloud- und lokale Modellzugänge wählen",
@@ -4113,11 +4124,11 @@
       "planUnchecked": "Wir konnten nicht prüfen, ob dieser Arbeitsbereich bereits einen Tarif bezahlt, deshalb wurde nichts verkauft. Versuche es später erneut oder schreibe dem Support.",
       "rateLimit": "Zu viele Anfragen. Warte, bevor du es erneut versuchst.",
       "timeout": "Das Zeitlimit der Anfrage wurde überschritten. Ihr Ausgang kann ungewiss sein; prüfe den aktuellen Zustand, bevor du eine Aktion erneut versuchst.",
-      "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuchen Sie es dann erneut.",
+      "stopped": "Der globale Stopp ist aktiv, deshalb wurde das nicht ausgeführt. Ein Admin kann den Stopp aufheben; versuche es dann erneut.",
       "generic": "Ein unerwarteter Fehler ist aufgetreten. Versuche es erneut oder kontaktiere den Support mit der angezeigten Referenz.",
       "seat": "Du hast keinen Platz. Du kannst alles lesen, aber keine Arbeit starten. Bitte einen Admin des Arbeitsbereichs um einen Platz.",
       "planPaid": "Dieser Arbeitsbereich bezahlt bereits einen Tarif. Ändere oder beende ihn dort, wo er gekauft wurde.",
-      "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfen Sie zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
+      "paidBefore": "Diese Anfrage wurde schon einmal gesendet und möglicherweise bezahlt, ihr Ergebnis ist aber nicht mehr verfügbar. Prüfe zuerst, ob es vorhanden ist: Ein neuer Start kann erneut kosten.",
       "modelEnded": "Dieses Modell wird nicht mehr angeboten. Wähle ein anderes."
     },
     "forecast": {
@@ -4131,40 +4142,40 @@
       "event": "Ereignis"
     },
     "refusal": {
-      "limitTooSmall": "Das Limit dieses Laufs, {limitUsd}, ist zu niedrig. Dieser Aufruf kann bis zu {callUsd} kosten, und dafür sind noch {leftUsd} übrig. Setzen Sie das Limit auf mindestens {neededUsd}.",
-      "monthLimit": "Das monatliche Ausgabenlimit lässt dafür keinen Spielraum. Erhöhen Sie das Limit oder warten Sie auf den nächsten Monat.",
-      "budgetUsed": "Der Rest des Budgets reicht dafür nicht aus. Bereits ausgeführte Arbeit kann Geld gekostet haben. Erhöhen Sie das Budget, bevor Sie erneut starten.",
-      "jobLimit": "Ein für diese Aufgabe festgelegtes Limit ist aufgebraucht, daher ging es nicht weiter. Bereits ausgeführte Arbeit kann Geld gekostet haben. Prüfen Sie die Limits der Aufgabe, bevor Sie erneut starten.",
+      "limitTooSmall": "Das Limit dieses Laufs, {limitUsd}, ist zu niedrig. Dieser Aufruf kann bis zu {callUsd} kosten, und dafür sind noch {leftUsd} übrig. Setze das Limit auf mindestens {neededUsd}.",
+      "monthLimit": "Das monatliche Ausgabenlimit lässt dafür keinen Spielraum. Erhöhe das Limit oder warte auf den nächsten Monat.",
+      "budgetUsed": "Der Rest des Budgets reicht dafür nicht aus. Bereits ausgeführte Arbeit kann Geld gekostet haben. Erhöhe das Budget, bevor du erneut startest.",
+      "jobLimit": "Ein für diese Aufgabe festgelegtes Limit ist aufgebraucht, daher ging es nicht weiter. Bereits ausgeführte Arbeit kann Geld gekostet haben. Prüfe die Limits der Aufgabe, bevor du erneut startest.",
       "costShare": "Dieser Lauf hat {costUsd} gekostet. Das sind mehr als {percent} % seines Budgets von {budgetUsd}, deshalb wurde er gestoppt.",
-      "connectorCap": "Die Ausgabengrenze dieses Konnektors ist erreicht, deshalb wurde diese Aktion nicht ausgeführt. Erhöhen Sie die Grenze in den Marktplatz-Einstellungen.",
-      "budgetInvalid": "Das Budget ist ungültig, daher ging es nicht weiter. Korrigieren Sie es, bevor Sie erneut starten.",
-      "unreadable": "Ein Ausgabenlimit oder eine Stopp-Einstellung konnte nicht geprüft werden, deshalb ging es hier nicht weiter. Was davor lief, kann Geld gekostet haben. Sehen Sie sich das an, bevor Sie es später erneut versuchen.",
-      "key": "Dafür ist ein eigener Anbieterschlüssel nötig. Fügen Sie in den Einstellungen einen hinzu oder prüfen Sie den vorhandenen.",
-      "memberKey": "Der persönliche Anbieterschlüssel, den dieser Aufruf braucht, konnte hier nicht verwendet werden. Prüfen Sie den Schlüssel in den Einstellungen oder fragen Sie die Person, der er gehört.",
-      "price": "Der Preis dieses Modells ist nicht bekannt, deshalb lässt sich damit kein Ausgabenlimit einhalten. Wählen Sie ein anderes Modell.",
-      "team": "Die Regeln Ihres Teams erlauben dieses Modell nicht. Wählen Sie ein anderes oder fragen Sie einen Admin.",
-      "company": "Dafür ist ein aktives Unternehmen nötig. Wählen Sie eines aus und versuchen Sie es erneut.",
+      "connectorCap": "Die Ausgabengrenze dieses Konnektors ist erreicht, deshalb wurde diese Aktion nicht ausgeführt. Erhöhe die Grenze in den Marktplatz-Einstellungen.",
+      "budgetInvalid": "Das Budget ist ungültig, daher ging es nicht weiter. Korrigiere es, bevor du erneut startest.",
+      "unreadable": "Ein Ausgabenlimit oder eine Stopp-Einstellung konnte nicht geprüft werden, deshalb ging es hier nicht weiter. Was davor lief, kann Geld gekostet haben. Sieh dir das an, bevor du es später erneut versuchst.",
+      "key": "Dafür ist ein eigener Anbieterschlüssel nötig. Füge in den Einstellungen einen hinzu oder prüfe den vorhandenen.",
+      "memberKey": "Der persönliche Anbieterschlüssel, den dieser Aufruf braucht, konnte hier nicht verwendet werden. Prüfe den Schlüssel in den Einstellungen oder frage die Person, der er gehört.",
+      "price": "Der Preis dieses Modells ist nicht bekannt, deshalb lässt sich damit kein Ausgabenlimit einhalten. Wähle ein anderes Modell.",
+      "team": "Die Regeln deines Teams erlauben dieses Modell nicht. Wähle ein anderes oder frage einen Admin.",
+      "company": "Dafür ist ein aktives Unternehmen nötig. Wähle eines aus und versuche es erneut.",
       "costWaiting": "Die Kosten eines früheren Aufrufs waren nicht bekannt, daher wurde dieser kostenpflichtige Aufruf abgelehnt. Fehlen sie noch, kann ein Admin sie eintragen.",
       "halted": "Kostenpflichtige Aufrufe waren für diesen Arbeitsbereich gestoppt. Sind sie es noch, kann sich ein Admin an den Support wenden.",
       "globalStop": "Der globale Stopp war aktiv, daher ging es nicht weiter. Ist er noch aktiv, kann ein Admin ihn aufheben.",
       "agentLocked": "Der Agent „{agent}“ war gesperrt, daher ging es nicht weiter. Ist er noch gesperrt, kann ein Admin ihn entsperren.",
-      "support": "Diese Arbeit wurde vom Support gestoppt. Wenden Sie sich an den Support, um weiterzumachen.",
-      "failures": "Der Lauf wurde nach {count} fehlgeschlagenen Schritten in Folge gestoppt. Sehen Sie sich deren Fehler an, bevor Sie erneut starten.",
+      "support": "Diese Arbeit wurde vom Support gestoppt. Wende dich an den Support, um weiterzumachen.",
+      "failures": "Der Lauf wurde nach {count} fehlgeschlagenen Schritten in Folge gestoppt. Sieh dir deren Fehler an, bevor du erneut startest.",
       "timedOut": "Der Lauf hat sein Zeitlimit erreicht und wurde gestoppt.",
       "stopped": "Der Lauf wurde gestoppt.",
-      "changed": "Der Lauf hat sich inzwischen geändert. Laden Sie die Seite neu und sehen Sie sich seinen Stand an, bevor Sie es erneut versuchen.",
+      "changed": "Der Lauf hat sich inzwischen geändert. Lade die Seite neu und sieh dir seinen Stand an, bevor du es erneut versuchst.",
       "actionNotRun": "Diese Aktion wurde nicht ausgeführt.",
       "callNotSent": "Eine Sicherheitsprüfung hat diesen Aufruf abgelehnt, bevor er gesendet wurde.",
       "callNotPlaced": "Es wurde kein Anruf getätigt.",
-      "outcomeUnknown": "Es ist nicht sicher, wie dieser Aufruf ausging oder was er gekostet hat. Er wurde möglicherweise bereits berechnet. Prüfen Sie das beim Anbieter, bevor Sie es erneut versuchen.",
-      "afterWork": "Die Arbeit dieses Laufs wurde ausgeführt und kann Geld gekostet haben. Die Budgetprüfung am Ende wurde nicht bestanden, deshalb gilt der Lauf als fehlgeschlagen. Sehen Sie sich die Ergebnisse an, bevor Sie etwas erneut starten.",
+      "outcomeUnknown": "Es ist nicht sicher, wie dieser Aufruf ausging oder was er gekostet hat. Er wurde möglicherweise bereits berechnet. Prüfe das beim Anbieter, bevor du es erneut versuchst.",
+      "afterWork": "Die Arbeit dieses Laufs wurde ausgeführt und kann Geld gekostet haben. Die Budgetprüfung am Ende wurde nicht bestanden, deshalb gilt der Lauf als fehlgeschlagen. Sieh dir die Ergebnisse an, bevor du etwas erneut startest.",
       "afterAction": "Eine genehmigte Aktion davor wurde bereits gesendet und kann Geld gekostet haben. Der Rest des Budgets reicht nicht aus, um weiterzumachen.",
-      "teamUnread": "Die Modellregeln Ihres Teams konnten nicht geprüft werden, daher wurde dieser Aufruf abgelehnt. Bleibt es dabei, fragen Sie einen Admin.",
+      "teamUnread": "Die Modellregeln deines Teams konnten nicht geprüft werden, daher wurde dieser Aufruf abgelehnt. Bleibt es dabei, frage einen Admin.",
       "stoppedAfterWork": "Dies wurde gestoppt. Was bereits erledigt war, bleibt erledigt und kann Geld gekostet haben. Ein erneuter Start des Laufs kann Teile davon ein zweites Mal ausführen.",
       "paidBefore": "Was davor lief, kann Geld gekostet haben.",
-      "connectorGone": "Dieser Konnektor wurde ausgeschaltet oder hat keine Ausgabengrenze mehr, deshalb wurde diese Aktion nicht ausgeführt. Prüfen Sie ihn in den Marktplatz-Einstellungen.",
+      "connectorGone": "Dieser Konnektor wurde ausgeschaltet oder hat keine Ausgabengrenze mehr, deshalb wurde diese Aktion nicht ausgeführt. Prüfe ihn in den Marktplatz-Einstellungen.",
       "connectorNotFree": "Dieser Konnektor hat keine Ausgabengrenze und ist nicht als kostenlos markiert, deshalb wurde diese Aktion nicht ausgeführt. Ein Administrator kann ihn unter Einstellungen, Integrationen markieren.",
-      "handoff": "Ihre Entscheidung wurde gespeichert, aber die Übernahme wurde nicht abgeschlossen. Sehen Sie sich den Stand des Laufs an, bevor Sie ihn erneut starten.",
+      "handoff": "Deine Entscheidung wurde gespeichert, aber die Übernahme wurde nicht abgeschlossen. Sieh dir den Stand des Laufs an, bevor du ihn erneut startest.",
       "stoppedAnswer": "Antwort eines früheren Modells",
       "stoppedAnswerNote": "Die Arbeit wurde gestoppt, bevor ein weiteres Modell geantwortet hatte. Dies ist nur die Antwort eines Modells, das vorher gefragt wurde. Sie kann unvollständig oder falsch sein und Geld gekostet haben.",
       "failedAnswerNote": "Ein weiteres Modell konnte nicht antworten. Dies ist nur die Antwort eines Modells, das vorher gefragt wurde. Sie kann unvollständig oder falsch sein und Geld gekostet haben.",
@@ -4662,7 +4673,7 @@
     "m6dc7542014dc": "Freigabeanfragen",
     "m29a34a94a498": "Push-Benachrichtigung, wenn ein Lauf eine Ausgabenfreigabe benötigt",
     "m84ed19090410": "Risiko-Stopp ausgelöst",
-    "mb195583a6e7f": "Push-Benachrichtigung, wenn ein Hard-Stopp einen Lauf anhält",
+    "mb195583a6e7f": "Push-Benachrichtigung, wenn ein harter Stopp einen Lauf anhält",
     "m13641fc2a8c0": "Lauf abgeschlossen",
     "m6e87b3db013a": "Benachrichtigen, wenn ein Lauf endet",
     "mc058d692e6cc": "Ausgabenfreigabe erforderlich",
@@ -4684,7 +4695,6 @@
     "m1cd72a8c1a04": "An einen Customer-Success-Agenten weiterleiten",
     "m797c03ac6662": "Geworben",
     "ma571fa84edbc": "Konvertiert",
-    "m48fa986d975f": "Prämien",
     "maabffdc5b99f": "{count, plural, one {# Agent} other {# Agenten}}",
     "m4b89a821f42b": "Anzahl der Pipelines: {value0}",
     "madc0d2e17f7e": "Akq.",

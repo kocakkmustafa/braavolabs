@@ -29,6 +29,9 @@ test("forgotten password: asked on screen, set through the link, signed in with 
 
   const token = randomBytes(32).toString("hex");
   sql(`UPDATE users SET "reset_token_hash" = '${createHash("sha256").update(token).digest("hex")}' WHERE email = '${account.email}'`);
+  // With smooth scrolling the page may still be moving when the button is pressed, and the press lands beside it
+  // (seen in Safari's engine). The app scrolls at once for a person who asked for less motion.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`${UI}/reset-password?token=${token}`);
   const fields = page.locator("form input[type=password]");
   await fields.nth(0).fill(nextPassword);

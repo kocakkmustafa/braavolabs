@@ -259,6 +259,7 @@ export default function RunDetailPage() {
 
   if (error) return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+      <h1 className="sr-only">{t("app.runDetail.title")}</h1>
       <div
         className="rounded-xl p-4 flex items-start gap-3"
         style={{ background: "rgba(255,77,77,0.08)", border: "1px solid rgba(255,77,77,0.25)" }}
@@ -271,6 +272,7 @@ export default function RunDetailPage() {
 
   if (!run) return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 flex flex-col gap-4">
+      <h1 className="sr-only">{t("app.runDetail.title")}</h1>
       <div className="animate-shimmer rounded-xl" style={{ height: 32, width: 220 }} />
       <div className="animate-shimmer rounded-xl" style={{ height: 120 }} />
       <div className="animate-shimmer rounded-xl" style={{ height: 80 }} />
@@ -418,7 +420,7 @@ export default function RunDetailPage() {
             >
               <div className="flex items-center gap-2 mb-3">
                 <span className="material-symbols-outlined" style={{ fontSize: 18, color: "var(--color-primary)" }}>contact_support</span>
-                <h3 className="bv-title" style={{ color: "var(--color-primary)" }}>{t("app.runDetail.inputTitle")}</h3>
+                <h2 className="bv-title" style={{ color: "var(--color-primary)" }}>{t("app.runDetail.inputTitle")}</h2>
                 <span className="bv-pill bv-pill-cyan ml-auto">{uiText("mee5a1855dffe")}</span>
               </div>
               <p className="text-sm mb-4" style={{ color: "var(--color-on-surface)", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
@@ -594,7 +596,7 @@ export default function RunDetailPage() {
                           {/* Reasoning block */}
                           {step.reasoning && (
                             <div className="mb-4">
-                              <h4 className="bv-micro mb-2">{t("app.runDetail.reasoning")}</h4>
+                              <h2 className="bv-micro mb-2">{t("app.runDetail.reasoning")}</h2>
                               <p
                                 className="text-xs rounded-xl p-3 whitespace-pre-wrap"
                                 style={{
@@ -612,7 +614,7 @@ export default function RunDetailPage() {
                           {/* Error block */}
                           {step.error && (
                             <div className="mb-4">
-                              <h4 className="bv-micro mb-2" style={{ color: "var(--bv-status-failed)" }}>{t("app.runDetail.errorLabel")}</h4>
+                              <h2 className="bv-micro mb-2" style={{ color: "var(--bv-status-failed)" }}>{t("app.runDetail.errorLabel")}</h2>
                               <p
                                 className="text-xs rounded-xl p-3"
                                 style={{
@@ -629,7 +631,7 @@ export default function RunDetailPage() {
                           {/* Tool calls */}
                           {step.toolCalls.length > 0 && (
                             <div className="mb-4">
-                              <h4 className="bv-micro mb-2">{t("app.runDetail.toolCalls")}</h4>
+                              <h2 className="bv-micro mb-2">{t("app.runDetail.toolCalls")}</h2>
                               <div className="flex flex-col gap-2">
                                 {step.toolCalls.map((tc) => (
                                   <div
@@ -726,7 +728,7 @@ export default function RunDetailPage() {
         {/* ── RIGHT rail: run meta + cost gauge + actions ────── */}
         <div className="bv-twocol-side" style={{ position: "sticky", top: 84 }}>
           <div className="bv-glass bv-panel rounded-2xl">
-            <h3 className="bv-micro" style={{ color: "var(--bv-text-faint)", marginBottom: 14 }}>{uiText("m485cb3fc4e18")}</h3>
+            <h2 className="bv-micro" style={{ color: "var(--bv-text-faint)", marginBottom: 14 }}>{uiText("m485cb3fc4e18")}</h2>
 
             {/* Meta rows */}
             {[

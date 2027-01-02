@@ -1106,6 +1106,7 @@ export default function PipelineDetailPage() {
         >
           <p className="bv-micro">{uiText("ma71448498846")}</p>
 
+          {!pipeline && <h1 className="sr-only">{t("app.pipelineDetail.pipelineLabel")}</h1>}
           {/* Pipeline metadata card */}
           {!loaded ? (
             <div className="animate-shimmer" style={{ height: 120, borderRadius: 12 }} />

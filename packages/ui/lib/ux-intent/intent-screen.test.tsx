@@ -80,7 +80,7 @@ describe("next-intl: her kullanılan anahtar her dilde var", () => {
 describe("IntentBar", () => {
   const html = renderToStaticMarkup(<IntentBar t={tr} busy={false} onSubmit={() => {}} />);
   it("etiket, radiogroup (3 seçenek), roving tabindex ve boşken devre dışı gönder", () => {
-    expect(html).toContain("Ne yapmak istiyorsun?");
+    expect(html).toContain("Ne yapmak istiyorsunuz?");
     expect(html).toContain('role="radiogroup"');
     expect((html.match(/role="radio"/g) ?? []).length).toBe(3);
     // Varsayılan seçili SOHBET (boş metin düşük güven): yalnız o tabIndex=0

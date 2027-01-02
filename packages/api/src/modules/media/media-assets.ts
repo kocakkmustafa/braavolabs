@@ -19,7 +19,7 @@ const isMp3 = (b: Buffer) => b.subarray(0, 3).toString("latin1") === "ID3" || (b
 /** The type of a row whose video is still being made (then `;next=` and the time of the next look), and of one that will not come. Their bytes are the provider's task id, never sent. */
 export const VIDEO_WAITING = "application/x-video-waiting";
 export const VIDEO_FAILED = "application/x-video-failed";
-/** One that was made, and is larger than can be kept here. */
+/** One that was made, and is larger than can be kept here. Its row holds no bytes. */
 export const VIDEO_TOO_LARGE = "application/x-video-too-large";
 
 export interface Owner { tenantId: string; companyId: string }

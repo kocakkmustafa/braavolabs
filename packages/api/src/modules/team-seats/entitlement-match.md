@@ -14,7 +14,7 @@ writes no row; who calls it is described under "Callers".
 | --- | --- | --- | --- |
 | `team-active` | governing stream grants Team and renews | first `capacity` in assignment order | yes, below capacity |
 | `team-ending` | Team paid, auto-renew off, before `endsAt` | same | yes, below capacity |
-| `team-grace` | provider in payment grace | same | no |
+| `team-grace` | provider in payment grace; with `NO_PAYMENT_GRACE` on this is `not-team`, or the state of the paid period while only a change within it is unpaid | same | no |
 | `team-legacy` | no ledger history, `tenant.plan` maps to Team (e.g. `PRO`) | same | no (no verified term) |
 | `not-team` | anything else (expired, refunded, revoked, Individual, review) | all suspended | no |
 

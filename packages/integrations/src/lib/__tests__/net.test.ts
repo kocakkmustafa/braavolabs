@@ -55,6 +55,15 @@ describe("isBlockedAddress", () => {
 });
 
 describe("assertPublicUrl", () => {
+  it("names no part of an address that cannot be read", async () => {
+    const error = await assertPublicUrl("https://exa mple.invalid/start/sample-one?colour=sample-two#sample-three")
+      .then(() => null, (thrown: Error) => thrown);
+    expect(error?.message).toBe("Invalid URL");
+    expect(String(error?.stack)).not.toMatch(/sample-|colour|mple\.invalid/);
+    expect(JSON.stringify({ ...error })).not.toMatch(/sample-|colour/);
+    expect(error).not.toHaveProperty("cause");
+  });
+
   it("rejects unsupported schemes", async () => {
     await expect(assertPublicUrl("ftp://example.com")).rejects.toThrow(/protocol/i);
     await expect(assertPublicUrl("file:///etc/passwd")).rejects.toThrow(/protocol/i);

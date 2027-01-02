@@ -47,6 +47,12 @@ describe("env parse (zod 4)", () => {
     for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ EGRESS_RULES_ENFORCE: bad })).rejects.toThrow();
   });
 
+  it("accepts only true, false or empty for WEB_CHECKOUT; not set is off", async () => {
+    expect((await loadEnv({})).WEB_CHECKOUT).toBeUndefined();
+    for (const WEB_CHECKOUT of ["true", "false", ""]) expect((await loadEnv({ WEB_CHECKOUT })).WEB_CHECKOUT).toBe(WEB_CHECKOUT);
+    for (const bad of ["1", "TRUE", "yes"]) await expect(loadEnv({ WEB_CHECKOUT: bad })).rejects.toThrow();
+  });
+
   it("does not start with Team seats on and no date for purchases without a seat number (EK4-04)", async () => {
     const day = { TEAM_SINGLE_SEAT_SINCE: "2027-01-15" };
     await expect(loadEnv({ TEAM_SEATS: "true", TEAM_SINGLE_SEAT_SINCE: "" })).rejects.toThrow(/TEAM_SINGLE_SEAT_SINCE/);
@@ -113,6 +119,14 @@ describe("env parse (zod 4)", () => {
   });
 });
 
+it("the switch that ends the access of an unpaid plan: a mistyped value stops the boot, compose passes it to api and worker, off", async () => {
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ NO_PAYMENT_GRACE: value })).NO_PAYMENT_GRACE).toBe(value);
+  for (const value of ["1", "TRUE"]) await expect(loadEnv({ NO_PAYMENT_GRACE: value })).rejects.toThrow();
+  const root = join(__dirname, "../../../../..");
+  expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").split("NO_PAYMENT_GRACE: ${NO_PAYMENT_GRACE:-false}")).toHaveLength(3);
+  expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^NO_PAYMENT_GRACE=false$/m);
+});
+
 it("BRA-298 requires explicit API opt-in and defaults off in compose", async () => {
   for (const value of ["", "1", "TRUE", "false", "true"]) {
     expect((await loadEnv({ IAP_SILENT_RESTORE_ENABLED: value })).IAP_SILENT_RESTORE_ENABLED).toBe(value === "true");
@@ -128,6 +142,12 @@ it("the switch for the mark as free: a mistyped value stops the boot, compose pa
   const root = join(__dirname, "../../../../..");
   expect(readFileSync(join(root, "ENV/compose.prod.yaml"), "utf8").match(/^ {6}FREE_CONNECTOR_MARK: \$\{FREE_CONNECTOR_MARK:-false\}$/gm)).toHaveLength(2);
   expect(readFileSync(join(root, ".env.example"), "utf8")).toMatch(/^FREE_CONNECTOR_MARK=false$/m);
+});
+
+it("the switch for words with a rejection: a mistyped value stops the boot, compose passes it to the api, off", async () => {
+  expect((await loadEnv({})).ARTIFACT_REVIEW_WORDS).toBeUndefined();
+  for (const value of ["", "false", "true"]) expect((await loadEnv({ ARTIFACT_REVIEW_WORDS: value })).ARTIFACT_REVIEW_WORDS).toBe(value);
+  for (const value of ["1", "0", "TRUE"]) await expect(loadEnv({ ARTIFACT_REVIEW_WORDS: value })).rejects.toThrow();
 });
 
 it("the switch that compares a purchase with its account: a mistyped value stops the boot, compose passes it, off", async () => {

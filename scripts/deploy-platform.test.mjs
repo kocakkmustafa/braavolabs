@@ -552,6 +552,10 @@ case "$*" in
       pg_dump-stderr) printf 'pg_dump: error: /opt/braavolabs/predeploy-backups/leak.sql.gz postgresql://u:p@h/db\\n' >&2; exit 1 ;;
     esac
     head -c 8192 /dev/urandom | base64; exit 0 ;;
+  *'compose'*'exec -T postgres timeout 30 psql -X -At -v ON_ERROR_STOP=1 -U aicos -d aicos_prod '*)
+    [ "${'${FAIL_PRIMITIVE:-}'}" = psql-timeout ] && exit 124
+    [ -f "$FAKE_STATE_ROOT/applied-migrations" ] || { printf 'psql: error: postgresql://u:p@h/db\\n' >&2; exit 2; }
+    cat "$FAKE_STATE_ROOT/applied-migrations"; exit 0 ;;
   *'compose'*'run --rm --no-deps api'*)
     count=$(( $(cat "$FAKE_STATE_ROOT/migrate-count") + 1 )); printf '%s' "$count" > "$FAKE_STATE_ROOT/migrate-count"
     [ "${'${FAIL_MIGRATION_LEDGER:-0}'}" = 1 ] && exit 1
@@ -675,13 +679,20 @@ function withHarness(fn) {
     .finally(() => rmSync(h.root, { recursive: true, force: true }));
 }
 
+// As a file, not as `bash -c`: one argument may hold 128 KiB at most, and the script is longer.
+function spawnBash(h, text, options) {
+  const file = join(h.root, "isolated.sh");
+  writeFileSync(file, text);
+  return spawnSync("bash", [file], options);
+}
+
 function runHealth(h, overrides = {}, command = "verify_health") {
   const source = readFileSync(SCRIPT, "utf8");
   const entrypoint = source.lastIndexOf('\nif test "${1:-}" = --remote;');
   assert.ok(entrypoint > 0, "isolate function definitions, never run a deployment entrypoint");
   writeFileSync(join(h.state, "active-api"), API);
   writeFileSync(join(h.state, "active-ui"), UI);
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n${command}`], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n${command}`, {
     cwd: ROOT, encoding: "utf8", env: remoteEnvironment(h, overrides), timeout: 10_000,
   });
   return { ...result, calls: readFileSync(h.log, "utf8") };
@@ -2867,8 +2878,8 @@ function runLineageGuard(h, input, { remote = false, ...overrides } = {}) {
     delta_previous_release: LINEAGE_PREVIOUS_RELEASE, release_commit: RELEASE,
     api_ref: API, ui_ref: UI,
   } : { PREVIOUS_RELEASE_COMMIT: LINEAGE_PREVIOUS_RELEASE };
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
-    'migration_is_eligible "$LINEAGE_INPUT" "$LINEAGE_INPUT/migration-delta.sha256"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$LINEAGE_INPUT" "$LINEAGE_INPUT/migration-delta.sha256"', {
     cwd: ROOT, encoding: "utf8", timeout: 10_000,
     env: remoteEnvironment(h, { ...context, LINEAGE_INPUT: input, ...overrides }),
   });
@@ -3028,8 +3039,8 @@ function runF02Guard(h, input, { remote = false, ...overrides } = {}) {
   const context = remote ? {
     delta_previous_release: F02_PREVIOUS_RELEASE, release_commit: RELEASE, api_ref: API, ui_ref: UI,
   } : { PREVIOUS_RELEASE_COMMIT: F02_PREVIOUS_RELEASE };
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
-    'migration_is_eligible "$F02_INPUT" "$F02_INPUT/migration-delta.sha256"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$F02_INPUT" "$F02_INPUT/migration-delta.sha256"', {
     cwd: ROOT, encoding: "utf8", timeout: 10_000,
     env: remoteEnvironment(h, { ...context, F02_INPUT: input, ...overrides }),
   });
@@ -3165,8 +3176,8 @@ function runJobuxGuard(h, input, { remote = false, previous = JOBUX_PREVIOUS, ..
   const context = remote ? {
     delta_previous_release: previous, release_commit: RELEASE, api_ref: API, ui_ref: UI,
   } : { PREVIOUS_RELEASE_COMMIT: previous };
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
-    'migration_is_eligible "$JOBUX_INPUT" "$JOBUX_INPUT/migration-delta.sha256"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$JOBUX_INPUT" "$JOBUX_INPUT/migration-delta.sha256"', {
     cwd: ROOT, encoding: "utf8", timeout: 10_000,
     env: remoteEnvironment(h, { ...context, JOBUX_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
   });
@@ -3282,8 +3293,8 @@ function runConnectorGuard(h, input, { remote = false, previous = CONNECTOR_PREV
   const context = remote ? {
     delta_previous_release: previous, release_commit: RELEASE, api_ref: API, ui_ref: UI,
   } : { PREVIOUS_RELEASE_COMMIT: previous };
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
-    'migration_is_eligible "$CONNECTOR_INPUT" "$CONNECTOR_INPUT/migration-delta.sha256"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$CONNECTOR_INPUT" "$CONNECTOR_INPUT/migration-delta.sha256"', {
     cwd: ROOT, encoding: "utf8", timeout: 10_000,
     env: remoteEnvironment(h, { ...context, CONNECTOR_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
   });
@@ -3382,8 +3393,8 @@ function runTenantsPolicyGuard(h, input, { previous = TENANTS_POLICY_PREVIOUS, r
   assert.ok(entrypoint > 0, "isolate definitions without invoking a deployment entrypoint");
   // `remote`: the previous release arrives through the remote path variable (delta_previous_release), which wins over the environment.
   const remoteLine = remote === undefined ? "" : `delta_previous_release='${remote}'\n`;
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n${remoteLine}` +
-    'migration_is_eligible "$TP_INPUT" "$TP_INPUT/migration-delta.sha256" || exit "$EXIT_MIGRATION"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n${remoteLine}` +
+    'migration_is_eligible "$TP_INPUT" "$TP_INPUT/migration-delta.sha256" || exit "$EXIT_MIGRATION"', {
     cwd: ROOT, encoding: "utf8", timeout: 20_000,
     env: remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: previous, TP_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
   });
@@ -3523,8 +3534,8 @@ function runV023Guard(h, input, { remote = false, previous = V023_PREVIOUS, ...o
   const context = remote ? {
     delta_previous_release: previous, release_commit: RELEASE, api_ref: API, ui_ref: UI,
   } : { PREVIOUS_RELEASE_COMMIT: previous };
-  const result = spawnSync("bash", ["-c", `${source.slice(0, entrypoint)}\n` +
-    'migration_is_eligible "$V023_INPUT" "$V023_INPUT/migration-delta.sha256"'], {
+  const result = spawnBash(h, `${source.slice(0, entrypoint)}\n` +
+    'migration_is_eligible "$V023_INPUT" "$V023_INPUT/migration-delta.sha256"', {
     cwd: ROOT, encoding: "utf8", timeout: 10_000,
     env: remoteEnvironment(h, { ...context, V023_INPUT: input, RELEASE_COMMIT: RELEASE, API_IMAGE_REF: API, UI_IMAGE_REF: UI, ...overrides }),
   });
@@ -3615,119 +3626,237 @@ for (const [name, mutate] of [
   assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
 }));
 
-// ---- package after the live v0.2.11: one manifest entry per migration ----
-const V0212_CANDIDATE = "56f8dd55f8e659a482ffb2f3d400f4fcf93b9a6d";
-const V0212_CANDIDATE_MIGRATIONS = 137;
-const V0212_COUNT = 70;
-const V0212_PREVIOUS = "2f79a920eff70eef74f43bf5cf3592e4e4234ad8";
-const V0212_ENTRIES = readFileSync(SCRIPT, "utf8")
-  .match(/^readonly REVIEWED_V0212_MANIFEST='([^']+)'$/m)[1].split("\n").map((line) => line.split("  "));
-const V0212_PATHS = V0212_ENTRIES.map(([, path]) => path);
-// The reviewed tree, extracted once (over a hundred files), independent of later migrations.
-let v0212Tree;
-function v0212Snapshot() {
-  if (!v0212Tree) {
-    v0212Tree = mkdtempSync(join(tmpdir(), "braavo-v0212-"));
-    process.on("exit", () => rmSync(v0212Tree, { recursive: true, force: true }));
-    const archive = spawnSync("git", ["-C", ROOT, "archive", V0212_CANDIDATE, "packages/db/prisma/migrations"],
-      { maxBuffer: 64 * 1024 * 1024 });
-    assert.equal(archive.status, 0, archive.stderr.toString());
-    assert.equal(spawnSync("tar", ["-xf", "-", "-C", v0212Tree], { input: archive.stdout }).status, 0);
-  }
-  return v0212Tree;
+// ---- reviewed packages: one manifest entry per migration ----
+const V0213 = "ad1952cbcf43c782402ed5fa9409a2fb3406cf8f";
+const MIGRATIONS = "packages/db/prisma/migrations";
+function reviewedPackage(name, constant, previous, candidate, count, candidateMigrations) {
+  const entries = readFileSync(SCRIPT, "utf8")
+    .match(new RegExp(`^readonly REVIEWED_${constant}_MANIFEST='([^']+)'$`, "m"))[1].split("\n").map((line) => line.split("  "));
+  return { name, constant, previous, candidate, count, candidateMigrations, entries, paths: entries.map(([, path]) => path) };
 }
-function buildV0212Input(h) {
-  const input = join(h.root, "v0212-input");
-  cpSync(v0212Snapshot(), input, { recursive: true });
-  writeV0212Delta(input);
+const AFTER_V0211 = reviewedPackage("v0.2.11 package", "V0212", "2f79a920eff70eef74f43bf5cf3592e4e4234ad8",
+  "56f8dd55f8e659a482ffb2f3d400f4fcf93b9a6d", 70, 137);
+const AFTER_V0213 = reviewedPackage("v0.2.13 package", "AFTER_V0213", V0213,
+  "131a03f073d0652f4311971710898d37b703b2ba", 69, 206);
+// The reviewed tree, extracted once (over a hundred files), independent of later migrations.
+function packageSnapshot(pack) {
+  if (!pack.tree) {
+    pack.tree = mkdtempSync(join(tmpdir(), "braavo-package-"));
+    process.on("exit", () => rmSync(pack.tree, { recursive: true, force: true }));
+    const archive = spawnSync("git", ["-C", ROOT, "archive", pack.candidate, MIGRATIONS], { maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(archive.status, 0, archive.stderr.toString());
+    assert.equal(spawnSync("tar", ["-xf", "-", "-C", pack.tree], { input: archive.stdout }).status, 0);
+  }
+  return pack.tree;
+}
+function writePackageDelta(pack, input, paths = pack.paths) {
+  writeTenantsPolicyDelta(input, paths, { previous: pack.previous });
+}
+function buildPackageInput(h, pack) {
+  const input = join(h.root, "package-input");
+  cpSync(packageSnapshot(pack), input, { recursive: true });
+  writePackageDelta(pack, input);
   return input;
 }
-function writeV0212Delta(input, paths = V0212_PATHS) {
-  writeTenantsPolicyDelta(input, paths, { previous: V0212_PREVIOUS });
-}
-function runV0212Guard(h, input, { remote = false, previous = V0212_PREVIOUS } = {}) {
+function runPackageGuard(h, input, previous, remote = false) {
   return runTenantsPolicyGuard(h, input, remote ? { previous: "", remote: previous } : { previous });
 }
 function writeExtra(input, sql = "ALTER TABLE tenants ADD COLUMN extra TEXT;\n") {
   mkdirSync(dirname(join(input, TENANTS_POLICY_EXTRA)));
   writeFileSync(join(input, TENANTS_POLICY_EXTRA), sql);
 }
-
-test("v0.2.11 package: every entry names one migration and its exact content", () => {
-  assert.equal(V0212_ENTRIES.length, V0212_COUNT);
-  assert.equal(new Set(V0212_PATHS).size, V0212_COUNT);
-  assert.deepEqual(V0212_PATHS, [...V0212_PATHS].sort());
-  for (const [hash, path, ...rest] of V0212_ENTRIES) {
-    assert.equal(rest.length, 0);
-    assert.match(path, /^packages\/db\/prisma\/migrations\/\d{14}_[a-z0-9_]+\/migration\.sql$/);
-    assert.equal(sha256File(join(ROOT, path)), hash, path);
-  }
-  const tree = spawnSync("git", ["-C", ROOT, "ls-tree", "-r", "--name-only", V0212_CANDIDATE, "packages/db/prisma/migrations"],
-    { encoding: "utf8" }).stdout.split("\n").filter((path) => path.endsWith("/migration.sql"));
-  assert.equal(tree.length, V0212_CANDIDATE_MIGRATIONS);
-});
-for (const remote of [false, true]) {
-  test(`v0.2.11 package: the exact reviewed package passes ${remote ? "remote" : "local"} admission`, () => withHarness((h) => {
-    const result = runV0212Guard(h, buildV0212Input(h), { remote });
-    assert.equal(result.status, 0, result.stderr);
-  }));
-}
-for (const previous of ["9".repeat(40), "xyz", V023_PREVIOUS]) {
-  test(`v0.2.11 package: refused against another live release (${previous.slice(0, 7)})`, () => withHarness((h) => {
-    const input = buildV0212Input(h);
-    sealTenantsPolicyDelta(input, { previous });
-    assert.equal(runV0212Guard(h, input, { previous }).status, 68);
-    assert.equal(runV0212Guard(h, input, { previous, remote: true }).status, 68);
-  }));
-}
 const swap = ([a, b, ...rest]) => [b, a, ...rest];
-for (const [name, mutate] of [
-  ["a candidate mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, candidate: "2".repeat(40) })],
-  ["an api digest mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, api: UI })],
-  ["a ui digest mismatch", (input) => sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS, ui: API })],
-  ["one appended byte in the first SQL", (input) => writeFileSync(join(input, V0212_PATHS[0]), "\n", { flag: "a" })],
-  ["one appended byte in the last SQL", (input) => writeFileSync(join(input, V0212_PATHS.at(-1)), "\n", { flag: "a" })],
-  ["a resealed replacement SQL", (input) => {
-    writeFileSync(join(input, V0212_PATHS[5]), "DELETE FROM tenants;\n");
-    writeV0212Delta(input);
-  }],
-  ["a resealed replacement the generic rule would admit", (input) => {
-    writeFileSync(join(input, V0212_PATHS[5]), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
-    writeV0212Delta(input);
-  }],
-  ["an extra SQL outside the manifest", (input) => writeExtra(input)],
-  ["an extra SQL inside the manifest", (input) => {
-    writeExtra(input);
-    writeV0212Delta(input, [...V0212_PATHS, TENANTS_POLICY_EXTRA]);
-  }],
-  ["a delta without its last file", (input) => writeV0212Delta(input, V0212_PATHS.slice(0, -1))],
-  ["a delta without the tenants policy", (input) => writeV0212Delta(input, V0212_PATHS.filter((path) => path !== TENANTS_POLICY_PATH))],
-  ["one package file on its own", (input) => writeV0212Delta(input, [V0212_PATHS.at(-1)])],
-  ["a reviewed SQL missing on disk", (input) => rmSync(join(input, V0212_PATHS[7]))],
-  ["a swapped order", (input) => writeV0212Delta(input, swap(V0212_PATHS))],
-  ["a package path only in the discovery list", (input) => {
-    writeExtra(input);
-    writeV0212Delta(input, [TENANTS_POLICY_EXTRA]);
-    writeFileSync(join(input, "migration-delta.name-status"), `A\t${V0212_PATHS[3]}\n`);
-    sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS });
-  }],
-  ["files arriving as modifications", (input) => {
-    writeFileSync(join(input, "migration-delta.name-status"), V0212_PATHS.map((path) => `M\t${path}\n`).join(""));
-    sealTenantsPolicyDelta(input, { previous: V0212_PREVIOUS });
-  }],
-  ["drift in an older SQL", (input) => writeFileSync(join(input, REVIEWED_ENUM_MIGRATION), "\n", { flag: "a" })],
-  ["a symlinked SQL", (input) => {
-    rmSync(join(input, V0212_PATHS[3])); symlinkSync(join(ROOT, V0212_PATHS[3]), join(input, V0212_PATHS[3]));
-  }],
-  ["a stale seal", (input) => {
-    const file = join(input, "migration-delta.meta");
-    writeFileSync(file, readFileSync(file, "utf8").replace("deltaSha256=", "deltaSha256=0"));
-  }],
-]) test(`v0.2.11 package: refuses ${name}`, () => withHarness((h) => {
-  const input = buildV0212Input(h); mutate(input);
-  const result = runV0212Guard(h, input);
+
+for (const pack of [AFTER_V0211, AFTER_V0213]) {
+  const { name: label, paths, previous: live } = pack;
+  const writeDelta = (input, list) => writePackageDelta(pack, input, list);
+  const seal = (input, options) => sealTenantsPolicyDelta(input, { previous: live, ...options });
+
+  test(`${label}: every entry names one migration and its exact content`, () => {
+    assert.equal(pack.entries.length, pack.count);
+    assert.equal(new Set(paths).size, pack.count);
+    assert.deepEqual(paths, [...paths].sort());
+    for (const [hash, path, ...rest] of pack.entries) {
+      assert.equal(rest.length, 0);
+      assert.match(path, /^packages\/db\/prisma\/migrations\/\d{14}_[a-z0-9_]+\/migration\.sql$/);
+      assert.equal(sha256File(join(ROOT, path)), hash, path);
+    }
+    const tree = spawnSync("git", ["-C", ROOT, "ls-tree", "-r", "--name-only", pack.candidate, MIGRATIONS],
+      { encoding: "utf8" }).stdout.split("\n").filter((path) => path.endsWith("/migration.sql"));
+    assert.equal(tree.length, pack.candidateMigrations);
+  });
+  test(`${label}: the list is what git finds between the release and the reviewed candidate`, () => {
+    const diff = spawnSync("git", ["-C", ROOT, "diff", "--name-status", live, pack.candidate, "--", MIGRATIONS], { encoding: "utf8" });
+    assert.equal(diff.status, 0, diff.stderr);
+    assert.equal(diff.stdout, paths.map((path) => `A\t${path}\n`).join(""));
+  });
+  for (const remote of [false, true]) {
+    test(`${label}: the exact reviewed package passes ${remote ? "remote" : "local"} admission`, () => withHarness((h) => {
+      const result = runPackageGuard(h, buildPackageInput(h, pack), live, remote);
+      assert.equal(result.status, 0, result.stderr);
+    }));
+  }
+  for (const previous of ["9".repeat(40), "xyz", V023_PREVIOUS, pack === AFTER_V0213 ? AFTER_V0211.previous : V0213]) {
+    test(`${label}: refused against another live release (${previous.slice(0, 7)})`, () => withHarness((h) => {
+      const input = buildPackageInput(h, pack);
+      seal(input, { previous });
+      assert.equal(runPackageGuard(h, input, previous).status, 68);
+      assert.equal(runPackageGuard(h, input, previous, true).status, 68);
+    }));
+  }
+  for (const [name, mutate] of [
+    ["a candidate mismatch", (input) => seal(input, { candidate: "2".repeat(40) })],
+    ["an api digest mismatch", (input) => seal(input, { api: UI })],
+    ["a ui digest mismatch", (input) => seal(input, { ui: API })],
+    ["one appended byte in the first SQL", (input) => writeFileSync(join(input, paths[0]), "\n", { flag: "a" })],
+    ["one appended byte in the last SQL", (input) => writeFileSync(join(input, paths.at(-1)), "\n", { flag: "a" })],
+    ["a resealed replacement SQL", (input) => {
+      writeFileSync(join(input, paths[5]), "DELETE FROM tenants;\n");
+      writeDelta(input);
+    }],
+    ["a resealed replacement the generic rule would admit", (input) => {
+      writeFileSync(join(input, paths[5]), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+      writeDelta(input);
+    }],
+    ["an extra SQL outside the manifest", (input) => writeExtra(input)],
+    ["an extra SQL inside the manifest", (input) => {
+      writeExtra(input);
+      writeDelta(input, [...paths, TENANTS_POLICY_EXTRA]);
+    }],
+    ["a delta without its last file", (input) => writeDelta(input, paths.slice(0, -1))],
+    ["a delta without its first file", (input) => writeDelta(input, paths.slice(1))],
+    ["one package file on its own", (input) => writeDelta(input, [paths.at(-1)])],
+    ["a reviewed SQL missing on disk", (input) => rmSync(join(input, paths[7]))],
+    ["a swapped order", (input) => writeDelta(input, swap(paths))],
+    ["a package path only in the discovery list", (input) => {
+      writeExtra(input);
+      writeDelta(input, [TENANTS_POLICY_EXTRA]);
+      writeFileSync(join(input, "migration-delta.name-status"), `A\t${paths[3]}\n`);
+      seal(input);
+    }],
+    ["a package path only in the hash list", (input) => {
+      writeExtra(input);
+      writeFileSync(join(input, paths[3]), "ALTER TABLE tenants ADD COLUMN extra TEXT;\n");
+      writeDelta(input, [paths[3]]);
+      writeFileSync(join(input, "migration-delta.name-status"), `A\t${TENANTS_POLICY_EXTRA}\n`);
+      seal(input);
+    }],
+    ["a hash list that names other bytes", (input) => {
+      const file = join(input, "migration-delta.sha256"), list = readFileSync(file, "utf8");
+      writeFileSync(file, `${"0".repeat(64)}${list.slice(64)}`);
+      seal(input);
+    }],
+    ["files arriving as modifications", (input) => {
+      writeFileSync(join(input, "migration-delta.name-status"), paths.map((path) => `M\t${path}\n`).join(""));
+      seal(input);
+    }],
+    ["drift in an older SQL", (input) => writeFileSync(join(input, REVIEWED_ENUM_MIGRATION), "\n", { flag: "a" })],
+    ["a symlinked SQL", (input) => {
+      rmSync(join(input, paths[3])); symlinkSync(join(ROOT, paths[3]), join(input, paths[3]));
+    }],
+    ["a symlinked extra folder", (input) => symlinkSync(tmpdir(), dirname(join(input, TENANTS_POLICY_EXTRA)))],
+    ["a stale seal", (input) => {
+      const file = join(input, "migration-delta.meta");
+      writeFileSync(file, readFileSync(file, "utf8").replace("deltaSha256=", "deltaSha256=0"));
+    }],
+  ]) test(`${label}: refuses ${name}`, () => withHarness((h) => {
+    const input = buildPackageInput(h, pack); mutate(input);
+    const result = runPackageGuard(h, input, live);
+    assert.equal(result.status, 68, result.stderr);
+    assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  }));
+}
+
+test("v0.2.13 package: a release without a migration still follows v0.2.13", () => withHarness((h) => {
+  const input = buildPackageInput(h, AFTER_V0213);
+  writePackageDelta(AFTER_V0213, input, []);
+  assert.equal(runPackageGuard(h, input, V0213).status, 0);
+}));
+
+// ---- the v0.2.13 package on the server: only into the database it was rehearsed for ----
+const PACKAGE_NAMES = AFTER_V0213.paths.map((path) => path.split("/").at(-2));
+function olderNames() {
+  return readdirSync(join(packageSnapshot(AFTER_V0213), MIGRATIONS), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !PACKAGE_NAMES.includes(entry.name)).map((entry) => entry.name);
+}
+// Stages the real package as the server receives it; `applied` is what the database says is in it.
+function preparePackageDeploy(h, applied) {
+  const incoming = join(h.appRoot, "incoming", `${RELEASE}.${process.pid}`);
+  cpSync(packageSnapshot(AFTER_V0213), incoming, { recursive: true });
+  mkdirSync(join(incoming, "ENV"));
+  cpSync(join(ROOT, "ENV/compose.prod.yaml"), join(incoming, "ENV/compose.prod.yaml"));
+  writePackageDelta(AFTER_V0213, incoming);
+  const files = spawnSync("find", [".", "-type", "f"], { cwd: incoming, encoding: "utf8" }).stdout.trim().split("\n").map((file) => file.slice(2)).sort();
+  writeFileSync(join(incoming, "release-inputs.sha256"), files.map((file) => `${sha256File(join(incoming, file))}  ${file}\n`).join(""));
+  writeFileSync(join(h.appRoot, "releases/previous-good.json"), JSON.stringify({
+    release: V0213, previousRelease: AFTER_V0211.previous, tuple: "previous-tuple", api: PREVIOUS_API, ui: PREVIOUS_UI,
+    migrationDeltaSha256: "e".repeat(64), result: "success",
+  }) + "\n");
+  seedComposeIdentity(h, { release: V0213 });
+  writeApplied(h, applied);
+  return incoming;
+}
+function writeApplied(h, applied) {
+  if (applied) writeFileSync(join(h.state, "applied-migrations"), applied.map((name) => `${name}\n`).join(""));
+}
+function runPackageDeploy(h, incoming, overrides = {}) {
+  const result = spawnSync("bash", [SCRIPT, "--remote", RELEASE, API, UI, h.appRoot, incoming], {
+    cwd: ROOT, encoding: "utf8", env: remoteEnvironment(h, { PREVIOUS_RELEASE_COMMIT: V0213, ...overrides }),
+  });
+  assertNoExternalNetwork(h);
+  return { ...result, calls: readFileSync(h.log, "utf8") };
+}
+
+test("v0.2.13 package: all its migrations sort after every older one, so a half-done database is a plain beginning", () => {
+  const older = olderNames();
+  assert.equal(older.length, AFTER_V0213.candidateMigrations - AFTER_V0213.count);
+  assert.ok(older.every((name) => name < PACKAGE_NAMES[0]));
+});
+for (const [name, already] of [["at v0.2.13", 0], ["with the first files already in (second try)", 7], ["with every file in", AFTER_V0213.count]]) {
+  test(`v0.2.13 package: a database ${name} gets the migration, after the dump`, () => withHarness((h) => {
+    const result = runPackageDeploy(h, preparePackageDeploy(h, [...PACKAGE_NAMES.slice(0, already), ...olderNames()]));
+    assert.equal(result.status, 0, result.stderr);
+    const [read, dump, migrate] = ["exec -T postgres timeout 30 psql", "pg_dump --no-owner", "run --rm --no-deps api"].map((call) => result.calls.indexOf(call));
+    assert.ok(read >= 0 && dump > read && migrate > dump);
+    assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "1");
+    assert.equal(readCurrentTransition(h), "COMMIT_RELEASE:success");
+  }));
+}
+for (const [name, reason, applied, overrides] of [
+  ["without one older migration", "database-state", () => olderNames().slice(1)],
+  ["without one older migration but with files of the package", "database-state", () => [...olderNames().slice(1), ...PACKAGE_NAMES.slice(0, 7)]],
+  ["with a migration nobody reviewed", "database-state", () => [...olderNames(), "20991231000000_extra"]],
+  ["with a gap in the package", "database-state", () => [...olderNames(), PACKAGE_NAMES[0], PACKAGE_NAMES[2]]],
+  ["with the whole package and one more", "database-state", () => [...olderNames(), ...PACKAGE_NAMES, "20991231000000_extra"]],
+  ["that is empty", "database-state", () => []],
+  ["with an index that a stopped build left invalid", "invalid-index", () => [...olderNames(), ...PACKAGE_NAMES.slice(0, 7), "!invalid-index"]],
+  ["that cannot be read", "database-read", () => null],
+  ["that stops answering", "database-read", () => olderNames(), { FAIL_PRIMITIVE: "psql-timeout" }],
+]) test(`v0.2.13 package: a database ${name} is refused before the dump and any change`, () => withHarness((h) => {
+  const result = runPackageDeploy(h, preparePackageDeploy(h, applied()), overrides);
   assert.equal(result.status, 68, result.stderr);
+  assert.match(result.stdout, new RegExp(`^reviewed package: refused reason=${reason}$`, "m"));
+  assert.doesNotMatch(result.stdout + result.stderr, /20991231000000_extra|postgresql:/);
+  assert.doesNotMatch(result.calls, /pg_dump/);
   assert.equal(readFileSync(join(h.state, "migrate-count"), "utf8"), "0");
+  assert.equal(readFileSync(join(h.state, "cutover-count"), "utf8"), "0");
+  assert.equal(readCurrentTransition(h), "MIGRATE_CANDIDATE:rejected");
+  assert.equal(readCurrentRecord(h).migration, "database-not-expected");
+}));
+test("v0.2.13 package: after a refusal the same release runs once the database is the expected one", () => withHarness((h) => {
+  const incoming = preparePackageDeploy(h, olderNames().slice(1));
+  const again = `${incoming}1`;
+  cpSync(incoming, again, { recursive: true });
+  assert.equal(runPackageDeploy(h, incoming).status, 68);
+  writeApplied(h, olderNames());
+  const result = runPackageDeploy(h, again);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readCurrentTransition(h), "COMMIT_RELEASE:success");
+}));
+test("the database is only asked for its migrations when the release carries the v0.2.13 package", () => withHarness((h) => {
+  const result = runRemote(h);
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.calls, /psql/);
 }));
 
 // ---- K-88 exit-code coverage (test only; the script is unchanged) ----

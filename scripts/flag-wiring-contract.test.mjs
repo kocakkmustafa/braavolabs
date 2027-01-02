@@ -46,6 +46,7 @@ const API_FLAGS = [
   "AGENT_QUOTA_ENABLED",
   "APPROVAL_EXPIRY_NOTIFICATIONS",
   "APPROVAL_FRAMES",
+  "APPROVAL_SESSION_STAMP",
   "APPROVALS_WAIT",
   "BENCH_TENANT_EVAL",
   "BUDGET_ALERT_DELIVERY",
@@ -71,6 +72,7 @@ const API_FLAGS = [
   "EXTERNAL_RETRY_STOP",
   "EXTERNAL_TARGET_LIST",
   "FREE_CONNECTOR_MARK",
+  "FULL_DATA_EXPORT",
   "GENERATION_CALLER_IDENTITY",
   "GOVERNANCE_SCOPE_STOP",
   "JOB_ALERTS_ENABLED",
@@ -82,8 +84,11 @@ const API_FLAGS = [
   "MCP_TOOL_PREFERENCES",
   "MEDIA_CALLER_IDENTITY",
   "MEMBER_PROVIDER_KEYS",
+  "MEMORY_CAPTURE_ASK",
   "MEMORY_CONSENT",
   "MEMORY_EDIT_RECOVERY",
+  "MEMORY_IN_PROMPT",
+  "MEMORY_ROLE_LIMIT",
   "MEMORY_SAVED_EDIT",
   "MEMORY_SAVED_READ",
   "MILESTONE_EVIDENCE_GATE",
@@ -107,6 +112,7 @@ const API_FLAGS = [
   "RUN_COST_CONSENT",
   "HOSTED_USAGE_METER",
   "IAP_ACCOUNT_TOKEN_CHECK",
+  "NO_PAYMENT_GRACE",
   "RUN_EXECUTION_HOST",
   "RUN_LOOP_BUDGET",
   "RUN_RECEIPT_USAGE",
@@ -119,11 +125,13 @@ const API_FLAGS = [
   "SIGN_OUT_EVERYWHERE",
   "SECOND_STEP_SIGN_IN",
   "SKILL_INSTALL_AUTHORITY",
+  "SKILL_INSTALL_APPROVAL_CLEANUP", // deletes rows once it is on
   "SKILL_STORE",
   "SPEND_CAP_LOCAL_FALLBACK",
   "SLACK_CUSTOMER_OAUTH",
   "TEAM_APPROVAL_DEFAULTS",
   "TEAM_SEATS",
+  "TEAM_SKILLS",
   "TELEGRAM_CHANNEL",
   "TENANT_REPOS_ENABLED",
   "WATCH_APPROVALS",
@@ -131,6 +139,7 @@ const API_FLAGS = [
   "WATCH_REPLY",
   "COMPUTER_TARGET",
   "ARTIFACT_REVIEW",
+  "ARTIFACT_REVIEW_WORDS",
   "WORK_SESSIONS",
 ];
 // Flags the optional run worker reads as well: same name, same value as the api.
@@ -169,6 +178,7 @@ const WORKER_FLAGS = [
   "MCP_SPEND_PARITY",
   "MCP_TOOL_PREFERENCES",
   "MEMBER_PROVIDER_KEYS",
+  "MEMORY_IN_PROMPT", // a step gets the note where it runs: in the worker, or in the api without one
   "MILESTONE_EVIDENCE_GATE",
   "MAKE_RUN_AUTHORITY",
   "N8N_RUN_AUTHORITY",
@@ -191,6 +201,7 @@ const WORKER_FLAGS = [
   "SECOND_MODEL_READ", // the reading happens where the step runs
   "SPEND_CAP_LOCAL_FALLBACK", // the limit is met where the step runs
   "TEAM_APPROVAL_DEFAULTS",
+  "NO_PAYMENT_GRACE", // the limits of a plan are asked in the worker too
   "TEAM_SEATS", // which purchases give Team is asked in the worker too (EK4-04)
   "WATCH_DECISIONS",
   "WATCH_REPLY",
@@ -226,12 +237,7 @@ const COMPANIONS = {
 // the others need their own decision before they may reach production.
 const NOT_PASSED = [
   "TEAM_MODEL_POLICIES",
-  "APPROVAL_SESSION_STAMP",
-  "FULL_DATA_EXPORT",
-  "MEMORY_CAPTURE_ASK",
-  "MEMORY_IN_PROMPT",
-  "MEMORY_ROLE_LIMIT",
-  "TEAM_SKILLS",
+  "WEB_CHECKOUT", // no plan is sold on the web; compose passes it when that is decided, and then the name moves into API_FLAGS
   "OUTBOUND_EMAIL_ENABLED",
   "OUTREACH_SEQUENCES_ENABLED",
   "VOICE_AGENT_ENABLED",
@@ -240,8 +246,6 @@ const NOT_PASSED = [
   "EXTERNAL_ALLOW_INSECURE_HTTP",
   // No route mounts its code yet; whoever mounts it moves the name into API_FLAGS.
   "GUEST_APPROVAL",
-  // Deletes rows once it is on; compose passes it when that is decided, and then the name moves into API_FLAGS.
-  "SKILL_INSTALL_APPROVAL_CLEANUP",
 ];
 
 // Named in .env.example, not passed by compose and no switch of NOT_PASSED: the reason of each.

@@ -9,13 +9,13 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 async function setup(offered = true) {
-  const here = { now: true };
+  const here = { now: true, /** Something beside the editor is open. */ stays: false };
   const list = vi.fn().mockResolvedValue([parent]);
   const edit = vi.fn<EditPort["edit"]>().mockResolvedValue(proposal);
   const preview = vi.fn<EditPort["preview"]>().mockResolvedValue(proof);
   const decide = vi.fn<EditPort["decide"]>().mockResolvedValue({ version: proof.version, id: proof.item.id, status: "APPROVED" });
   let view: SavedView = { state: "loading" };
-  const reader = savedReader(companyId, { list, detail: async () => parent, ...(offered ? { edits: { edit, preview, decide } } : {}) }, () => here.now, next => { view = next; });
+  const reader = savedReader(companyId, { list, detail: async () => parent, ...(offered ? { edits: { edit, preview, decide } } : {}) }, () => here.now, next => { view = next; }, () => here.stays);
   await reader.list();
   await reader.open(view, parent.id);
   const stage = <K extends Parameters<typeof stageOf>[1]>(name: K) => stageOf(view, name);
@@ -188,4 +188,33 @@ it("ignores the answer to a correction once the person has left", async () => {
   const left = h.view();
   await tick();
   expect(h.view()).toBe(left);
+});
+
+it("ends the editor only, and keeps the entry, when time runs out or a step is refused beside something open", async () => {
+  const ways: [string, string, (h: Awaited<ReturnType<typeof setup>>) => Promise<unknown>][] = [
+    ["the review ran out", "changed", async h => { await h.review(); h.here.stays = true; await vi.advanceTimersByTimeAsync(1000); }],
+    ["the second press ran out", "changed", async h => { (await h.review()).choose("APPROVE"); h.here.stays = true; await vi.advanceTimersByTimeAsync(1000); }],
+    ["the proposal ran out", "changed", async h => { h.stage("draft").propose("New text"); h.here.stays = true; await vi.advanceTimersByTimeAsync(300_000); }],
+    ["the proposal was refused", "editPending", async h => { h.here.stays = true; h.edit.mockRejectedValueOnce({ status: 409, code: "MEMORY_EDIT_PENDING" }); h.propose(); await tick(); }],
+    ["the review was refused", "failed", async h => { const p = await h.pending(); h.here.stays = true; h.preview.mockRejectedValueOnce({ status: 500 }); p.review(); await tick(); }],
+  ];
+  for (const [name, failure, end] of ways) {
+    const h = await setup();
+    await end(h);
+    expect(h.view(), name).toEqual({ state: "detail", entry: parent, outcome: { failure } });
+    expect(h.list, name).toHaveBeenCalledOnce();
+    expect(h.decide, name).not.toHaveBeenCalled();
+    // The way back reads the list again.
+    await h.reader.list(h.view());
+    expect(h.view(), name).toEqual({ state: "list", rows: [parent] });
+  }
+});
+
+it("leaves the entry after a decision, whatever is open beside it", async () => {
+  const h = await setup();
+  (await h.review()).choose("APPROVE");
+  h.here.stays = true;
+  h.stage("confirm").confirm();
+  await tick();
+  expect(h.view()).toEqual({ state: "list", rows: [parent], outcome: { done: "APPROVE" } });
 });

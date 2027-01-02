@@ -10,6 +10,8 @@ import jwt from "jsonwebtoken";
 import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant, type Seed } from "./db-harness";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 
+const woken = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/lock-wake", async (orig) => ({ ...await orig<object>(), wakeAfterClose: woken }));
 bindEnvToTestDb();
 const add = vi.hoisted(() => vi.fn(async () => ({ id: "job" })));
 vi.mock("../../lib/queue", () => ({
@@ -132,8 +134,10 @@ vi.mock("../../lib/runEvents", () => ({ publishRunEvent: vi.fn(async () => undef
         fromProvider: "ANTHROPIC", fromModel: "m" } });
       const offer = await db.approval.create({ data: { tenantId: seed.tenantId, runId: failed.id, type: "HANDOFF", status: "PENDING", description: "Go on elsewhere",
         openEnded: waits, metadata: { handoffId: ledger.id, suggestedProvider: "OPENAI" } } });
+      woken.mockClear();
       expect((await post(`/runs/${failed.id}/retry`, {})).status).toBe(200);
       expect((await db.approval.findUniqueOrThrow({ where: { id: offer.id } })).status).toBe(waits ? "REJECTED" : "PENDING");
+      expect(woken.mock.calls).toEqual(waits ? [[seed.tenantId]] : []);
       expect((await db.handoffLedger.findUniqueOrThrow({ where: { id: ledger.id } })).status).toBe(waits ? "CANCELLED" : "OPEN");
       if (!waits) continue;
       await db.run.update({ where: { id: failed.id }, data: { status: "FAILED", state: "FAILED" } });

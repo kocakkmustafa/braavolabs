@@ -266,7 +266,7 @@ export default function TermsPage() {
               ] as Array<{ heading: string; links: [string, string][] }>
             ).map(({ heading, links }) => (
               <div key={heading}>
-                <h5 className="bv-micro mb-3">{heading}</h5>
+                <h5 aria-level={2} className="bv-micro mb-3">{heading}</h5>
                 <div className="flex flex-col gap-2">
                   {links.map(([label, href]) => (
                     <a

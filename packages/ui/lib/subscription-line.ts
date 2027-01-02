@@ -24,6 +24,12 @@ export interface EntitlementView {
   provider: string | null;
   expiresAt: string | null;
   autoRenew: boolean | null;
+  /** "in_grace_period": the plan goes on while the payment is tried again. Older servers do not send it. */
+  status?: string | null;
+  /** The store may still collect a payment, so no second plan is sold. Also set before the store has reported anything. */
+  paymentRetry?: string | null;
+  /** The store that reported a failed payment of a plan that is off now; absent = none did. */
+  paymentFailed?: string | null;
 }
 
 export interface SubscriptionLine {
@@ -102,6 +108,35 @@ export function subscriptionLine(input: {
     return { kind: stripe.cancelAtPeriodEnd ? "ends" : "renews", date: entitlement.expiresAt!, source };
   }
   return null;
+}
+
+export interface PaymentNotice {
+  /** Where the plan was bought; null = say nothing about it. */
+  source: SubscriptionSource | null;
+  /** True only when the plan is known to be off now: it comes back with the payment. */
+  planOff: boolean;
+}
+
+/**
+ * The last payment failed and may still go through, as the phone reads the same two records (`readPlanSale`). A plan that
+ * is granted now speaks for itself; an unpaid web subscription beside a plan from a store is not its payment.
+ */
+export function paymentNotice(input: {
+  stripe: StripeSubscriptionView | null | undefined;
+  entitlement: EntitlementView | null | undefined;
+  planNone: boolean;
+}): PaymentNotice | null {
+  const { stripe, entitlement, planNone } = input;
+  const stripeOwes = stripe?.status === "past_due" || stripe?.status === "unpaid";
+  if (entitlement?.effectiveTier) {
+    const source = knownSource(entitlement.provider);
+    return entitlement.status === "in_grace_period" || (source === "stripe" && stripeOwes) ? { source, planOff: false } : null;
+  }
+  // Without the ledger it is unknown which source grants the plan, so nothing is said about a payment either.
+  if (!entitlement) return null;
+  if (stripeOwes) return { source: "stripe", planOff: planNone };
+  const store = knownSource(entitlement.paymentFailed);
+  return store && store !== "stripe" ? { source: store, planOff: planNone } : null;
 }
 
 /** "Renews Dec 25, 2026 · via App Store". `t` is next-intl's root translator; the keys live under app.billing. */

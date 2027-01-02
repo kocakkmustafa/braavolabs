@@ -21,6 +21,7 @@ vi.mock("@ai-company-os/integrations", async (original) => ({
   ...await original<typeof import("@ai-company-os/integrations")>(), 
   askSubscription: async (_config: unknown, ids: object) => { stripe.asked.push(ids); if (stripe.refused) throw new Error("not allowed"); return stripe.answer; },
   createCustomer: async () => `cus_${randomUUID()}`,
+  createCustomerPortalSession: async (_config: unknown, customer: string) => `https://portal.example.invalid/${customer}`,
   createCheckoutSession: async () => { stripe.checkouts += 1; return "https://checkout.example.invalid"; },
 }));
 vi.mock("../../modules/billing/iap/jws", async (original) => ({
@@ -97,7 +98,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     await new Promise<void>((done) => { server = app.listen(0, "127.0.0.1", () => done()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }, 120_000);
-  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, refused: false, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
+  beforeEach(() => { Object.assign(stripe, { answer: { state: "none" }, refused: false, checkouts: 0, asked: [] }); apple.clear(); vi.stubEnv("TEAM_SEATS", ""); vi.stubEnv("IAP_ACCOUNT_TOKEN_CHECK", ""); vi.stubEnv("NO_PAYMENT_GRACE", ""); env.GOOGLE_PURCHASE_LINEAGE_ENABLED = false; });
   afterAll(async () => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -137,6 +138,7 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     };
     return { tenantId, userId, call, bought, review, said };
   }
+  beforeEach(() => { vi.stubEnv("WEB_CHECKOUT", "true"); }); // these tests are about the sale itself
   const nothing = { effectiveTier: null, hasManualReview: false };
 
   it("a workspace without a plan hears nothing new", async () => {
@@ -164,6 +166,50 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect(await (await workspace()).said()).toEqual(nothing);
   });
 
+  it.each([
+    ["the App Store", 1, {}, { paymentRetry: "apple" }],
+    // Google moves the end forward while it tries again.
+    ["Google", -5, { provider: "google" }, { paymentRetry: "google" }],
+    ["a store that will not charge again", 1, { autoRenew: false }, {}],
+  ])("in the grace of %s, with and without NO_PAYMENT_GRACE", async (_what, ended, more, extra) => {
+    const w = await workspace();
+    const row = await w.bought("in_grace_period", ended, more);
+    const buy = async () => (await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status;
+    expect(await w.said()).toEqual({ ...nothing, unrecordedPlan: true });
+    expect(await buy()).toBe(409);
+    vi.stubEnv("NO_PAYMENT_GRACE", "true");
+    expect(await w.said()).toEqual({ ...nothing, ...extra });
+    expect(await buy()).toBe("paymentRetry" in extra ? 409 : 200);
+    const { storeHoldEndsAt } = (await w.call("GET", "/billing/iap/entitlement")).body;
+    expect(storeHoldEndsAt).toBe("paymentRetry" in extra ? new Date(row.expiresAt.getTime() + 60 * DAY).toISOString() : undefined);
+    if (!("paymentRetry" in extra) || row.provider !== "apple") return;
+    // Apple's own answer that it is over frees the way.
+    apple.set(row.originalTransactionId, { status: 2, autoRenew: false });
+    expect(await w.said()).toEqual(nothing);
+  });
+
+  it.each([
+    ["the App Store reported an end that still renews", "expired", 3, {}, false, "apple", "apple"],
+    ["the same at Google", "expired", 3, { provider: "google" }, false, "google", "google"],
+    ["an App Store purchase just past its end, no notice yet", "active", 1, {}, false, "apple", undefined],
+    ["a Google purchase just past its end, no notice yet", "active", 1, { provider: "google" }, false, "google", undefined],
+    ["the grace of a store, with NO_PAYMENT_GRACE", "in_grace_period", 1, {}, true, "apple", "apple"],
+    ["a cancelled plan that ended", "expired", 3, { autoRenew: false }, false, undefined, undefined],
+  ])("a payment is reported as failed only when the store said so: %s", async (_what, status, ended, more, noGrace, retry, failed) => {
+    if (noGrace) vi.stubEnv("NO_PAYMENT_GRACE", "true");
+    const w = await workspace();
+    await w.bought(status, ended, more);
+    const { body } = await w.call("GET", "/billing/iap/entitlement");
+    expect({ paymentRetry: body.paymentRetry, paymentFailed: body.paymentFailed }).toEqual({ paymentRetry: retry, paymentFailed: failed });
+  });
+
+  it("a reported failure is named although another purchase only waits for its notice", async () => {
+    const w = await workspace();
+    await w.bought("active", 1);
+    await w.bought("expired", 3, { provider: "google" });
+    expect((await w.call("GET", "/billing/iap/entitlement")).body.paymentFailed).toBe("google");
+  });
+
   it("an old plan stands in the way until the purchases it came from are over", async () => {
     const old = { plan: "MANUAL_REVIEW", legacyPlan: "BUSINESS" } as const;
     expect(await (await workspace(old)).said()).toEqual({ ...nothing, unrecordedPlan: true });
@@ -173,6 +219,26 @@ describe.skipIf(!hasTestDb || !process.env.TEST_REDIS_URL)("before a plan is sol
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true });
     await w.bought("active", -5);
     expect(await w.said()).toEqual({ ...nothing, hasManualReview: true, manualReviewEnded: true, unrecordedPlan: true });
+  });
+
+  it("sells nothing on the web while WEB_CHECKOUT is off, and a web subscriber still reaches the customer portal", async () => {
+    const off = { status: 409, body: { code: "WEB_CHECKOUT_OFF", error: "Plans are not sold on the web. Subscriptions are available in the Braavolabs iOS app." } };
+    const w = await workspace();
+    for (const value of ["", "false"]) {
+      vi.stubEnv("WEB_CHECKOUT", value);
+      for (const plan of ["INDIVIDUAL", "TEAM"]) expect(await w.call("POST", "/billing/checkout", { plan })).toMatchObject(off);
+    }
+    expect([stripe.checkouts, stripe.asked]).toEqual([0, []]);
+    expect(await db.tenant.findUnique({ where: { id: w.tenantId }, select: { stripeCustomerId: true } })).toEqual({ stripeCustomerId: null });
+    expect(await db.activityLog.count({ where: { tenantId: w.tenantId } })).toBe(0);
+
+    const customer = `cus_${randomUUID()}`;
+    const payer = await workspace({ stripeCustomerId: customer });
+    expect(await payer.call("POST", "/billing/portal")).toMatchObject({ status: 200, body: { url: `https://portal.example.invalid/${customer}` } });
+
+    vi.stubEnv("WEB_CHECKOUT", "true");
+    expect((await w.call("POST", "/billing/checkout", { plan: "INDIVIDUAL" })).status).toBe(200);
+    expect(stripe.checkouts).toBe(1);
   });
 
   it("a web subscription on record may be what the old plan is, until Stripe proves that it is over", async () => {

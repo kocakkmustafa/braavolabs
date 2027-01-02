@@ -114,7 +114,7 @@ export default function BlogPage() {
         >{uiText("m727eff92c28d")}</p>
       </header>
 
-      <div id="main-content" tabIndex={-1} className="max-w-5xl mx-auto px-6 md:px-10 pb-24">
+      <main id="main-content" tabIndex={-1} className="max-w-5xl mx-auto px-6 md:px-10 pb-24">
         {/* ── Featured post ── */}
         <Link
           href={`/blog/${FEATURED.slug}`}
@@ -345,7 +345,7 @@ export default function BlogPage() {
             </Link>
           ))}
         </div>
-      </div>
+      </main>
 
       {/* ── Footer ── */}
       <footer
@@ -383,7 +383,7 @@ export default function BlogPage() {
 
             {/* Product */}
             <div>
-              <h5
+              <h5 aria-level={2}
                 className="bv-micro mb-3"
                 style={{ color: "var(--color-outline)" }}
               >{uiText("m09d06a4f3a17")}</h5>
@@ -403,7 +403,7 @@ export default function BlogPage() {
 
             {/* Company */}
             <div>
-              <h5
+              <h5 aria-level={2}
                 className="bv-micro mb-3"
                 style={{ color: "var(--color-outline)" }}
               >{uiText("m621f739bb1af")}</h5>
@@ -426,7 +426,7 @@ export default function BlogPage() {
 
             {/* Legal */}
             <div>
-              <h5
+              <h5 aria-level={2}
                 className="bv-micro mb-3"
                 style={{ color: "var(--color-outline)" }}
               >{uiText("m2bc5accf38ff")}</h5>

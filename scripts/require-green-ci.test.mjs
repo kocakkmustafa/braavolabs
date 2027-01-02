@@ -19,8 +19,12 @@ const jobSteps = {
   Build: ["Build workspaces"],
   "Docker Build": ["Build Docker image", "Test Docker image starts"],
   "Boot Smoke": ["Build api image (cached)", "Boot api container + wait for /api/v1/health (from inside)"],
-  "DB Migration Check": ["Run migrations", "Validate schema"],
-  "E2E (Playwright)": ["Cross-tenant isolation matrix", "Run E2E"],
+  "Database (schema and owner)": ["Run migrations", "Validate schema", "DB-backed tests (CAS race, consumeGrant race, RLS, A/B write-skew)"],
+  "Database (restricted role)": ["Run migrations", "DB-backed tests as the restricted runtime role aicos_app", "Cross-tenant isolation matrix as the restricted runtime role aicos_app"],
+  "DB Migration Check": ["Verify database parts"],
+  "E2E part (1/2)": ["Cross-tenant isolation matrix", "Run E2E"],
+  "E2E part (2/2)": ["Run E2E"],
+  "E2E (Playwright)": ["Verify browser test parts"],
   "SBOM + checksums": ["Generate and verify release artifacts"],
   "Release contracts + brand motion": ["Release contract regressions", "Brand motion regressions"],
   "Post-merge workflow watchdog": ["Verify required sibling jobs"],
@@ -74,7 +78,7 @@ function fixture({ runs = [run], jobs = makeJobs(), detail, respond } = {}) {
 test("accepts exact completed main-push CI only after attempt-specific jobs and final readback", async () => {
   assert.deepEqual(REQUIRED_JOBS, jobSteps);
   const f = fixture();
-  assert.deepEqual(await requireGreenCi(f.options), { runId: 101, attempt: 1, sha, jobCount: 10 });
+  assert.deepEqual(await requireGreenCi(f.options), { runId: 101, attempt: 1, sha, jobCount: Object.keys(jobSteps).length });
   assert.ok(f.calls.some(({ url }) => url.pathname.endsWith("/runs/101/attempts/1/jobs")));
   assert.equal(f.calls.filter(({ url }) => url.pathname.endsWith("/runs/101")).length, 2);
   assert.equal(f.calls.filter(({ url }) => url.pathname.endsWith("/workflows/17/runs")).length, 2);
@@ -307,12 +311,16 @@ test("workflow contract gates both image writes and SSH, keeps triggers/pins/dig
   assert.match(deploy, /UI_IMAGE_REF=.*\/ui@\$\{ui_digest\}/);
 });
 
-test("all ten CI jobs are useful-step gated, contracts are hard pinned-Node jobs, watchdog observes nine siblings", () => {
+test("all CI jobs are useful-step gated, contracts are hard pinned-Node jobs, watchdog observes every sibling", () => {
   const ci = read(".github/workflows/ci.yml");
   const jobs = blocks(ci.slice(ci.indexOf("jobs:\n")));
-  assert.equal(Object.keys(jobs).length, 10);
+  // 13 job definitions, 14 check runs: "e2e" is a matrix of two halves.
+  assert.equal(Object.keys(jobs).length, 13);
+  assert.equal(Object.keys(jobSteps).length, 14);
+  const halves = (body) => body.includes("        part: [1, 2]\n") ? 2 : 1;
   for (const [name, steps] of Object.entries(jobSteps)) {
-    const body = Object.values(jobs).find((job) => job.includes(`name: ${name}\n`));
+    const template = name.replace(/\([12]\/2\)$/, "(${{ matrix.part }}/2)");
+    const body = Object.values(jobs).find((job) => job.includes(`name: ${template}\n`));
     assert.ok(body, `missing CI job ${name}`);
     for (const step of steps) assert.ok(body.includes(`- name: ${step}\n`), `missing ${name}/${step}`);
   }
@@ -328,15 +336,27 @@ test("all ten CI jobs are useful-step gated, contracts are hard pinned-Node jobs
   const watchdog = jobs["workflow-watchdog"];
   const needs = [...watchdog.matchAll(/^      - ([\w-]+)$/gm)].map((match) => match[1]);
   assert.deepEqual(needs.sort(), Object.keys(jobs).filter((key) => key !== "workflow-watchdog").sort());
-  assert.match(watchdog, /length == 9 and all\(\.value\.result == "success"\)/);
+  assert.match(watchdog, /length == 12 and all\(\.value\.result == "success"\)/);
   assert.match(watchdog, /if: always\(\) && github.event_name == 'push' && github.ref == 'refs\/heads\/main'/);
   let worstCaseMinutes = 0;
   for (const body of Object.values(jobs)) {
     assert.match(body, /runs-on: ubuntu-latest/);
     const timeout = Number(body.match(/^    timeout-minutes: (\d+)$/m)?.[1]);
     assert.ok(timeout > 0 && timeout <= 30);
-    worstCaseMinutes += timeout;
+    worstCaseMinutes += timeout * halves(body);
   }
   assert.ok(worstCaseMinutes <= 300);
+  // The two required names are gates over the split parts: a failed or skipped part must turn them red, never skip them.
+  for (const [gate, parts] of [["db-migration-check", ["db-owner", "db-role"]], ["e2e-result", ["e2e"]]]) {
+    assert.match(jobs[gate], /^    if: always\(\)$/m);
+    for (const part of parts) {
+      assert.match(jobs[gate], new RegExp(`needs\\.${part}\\.result`));
+      assert.doesNotMatch(jobs[part], /continue-on-error:|^    if:/m);
+    }
+    assert.match(jobs[gate], /test "\$\w+" = success/);
+  }
+  // Both halves of the browser tests run, and no half is left out.
+  assert.match(jobs.e2e, /run: pnpm exec playwright test --shard=\$\{\{ matrix\.part \}\}\/2\n/);
+  assert.match(jobs.e2e, /^      fail-fast: false\n      matrix:\n        part: \[1, 2\]$/m);
   for (const match of ci.matchAll(/retention-days: (\d+)/g)) assert.ok(Number(match[1]) <= 3);
 });

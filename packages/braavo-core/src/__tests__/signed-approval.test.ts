@@ -94,3 +94,40 @@ describe("signed exact-action decision v1", () => {
     }
   });
 });
+
+describe("signed rejection with words v2", () => {
+  const rejection = { ...decision, decision: "REJECTED", wordsDigest: "cd".repeat(32) } as const;
+  const wordsInput = input.replace(",1,", ",2,").replace('"APPROVED"]', '"REJECTED","' + "cd".repeat(32) + '"]');
+  const signed = { ...envelope, version: 2, payload: rejection, signature: signature(wordsInput) };
+
+  it("pins the signing bytes: version 2 and the digest as the last element", async () => {
+    expect(signedApproval.wordsSigningInput(Object.fromEntries(Object.entries(rejection).reverse()))).toBe(wordsInput);
+    const verified = await signedApproval.verifyWordsSignature(signed, rejection, publicKey, now);
+    expect(verified).toEqual(rejection);
+    expect(Object.isFrozen(verified)).toBe(true);
+  });
+
+  it.each(Object.keys(rejection))("requires the authoritative %s", async name => {
+    const field = name as keyof typeof rejection;
+    const value = rejection[field];
+    const altered = { ...rejection, [field]: field === "decision" ? "APPROVED" : typeof value === "number" ? value + 1 : value.slice(0, -1) + "0" } as typeof rejection;
+    expect(await signedApproval.verifyWordsSignature(signed, altered, publicKey, now)).toBeNull();
+    expect(await signedApproval.verifyWordsSignature({ ...signed, payload: altered }, altered, publicKey, now)).toBeNull();
+    expect(signedApproval.wordsSigningInput({ ...rejection, [field]: undefined })).toBeNull();
+  });
+
+  it("exists for a rejection only, and neither version passes as the other", async () => {
+    expect(signedApproval.wordsSigningInput({ ...rejection, decision: "APPROVED" })).toBeNull();
+    expect(signedApproval.wordsSigningInput({ ...rejection, wordsDigest: "CD".repeat(32) })).toBeNull();
+    expect(signedApproval.wordsSigningInput({ ...rejection, words: "free text" })).toBeNull();
+    expect(signedApproval.signingInput(rejection)).toBeNull();
+    const { wordsDigest: _, ...plain } = rejection;
+    const plainSigned = { ...envelope, payload: plain, signature: signature(input.replace("APPROVED", "REJECTED")) };
+    expect(await signedApproval.verifySignature(plainSigned, plain, publicKey, now)).toEqual(plain);
+    for (const value of [signed, { ...signed, version: 1 }, { ...signed, payload: plain }, { ...signed, version: 1, payload: plain }])
+      expect(await signedApproval.verifySignature(value, plain, publicKey, now)).toBeNull();
+    for (const value of [plainSigned, { ...plainSigned, version: 2 }, { ...signed, version: 1 }, { ...signed, signature: plainSigned.signature }, { ...signed, words: "x" }])
+      expect(await signedApproval.verifyWordsSignature(value, rejection, publicKey, now)).toBeNull();
+    expect(await signedApproval.verifyWordsSignature(signed, rejection, publicKey, rejection.expiresAtMs)).toBeNull();
+  });
+});

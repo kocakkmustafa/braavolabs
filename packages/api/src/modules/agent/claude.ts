@@ -288,6 +288,8 @@ export interface AgentTurnResult extends CacheTokens {
     error?: string;
     /** The platform did not start this action (action-refused.ts). */
     refused?: Refusal;
+    /** A stop kept this call from starting, and the platform did not mark it: the model is told to call it again. */
+    askAgain?: true;
     /** The tool_calls row executeTool already wrote for this call (governed path): the pipeline executor must not write it again. */
     toolCallId?: string;
   }>;
@@ -440,10 +442,13 @@ interface TurnProgress {
   stopped?: true;
 }
 
+const CALL_AGAIN = ". Call it again with exactly the same input if it is still needed";
+
+/** What the model reads. The stored error stays the plain reason, so that a client can say it in the person's language. */
 const toToolMessages = (calls: AgentTurnResult["toolCalls"]): ChatMessage[] => calls.map((tc) => ({
   role: "tool" as const,
   toolCallId: tc.id,
-  content: tc.error ? JSON.stringify({ error: tc.refused === "later" ? tc.error + ". The run was waiting. Call it again with exactly the same input if it is still needed" : tc.error }) : JSON.stringify(tc.output ?? {}),
+  content: tc.error ? JSON.stringify({ error: tc.refused === "later" ? `${tc.error}. The run was waiting${CALL_AGAIN}` : tc.askAgain ? tc.error + CALL_AGAIN : tc.error }) : JSON.stringify(tc.output ?? {}),
   ...(tc.refused ? { refused: tc.refused } : {}),
 }));
 
@@ -550,8 +555,6 @@ async function executeToolCalls(
       const errorMsg =
         result.status === "PENDING_APPROVAL"
           ? approvalPauseText(result.approvalId)
-          // Whoever goes on with the run reads this. A refusal with a mark says it by itself (toToolMessages).
-          : result.runStop && !result.refused ? `${result.error}. Call it again with exactly the same input if it is still needed`
           : result.error;
       return {
         id: call.id,
@@ -561,6 +564,8 @@ async function executeToolCalls(
         durationMs: result.durationMs,
         ...(errorMsg ? { error: errorMsg } : {}),
         ...(result.refused ? { refused: result.refused } : {}),
+        // Whoever goes on with the run is told to ask again. A refusal with a mark says it by itself (toToolMessages).
+        ...(result.runStop && !result.refused ? { askAgain: true as const } : {}),
         ...(result.toolCallId ? { toolCallId: result.toolCallId } : {}),
       };
     }

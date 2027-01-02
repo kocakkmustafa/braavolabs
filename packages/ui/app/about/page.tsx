@@ -55,16 +55,16 @@ export default function AboutPage() {
               <span className="bv-dot bv-dot bv-running bv-ping" />
               <span className="bv-micro text-primary">{t("static.about.subtitle")}</span>
             </div>
-            <div className="space-y-1 select-none" aria-label={uiText("m008ca53ea0d6")}>
-              <p className="font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
-                style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>{uiText("mf6caaee885a1")}</p>
-              <p className="font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
-                style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>{uiText("md7f19caf7275")}</p>
-              <p className="font-headline font-semibold uppercase tracking-tight leading-none"
+            <h1 className="space-y-1 select-none">
+              <span className="block font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
+                style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>{uiText("mf6caaee885a1")}</span>
+              <span className="block font-headline font-semibold uppercase tracking-tight text-on-surface/30 leading-none"
+                style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>{uiText("md7f19caf7275")}</span>
+              <span className="block font-headline font-semibold uppercase tracking-tight leading-none"
                 style={{ fontSize: "clamp(34px,6.5vw,82px)", letterSpacing: "-0.02em", lineHeight: 0.96 }}>
                 <span className="bv-grad-text">{uiText("m1bcc79112898")}</span>
-              </p>
-            </div>
+              </span>
+            </h1>
           </div>
         </header>
 

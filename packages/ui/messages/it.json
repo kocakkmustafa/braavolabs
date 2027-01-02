@@ -41,8 +41,7 @@
         "desc": "Flussi di lavoro a più passaggi con pianificazione cron, code basate su BullMQ e possibilità di rollback per singolo passaggio."
       },
       "governance": {
-        "title": "Motore di governance",
-        "desc": "Rilevamento delle anomalie di costo, prevenzione dei cicli, protezione dallo spam e filtri per la sicurezza del brand. Arresti obbligatori quando il budget viene superato."
+        "title": "Motore di governance"
       },
       "analytics": {
         "title": "Analisi e CRM",
@@ -396,7 +395,7 @@
         "client_id": "Client ID",
         "client_secret": "Segreto client",
         "client_secret_rotate": "Ruota segreto client",
-        "client_secret_hint_new": "Archiviato con cifratura AES-256-GCM a riposo e AAD associati al tenant.",
+        "client_secret_hint_new": "Conservato cifrato (AES-256-GCM) e legato alla tua organizzazione.",
         "client_secret_hint_rotate": "Lascia vuoto per mantenere il segreto esistente. Incolla un nuovo valore per ruotarlo.",
         "redirect_uri": "URI di reindirizzamento",
         "redirect_uri_hint": "Registra questo URL nell’IdP: {url}",
@@ -418,6 +417,7 @@
       },
       "fieldName": "Nome",
       "memberSince": "Membro dal {year}",
+      "referralAccepted": "Codice accettato.",
       "saveFailedToast": "Salvataggio non riuscito: riprova.",
       "exportMyData": "Scarica i miei dati",
       "exportMyDataHint": "Scarica i tuoi dati personali in uno o più file JSON. Password, token e chiavi non sono mai inclusi.",
@@ -549,7 +549,7 @@
       "agents": "Agenti",
       "pipeline": "Pipeline",
       "byokTitle": "Un ultimo passaggio: scegli come i tuoi agenti accedono a un LLM",
-      "byokSubtitle": "Hai due opzioni. Entrambe mantengono i dati isolati per tenant e registrati nel log di audit.",
+      "byokSubtitle": "Hai due opzioni. In entrambi i casi i tuoi dati restano separati da quelli degli altri clienti e ciò che accade viene registrato.",
       "byokCloudTitle": "☁ BYOK cloud (qualsiasi piano)",
       "byokCloudDesc": "Anthropic, OpenAI, Gemini, Mistral, Groq, OpenRouter",
       "byokSelfTitle": "⚡ Modello locale self-hosted — configurazione richiesta",
@@ -799,6 +799,10 @@
       "viaSource": "· tramite {source}",
       "planUnavailable": "Al momento non è possibile mostrare il tuo piano.",
       "stripeBlocked": "Impossibile mostrare i dettagli dell'abbonamento: le regole per le connessioni in uscita di questo server hanno bloccato la richiesta a Stripe. Il tuo abbonamento non è cambiato.",
+      "paymentFailed": "L’ultimo pagamento non è andato a buon fine. Controlla il metodo di pagamento dove è stato acquistato il piano.",
+      "paymentBoughtAt": "Acquistato tramite {source}.",
+      "paymentReturns": "Al momento nessun piano è attivo. Torna appena il pagamento va a buon fine.",
+      "noActivePlan": "Nessun piano attivo",
       "portalUnavailable": "Il portale di fatturazione non è disponibile al momento. Riprova più tardi.",
       "manageBilling": "Gestisci fatturazione",
       "meterRuns": "Esecuzioni questo mese",
@@ -845,7 +849,7 @@
         "ask": "Passare da {from} a {to} posti? Questo cambia la tua fattura.",
         "askYes": "Sì, modifica",
         "cancel": "Annulla",
-        "inUse": "Più persone hanno un posto. Togli prima dei posti.",
+        "inUse": "Le persone con un posto sono più di così. Togli prima dei posti.",
         "stale": "I posti sono cambiati nel frattempo. Controllali e riprova."
       }
     },
@@ -1398,6 +1402,15 @@
         "unknown": "Nessun motivo registrato."
       }
     },
+    "firstRun": {
+      "title": "La tua prima esecuzione",
+      "body": "Non è ancora stato eseguito nulla. Avvia «{pipeline}» in {workspace} una volta e guarda che cosa ne esce.",
+      "noInstruction": "Ancora senza istruzioni: {names}. Puoi avviare comunque; senza istruzioni, solo il ruolo e il compito dicono che cosa fare.",
+      "start": "Avvia la prima esecuzione",
+      "starting": "Avvio…",
+      "steps": "{done} di {total} completati",
+      "unread": "In questo momento non è stato possibile leggere l’esecuzione."
+    },
     "companyNew": {
       "errDescribe": "Descrivi la tua idea di azienda prima di continuare.",
       "specReady": "Le specifiche della tua azienda sono pronte! Controllale qui sotto.",
@@ -1943,7 +1956,7 @@
       "run": "Esegui",
       "cancel": "Annulla",
       "starting": "Avvio…",
-      "approvalGate": "Questo lavoro richiede approvazione; al momento è disattivata.",
+      "approvalGate": "Questo lavoro richiede approvazione; il controllo di approvazione del passaggio è al momento disattivato.",
       "planChanged": "Il piano è cambiato. Proponi di nuovo un piano.",
       "workspaceRequired": "Scegli prima uno spazio di lavoro.",
       "replan": "Proponi di nuovo il piano",
@@ -2489,7 +2502,7 @@
       "releaseTitle": "v0.1.0 — Anteprima pubblica",
       "releaseDate": "Maggio 2026",
       "items": [
-        "BYOK del tenant e routing locale configurato bloccano l’esecuzione quando non esiste un percorso idoneo.",
+        "Se non esiste un percorso utilizzabile tramite la tua chiave IA o il modello locale che hai configurato, la richiesta viene rifiutata.",
         "DRM per l’esportazione delle pipeline con licenze JWT offline.",
         "Accesso OAuth con Google e GitHub.",
         "Distribuzione rafforzata: webhook HMAC, blocco dell’account, CSP, HSTS.",
@@ -2992,7 +3005,6 @@
     "me4fac2bbdc43": "Significatività",
     "m4b9aae820c18": "Vedi dettagli",
     "m6e8b2ac90efc": "Nuovo esperimento",
-    "m008ca53ea0d6": "Manifesto",
     "mf6caaee885a1": "Chiunque può",
     "md7f19caf7275": "creare un agente.",
     "m1bcc79112898": "Pochi sanno controllarlo.",
@@ -3407,7 +3419,6 @@
     "mc63ed84605c0": "I registri delle attività non vengono presentati come un bundle di prove firmato e verificabile offline finché il relativo contratto non sarà implementato e accettato.",
     "m16ca86ca2649": "Apri l’app",
     "m7945cffa32f0": "Segnala un problema di sicurezza",
-    "m58a52b30df2b": "percorso di navigazione",
     "m17301d36c0f7": "Impostazioni",
     "m04575c3aa05d": "Endpoint del provider",
     "m4ac81f8d693d": "Reindirizzamento e ambiti",
@@ -3675,7 +3686,7 @@
         "desc": "Comprendi aziende, agenti, pipeline, esecuzioni, decisioni e attività registrate.",
         "blocks": {
           "0": {
-            "text": "Un’azienda raggruppa un obiettivo, agenti e pipeline nello spazio di lavoro autenticato. Un agente svolge un ruolo; una pipeline ordina il lavoro; un’esecuzione è una singola attuazione di quella pipeline. Più aziende possono appartenere allo stesso account o tenant."
+            "text": "Un’azienda raggruppa un obiettivo, agenti e pipeline nello spazio di lavoro autenticato. Un agente svolge un ruolo; una pipeline ordina il lavoro; un’esecuzione è una singola attuazione di quella pipeline. Più aziende possono appartenere allo stesso account o alla stessa organizzazione."
           },
           "1": {
             "text": "Nove elementi costitutivi"
@@ -3690,7 +3701,7 @@
             "text": "Le azioni supportate possono generare approvazioni in sospeso. Una decisione ask_user richiede informazioni, non il permesso di spendere. Leggi domanda e ambito prima di consentire, rifiutare o rispondere. L’inferenza del provider è fatturata separatamente e non attende necessariamente una riga di approvazione."
           },
           "5": {
-            "text": "I controlli di governance comprendono gli arresti hard, loop, cost, spam e brand. La copertura dipende dal percorso di esecuzione e dalla configurazione. Un arresto impedisce ulteriore lavoro supportato al confine di un controllo; non può ritirare una richiesta già inviata."
+            "text": "I controlli di governance comprendono l’arresto obbligatorio e gli arresti per ciclo, costo, spam e marchio. La copertura dipende dal percorso di esecuzione e dalla configurazione. Un arresto impedisce ulteriore lavoro supportato al confine di un controllo; non può ritirare una richiesta già inviata."
           },
           "6": {
             "text": "Leggi lo stato registrato"
@@ -3699,7 +3710,7 @@
             "text": "I registri delle attività e dei passi aiutano a capire stato, risultati, costi disponibili e riepiloghi delle decisioni. I dati mancanti sono sconosciuti, non zero. Una richiesta registrata non dimostra che il suo effetto esterno sia completato. Conserva i risultati importanti e riconcilia i sistemi esterni prima di riprovare un lavoro dall’esito incerto."
           },
           "8": {
-            "text": "Il nome di un’azienda o un endpoint di modello locale, da soli, non stabiliscono un tenant separato, una sandbox del sistema operativo o un percorso dati completamente offline."
+            "text": "Il nome di un’azienda o l’indirizzo di un modello locale, da soli, non creano un’organizzazione separata, un’area isolata sul tuo computer né un percorso completamente offline per i tuoi dati."
           }
         }
       },
@@ -3914,8 +3925,8 @@
       },
       "five-risk-stops-explained": {
         "title": "I cinque arresti di rischio e i loro limiti",
-        "desc": "I controlli hard, loop, cost, spam e brand aiutano a governare i percorsi di esecuzione supportati.",
-        "body": "Braavolabs identifica cinque controlli di governance: hard, loop, cost, spam e brand. Comprenderne lo scopo significa anche capire quando possono intervenire.\n\n## Cinque controlli\n\nIl controllo hard verifica una condizione di arresto. Il controllo loop cerca comportamenti ripetuti. Il controllo cost confronta l’utilizzo registrato con i limiti configurati. I controlli spam e brand applicano le politiche ai percorsi supportati di contatto e contenuto. Esamina configurazione e percorso di esecuzione anziché presumere che ogni strumento riceva gli stessi controlli.\n\n## I confini contano\n\nUn controllo può impedire ulteriore lavoro supportato quando l’esecuzione lo raggiunge. Non può ritirare una richiesta già inviata a un provider né annullare un effetto esterno. I dati di utilizzo possono arrivare dopo un addebito: un budget configurato non garantisce che la fattura del provider non possa mai superarlo.\n\n## Leggi il risultato\n\nQuando un controllo cambia lo stato dell’esecuzione, verifica il motivo registrato e il passo pertinente. Dati di stato o costo mancanti sono sconosciuti, non prove che l’esecuzione sia sicura o gratuita. Le notifiche dipendono da permesso e consegna; lo stato va confermato nel registro attuale dell’esecuzione. Prima di riprendere, verifica il risultato locale e gli eventuali servizi esterni coinvolti."
+        "desc": "L’arresto obbligatorio e i controlli su cicli, costi, spam e marchio aiutano a governare i percorsi di esecuzione supportati.",
+        "body": "Braavolabs identifica cinque controlli di governance: arresto obbligatorio, ciclo, costo, spam e marchio. Comprenderne lo scopo significa anche capire quando possono intervenire.\n\n## Cinque controlli\n\nL’arresto obbligatorio verifica una condizione di arresto. Il controllo sui cicli cerca comportamenti ripetuti. Il controllo sui costi confronta l’utilizzo registrato con i limiti configurati. I controlli su spam e marchio applicano le politiche ai percorsi supportati di contatto e contenuto. Esamina configurazione e percorso di esecuzione anziché presumere che ogni strumento riceva gli stessi controlli.\n\n## I confini contano\n\nUn controllo può impedire ulteriore lavoro supportato quando l’esecuzione lo raggiunge. Non può ritirare una richiesta già inviata a un provider né annullare un effetto esterno. I dati di utilizzo possono arrivare dopo un addebito: un budget configurato non garantisce che la fattura del provider non possa mai superarlo.\n\n## Leggi il risultato\n\nQuando un controllo cambia lo stato dell’esecuzione, verifica il motivo registrato e il passo pertinente. Dati di stato o costo mancanti sono sconosciuti, non prove che l’esecuzione sia sicura o gratuita. Le notifiche dipendono da permesso e consegna; lo stato va confermato nel registro attuale dell’esecuzione. Prima di riprendere, verifica il risultato locale e gli eventuali servizi esterni coinvolti."
       },
       "byok-routing-without-lock-in": {
         "title": "Scegliere percorsi di modello cloud e locali",
@@ -4684,7 +4695,6 @@
     "m1cd72a8c1a04": "Instrada all’agente per il successo dei clienti",
     "m797c03ac6662": "Invitati tramite referral",
     "ma571fa84edbc": "Convertiti",
-    "m48fa986d975f": "Ricompense",
     "maabffdc5b99f": "{count, plural, one {# agente} other {# agenti}}",
     "m4b89a821f42b": "{value0} pipeline",
     "madc0d2e17f7e": "acq.",
