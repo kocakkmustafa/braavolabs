@@ -199,6 +199,8 @@ for (const { locale, width } of [{ locale: "en", width: 1280 }, { locale: "de", 
     const tabs = page.getByTestId("settings-nav").getByRole("button");
     await tabs.nth(1).press("Enter");
     await expect(card).toHaveCount(0);
+    // On a phone the focus follows to the panel's heading, a frame later: before that it can take the next key from the tab.
+    if (width < 640) await expect(page.locator("h2:focus")).toHaveCount(1);
     await tabs.nth(0).press("Enter");
     await expect(list.getByRole("listitem")).toHaveText(paper);
     await press(copy.saved);
