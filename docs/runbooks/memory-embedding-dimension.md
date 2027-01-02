@@ -18,7 +18,8 @@ environment variable with one is not read. The key is used for:
 
 - the words of a search this person makes;
 - a memory this person saved or allowed, right after it is stored;
-- a consolidation this person starts, and there only for memories they saved or corrected themselves.
+- a consolidation this person starts, and there only for memories whose text they wrote: saved
+  or corrected. Bringing back an earlier version of somebody else does not make the text theirs.
 
 It never pays for a run, and another member's text is never sent with it. A search compares with all vectors of the company,
 whoever made them: all come from the same model. Vectors from before stay as they are.

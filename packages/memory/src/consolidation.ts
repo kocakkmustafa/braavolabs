@@ -146,7 +146,9 @@ async function consolidateCompany(
 
   // ── 3. Generate missing embeddings ─────────────────────
   // Only what this person saved or corrected themselves, so their key never pays for, or sends, another
-  // member's text. A memory whose author is not on record stays without a vector; text search finds it.
+  // member's text. What counts is who wrote exactly this text, by the record of the save or the correction: bringing
+  // back an earlier version copies its text and makes nobody its author. A memory whose author is not on record
+  // stays without a vector; text search finds it.
   // Raw SQL: a row may exist with only the retired column filled, and Prisma cannot filter on a vector column.
   const apiKey = embedAs && (await embedAs.keyFor(companyId));
   const withoutEmbeddings = !embedAs || !isMemorySearchEnabled(apiKey) ? [] : await runInTx((tx) =>
@@ -157,9 +159,13 @@ async function consolidateCompany(
       LEFT JOIN memory_embeddings me ON me.memory_item_id = mi.id
       WHERE c.tenant_id = ${tenantId} AND mi.company_id = ${companyId}
         AND mi.status::text IN ('CANDIDATE', 'APPROVED') AND me.embedding_v2 IS NULL
-        AND (mi.edit_proposer_id = ${embedAs.userId} OR (mi.edit_proposer_id IS NULL AND EXISTS (
-          SELECT 1 FROM activity_log a WHERE a.tenant_id = c.tenant_id AND a.resource_id = mi.id
-            AND a.resource = 'memory' AND a.action = 'memory.create' AND a.actor = ${embedAs.userId})))
+        AND EXISTS (
+          SELECT 1 FROM memory_items o
+          JOIN activity_log a ON a.resource_id = COALESCE(o.edit_parent_id, o.id)
+          WHERE o.company_id = mi.company_id AND o.content = mi.content
+            AND a.tenant_id = c.tenant_id AND a.actor = ${embedAs.userId} AND a.resource = 'memory'
+            AND CASE WHEN o.edit_parent_id IS NULL THEN a.action = 'memory.create'
+              ELSE a.action = 'memory.edit.proposed' AND a.details->>'candidateId' = o.id END)
       LIMIT 50`), // batch limit
   );
 

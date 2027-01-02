@@ -100,6 +100,23 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory vectors with the person's own k
   };
   const hasVector = async (id: string) => await db.memoryEmbedding.count({ where: { memoryItemId: id } }) === 1;
   const approve = (...ids: string[]) => db.memoryItem.updateMany({ where: { id: { in: ids } }, data: { status: "APPROVED" } });
+  /** A correction through the route; `text` that names an earlier version brings that one back. */
+  const edit = async (userId: string, id: string, text: string) => {
+    vi.stubEnv("MEMORY_SAVED_EDIT", "true");
+    vi.stubEnv("MEMORY_EDIT_RECOVERY", "true");
+    const now = await db.memoryItem.findUniqueOrThrow({ where: { id } });
+    const before = await db.memoryItem.findFirst({ where: { id: text, companyId: own.companyId } });
+    const answer = await call(userId, "POST", `/memory/${id}/edit`, { version: "memory-edit.v1", companyId: own.companyId, confirmed: true,
+      updatedAt: now.updatedAt.toISOString(), ...(before
+        ? { action: "RESTORE", previousId: before.id, previousUpdatedAt: before.updatedAt.toISOString() } : { action: "PROPOSE", content: text }) });
+    expect(answer.status).toBe(200);
+    return answer.body.candidateId as string;
+  };
+  /** The approval of a correction: it takes the place of the entry. */
+  const accept = async (id: string, by: string) => {
+    await db.memoryItem.update({ where: { id }, data: { status: "DEPRECATED" } });
+    await db.memoryItem.update({ where: { id: by }, data: { status: "APPROVED", promotedAt: new Date() } });
+  };
   /** Long enough for the vector that is made after the answer, had there been a key. */
   const settle = () => new Promise(r => setTimeout(r, 300));
 
@@ -139,15 +156,34 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory vectors with the person's own k
   it("a consolidation gives a vector to the starter's own memories, never to another member's or to one without an author", async () => {
     const [hers, his] = [await save(alice, "Parcels ship on Tuesday"), await save(bob, "Invoices go out monthly")];
     const nobody = (await db.memoryItem.create({ data: { companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", content: "Older note" } })).id;
-    const corrected = (await db.memoryItem.create({ data: { companyId: own.companyId, type: "SEMANTIC", status: "APPROVED",
-      content: "Corrected note", editProposerId: alice, editParentId: nobody, editParentAt: new Date() } })).id;
-    const correctedByBob = (await db.memoryItem.create({ data: { companyId: own.companyId, type: "SEMANTIC", status: "APPROVED",
-      content: "Bob's correction", editProposerId: bob, editParentId: nobody, editParentAt: new Date() } })).id;
+    const corrected = await edit(alice, nobody, "Corrected note");
+    const other = (await db.memoryItem.create({ data: { companyId: own.companyId, type: "SEMANTIC", status: "APPROVED", content: "Another old note" } })).id;
+    const correctedByBob = await edit(bob, other, "Bob's correction");
     await settle();
     await setKey(alice, "alice-key");
     expect((await call(alice, "POST", "/memory/consolidate", {})).body).toMatchObject({ embeddingsGenerated: 2 });
     expect([...sent].sort()).toEqual([["alice-key", "Corrected note"], ["alice-key", "Parcels ship on Tuesday"]]);
     expect(await Promise.all([hers, corrected, his, nobody, correctedByBob].map(hasVector))).toEqual([true, true, false, false, false]);
+  });
+
+  it("bringing back an earlier version makes nobody its author: only the writer's key goes with that text", async () => {
+    const [bobs, hers] = [await save(bob, "Bob wrote this"), await save(alice, "Alice wrote this")];
+    await settle();
+    await approve(bobs, hers);
+    const restored: string[] = [];
+    for (const first of [bobs, hers]) {
+      const changed = await edit(alice, first, `Changed by Alice ${first}`);
+      await accept(first, changed);
+      restored.push(await edit(alice, changed, first));
+      await accept(changed, restored.at(-1)!);
+    }
+    await setKey(alice, "alice-key");
+    expect((await call(alice, "POST", "/memory/consolidate", {})).body).toMatchObject({ embeddingsGenerated: 1 });
+    expect(sent).toEqual([["alice-key", "Alice wrote this"]]);
+    await setKey(bob, "bob-key");
+    await call(bob, "POST", "/memory/consolidate", {});
+    expect(sent.slice(1)).toEqual([["bob-key", "Bob wrote this"]]);
+    expect(await Promise.all(restored.map(hasVector))).toEqual([true, true]);
   });
 
   it("gives no key after it was removed, without AI consent, for another team, another tenant or with the switch off", async () => {

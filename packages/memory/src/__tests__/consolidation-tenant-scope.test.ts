@@ -125,7 +125,7 @@ function makeFake() {
         return { id: `edge-${edges.length}`, ...args.create };
       }),
     },
-    // the items without a vector: binds [tenantId, companyId, userId, userId]
+    // the items without a vector: binds [tenantId, companyId, userId]
     $queryRaw: vi.fn(async (sql: { sql: string; values: unknown[] }) => {
       expect(sql.sql).toContain("WHERE c.tenant_id = ");
       const [tenantId, companyId] = sql.values;
