@@ -40,11 +40,17 @@ class AccountMailNotSent extends Error {
 const ALARM_PAUSE_MS = 60 * 60 * 1000;
 const alarmedAt = new Map<string, number>();
 
-/** Refusals that speak of the service or its settings, not of one address, one mail or a number that is used up. */
-const WHOLE_SERVICE = /^(http_(401|402|403|429|5\d\d)|timeout|no_answer|no_key|bad_settings|unknown_provider|cap_unknown|egress_denied|token_\w+|E[A-Z_]{3,}|UND_ERR_\w+)$/;
-/** One refusal can be a hiccup; and an old one says nothing about now. */
-const DOWN = { inARow: 2, forMs: 60 * 60 * 1000 };
-let refused = { inARow: 0, at: 0 };
+/**
+ * Refusals that speak of the service or its settings, not of one address, one mail or a number that is used up. A word in
+ * capitals is the code of a connection that failed: no such host, refused, broken off, a certificate that is not valid.
+ */
+const WHOLE_SERVICE = /^(http_(401|402|403|429|5\d\d)|timeout|no_answer|no_key|bad_settings|unknown_provider|cap_unknown|egress_denied|token_\w+|[A-Z][A-Z0-9_]{3,})$/;
+/**
+ * Refusals in a row, with no mail that left between them. One moment can be a hiccup, and a sign-up sends two mails in it, so
+ * they have to lie this far apart; and an old one says nothing about now.
+ */
+const DOWN = { apartMs: 60 * 1000, forMs: 60 * 60 * 1000 };
+let refused: { first: number; newest: number } | null = null;
 
 /** A fixed word, a status or an error name. Never the message: it can hold the address. */
 function reasonOf(err: unknown): string {
@@ -75,7 +81,7 @@ function notSent(kind: AccountMailKind, reason: string): void {
   lastFailedAt = new Date(now).toISOString();
   lastReason = reason;
   // A reset is left out: it is sent only where an account exists, see accountMailDown().
-  if (kind !== "reset" && WHOLE_SERVICE.test(reason)) refused = { inARow: refused.inARow + 1, at: now };
+  if (kind !== "reset" && WHOLE_SERVICE.test(reason)) refused = { first: refused && now - refused.newest < DOWN.forMs ? refused.first : now, newest: now };
   accountMailFailedCounter.add(1, { kind });
   logger.error({ kind, reason }, "Account mail was not sent");
   const alarm = new AccountMailNotSent(kind, reason);
@@ -106,7 +112,7 @@ export async function sendAccountEmail(
   }
   counts[kind].sent++;
   last = "ok";
-  if (kind !== "reset") refused = { inARow: 0, at: 0 };
+  if (kind !== "reset") refused = null;
   lastSentAt = new Date().toISOString();
   return true;
 }
@@ -130,7 +136,7 @@ function setup() {
  */
 export function accountMailDown(): boolean {
   if (process.env.NODE_ENV === "production" && process.env.OFFLINE_MODE !== "true" && !setup().keySet) return true;
-  return refused.inARow >= DOWN.inARow && Date.now() - refused.at < DOWN.forMs;
+  return !!refused && refused.newest - refused.first >= DOWN.apartMs && Date.now() - refused.newest < DOWN.forMs;
 }
 
 /** For platform administrators: no address, no key value. */
@@ -151,6 +157,6 @@ export function resetAccountMailForTests(): void {
   counts = zero();
   last = "none-yet";
   lastSentAt = lastFailedAt = lastReason = null;
-  refused = { inARow: 0, at: 0 };
+  refused = null;
   alarmedAt.clear();
 }

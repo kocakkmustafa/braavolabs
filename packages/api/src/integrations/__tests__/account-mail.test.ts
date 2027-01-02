@@ -168,25 +168,48 @@ describe("the alarm", () => {
 describe("what everybody may know: can account mail not be sent at the moment?", () => {
   const answer = (status: number) => request.mockImplementation(async () => new Response(null, { status }));
   const send = (kind: Parameters<typeof sendAccountEmail>[0]) => sendAccountEmail(kind, mail).catch(() => undefined);
+  const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+  const MINUTE = 60_000;
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("two refusals in a row by the service say yes, the next mail that leaves says no", async () => {
+  it("one sign-up in a hiccup of the service says nothing, though both of its mails are refused", async () => {
+    answer(503);
+    await Promise.all([send("welcome"), send("verify")]);
+    later(MINUTE - 1);
+    await send("verify");
+    expect(accountMailDown()).toBe(false);
+  });
+
+  it("refusals a minute apart say yes, the next mail that leaves says no", async () => {
     expect(accountMailDown()).toBe(false);
     answer(503);
     await send("welcome");
+    later(MINUTE);
     expect(accountMailDown()).toBe(false);
     await send("verify");
     expect(accountMailDown()).toBe(true);
     answer(202);
     await send("verify");
     expect(accountMailDown()).toBe(false);
+    answer(503);
+    await send("verify");
+    expect(accountMailDown()).toBe(false); // counted anew
   });
+
+  it.each(["CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "ERR_TLS_CERT_ALTNAME_INVALID", "ECONNRESET", "UND_ERR_CONNECT_TIMEOUT"])(
+    "a connection that fails with %s speaks of the service", async (code) => {
+      request.mockImplementation(async () => { throw Object.assign(new TypeError("fetch failed"), { cause: { code } }); });
+      await send("welcome"); later(MINUTE); await send("verify");
+      expect(accountMailReport().lastReason).toBe(code);
+      expect(accountMailDown()).toBe(true);
+    });
 
   it("a reset changes nothing, refused or sent: it would tell that the address has an account", async () => {
     answer(401);
-    for (let i = 0; i < 5; i++) await send("reset");
+    for (let i = 0; i < 5; i++) { await send("reset"); later(MINUTE); }
     expect(accountMailDown()).toBe(false);
-    await send("welcome"); await send("verify");
+    await send("welcome"); later(MINUTE); await send("verify");
     expect(accountMailDown()).toBe(true);
     answer(202);
     await send("reset");
@@ -195,18 +218,19 @@ describe("what everybody may know: can account mail not be sent at the moment?",
 
   it("a refusal about one address or one mail says nothing about the service", async () => {
     answer(400);
-    for (let i = 0; i < 3; i++) await send("verify");
-    accountMailNotSaved("verify"); accountMailNotSaved("verify");
+    for (let i = 0; i < 3; i++) { await send("verify"); later(MINUTE); }
+    accountMailNotSaved("verify"); later(MINUTE); accountMailNotSaved("verify");
     expect(accountMailDown()).toBe(false);
   });
 
   it("an old refusal is forgotten after an hour", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
     answer(401);
-    await send("welcome"); await send("verify");
-    vi.setSystemTime(Date.now() + 60 * 60 * 1000 - 1);
+    await send("welcome"); later(MINUTE); await send("verify");
+    later(60 * MINUTE - 1);
     expect(accountMailDown()).toBe(true);
-    vi.setSystemTime(Date.now() + 1);
+    later(1);
+    expect(accountMailDown()).toBe(false);
+    await send("verify"); // the first of a new row, not the third of the old one
     expect(accountMailDown()).toBe(false);
   });
 
