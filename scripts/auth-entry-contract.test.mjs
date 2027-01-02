@@ -81,6 +81,8 @@ function fixture(locale = "en", mode = "login", fetchImpl = () => { throw new Er
       if (id === "next/headers") return { headers: async () => new Headers(interaction?.headers) };
       if (id === "next/link") return { __esModule: true, default: (props) => React.createElement("a", props) };
       if (id.endsWith(".css")) return {};
+      // The root layout reads the plan price from the real plan catalog.
+      if (id === "@ai-company-os/core") return uiRequire(id);
       if (absolute.endsWith("/app/layout.tsx") && id === "../components/Toast") return {
         ToastProvider: ({ children }) => React.createElement(React.Fragment, null, children),
       };
