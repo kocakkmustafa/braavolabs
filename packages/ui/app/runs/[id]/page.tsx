@@ -1,7 +1,9 @@
 import JobWorkspace from "../../../components/job/JobWorkspace";
 import RunDetailLegacy from "../../../components/runs/RunDetailLegacy";
+import RunChat from "../../../components/chats/RunChat";
 import { OrderedReviewsNotice } from "../../../components/ordered-reviews/OrderedReviews";
 import { orderedReviewsEnabled } from "../../../lib/ordered-reviews/flag";
+import { sharedChatsEnabled } from "../../../lib/shared-chats/flag";
 import { uxCodeEnabled } from "../../../lib/ux-code/flag";
 import { showWorkspace, uxWorkspaceEnabled } from "../../../lib/ux-workspace/flag";
 
@@ -16,5 +18,8 @@ export const dynamic = "force-dynamic";
 export default async function RunPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ view?: string | string[] }> }) {
   const { view } = await searchParams;
   const page = showWorkspace(uxWorkspaceEnabled(), view) ? <JobWorkspace codeChange={uxCodeEnabled()} /> : <RunDetailLegacy />;
-  return orderedReviewsEnabled() ? <><OrderedReviewsNotice runId={(await params).id} />{page}</> : page;
+  const reviews = orderedReviewsEnabled(), chat = sharedChatsEnabled();
+  if (!reviews && !chat) return page;
+  const { id } = await params;
+  return <>{reviews && <OrderedReviewsNotice runId={id} />}{page}{chat && <RunChat runId={id} />}</>;
 }
