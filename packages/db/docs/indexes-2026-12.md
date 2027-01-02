@@ -89,6 +89,23 @@ Tried on 2026-12-28 with the real files on that filled PostgreSQL 16, in one run
 was open for 12 s: the first build waited for it, all three finished within 11 s and are valid. Approvals and reports were written all the
 time; the slowest round of two writes took 61 ms, the start of `psql` included.
 
+## One more, measured on 2027-01-02
+
+Migration `20270102100100_artifact_drafts_left_words_idx`, with its own limits file `20270102100000_index_build_limits_3` directly before it. Partial:
+`artifact_drafts(tenant_id, user_id) WHERE words IS NOT NULL`. Prisma cannot model the condition, so `schema.prisma` names it in a comment only.
+
+PostgreSQL 16 in the cloud container, 200,000 made-up drafts of 200 tenants (one with 10 %), 50 of them with words; the queries as the pairing role,
+row-level security on, pages and milliseconds of the statement alone.
+
+| Query of the hourly clean-up (`approval/artifact-review-mount.ts`) | ms before | after | pages before | after |
+|---|---|---|---|---|
+| who has words left, large tenant | 14.4 | 0.1 | 6,270 | 2 |
+| the same, small tenant | 3.1 | 0.1 | 909 | 1 |
+| words of one person whose time is over, small tenant | 1.0 | 0.1 | 205 | 1 |
+
+The index takes 16 kB here: a draft enters it with its words and leaves it when they are erased. Tried with the real files on that table while another
+transaction was open for 8 s: the build waited for it past the 3 s of the files before, and is valid.
+
 ## How it is built on a filled table
 
 - Prisma sends a migration file as one query, and PostgreSQL runs several statements of one query in one transaction.

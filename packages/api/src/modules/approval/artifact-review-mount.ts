@@ -110,11 +110,12 @@ export async function sweepLeftDrafts() {
     catch (err) { logger.error({ tenantId, err }, "Erasing left drafts failed"); }
   }
   // The app's own role cannot read drafts: the pairing executor looks, one tenant at a time.
-  for (const { tenantId } of await prisma.run.findMany({ distinct: ["tenantId"], select: { tenantId: true }, where: anchor })) {
+  for (const { tenantId } of await prisma.run.groupBy({ by: ["tenantId"], where: anchor })) {
     if (!tenantId) continue;
     try {
       await runWithTenant(tenantId, () => transaction(async tx => {
-        for (const { userId } of await tx.artifactDraft.findMany({ distinct: ["userId"], select: { userId: true }, where: { tenantId, words: { not: null } } }))
+        // Grouped by the database, from the index of the drafts that hold words (artifact_drafts_left_words_idx).
+        for (const { userId } of await tx.artifactDraft.groupBy({ by: ["userId"], where: { tenantId, words: { not: null } } }))
           await eraseLeftWords(tx, { tenantId, userId });
       }));
     } catch (err) { logger.error({ tenantId, err }, "Erasing left words failed"); }

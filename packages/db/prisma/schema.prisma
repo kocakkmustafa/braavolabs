@@ -2995,6 +2995,7 @@ model ArtifactReview {
 
 // KOD-07: the cleared draft a review shows. Pairing executor only; at most one live per run
 // (partial unique index artifact_drafts_live, not modelled). Aborting erases the text.
+// Not modelled either: artifact_drafts_left_words_idx (tenant_id, user_id) WHERE words IS NOT NULL.
 model ArtifactDraft {
   id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String    @map("tenant_id")

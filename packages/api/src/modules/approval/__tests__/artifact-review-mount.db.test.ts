@@ -559,6 +559,45 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     }
   });
 
+  it("the hourly sweep finds them by the index of the drafts that hold words, past thousands that hold none", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const [index] = await db.$queryRaw<{ valid: boolean; definition: string }[]>`SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS definition
+      FROM pg_index i WHERE i.indexrelid = to_regclass('public.artifact_drafts_left_words_idx')`;
+    expect(index).toEqual({ valid: true, definition:
+      "CREATE INDEX artifact_drafts_left_words_idx ON public.artifact_drafts USING btree (tenant_id, user_id) WHERE (words IS NOT NULL)" });
+    const { sweepLeftDrafts } = await import("../artifact-review-mount");
+    const store = await import("../../../lib/device-credential-store");
+    const p = await paired(await person()), q = await paired(await person());
+    const { d } = await rejected(p), fresh = (await rejected(q, "Still waiting")).d;
+    await later(d, 60 * 72);
+    const { runId } = await run(p, d);
+    const ended = 5_000;
+    await db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+      db.$executeRaw`UPDATE runs SET created_at = created_at - interval '72 hours' WHERE id = ${runId}`, // only the search for words looks at this person
+      db.$executeRaw`INSERT INTO artifact_drafts (tenant_id, user_id, run_id, session_id, draft_session_id, kind, revision, digest, cleared_at, aborted_at, takes_words, words_digest)
+        SELECT tenant_id, user_id, run_id, session_id, draft_session_id, kind, gen_random_uuid(), digest, cleared_at, aborted_at, true, words_digest
+        FROM artifact_drafts, generate_series(1, ${ended}::int) WHERE revision = ${d.revision}::uuid`]);
+    await db.$executeRawUnsafe("ANALYZE artifact_drafts");
+    // What the database counts inside each transaction of the sweep: uses of the index, and every draft read on any way.
+    const counted = async (tx: any) => (await tx.$queryRaw`SELECT
+      pg_stat_get_xact_numscans('artifact_drafts_left_words_idx'::regclass)::int AS used, (seq_tup_read + idx_tup_fetch)::int AS read
+      FROM pg_stat_xact_user_tables WHERE relname = 'artifact_drafts'`)[0] as { used: number; read: number };
+    const sum = { used: 0, read: 0 };
+    const authority = store.pairingAuthority()!;
+    vi.spyOn(store, "pairingAuthority").mockReturnValue(work => authority(async tx => {
+      const before = await counted(tx), result = await work(tx), after = await counted(tx);
+      sum.used += after.used - before.used;
+      sum.read += after.read - before.read;
+      return result;
+    }));
+    await runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
+    expect(sum.used).toBeGreaterThan(0);
+    expect(sum.read).toBeLessThan(ended / 5);
+    expect(await run(p, d)).toMatchObject({ words: null, wordsDigest: sha(words) });
+    expect((await run(q, fresh)).words).toBe("Still waiting");
+    expect(await db.artifactDraft.count({ where: { runId, words: null, wordsDigest: sha(words) } })).toBe(ended + 1);
+  });
+
   it("erases them by its own timer after the answer", async () => {
     vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
     const p = await paired(await person());

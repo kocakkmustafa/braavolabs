@@ -7,6 +7,11 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **The hourly clean-up of left words reads only drafts that hold words.** A partial index finds them; before, every
+  draft of every workspace that ever sent one was read. What is erased, and when, stays the same. Migrations
+  `20270102100000_index_build_limits_3` and `20270102100100_artifact_drafts_left_words_idx`: one index, built without
+  blocking writes, no data changed.
+
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
