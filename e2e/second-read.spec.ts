@@ -66,7 +66,7 @@ for (const theme of ["light", "dark"]) {
     await expect(notes.nth(0)).toContainText("Second model: risky");
     await expect(notes.nth(0)).toContainText("The total in the third line");
     await expect(notes.nth(0)).toContainText("It proves nothing and approves nothing.");
-    await expect(notes.nth(2)).toContainText("The limit of the run leaves no room for this call.");
+    await expect(notes.nth(2)).toContainText("The spending limit leaves no room for this call.");
     await noSideways(page);
     await scan(page, "[data-testid=second-read]");
     await scan(page, "[data-testid=second-read-run]");
