@@ -78,8 +78,8 @@ async function open(page: Page, url: string, from: ReturnType<typeof server>, { 
     const req = route.request();
     const headers = { "access-control-allow-origin": req.headers().origin ?? UI, "access-control-allow-credentials": "true", "access-control-allow-headers": "authorization, content-type, x-requested-with, accept-language, *", "access-control-allow-methods": "*", "content-type": "application/json" };
     if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    const post = req.method() !== "GET", lose = post ? from.lose : "";
-    if (post) from.lose = "";
+    const post = req.method() !== "GET", lose = post && /\/(commands|chat)$/.test(new URL(req.url()).pathname) ? from.lose : "";
+    if (lose) from.lose = "";
     if (lose === "before") return route.abort("connectionreset");
     const [status, body] = from.handle(req.method(), new URL(req.url()), post && req.postData() ? JSON.parse(req.postData()!) : null);
     if (lose === "after") return route.abort("connectionreset");
@@ -127,7 +127,7 @@ test("a message whose answer was lost is there once; one that did not leave is s
   await write(page, "only once");
   // It is seen in the chat, so the field lets go of it by itself.
   await expect(field(page)).toHaveValue("");
-  await expect(said(page).filter({ hasText: /^You.*only once/ })).toHaveCount(1);
+  await expect(said(page).filter({ hasText: /^You(?!r computer).*only once/ })).toHaveCount(1);
   s.lose = "before";
   await write(page, "not gone");
   await expect(page.getByText(t.unsure)).toBeVisible();
@@ -168,6 +168,7 @@ test("while the computer answers somebody, this place waits and can stop it", as
   await expect(page.getByRole("button", { name: t.send })).toHaveAttribute("aria-disabled", "true");
   expect(s.sent).toEqual([]);
   await page.getByRole("button", { name: t.stop }).click();
+  await expect(page.getByRole("button", { name: t.send })).toHaveAttribute("aria-disabled", "false");
   await expect(page.getByText(t.busyHint)).toHaveCount(0);
   expect(s.stops).toBe(1);
   await expect(field(page)).toHaveValue("my own");

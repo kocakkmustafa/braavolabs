@@ -7,6 +7,12 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **The same chats on the web, with a rule for two writers.** With `SHARED_CHATS` the web shows the chat of the person's own
+  computer (`/chats`) and the chat of a run (below the run), the same ones the phone and the computer have, and writes in them. A
+  message sent again after a lost answer is there once (`clientId` in a run, `commandId` for the computer), one that did not arrive or
+  was refused stays in its field with the reason, and an edit never overwrites words nobody saw. Writing to the computer also needs
+  `RELAY_COMMAND_RECEIPTS`; sealed chats stay on the phone. `docs/shared-chats.md` has the rule and the limits. OFF by default. No migration.
+
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
