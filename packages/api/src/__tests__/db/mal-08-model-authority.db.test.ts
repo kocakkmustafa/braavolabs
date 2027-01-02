@@ -253,6 +253,20 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       expect((await offered()).refusal).toBeNull();
     });
 
+    it("the Ask choices tell a month that is not known from a limit that cannot be read", async () => {
+      const ask = async () => (await call("GET", `/research/cascade/options?companyId=${seed.companyId}`, member)).body;
+      const month = async () => {
+        const body = await ask();
+        return { budget: body.budget, refusal: body.selections.find((s: any) => s.provider === "ANTHROPIC")?.refusal };
+      };
+      await limit(25);
+      await report(null);
+      expect(await month()).toEqual({ budget: { state: "none", limitUsd: 25, spentUsd: null }, refusal: "budget-unreadable" });
+      // A stored limit that does not parse has no amount, so it is not taken for an unknown month.
+      await limit("ten");
+      expect(await month()).toMatchObject({ budget: { limitUsd: null }, refusal: "budget-unreadable" });
+    });
+
     it("a month that cannot be read is not an empty one", async () => {
       const { HOLD_ACTION, HOLD_RESOURCE } = await import("../../lib/session-hold-ledger");
       await session("cascade", 2_000_000n, 1_000_000n);
@@ -429,6 +443,7 @@ describe.skipIf(!hasTestDb)("MAL-08 model of an agent: role, provider, policy an
       const { body } = await choices();
       expect(body).toMatchObject({ selectionContract: "exact-single-v1", companyId: seed.companyId });
       expect(Object.fromEntries(body.selections.map((s: any) => [s.provider, s.refusal]))).toEqual({ ANTHROPIC: "budget", OLLAMA: null });
+      expect(body.budget).toEqual({ state: "over", limitUsd: 10, spentUsd: 10 });
     });
 
     it("research and the comparison of models are refused at the limit before a session is made", async () => {

@@ -12,9 +12,11 @@
  *   POST /skills/publisher                        { handle } — become a publisher
  *   POST /skills/publish                          { name, version, repo, ref, path? }
  *   POST /skills/:name/report                     { version?, severity, reason, details? }
+ *   GET  /skills/publisher/versions?after=        the caller's own versions in every state (only with SKILL_STORE)
  * Admin (MARKETPLACE_ADMIN_EMAILS, same moderators as connectors):
  *   GET  /skills/admin/queue
  *   GET  /skills/admin/catalog                    what is in the catalog and what stays out, with the reason
+ *   GET  /skills/admin/skills/:name/versions/:version   files, state, digest and findings of one version (only with SKILL_STORE)
  *   POST /skills/:name/versions/:version/approve | reject | revoke
  *   POST /skills/publisher/:handle/verify | suspend
  *
@@ -22,6 +24,7 @@
  * (fixed host, size-capped). The publisher proves control of the repository with a
  * `.braavo-publisher` file holding their handle at the tagged ref.
  */
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { authMiddleware } from "../../middleware/auth";
@@ -31,7 +34,7 @@ import { isPlatformAdmin } from "../../lib/platform-admin";
 import { AppError } from "../../middleware/error";
 import { logger } from "../../lib/logger";
 import { rateLimit } from "../../middleware/rateLimit";
-import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type FileInfo } from "./bundle";
+import { BundleError, buildBundle, bundleBytes, bundleDigest, frontmatter, LIMITS, NAME_RE, readTarGz, SEMVER_RE, selectFiles, type Bundle, type FileInfo } from "./bundle";
 import { catalogEntry, reviewFacts, skillStoreEnabled, type CatalogSkill } from "./catalog";
 import { scanBundle, worst, type Finding } from "./scan";
 import { activeRotation, maySign, servedSignature, signCanonical, signingConfigured } from "./signing";
@@ -235,6 +238,17 @@ skillsRegistryRouter.get("/:name/versions/:version", systemScope("route:skills-p
   } catch (err) { next(err); }
 });
 
+/**
+ * Why a version is not offered. A scan that refused it has no reviewer, so its findings are the reason. What a person wrote
+ * when rejecting stands only in the activity log of that person's workspace, which is not read for anybody else.
+ */
+function outcome(v: { state: string; reviewedBy: string | null; findings: unknown }, revocation?: { reason: string } | null): { reasonFrom: "scan" | "reviewer" | "revocation" | null; reason: string | null } {
+  if (v.state === "REVOKED") return { reasonFrom: "revocation", reason: revocation?.reason ?? null };
+  if (v.state !== "REJECTED") return { reasonFrom: null, reason: null };
+  if (v.reviewedBy) return { reasonFrom: "reviewer", reason: "reason not kept" };
+  return { reasonFrom: "scan", reason: (v.findings as Finding[]).filter(f => f.level === "block").map(f => f.detail).join("; ") };
+}
+
 // ── signed in ───────────────────────────────────────────────────────────────
 
 const authed = Router();
@@ -247,6 +261,32 @@ authed.post("/publisher", async (req, res, next) => {
     if (existing) return void res.json({ publisher: existing });
     if (await prisma.skillPublisher.findUnique({ where: { handle } })) throw new AppError(409, "handle is taken");
     res.status(201).json({ publisher: await prisma.skillPublisher.create({ data: { userId: req.auth!.userId, handle } }) });
+  } catch (err) { next(err); }
+});
+
+const OWN_VERSIONS_PAGE = 100;
+// Two parts, so it is never the address of a skill ("/:name", "/:name/versions/:version"). Switch off: as if it were not here.
+authed.get("/publisher/versions", async (req, res, next) => {
+  if (!skillStoreEnabled()) return void next();
+  try {
+    const { after } = z.object({ after: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional() }).parse(req.query);
+    const publisher = await prisma.skillPublisher.findUnique({ where: { userId: req.auth!.userId }, select: { id: true, handle: true, verified: true, status: true } });
+    if (!publisher) return void res.json({ publisher: null, versions: [], next: null });
+    const rows = await prisma.skillVersion.findMany({
+      where: { package: { publisherId: publisher.id } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: OWN_VERSIONS_PAGE + 1, ...(after ? { cursor: { id: after }, skip: 1 } : {}),
+      select: { id: true, version: true, state: true, sha256: true, findings: true, reviewedBy: true, createdAt: true, package: { select: { name: true } } },
+    });
+    const page = rows.slice(0, OWN_VERSIONS_PAGE);
+    const revoked = page.filter(v => v.state === "REVOKED").map(v => ({ name: v.package.name, version: v.version }));
+    const revocations = revoked.length ? await prisma.skillRevocation.findMany({ where: { OR: revoked }, select: { name: true, version: true, reason: true } }) : [];
+    res.json({
+      publisher: { handle: publisher.handle, verified: publisher.verified, status: publisher.status },
+      versions: page.map(v => ({
+        name: v.package.name, version: v.version, state: v.state, sha256: v.sha256, publishedAt: v.createdAt.toISOString(), findings: v.findings,
+        ...outcome(v, revocations.find(r => r.name === v.package.name && r.version === v.version)),
+      })),
+      next: rows.length > OWN_VERSIONS_PAGE ? page[page.length - 1]!.id : null,
+    });
   } catch (err) { next(err); }
 });
 
@@ -381,6 +421,28 @@ authed.get("/admin/catalog", async (req, res, next) => {
   try {
     await assertAdmin(req.auth!);
     res.json(await readCatalog());
+  } catch (err) { next(err); }
+});
+
+// One version in any state, for the person who decides about it. Nothing is changed and no download is counted.
+authed.get("/admin/skills/:name/versions/:version", async (req, res, next) => {
+  if (!skillStoreEnabled()) return void next();
+  try {
+    await assertAdmin(req.auth!);
+    const { name, version } = req.params;
+    const v = NAME_RE.test(name) && SEMVER_RE.test(version) ? await prisma.skillVersion.findFirst({
+      where: { version, package: { name } },
+      select: { state: true, sha256: true, size: true, bundle: true, findings: true, reviewedBy: true, sourceRepo: true, sourceRef: true, createdAt: true, package: { select: { publisher: { select: { handle: true, verified: true, status: true } } } } },
+    }) : null;
+    if (!v) throw new AppError(404, "skill version not found");
+    // Nobody decides on files that are not the ones the digest names.
+    if (createHash("sha256").update(v.bundle).digest("hex") !== v.sha256) throw new AppError(409, "the stored files do not match the digest of this version");
+    const revocation = v.state === "REVOKED" ? await prisma.skillRevocation.findUnique({ where: { name_version: { name, version } }, select: { reason: true } }) : null;
+    res.json({
+      name, version, state: v.state, sha256: v.sha256, size: v.size, publishedAt: v.createdAt.toISOString(), publisher: v.package.publisher,
+      sourceRepo: v.sourceRepo, sourceRef: v.sourceRef, ...reviewFacts(v), findings: v.findings, ...outcome(v, revocation),
+      files: (JSON.parse(v.bundle) as Bundle).files.map(f => ({ path: f.path, content: f.content })),
+    });
   } catch (err) { next(err); }
 });
 

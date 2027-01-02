@@ -741,7 +741,8 @@
         "spent_so_far": "Gastado en {days} días este mes",
         "projected_to_eom": "Proyección fin de mes: {amount} ({daily}/día prom.)",
         "of_budget": "del presupuesto proyectado",
-        "over_budget_warning": "Sobre presupuesto. Las aprobaciones automáticas de gasto están bloqueadas hasta que aumentes el límite o comience un nuevo mes.",
+        "over_budget_warning": "A este ritmo, el gasto de este mes superará tu presupuesto. El presupuesto no detiene tus ejecuciones.",
+        "over_budget_limits_on": "A este ritmo, el gasto de este mes supera tu presupuesto.",
         "monthly_budget_usd": "Presupuesto mensual (USD)",
         "save": "Guardar",
         "clear": "Borrar",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Autonomía",
-      "moneyNote": "El dinero siempre necesita tu aprobación; la autonomía solo cambia las pausas que no son de dinero.",
+      "moneyNote": "Las acciones que gastan dinero piden tu aprobación donde es compatible. El uso de IA con tu propia clave genera cargos sin preguntar.",
       "saved": "Autonomía establecida en {level}",
       "saveFailed": "No se pudo actualizar la autonomía",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Umbral de detección de bucles",
     "m4021017c235b": "5 fallas consecutivas",
     "m6774e7b32e15": "Umbral de anomalía de costos",
-    "md2687779b5c7": "20% del presupuesto de la ejecución",
+    "md2687779b5c7": "No activo",
     "m51e462c03da2": "Protección contra spam",
     "m10bc771116e0": "3+ sin respuesta = bloqueado",
     "m7ae7fcaafb64": "Promoción automática en memoria",

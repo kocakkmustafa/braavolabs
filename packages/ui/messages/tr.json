@@ -741,7 +741,8 @@
         "spent_so_far": "Bu ay {days} günde harcanan",
         "projected_to_eom": "Ay sonu projeksiyonu: {amount} (ortalama {daily}/gün)",
         "of_budget": "bütçenin tahmin edilen kısmı",
-        "over_budget_warning": "Bütçe aşıldı. Harcama onayı otomatik verileri, üst limiti yükseltene veya yeni ay başlayana kadar engelli.",
+        "over_budget_warning": "Bu gidişle bu ayın harcaması bütçenizi aşacak. Bütçe, çalıştırmalarınızı durdurmaz.",
+        "over_budget_limits_on": "Bu gidişle bu ayın harcaması bütçenizi aşıyor.",
         "monthly_budget_usd": "Aylık bütçe (USD)",
         "save": "Kaydet",
         "clear": "Temizle",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Özerklik",
-      "moneyNote": "Para her zaman onayınızı gerektirir — özerklik yalnızca para dışı duraklamaları değiştirir.",
+      "moneyNote": "Para harcayan işlemler, desteklenen yerlerde onayınızı ister. Kendi anahtarınızla yapay zekâ kullanımı sormadan ücret doğurur.",
       "saved": "Özerklik {level} olarak ayarlandı",
       "saveFailed": "Özerklik güncellenemedi",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Döngü tespit eşiği",
     "m4021017c235b": "Art arda 5 başarısızlık",
     "m6774e7b32e15": "Maliyet anomali eşiği",
-    "md2687779b5c7": "Çalıştırma bütçesinin %20 kadarı",
+    "md2687779b5c7": "Etkin değil",
     "m51e462c03da2": "İstenmeyen ileti koruması",
     "m10bc771116e0": "3+ yanıtsız ileti = engellenir",
     "m7ae7fcaafb64": "Bellek kaydını otomatik yükseltme",

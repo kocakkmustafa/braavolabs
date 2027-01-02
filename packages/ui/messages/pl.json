@@ -741,7 +741,8 @@
         "spent_so_far": "Wydatki w ciągu {days} dni tego miesiąca",
         "projected_to_eom": "Prognoza na koniec miesiąca: {amount} (średnio {daily}/dzień)",
         "of_budget": "budżetu (prognoza)",
-        "over_budget_warning": "Budżet przekroczony. Automatyczne zgody na wydatki są zablokowane do zwiększenia limitu lub rozpoczęcia nowego miesiąca.",
+        "over_budget_warning": "W tym tempie wydatki w tym miesiącu przekroczą Twój budżet. Budżet nie zatrzymuje Twoich uruchomień.",
+        "over_budget_limits_on": "W tym tempie wydatki w tym miesiącu przekraczają Twój budżet.",
         "monthly_budget_usd": "Budżet miesięczny (USD)",
         "save": "Zapisz",
         "clear": "Wyczyść",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Autonomia",
-      "moneyNote": "Wydatki zawsze wymagają Twojego zatwierdzenia — autonomia zmienia tylko pauzy niezwiązane z pieniędzmi.",
+      "moneyNote": "Działania, które wydają pieniądze, proszą o Twoją zgodę tam, gdzie jest to obsługiwane. Korzystanie z AI z własnym kluczem generuje opłaty bez pytania.",
       "saved": "Autonomię ustawiono na {level}",
       "saveFailed": "Nie udało się zmienić autonomii",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Próg wykrywania pętli",
     "m4021017c235b": "5 kolejnych niepowodzeń",
     "m6774e7b32e15": "Próg anomalii kosztów",
-    "md2687779b5c7": "20% budżetu uruchomienia",
+    "md2687779b5c7": "Nieaktywne",
     "m51e462c03da2": "Ochrona przed spamem",
     "m10bc771116e0": "3+ bez odpowiedzi = blokada",
     "m7ae7fcaafb64": "Automatyczna promocja pamięci",

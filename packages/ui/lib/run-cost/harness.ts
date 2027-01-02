@@ -18,7 +18,7 @@ export const messagesOf = (locale: string) => JSON.parse(readFileSync(resolve(UI
 
 /** Parts of the pages that have nothing to do with starting a run. */
 const STUBS =
-  /\/(ComparePanel|CompanySummaryCard|PilotEntryCard|DraftPreview|ComputerScopeCard|PipelineCanvas|BrandMotion|RunStepHeatmap|JobModes|runStream)$/;
+  /\/(ComparePanel|CompanySummaryCard|PilotEntryCard|DraftPreview|ComputerScopeCard|PipelineCanvas|BrandMotion|RunStepHeatmap|JobModes)$/;
 
 const NOW = Date.parse("2026-12-23T12:00:00.000Z");
 export const PIPELINE = "pipe-1";
@@ -211,6 +211,8 @@ export function mountScreen(
       if (name === "next/link") return { __esModule: true, default: "a" };
       if (name === "next/dynamic") return { __esModule: true, default: () => () => null };
       if (name === "next/navigation") return { useParams: () => h.params, useSearchParams: () => new URLSearchParams(h.search), useRouter: () => router };
+      // A stream hands back its own end: a page calls it when it leaves a state.
+      if (name.endsWith("/runStream")) return { __esModule: true, streamRun: () => () => {} };
       if (STUBS.test(name)) return new Proxy({ __esModule: true }, { get: (o: any, k) => (k in o ? o[k] : () => null) });
       if (name === "@/lib/model-lists") return load(resolve(UI, "lib/model-lists.ts"));
       if (name.endsWith("/Toast")) return { useToast: () => ({ toast() {} }) };

@@ -194,8 +194,8 @@ authedRouter.get("/usage", async (req, res, next) => {
 // Returns currentSpend / dailyAverage / projectedMonthEnd / budget +
 // a 14-day sparkline + top-3 cost-driving tools. The dashboard
 // renders a budget bar coloured per `status` ("under" / "nearing"
-// / "over" / "no_budget"). When status is "over_budget" the runner
-// also blocks new spend-approval auto-grants via isOverBudget().
+// / "over" / "no_budget"). `limitsStopCalls` says whether limits stop
+// calls on this server, so the notice over budget says no more than that.
 authedRouter.get("/forecast", async (req, res, next) => {
   try {
     const forecast = await computeSpendForecast(req.auth!.tenantId);

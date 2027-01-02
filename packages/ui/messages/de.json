@@ -741,7 +741,8 @@
         "spent_so_far": "In {days} Tagen diesen Monat ausgegeben",
         "projected_to_eom": "Prognose Monatsende: {amount} (Ø {daily}/Tag)",
         "of_budget": "des Budgets prognostiziert",
-        "over_budget_warning": "Über dem Budget. Automatische Ausgabenfreigaben sind gesperrt, bis du das Limit erhöhst oder ein neuer Monat beginnt.",
+        "over_budget_warning": "Bei diesem Tempo werden die Ausgaben dieses Monats dein Budget übersteigen. Das Budget stoppt deine Läufe nicht.",
+        "over_budget_limits_on": "Bei diesem Tempo übersteigen die Ausgaben dieses Monats dein Budget.",
         "monthly_budget_usd": "Monatliches Budget (USD)",
         "save": "Speichern",
         "clear": "Löschen",
@@ -1574,7 +1575,7 @@
     },
     "autonomy": {
       "label": "Autonomie",
-      "moneyNote": "Geld erfordert immer deine Freigabe — Autonomie ändert nur Pausen ohne Geldbezug.",
+      "moneyNote": "Aktionen, die Geld ausgeben, fragen dort, wo das unterstützt wird, nach deiner Freigabe. Die KI-Nutzung mit deinem eigenen Schlüssel verursacht Kosten, ohne nachzufragen.",
       "saved": "Autonomie auf {level} gesetzt",
       "saveFailed": "Autonomie konnte nicht aktualisiert werden",
       "level": {
@@ -4634,7 +4635,7 @@
     "m04508baa9aeb": "Schwelle für Schleifenerkennung",
     "m4021017c235b": "5 aufeinanderfolgende Fehler",
     "m6774e7b32e15": "Schwelle für Kostenanomalien",
-    "md2687779b5c7": "20 % des Laufbudgets",
+    "md2687779b5c7": "Nicht aktiv",
     "m51e462c03da2": "Spamschutz",
     "m10bc771116e0": "3+ unbeantwortet = blockiert",
     "m7ae7fcaafb64": "Gedächtniseinträge automatisch hochstufen",

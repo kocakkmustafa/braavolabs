@@ -1130,6 +1130,7 @@ export const api = {
       daysRemaining: number;
       budgetUsd: number | null;
       status: "no_budget" | "under_budget" | "nearing_budget" | "over_budget";
+      limitsStopCalls?: boolean;
       sparkline: Array<{ date: string; costUsd: number }>;
       topToolsByCost: Array<{ toolName: string; costUsd: number; callCount: number }>;
     }>("/billing/forecast", { token }),
