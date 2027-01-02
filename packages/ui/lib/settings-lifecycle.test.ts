@@ -111,9 +111,10 @@ function settingsHarness() {
     // The setting for crash reports has its own tests (lib/crash-reports.test.tsx, e2e/crash-reports.spec.ts).
     if (name.endsWith("/CrashReportsCard")) return { default: () => null };
     if (name.endsWith("/SignOutEverywhereCard")) return { default: ({ children }: { children?: unknown }) => children ?? null };
+    if (name.endsWith("/PaymentFailedNotice")) return { default: () => null };
     if (name.endsWith("/AppSubscribeBox")) return { default: () => null, appSubscribeCopy: () => ({}) };
     // BRA-274: the subscription line / read-failure guard are pure display helpers, covered by lib/subscription-line.test.tsx.
-    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };
+    if (name.endsWith("/subscription-line")) return { subscriptionLine: () => null, subscriptionLineText: () => "", guardPlanView: (view: any) => view, planUnavailable: () => false, paymentNotice: () => null, stripeBlocked: (e: any) => e?.code === "STRIPE_EGRESS_DENIED" };
     if (name.endsWith("/plan-gate")) return { showAppSubscribeBox: () => false, planLabelView: () => ({ kind: "none" }) };
     if (name === "@ai-company-os/core") return { PLAN_LIMITS: { FREE: { maxRunsPerMonth: 1, maxCompanies: 1 }, INDIVIDUAL: { maxRunsPerMonth: 10, maxCompanies: 3 } }, PLAN_PRICING: {}, PLAN_LABEL: {}, PLAN_ORDER: [], normalizePlanForEntitlement: (plan: string) => (plan === "INDIVIDUAL" || plan === "TEAM" ? plan : "MANUAL_REVIEW") };
     throw new Error(`Unexpected Settings import: ${name}`);

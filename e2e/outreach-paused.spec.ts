@@ -73,6 +73,32 @@ const item = (page: Page, name: string) => page.getByTestId("outreach-paused-ite
 const again = (page: Page, name: string) => page.getByRole("button", { name: `${en.resume} ${name}` });
 const contacts = (page: Page) => page.getByText("No contacts yet.");
 
+/** What the page went through, for the message of a red test: a card that is gone says nothing about why. */
+let trail: string[] = [];
+test.beforeEach(async ({ page }) => {
+  const from = Date.now();
+  trail = [];
+  const note = (what: string) => trail.push(`${Date.now() - from} ms ${what}`.slice(0, 400));
+  page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) note(`address ${frame.url()}`); });
+  page.on("request", (req) => { if (req.isNavigationRequest()) note(`document asked for: ${req.method()} ${req.url()}`); });
+  page.on("load", () => note("loaded"));
+  page.on("crash", () => note("crashed"));
+  page.on("pageerror", (err) => note(`error ${err.stack ?? err.message}`));
+  page.on("requestfailed", (req) => note(`lost ${req.url()} ${req.failure()?.errorText}`));
+  page.on("response", (res) => { if (res.status() >= 400) note(`${res.status()} ${res.url()}`); });
+  page.on("console", (line) => { if (line.type() !== "log") note(`console ${line.type()}: ${line.text()}`); });
+  await page.addInitScript(() => addEventListener("click", (e) => {
+    const on = e.target as Element;
+    console.debug(`click on ${on.tagName} "${on.textContent?.slice(0, 40)}"`);
+  }, true));
+});
+test.afterEach(async ({ page }, info) => {
+  if (info.status === info.expectedStatus) return;
+  const now = await page.evaluate(() => `${location.href} (${performance.getEntriesByType("navigation").map((n) => (n as PerformanceNavigationTiming).type)}, ${Math.round(performance.now())} ms old)\n${document.body.innerText.slice(0, 1500)}`)
+    .catch((err) => `no answer from the page: ${err}`);
+  console.log(`[${info.title}] went red. The page now: ${now}\nBefore:\n${trail.join("\n")}`);
+});
+
 test("says why each one stands still and offers to start again only what can be", async ({ page }) => {
   await open(page, [...REASONS.map((r) => row(`x-${r}`, `Lead ${r}`, r)), row("silent", "Lead silent", null, { step: null, pausedAt: null }), row("nameless", null, "delivery_uncertain")]);
   await expect(card(page).getByRole("heading", { name: en.title })).toBeVisible();

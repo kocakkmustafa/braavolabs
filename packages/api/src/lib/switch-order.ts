@@ -38,6 +38,10 @@ const PAIRS: ReadonlyArray<{ on: string; needs: string; or?: string; effect: str
     on: "FREE_CONNECTOR_MARK", needs: "PROVIDER_SPEND_CAP",
     effect: "connectors can be marked as free, and none is refused for a missing mark",
   },
+  {
+    on: "ARTIFACT_REVIEW_WORDS", needs: "ARTIFACT_REVIEW",
+    effect: "it changes nothing: no plan or spec reaches a phone",
+  },
 ];
 
 export function switchOrderNotes(env: Record<string, string | undefined> = process.env): string[] {

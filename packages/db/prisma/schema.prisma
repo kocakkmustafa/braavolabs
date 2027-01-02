@@ -3009,6 +3009,10 @@ model ArtifactDraft {
   clearedText String?   @map("cleared_text")
   clearedAt   DateTime  @default(dbgenerated("clock_timestamp()")) @map("cleared_at") @db.Timestamptz(3)
   abortedAt   DateTime? @map("aborted_at") @db.Timestamptz(3)
+  // Words with a rejection: written with the decision, erased once read or when their time is over. The digest stays.
+  takesWords  Boolean   @default(false) @map("takes_words")
+  wordsDigest String?   @map("words_digest")
+  words       String?
   tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   run         Run       @relation(fields: [runId], references: [id], onDelete: Cascade, onUpdate: NoAction)

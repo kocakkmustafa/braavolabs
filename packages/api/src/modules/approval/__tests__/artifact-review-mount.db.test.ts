@@ -7,7 +7,7 @@ import jwt from "jsonwebtoken";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { signedApproval } from "@braavo/core";
-import { bindEnvToTestDb, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
+import { bindEnvToTestDb, changeSchema, dropTenants, hasTestDb, makeClient, seedTenant } from "../../../__tests__/db/db-harness";
 import { currentTenantId, runWithTenant, runWithoutTenant } from "../../../lib/tenant-context";
 
 // KOD-07, the whole path over HTTP with ARTIFACT_REVIEW on: real sign-in, real pairing sessions from the password, real handles, the
@@ -31,6 +31,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     vi.stubEnv("REDIS_URL", process.env.TEST_REDIS_URL!);
     vi.stubEnv("PAIRING_PASSWORD_SESSIONS", "true");
     vi.stubEnv("ARTIFACT_REVIEW", "true");
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true"); // the start-up check below asks for these grants too
     vi.stubEnv("PAIRING_DATABASE_URL", pairingUrl!);
     seed = await seedTenant(db, "kod07-w");
     other = await seedTenant(db, "kod07-x");
@@ -56,7 +57,7 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     await once(server, "listening");
     base = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/artifact-review/v1/";
   });
-  beforeEach(() => { vi.stubEnv("ARTIFACT_REVIEW", "true"); });
+  beforeEach(() => { vi.stubEnv("ARTIFACT_REVIEW", "true"); vi.stubEnv("ARTIFACT_REVIEW_WORDS", "false"); });
   afterEach(() => { vi.restoreAllMocks(); });
   afterAll(async () => {
     if (server) await new Promise(done => server.close(done));
@@ -361,5 +362,290 @@ describe.skipIf(!hasTestDb || !pairingUrl || !process.env.TEST_REDIS_URL)("KOD-0
     for (const [op, side] of [["publish", "owner"], ["abort", "owner"], ["outcome", "owner"], ["pending", "phone"], ["preview", "phone"], ["decide", "phone"]] as const)
       expect((await call(op, {}, p, p[side].handle)).status).toBe(404);
     expect(await db.run.count({ where: { ownerUserId: p.userId } })).toBe(0);
+  });
+
+  // ---- Words with a rejection: contract version 2, ARTIFACT_REVIEW_WORDS ----
+  const v2 = "artifact-review.v2";
+  const words = "Önce testleri yaz.\nSonra \"küçük\" adımlara böl 👍🏽 مرحبا";
+  const publishV2 = (p: Pair, d: ReturnType<typeof draft>, replaces: string | null = null) =>
+    call("publish", { pipelineId: seed.pipelineId, replaces, version: v2, draft: d }, p, p.owner.handle);
+  const previewV2 = (p: Pair, approvalId: string) => call("preview", { approvalId, version: v2 }, p, p.phone.handle);
+  const outcomeV2 = (p: Pair, approvalId: string, more: object = {}, handle = p.owner.handle) => call("outcome", { approvalId, version: v2, ...more }, p, handle);
+  /** What a phone that knows version 2 sends. `over` changes the body after the signature. */
+  async function signWords(p: Pair, preview: any, text = words, over: object = {}, signedText = text) {
+    const payload = { ...preview.signing, decision: "REJECTED", wordsDigest: sha(signedText) };
+    const bytes = new TextEncoder().encode(signedApproval.wordsSigningInput(payload)!);
+    return { version: v2, complete: true, revision: preview.revision, digest: preview.digest, decision: "REJECTED", words: text,
+      envelope: { protocol: "braavo.signed-approval", algorithm: "ES256", version: 2, payload,
+        signature: Buffer.from(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, p.privateKey, bytes)).toString("base64url") }, ...over };
+  }
+  const send = (p: Pair, approvalId: string, confirmation: object) => call("decide", { approvalId, confirmation }, p, p.phone.handle);
+  /** A plan that was rejected with words, not yet read on the computer. */
+  async function rejected(p: Pair, text = words) {
+    const d = draft("Plan " + randomUUID());
+    const { approvalId } = (await publishV2(p, d)).body;
+    const receipt = await send(p, approvalId, await signWords(p, (await previewV2(p, approvalId)).body, text));
+    expect(receipt.status).toBe(200);
+    return { d, approvalId, receipt: receipt.body };
+  }
+  /** Time passes for an answered draft. */
+  const later = (d: { revision: string }, minutes = 6) => db.$transaction([db.$executeRawUnsafe("SET LOCAL session_replication_role = replica"),
+    db.$executeRaw`UPDATE artifact_drafts SET aborted_at = aborted_at - make_interval(mins => ${minutes}::int) WHERE revision = ${d.revision}::uuid`]);
+
+  it("carries the words of a rejection to the computer once, and erases them as they are read", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const { d, approvalId, receipt } = await rejected(p);
+    expect(receipt).toMatchObject({ protocol: "braavo.decision-audit", version: 2, decision: "REJECTED", wordsDigest: sha(words) });
+    expect(JSON.stringify(receipt)).not.toContain("testleri");
+    expect(await run(p, d)).toMatchObject({ clearedText: null, words, wordsDigest: sha(words), run: { status: "CANCELLED" } });
+    // A computer that does not name version 2 is answered as before, and takes nothing away.
+    const plain = { version: "artifact-review.v1", approvalId, revision: d.revision, decision: "REJECTED", committed: true, executes: false,
+      receiptRef: receipt.receiptRef, decidedAtMs: receipt.decidedAtMs };
+    expect((await call("outcome", { approvalId }, p, p.owner.handle)).body).toEqual(plain);
+    const answers = await Promise.all([0, 1, 2].map(() => outcomeV2(p, approvalId)));
+    expect(answers.map(a => a.body.words).filter(Boolean)).toEqual([words]); // one of three at once
+    for (const { body } of answers) expect({ ...body, words: null }).toEqual({ ...plain, version: v2, words: null, wordsDigest: sha(words) });
+    expect(await run(p, d)).toMatchObject({ words: null, wordsDigest: sha(words) });
+    expect((await call("outcome", { approvalId }, p, p.owner.handle)).body).toEqual(plain);
+  });
+
+  it("offers version 2 only where phone, computer and server know it, and keeps every other answer in version 1", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const version = async (approvalId: string, knows: boolean) => (await (knows ? previewV2(p, approvalId) : call("preview", { approvalId }, p, p.phone.handle))).body.version;
+    const older = (await publish(p, draft("An older computer"))).body.approvalId;
+    expect([await version(older, true), await version(older, false)]).toEqual(["artifact-review.v1", "artifact-review.v1"]);
+    expect(await send(p, older, await signWords(p, (await previewV2(p, older)).body))).toEqual(denied);
+    const newer = (await publishV2(p, draft("A newer computer"), older)).body.approvalId;
+    expect([await version(newer, true), await version(newer, false)]).toEqual([v2, "artifact-review.v1"]);
+    expect(await call("preview", { approvalId: newer, version: "artifact-review.v3" }, p, p.phone.handle)).toEqual(denied);
+    const { body } = await previewV2(p, newer);
+    expect({ ...body, version: "artifact-review.v1" }).toEqual((await call("preview", { approvalId: newer }, p, p.phone.handle)).body);
+    // Without words: signed, received and read back as version 1, also between two that know version 2.
+    expect((await send(p, newer, await sign(p, body, "REJECTED"))).body).toMatchObject({ version: 1, decision: "REJECTED" });
+    const answer = (await outcomeV2(p, newer)).body;
+    expect(answer).toMatchObject({ version: "artifact-review.v1", decision: "REJECTED" });
+    expect(Object.keys(answer)).not.toContain("words");
+    const yes = (await publishV2(p, draft("Approved"))).body.approvalId;
+    expect((await send(p, yes, await sign(p, (await previewV2(p, yes)).body, "APPROVED"))).status).toBe(200);
+    expect((await outcomeV2(p, yes)).body).toMatchObject({ version: "artifact-review.v1", decision: "APPROVED" });
+  });
+
+  it("refuses words that are not the signed ones, with an approval, too long or unshowable, and leaves the review open", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const d = draft("To be refused");
+    const { approvalId } = (await publishV2(p, d)).body;
+    const preview = (await previewV2(p, approvalId)).body;
+    const good = await signWords(p, preview);
+    const plainNo = await sign(p, preview, "REJECTED");
+    const bad: [string, object][] = [
+      ["changed words", { ...good, words: words + "." }],
+      ["a changed digest", { ...good, words: "other", envelope: { ...good.envelope, payload: { ...good.envelope.payload, wordsDigest: sha("other") } } }],
+      ["words that were not signed", await signWords(p, preview, words, {}, "other")],
+      ["no words", { ...good, words: undefined }],
+      ["an approval", { ...good, decision: "APPROVED" }],
+      ["an approval signed as one", { ...(await sign(p, preview, "APPROVED")), version: v2, words }],
+      ["a version 1 signature", { ...good, envelope: plainNo.envelope }],
+      ["words beside a version 1 answer", { ...plainNo, words }],
+      ["a version 2 signature in a version 1 answer", { ...plainNo, envelope: good.envelope }],
+      ["another revision", { ...good, revision: randomUUID() }],
+      ["another digest", { ...good, digest: sha("x") }],
+      ["an extra field", { ...good, note: "x" }],
+      ["too long", await signWords(p, preview, "a".repeat(1001))],
+      ["blank", await signWords(p, preview, " \n\t")],
+      ["empty", await signWords(p, preview, "")],
+      ["a turned direction", await signWords(p, preview, "turn \u202e around")],
+      ["an escape sequence", await signWords(p, preview, "red \u001b[31m")],
+      ["a half pair", await signWords(p, preview, "half \ud83d")],
+    ];
+    for (const [name, confirmation] of bad) expect(await send(p, approvalId, confirmation), name).toEqual(denied);
+    expect(await run(p, d)).toMatchObject({ clearedText: "To be refused", words: null, wordsDigest: null, run: { status: "WAITING_APPROVAL" } });
+    expect(await outcomeV2(p, approvalId)).toEqual(denied);
+    const both = await Promise.all([send(p, approvalId, good), send(p, approvalId, plainNo)]);
+    expect(both.map(r => r.status).sort()).toEqual([200, 403]);
+    expect((await run(p, d)).words).toBe(both[0].status === 200 ? words : null);
+  });
+
+  it("gives the words to the publishing computer alone", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const who = await person();
+    const p = await paired(who);
+    const { d, approvalId } = await rejected(p);
+    const mine = await signIn(who, "owner");
+    const colleague = await person(), stranger = await person(other);
+    expect(await outcomeV2(p, approvalId, {}, mine.handle)).toEqual(denied);
+    expect(await outcomeV2(p, approvalId, { draft: { ...proof(d), sessionId: "cli-other" } }, mine.handle)).toEqual(denied);
+    for (const x of [colleague, stranger])
+      expect(await call("outcome", { approvalId, version: v2, draft: proof(d) }, x, (await signIn(x, "owner")).handle)).toEqual(denied);
+    expect(await outcomeV2(p, approvalId, { draft: proof(d) }, p.phone.handle)).toEqual(denied);
+    expect((await run(p, d)).words).toBe(words);
+    // A later sign-in of the same person names the draft and reads them, once.
+    expect((await outcomeV2(p, approvalId, { draft: proof(d) }, mine.handle)).body).toMatchObject({ version: v2, words });
+    expect((await outcomeV2(p, approvalId, { draft: proof(d) }, mine.handle)).body).toMatchObject({ version: v2, words: null, wordsDigest: sha(words) });
+  });
+
+  it("erases words nobody asked for: too late, by the next publish, by the hourly sweep, with the account", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const { sweepLeftDrafts } = await import("../artifact-review-mount");
+    const hourly = () => runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
+    const p = await paired(await person());
+    // Asked too late, before any sweep: not given any more, and gone.
+    const late = await rejected(p);
+    await later(late.d);
+    expect((await outcomeV2(p, late.approvalId)).body).toMatchObject({ version: v2, words: null, wordsDigest: sha(words) });
+    expect((await run(p, late.d)).words).toBeNull();
+    // The person's next publish: what is over goes, what is not stays.
+    const over = await rejected(p), live = await rejected(p, "Still waiting");
+    await later(over.d);
+    await publishV2(p, draft("Next"));
+    expect([(await run(p, over.d)).words, (await run(p, live.d)).words]).toEqual([null, "Still waiting"]);
+    // The hourly sweep, with both switches off again.
+    await later(live.d, 4);
+    await hourly();
+    expect((await run(p, live.d)).words).toBe("Still waiting");
+    await later(live.d, 2);
+    vi.stubEnv("ARTIFACT_REVIEW", "false");
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "false");
+    await hourly();
+    expect(await run(p, live.d)).toMatchObject({ words: null, wordsDigest: sha("Still waiting") });
+    vi.stubEnv("ARTIFACT_REVIEW", "true");
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    // Withdrawn and replaced: no words ever stood there. An answer that is there is not withdrawn, and its words stay readable.
+    const gone = draft("Withdrawn");
+    const { approvalId } = (await publishV2(p, gone)).body;
+    const signed = await signWords(p, (await previewV2(p, approvalId)).body);
+    expect((await call("abort", { revision: gone.revision, approvalId }, p, p.owner.handle)).status).toBe(200);
+    expect(await send(p, approvalId, signed)).toEqual(denied);
+    expect(await run(p, gone)).toMatchObject({ words: null, wordsDigest: null });
+    expect((await outcomeV2(p, approvalId)).body).toMatchObject({ version: "artifact-review.v1", decision: "INVALIDATED" });
+    const answered = await rejected(p);
+    expect(await call("abort", { revision: answered.d.revision }, p, p.owner.handle)).toEqual(denied);
+    expect((await outcomeV2(p, answered.approvalId)).body.words).toBe(words);
+    // The account.
+    const last = await rejected(p);
+    await db.$transaction([db.run.deleteMany({ where: { ownerUserId: p.userId } }), db.user.delete({ where: { id: p.userId } })]);
+    expect(await db.artifactDraft.count({ where: { revision: last.d.revision } })).toBe(0);
+  });
+
+  it("gives them to one of three readers that wait for the same row", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const { d, approvalId } = await rejected(p);
+    let reads!: Promise<any[]>;
+    await db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT 1 FROM artifact_drafts WHERE revision = ${d.revision}::uuid FOR UPDATE`;
+      reads = Promise.all([0, 1, 2].map(() => outcomeV2(p, approvalId)));
+      await vi.waitFor(async () => expect((await db.$queryRaw<unknown[]>`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+        WHERE NOT l.granted AND l.locktype IN ('transactionid', 'tuple') AND a.datname = current_database() AND a.query ILIKE '%UPDATE%artifact_drafts%'`).length)
+        .toBe(3), { timeout: 5_000 });
+    }, { timeout: 10_000 });
+    expect((await reads).map(a => a.body.words).sort()).toEqual([words, null, null].sort());
+  });
+
+  it("the hourly sweep finds words of any age, their anchor closed long ago", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const { sweepLeftDrafts } = await import("../artifact-review-mount");
+    for (const hours of [49, 24 * 400]) {
+      const p = await paired(await person()), q = await paired(await person());
+      const { d } = await rejected(p), fresh = (await rejected(q, "Still waiting")).d;
+      await later(d, hours * 60);
+      await db.$executeRaw`UPDATE runs SET created_at = created_at - make_interval(hours => ${hours}::int), deadline = deadline - make_interval(hours => ${hours}::int),
+        completed_at = completed_at - make_interval(hours => ${hours}::int) WHERE id = ${(await run(p, d)).runId}`;
+      await runWithoutTenant("cron:approval-expiry", sweepLeftDrafts);
+      expect(await run(p, d)).toMatchObject({ words: null, wordsDigest: sha(words) });
+      expect((await run(q, fresh)).words).toBe("Still waiting");
+    }
+  });
+
+  it("erases them by its own timer after the answer", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const p = await paired(await person());
+    const timers: Array<() => void> = [];
+    const real = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === 305_000) { timers.push(fn); return { unref() {} }; }
+      return (real as any)(fn, ms, ...rest);
+    }) as never);
+    const { d } = await rejected(p);
+    spy.mockRestore();
+    expect(timers).toHaveLength(2); // one for the text, from the publishing on, one for the words, from the answer on
+    await later(d);
+    timers[1]!();
+    await vi.waitFor(async () => expect((await run(p, d)).words).toBeNull(), { timeout: 5_000 });
+  });
+
+  it("writes the words into no log, no audit line and no run", async () => {
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const { logger } = await import("../../../lib/logger");
+    const written: unknown[] = [];
+    for (const level of ["trace", "debug", "info", "warn", "error", "fatal"] as const)
+      vi.spyOn(logger, level).mockImplementation(((...args: unknown[]) => { written.push(args); }) as never);
+    for (const level of ["log", "info", "warn", "error"] as const)
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { written.push(args); });
+    const p = await paired(await person());
+    const secret = "only-for-the-computer-" + randomUUID();
+    const { d, approvalId } = await rejected(p, secret);
+    const open = (await publishV2(p, draft("Open"))).body.approvalId;
+    expect(await send(p, open, { ...(await signWords(p, (await previewV2(p, open)).body, secret)), digest: sha("x") })).toEqual(denied);
+    expect((await outcomeV2(p, approvalId)).body.words).toBe(secret);
+    const rows = [await db.activityLog.findMany({ where: { tenantId: p.tenantId, actor: p.userId } }), (await run(p, d)).run,
+      await db.artifactReview.findMany({ where: { userId: p.userId } }), await db.artifactDraft.findMany({ where: { userId: p.userId } })];
+    expect(rows[0]).not.toHaveLength(0);
+    expect(JSON.stringify([written.map(String), written, rows], (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain(secret);
+  });
+
+  it("answers as before while the switch is off, whatever a client names", async () => {
+    const p = await paired(await person());
+    const d = draft("Switched off");
+    const { approvalId } = (await publishV2(p, d)).body;
+    expect((await run(p, d)).takesWords).toBe(false);
+    const preview = (await previewV2(p, approvalId)).body;
+    expect(preview.version).toBe("artifact-review.v1");
+    expect(await send(p, approvalId, await signWords(p, preview))).toEqual(denied);
+    expect((await send(p, approvalId, await sign(p, preview, "REJECTED"))).body.version).toBe(1);
+    expect((await outcomeV2(p, approvalId)).body).toMatchObject({ version: "artifact-review.v1", decision: "REJECTED" });
+    // Turned off in between: no words are taken or given, and the phone may still say no.
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "true");
+    const kept = await rejected(p);
+    const open = draft("Open at the change");
+    const second = (await publishV2(p, open)).body.approvalId;
+    const shown = (await previewV2(p, second)).body;
+    expect(shown.version).toBe(v2);
+    vi.stubEnv("ARTIFACT_REVIEW_WORDS", "false");
+    expect((await previewV2(p, second)).body.version).toBe("artifact-review.v1");
+    expect(await send(p, second, await signWords(p, shown))).toEqual(denied);
+    expect((await send(p, second, await sign(p, shown, "REJECTED"))).status).toBe(200);
+    expect((await outcomeV2(p, kept.approvalId)).body).toMatchObject({ version: "artifact-review.v1", decision: "REJECTED" });
+    expect((await run(p, kept.d)).words).toBe(words);
+  });
+
+  it("lets the pairing role write the words and nothing more, and starts with the switch on only when it may", async () => {
+    const role = new PrismaClient({ datasources: { db: { url: pairingUrl } } });
+    const may = async () => (await role.$queryRaw<{ column: string }[]>`SELECT attname::text AS "column" FROM pg_attribute
+      WHERE attrelid = 'artifact_drafts'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege(attrelid, attnum, 'UPDATE') ORDER BY 1`).map(r => r.column);
+    try {
+      expect(await may()).toEqual(["aborted_at", "cleared_text", "words", "words_digest"]);
+      if (!process.env.TEST_RUNTIME_DATABASE_URL) return; // the start-up check also wants the app's own role
+      // Each start is a fresh process: a program sets its executor once. Last test of the file, so the first one may end here.
+      const starts = async (on: string) => {
+        (await import("../../../lib/redis")).redis.disconnect();
+        await (await import("../../../lib/db")).prisma.$disconnect();
+        vi.resetModules();
+        vi.stubEnv("ARTIFACT_REVIEW_WORDS", on);
+        const executor = await (await import("../../../lib/pairing-bootstrap")).bootstrapPairing();
+        await executor!.disconnect();
+      };
+      await changeSchema(db, "REVOKE UPDATE (words) ON artifact_drafts FROM aicos_pairing");
+      try {
+        await expect(starts("true")).rejects.toThrow();
+        await starts("false");
+      } finally { await changeSchema(db, "GRANT UPDATE (words) ON artifact_drafts TO aicos_pairing"); }
+      await starts("true");
+      await changeSchema(db, "GRANT UPDATE (takes_words) ON artifact_drafts TO aicos_pairing");
+      try { await expect(starts("false")).rejects.toThrow(); }
+      finally { await changeSchema(db, "REVOKE UPDATE (takes_words) ON artifact_drafts FROM aicos_pairing"); }
+    } finally { await role.$disconnect(); }
   });
 });

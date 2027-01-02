@@ -129,7 +129,7 @@ export const DOCS: DocPage[] = [
     "blocks": [
       {
         "kind": "para",
-        "text": "A company groups a goal, agents and pipelines inside your authenticated workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or tenant."
+        "text": "A company groups a goal, agents and pipelines inside your signed-in workspace. An agent performs a role; a pipeline orders work; a run is one execution of that pipeline. Multiple companies can belong to the same account or organization."
       },
       {
         "kind": "heading",

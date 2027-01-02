@@ -47,9 +47,10 @@ interface BillingSubscription {
 // that disagreed with the public pricing page. One import,
 // one source, no drift.
 import { PLAN_LIMITS as SHARED_PLAN_LIMITS } from "@ai-company-os/core";
+import PaymentFailedNotice from "../../components/plan/PaymentFailedNotice";
 import AppSubscribeBox, { appSubscribeCopy } from "../../components/plan/AppSubscribeBox";
 import { planLabelView, showAppSubscribeBox } from "../../lib/plan-gate";
-import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, type EntitlementView } from "../../lib/subscription-line";
+import { subscriptionLine, subscriptionLineText, guardPlanView, planUnavailable, stripeBlocked, paymentNotice, type EntitlementView } from "../../lib/subscription-line";
 
 const PLAN_LIMITS: Record<string, { runs: number; companies: number }> = Object.fromEntries(
   (Object.keys(SHARED_PLAN_LIMITS) as Array<keyof typeof SHARED_PLAN_LIMITS>).map((plan) => [
@@ -610,7 +611,9 @@ function SettingsContent() {
   // BRA-274: a failed/late read of either subscription record never turns into "No subscription".
   const planView = guardPlanView(planLabelView(billingUsage != null, billingUsage?.plan), { subscription: subscription != null, entitlement: entitlement != null });
   const planIsUnavailable = planUnavailable(planView, billingSettled);
-  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t("app.billing.noSubscription") : null;
+  // N074a: as on /billing, a plan that waits for its payment is not "no subscription" and the app sells no second one.
+  const payment = paymentNotice({ stripe: subscription?.subscription, entitlement, planNone: planView.kind === "none" });
+  const planName = planView.kind === "named" ? planView.name : planView.kind === "none" ? t(payment ? "app.billing.noActivePlan" : "app.billing.noSubscription") : null;
   // BRA-274: same rule as /billing (source from the records, "Ended" for a finished one, no guessed date).
   const settingsLine = subscriptionLine({ stripe: subscription?.subscription, entitlement, planNamed: planView.kind === "named", planNone: planView.kind === "none" });
 
@@ -838,6 +841,8 @@ function SettingsContent() {
                   </div>
                 )}
 
+                {payment && <PaymentFailedNotice notice={payment} />}
+
                 <div className="flex items-center justify-between mb-5 pb-5 border-b border-outline-variant/15">
                   <div className="flex items-center gap-3">
                     {planName && (
@@ -845,7 +850,7 @@ function SettingsContent() {
                     )}
                     {planIsUnavailable && <span className="bv-caption" data-testid="settings-plan-unavailable">{t("app.billing.planUnavailable")}</span>}
                     {stripeRefused && <span role="status" className="bv-caption" data-testid="settings-stripe-blocked">{t("app.billing.stripeBlocked")}</span>}
-                    {settingsLine && (
+                    {settingsLine && !payment && (
                       <span className="bv-caption">
                         {subscriptionLineText(settingsLine, t, (iso) => formatDisplayDateTime(iso, displayLocale, { timeZone: displayTimeZone(), dateStyle: "medium" }))}
                       </span>
@@ -873,7 +878,7 @@ function SettingsContent() {
                 )}
 
                 {/* Web checkout is hidden (BRA-006): subscriptions are sold in the iOS app. */}
-                {showAppSubscribeBox(billingUsage != null, billingUsage?.plan) && subscription != null && entitlement != null && (
+                {showAppSubscribeBox(billingUsage != null, billingUsage?.plan) && subscription != null && entitlement != null && !payment && (
                   <AppSubscribeBox copy={appSubscribeCopy(publicCopy, displayLocale, { signInHint: false })} />
                 )}
               </ForgeSection>
@@ -1433,11 +1438,10 @@ function SettingsContent() {
                         >{uiText("mf516b06d11bf")}</button>
                       </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 min-[481px]:grid-cols-3 sm:gap-3">
+                    <div className="grid grid-cols-2 gap-2 sm:gap-3">
                       {[
                         { label: runtimeCopy("m797c03ac6662"), value: referral.stats.totalReferred },
                         { label: runtimeCopy("ma571fa84edbc"), value: referral.stats.converted },
-                        { label: runtimeCopy("m48fa986d975f"), value: referral.stats.rewardsApplied },
                       ].map((s) => (
                         <div key={s.label} className="min-w-0 text-center p-2.5 sm:p-4 rounded-xl bv-glass">
                           <p className="bv-numeric text-2xl text-primary">{s.value}</p>
@@ -1460,9 +1464,9 @@ function SettingsContent() {
                           onClick={async () => {
                             if (!redeemCode.trim()) return;
                             try {
-                              const res = await api.redeemReferral(token!, redeemCode.trim());
+                              await api.redeemReferral(token!, redeemCode.trim());
                               if (!current()) return;
-                              setRedeemResult(res.reward); setRedeemCode("");
+                              setRedeemResult(t("app.settings.referralAccepted")); setRedeemCode("");
                             } catch (err) { if (current()) setRedeemResult(describeFailure(err)); }
                           }}
                           className="bv-btn bv-btn-primary shrink-0 whitespace-nowrap"

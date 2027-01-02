@@ -291,6 +291,7 @@ services:
       TEAM_SEATS_REVIEW_TENANTS: ${TEAM_SEATS_REVIEW_TENANTS:-}
       COMPUTER_TARGET: ${COMPUTER_TARGET:-false}
       ARTIFACT_REVIEW: ${ARTIFACT_REVIEW:-false}
+      ARTIFACT_REVIEW_WORDS: ${ARTIFACT_REVIEW_WORDS:-false}
       HOSTED_USAGE_METER: ${HOSTED_USAGE_METER:-false}
       WORK_SESSIONS: ${WORK_SESSIONS:-false}
       # Connectors, external runs and deploy signals
