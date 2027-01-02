@@ -908,6 +908,14 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       for (const r of rest) expect(await db.runStep.findUniqueOrThrow({ where: { id: r.id } })).toEqual(r);
     }, 30_000);
 
+    it("a person's rerun on a run that is going leaves the attempt of the run's own worker", async () => {
+      const s = await setup();
+      await s.set({ status: "RUNNING", state: null, completedAt: null });
+      const own = await db.runStep.create({ data: { runId: s.runId, stepIndex: 0, name: "s", status: "PENDING", reasoning: "seed", createdAt: new Date(Date.now() - 60_000) } });
+      expect((await s.rerun()).body).toMatchObject({ status: "COMPLETED" });
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: own.id } })).toEqual(own);
+    }, 30_000);
+
     it("parked before its first answer by the offer of another step: the run that goes on begins it anew", async () => {
       const s = await setup("RUNNING");
       at.chain = async () => db.handoffLedger.create({ data: { tenantId: s.tenantId, runId: s.runId, stepIndex: 1, fromProvider: "CEREBRAS", fromModel: "m", reason: "MANUAL" } });
@@ -953,6 +961,21 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(await s.work()).toMatchObject({ status: "COMPLETED" });
       expect(act).toHaveBeenCalledTimes(1);
       expect((await s.steps()).filter(r => r.status === "PENDING")).toEqual([]);
+    }, 30_000);
+
+    it("another run of the account, an offer that is over and a card that asks something else stay as they are", async () => {
+      on(DUAL);
+      const s = await offered();
+      const beside = await seedRun(db, s, "PAUSED", "PAUSED");
+      const offer = (runId: string, status: "OPEN" | "COMPLETED") => db.handoffLedger.create({ data: { tenantId: s.tenantId, runId, stepIndex: 0, status, fromProvider: "CEREBRAS", fromModel: "m", reason: "MANUAL", checkpoint: { messages: [] } } });
+      const rest = [await offer(beside, "OPEN"), await offer(s.runId, "COMPLETED")];
+      const open = await offer(s.runId, "OPEN");
+      const question = await db.approval.create({ data: { tenantId: s.tenantId, runId: s.runId, type: "INPUT", status: "PENDING", description: "May I?", metadata: { scopedPermissionQuestion: {} } } });
+      await s.set({ status: "PAUSED", state: null });
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      expect(await db.handoffLedger.findUniqueOrThrow({ where: { id: open.id } })).toMatchObject({ status: "CANCELLED" });
+      for (const r of rest) expect(await db.handoffLedger.findUniqueOrThrow({ where: { id: r.id } })).toEqual(r);
+      expect(await db.approval.findUniqueOrThrow({ where: { id: question.id } })).toMatchObject({ status: "PENDING" });
     }, 30_000);
 
     it("a start that is refused leaves the offer, and so does one on another run", async () => {
