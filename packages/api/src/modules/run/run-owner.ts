@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import type { NextFunction, Request, Response } from "express";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { wakeAfterClose } from "../../lib/lock-wake";
 import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
 import { approvalIdFromPauseError } from "../agent/approval-pause";
@@ -137,13 +138,14 @@ async function costSoFar(tx: Tx, tenantId: string, runId: string, recorded: numb
 }
 
 /** Ends a run nobody owns and raises its number, so that a worker which comes back late changes nothing any more. Returns its cost, or null. */
-async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: string, reason: string): Promise<number | null> {
+async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: string, reason: string,
+  cardsClosed: () => void): Promise<number | null> {
   const costUsd = await costSoFar(tx, tenantId, runId, Number(row.costUsd ?? 0));
   const o = await transitionRun(tx, runId, "FAILED", {
     tenantId, legacyUnchecked: true, onlyIfStatus: ["PENDING", "RUNNING"], extra: { error, completedAt: new Date(), costUsd },
   });
   if (!o.ok || o.noop) return null;
-  await closeCardsOf(tx, tenantId, runId, "FAILED");
+  if (await closeCardsOf(tx, tenantId, runId, "FAILED")) cardsClosed();
   await failSteps(tx, tenantId, runId, error);
   if (error === OUTSIDE_UNKNOWN) await forgetUnknown(tx, tenantId, runId);
   await tx.run.updateMany({
@@ -155,29 +157,39 @@ async function endRun(tx: Tx, tenantId: string, runId: string, row: Row, error: 
 
 /** Takes a run for one worker: of several at once exactly one gets it. */
 export function takeRun(tenantId: string, runId: string): Promise<TakeResult> {
-  return runWithTenant(tenantId, () => tenantTx(async (tx): Promise<TakeResult> => {
-    await lockOpenCards(tx, tenantId, runId); // it may end the run below; approval before run, as a decision does
-    const row = await lockRun(tx, tenantId, runId);
-    if (!row || (row.status !== "PENDING" && row.status !== "RUNNING")) return { kind: "idle" };
-    if (row.waitMs > 0) return { kind: "held", waitMs: row.waitMs };
-    if (!await parkSteps(tx, tenantId, runId, row)) {
-      const costUsd = await endRun(tx, tenantId, runId, row, OUTSIDE_UNKNOWN, "outside_action_unknown");
-      if (costUsd === null) throw new Error("Run could not be ended");
-      return { kind: "ended", error: OUTSIDE_UNKNOWN, costUsd };
-    }
-    return { kind: "taken", owner: await setOwner(tx, tenantId, runId, row) };
-  }));
+  return runWithTenant(tenantId, async () => {
+    let closed = false;
+    const taken = await tenantTx(async (tx): Promise<TakeResult> => {
+      await lockOpenCards(tx, tenantId, runId); // it may end the run below; approval before run, as a decision does
+      const row = await lockRun(tx, tenantId, runId);
+      if (!row || (row.status !== "PENDING" && row.status !== "RUNNING")) return { kind: "idle" };
+      if (row.waitMs > 0) return { kind: "held", waitMs: row.waitMs };
+      if (!await parkSteps(tx, tenantId, runId, row)) {
+        const costUsd = await endRun(tx, tenantId, runId, row, OUTSIDE_UNKNOWN, "outside_action_unknown", () => { closed = true; });
+        if (costUsd === null) throw new Error("Run could not be ended");
+        return { kind: "ended", error: OUTSIDE_UNKNOWN, costUsd };
+      }
+      return { kind: "taken", owner: await setOwner(tx, tenantId, runId, row) };
+    });
+    if (closed) wakeAfterClose(tenantId);
+    return taken;
+  });
 }
 
 /** Ends a run the sweep queued again and again in vain, and returns its cost. Null: it changed meanwhile (`still` no longer fits). */
 export function endOrphan(tenantId: string, runId: string, fence: number, still: Prisma.RunWhereInput, error: string): Promise<number | null> {
-  return runWithTenant(tenantId, () => tenantTx(async (tx) => {
-    await lockOpenCards(tx, tenantId, runId);
-    const row = await lockRun(tx, tenantId, runId);
-    if (!row || row.fence !== fence || row.waitMs > 0) return null;
-    if (!await tx.run.count({ where: { ...still, id: runId, pipeline: { company: { tenantId } } } })) return null;
-    return endRun(tx, tenantId, runId, row, error, "run_orphaned");
-  }));
+  return runWithTenant(tenantId, async () => {
+    let closed = false;
+    const costUsd = await tenantTx(async (tx) => {
+      await lockOpenCards(tx, tenantId, runId);
+      const row = await lockRun(tx, tenantId, runId);
+      if (!row || row.fence !== fence || row.waitMs > 0) return null;
+      if (!await tx.run.count({ where: { ...still, id: runId, pipeline: { company: { tenantId } } } })) return null;
+      return endRun(tx, tenantId, runId, row, error, "run_orphaned", () => { closed = true; });
+    });
+    if (closed) wakeAfterClose(tenantId);
+    return costUsd;
+  });
 }
 
 /** Longer ownership, or false: another worker took the run. Never revives a run this worker already gave back. */

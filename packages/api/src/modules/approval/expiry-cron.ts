@@ -38,6 +38,7 @@
 import type { ApprovalType, Prisma } from "@prisma/client";
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { wakeAfterClose } from "../../lib/lock-wake";
 import { runWithTenant, runWithoutTenant } from "../../lib/tenant-context";
 import { transitionRun } from "../run/transition";
 import { resumeAfterEscapeDenied } from "./escape-denied";
@@ -161,6 +162,8 @@ async function closeOverdue(only?: string[]): Promise<void> {
           // The run its copy on the phone waits on ends with the question. Never throws.
           if (isPermissionQuestion(approval)) await runWithTenant(tenantId, () => endQuestions(tenantId, [approval]));
           if (expiryNotificationsEnabled()) notices.push({ tenantId, id: approval.id, to: await askedPerson(approval) });
+          // The notice wakes the phones by itself, and `endQuestions` did for a site question: one wake per card.
+          else if (!isPermissionQuestion(approval)) await runWithTenant(tenantId, async () => wakeAfterClose(tenantId));
           // Escape denial commits before resume and has a separate audit transaction.
           // Preserve its failure signal without dropping the already committed notice.
           if (approval.type === "SANDBOX_ESCAPE") {

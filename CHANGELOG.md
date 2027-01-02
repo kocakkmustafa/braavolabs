@@ -7,6 +7,10 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A card that closes by itself wakes the phone too.** With `LOCK_STATUS_WAKE` the silent wake is also sent when a
+  card closes by expiry, when its run ends on its own, or when no responsible person is left. Off by default. No
+  migration.
+
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer

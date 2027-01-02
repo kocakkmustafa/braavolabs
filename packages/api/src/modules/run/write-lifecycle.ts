@@ -1,5 +1,6 @@
 import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
+import { wakeAfterClose } from "../../lib/lock-wake";
 import { transitionRun, isJobStateDualWriteEnabled } from "./transition";
 import type { JobState } from "./job-state";
 import { endWithCards } from "./ended-cards";
@@ -29,7 +30,8 @@ export async function writeLifecycle(
   to: JobState,
   extra: Parameters<typeof transitionRun>[3]["extra"],
   /** BRA-211: `onlyIfStatus: ["PENDING"]` makes a fresh start a single-winner claim (the loser sees RUNNING and exits). */
-  guard?: { onlyIfStatus?: Parameters<typeof transitionRun>[3]["onlyIfStatus"]; tx?: Parameters<typeof transitionRun>[0] },
+  /** `cardsClosed`: with `tx`, told when the end closed a card; the caller wakes the phones after its commit. */
+  guard?: { onlyIfStatus?: Parameters<typeof transitionRun>[3]["onlyIfStatus"]; tx?: Parameters<typeof transitionRun>[0]; cardsClosed?: () => void },
 ): Promise<boolean> {
   const dual = isJobStateDualWriteEnabled();
   for (let attempt = 0; attempt < (dual ? 2 : 1); attempt++) {
@@ -38,6 +40,10 @@ export async function writeLifecycle(
       ? await (guard?.tx ? endWithCards(guard.tx as Tx, runId, to, opts) : tenantTx((tx) => endWithCards(tx, runId, to, opts)))
       : await transitionRun(guard?.tx ?? prisma, runId, to, opts);
     if (o.ok) {
+      if ("cardsClosed" in o && o.cardsClosed) {
+        if (guard?.tx) guard.cardsClosed?.();
+        else wakeAfterClose(tenantId);
+      }
       // BRA-P0-04d: alımda taze kalp atışı (kısıtsız); terminal/duraklatmada hafızayı boşalt.
       if (to === "RUNNING") await beatRun(runId, tenantId, { force: true });
       else forgetBeat(runId);

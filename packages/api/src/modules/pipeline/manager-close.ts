@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { tenantTx } from "../../lib/db";
+import { wakeAfterClose } from "../../lib/lock-wake";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { lockOpenCards, tellHeld } from "../run/ended-cards";
 import { ownRunStep } from "../run/own-run-step";
@@ -36,6 +37,7 @@ class ClaimReplaced extends Error {}
 export async function closeManagerDispatch(args: CloseManager): Promise<boolean> {
   const { id, runId, managerId, tenantId, startedAt, outcome, costUsd } = args;
   try {
+    let cardsClosed = false;
     const ended = await tenantTx(async (tx) => {
       if (outcome.kind !== "park" && !args.observedStop) await lockOpenCards(tx, tenantId, runId); // before the run, as a decision does
       if (!await ownsRunIn(tx, runId)) throw new ClaimReplaced(); // GUV-03
@@ -54,7 +56,7 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
         await writeLifecycle(runId, tenantId, outcome.kind === "failure" ? "FAILED" : "COMPLETED", {
           ...(outcome.kind === "failure" ? { error: outcome.error } : { output: { text: outcome.text } }),
           completedAt: new Date(),
-        }, { onlyIfStatus: ["RUNNING"], tx });
+        }, { onlyIfStatus: ["RUNNING"], tx, cardsClosed: () => { cardsClosed = true; } });
 
       // A pause can win the race after the last provider response. Keep that
       // answer (or failure) distinct from a resumable conversation. The next
@@ -90,6 +92,7 @@ export async function closeManagerDispatch(args: CloseManager): Promise<boolean>
       }
       return landed;
     });
+    if (cardsClosed) wakeAfterClose(tenantId);
     if (!ended && outcome.kind === "answer" && !args.observedStop) await tellHeld(runId, tenantId);
     return ended;
   } catch (err) {

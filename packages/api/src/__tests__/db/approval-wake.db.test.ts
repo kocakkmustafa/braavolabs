@@ -129,4 +129,147 @@ describe.skipIf(!hasTestDb || !redisUrl)("silent wake after an approval is decid
     await quiet();
     expect(sent).toEqual([]);
   });
+
+  // Closings that no person makes, each through the function that does it in production.
+  describe("a card that closes by itself", () => {
+    const inTenant = async <T>(fn: () => Promise<T>) => (await import("../../lib/tenant-context")).runWithTenant(seed.tenantId, fn);
+    const statusOf = async (id: string) => (await db.approval.findUniqueOrThrow({ where: { id } })).status;
+    const card = async (status: "RUNNING" | "WAITING_APPROVAL" | "COMPLETED", data: object = {}, open = true) => {
+      const runId = await seedRun(db, seed, status);
+      const approval = open ? await db.approval.create({
+        data: { runId, tenantId: seed.tenantId, type: "INPUT", description: "Synthetic", status: "PENDING", ...data } }) : null;
+      return { runId, approvalId: approval?.id ?? "" };
+    };
+    const expire = async () => {
+      const due = await card("WAITING_APPROVAL", { expiresAt: new Date(Date.now() - 60_000) });
+      await (await import("../../modules/approval/expiry-cron")).runApprovalExpiry([seed.tenantId]);
+      expect(await statusOf(due.approvalId)).toBe("REJECTED");
+    };
+    const sweep = async (closed: number) => {
+      vi.stubEnv("APPROVALS_WAIT", "true");
+      const { sweepWaitingCards } = await import("../../modules/approval/gone-sweep");
+      const { runWithoutTenant } = await import("../../lib/tenant-context");
+      expect((await runWithoutTenant("test:sweep", () => sweepWaitingCards([seed.tenantId]))).closed).toBe(closed);
+    };
+    const manager = async (open: boolean) => {
+      const { closeManagerDispatch } = await import("../../modules/pipeline/manager-close");
+      const { runId, approvalId } = await card("RUNNING", {}, open);
+      const startedAt = new Date();
+      const agent = await db.agent.create({ data: { companyId: seed.companyId, name: "m", role: "manager", model: "synthetic", systemPrompt: "Synthetic" } });
+      const row = await db.runStep.create({ data: { runId, agentId: agent.id, stepIndex: 0, name: "manager:dispatch", status: "RUNNING", startedAt, reasoning: "r" } });
+      await inTenant(() => closeManagerDispatch({ runId, tenantId: seed.tenantId, managerId: agent.id, id: row.id, startedAt, costUsd: 0,
+        promptTokens: 1, completionTokens: 1, outcome: { kind: "failure", error: "Synthetic" } }));
+      if (open) expect(await statusOf(approvalId)).toBe("REJECTED");
+    };
+
+    /** Every way a run ends by itself; `open`: whether it has a card to take with it. */
+    const ends: Array<[string, (open: boolean) => Promise<unknown>]> = [
+      ["a step or limit that fails it", async open => {
+        const { writeLifecycle } = await import("../../modules/run/write-lifecycle");
+        const { runId } = await card("RUNNING", {}, open);
+        expect(await inTenant(() => writeLifecycle(runId, seed.tenantId, "FAILED", { completedAt: new Date() }))).toBe(true);
+      }],
+      ["a manager's failure", manager],
+      ["a refused start", async open => {
+        const { refuseWithCards } = await import("../../modules/run/ended-cards");
+        const { runId } = await card("RUNNING", {}, open);
+        await inTenant(() => refuseWithCards(seed.tenantId, runId, "Synthetic", { where: { id: runId, tenantId: seed.tenantId }, data: { status: "FAILED" } }));
+      }],
+      ["a crash with no retry left", async open => {
+        vi.stubEnv("JOB_STATE_DUAL_WRITE", "true");
+        const { recoverOrEnd } = await import("../../modules/run/ended-cards");
+        const { runId } = await card("RUNNING", {}, open);
+        await db.run.update({ where: { id: runId }, data: { state: "RUNNING" } });
+        expect(await inTenant(() => recoverOrEnd(runId, { tenantId: seed.tenantId, maxRetries: 0 }))).toEqual({ action: "failed" });
+      }],
+      ["a run nobody owns", async open => {
+        const { endOrphan } = await import("../../modules/run/run-owner");
+        const { runId } = await card("RUNNING", {}, open);
+        expect(await endOrphan(seed.tenantId, runId, 0, {}, "Synthetic")).not.toBeNull();
+      }],
+      ["an outside action whose result nobody knows", async open => {
+        const { takeRun } = await import("../../modules/run/run-owner");
+        const { runId } = await card("RUNNING", {}, open);
+        await db.runStep.create({ data: { runId, stepIndex: 0, name: "work", status: "RUNNING", reasoning: "", startedAt: new Date(), outsideActionAt: new Date() } });
+        expect(await takeRun(seed.tenantId, runId)).toMatchObject({ kind: "ended" });
+      }],
+    ];
+
+    it.each(ends)("wakes once when %s closed a card", async (_name, end) => {
+      await end(true);
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it.each(ends)("sends nothing when %s closed no card", async (_name, end) => {
+      await end(false);
+      await quiet();
+      expect(sent).toEqual([]);
+    });
+
+    it("wakes once when a card expires without a notice", async () => {
+      await expire();
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it("adds no silent wake to an expiry notice", async () => {
+      vi.stubEnv("APPROVAL_EXPIRY_NOTIFICATIONS", "true");
+      await expire();
+      await vi.waitFor(() => expect(sent).not.toEqual([]), { timeout: 5000 });
+      await quiet();
+      expect(sent).not.toContainEqual(wake);
+    });
+
+    it("wakes once when the hourly look closes a card of a run that is over", async () => {
+      const over = await card("COMPLETED");
+      await sweep(1);
+      expect(await statusOf(over.approvalId)).toBe("REJECTED");
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it("wakes once when a site question expires", async () => {
+      const due = await card("WAITING_APPROVAL", { metadata: { scopedPermissionQuestion: {} }, expiresAt: new Date(Date.now() - 60_000) });
+      await (await import("../../modules/approval/expiry-cron")).runApprovalExpiry([seed.tenantId]);
+      expect(await statusOf(due.approvalId)).toBe("REJECTED");
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it("wakes once when nobody is left to answer", async () => {
+      const left = await card("WAITING_APPROVAL", { metadata: { computerQuestion: { userId: randomUUID() } } });
+      await sweep(1);
+      expect(await statusOf(left.approvalId)).toBe("REJECTED");
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it("wakes once when nobody is left to answer, also with a second card ending with it", async () => {
+      const left = await card("WAITING_APPROVAL", { metadata: { computerQuestion: { userId: randomUUID() } } });
+      const other = await db.approval.create({
+        data: { runId: left.runId, tenantId: seed.tenantId, type: "INPUT", description: "Synthetic", status: "PENDING" } });
+      await sweep(1);
+      expect(await statusOf(left.approvalId)).toBe("REJECTED");
+      expect(await statusOf(other.id)).toBe("REJECTED");
+      await oneWake();
+      await quiet();
+      expect(sent).toEqual([wake]);
+    });
+
+    it("sends nothing for any of them while the switch is off", async () => {
+      vi.stubEnv("LOCK_STATUS_WAKE", "");
+      for (const [, end] of ends) await end(true);
+      await expire();
+      await card("COMPLETED");
+      await sweep(1);
+      await quiet();
+      expect(sent).toEqual([]);
+    });
+  });
 });

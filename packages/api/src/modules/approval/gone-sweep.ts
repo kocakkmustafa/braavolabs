@@ -60,7 +60,8 @@ export async function sweepWaitingCards(only?: string[]): Promise<{ taken: numbe
           const r = await tenantTx((tx) => lookAt(tx, tenantId, card.id, card.runId));
           if (r.taken) done.taken += 1;
           if (r.gone) done.closed += 1;
-          await endQuestions(tenantId, r.siblings);
+          // The card itself and what ended with it: one wake of the phones (open-gate.ts).
+          await endQuestions(tenantId, r.gone ? [card, ...r.siblings] : r.siblings);
         });
       } catch (err) {
         done.failed += 1;

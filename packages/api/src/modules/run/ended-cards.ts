@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { RESUME_MAX_AGE_MS } from "./sweep-batch";
 import { prisma, tenantTx } from "../../lib/db";
+import { wakeAfterClose } from "../../lib/lock-wake";
 import { publishRunEvent } from "../../lib/runEvents";
 import { hasGate, isPermissionQuestion } from "../approval/open-gate";
 import { approvalsWait } from "../approval/wait-switch";
@@ -29,14 +30,17 @@ export async function lockOpenCards(tx: Tx, tenantId: string, runId: string): Pr
 
 /**
  * Closes them after the run was written. Two kinds stay: a site question says nothing about the run (open-gate.ts), and the offer
- * to go on with another provider is about a run that FAILED; only a good end takes that one with it.
+ * to go on with another provider is about a run that FAILED; only a good end takes that one with it. True when it closed one:
+ * the caller then calls `wakeAfterClose` after the commit (lib/lock-wake.ts).
  */
-export async function closeCardsOf(tx: Tx, tenantId: string, runId: string, end: End): Promise<void> {
+export async function closeCardsOf(tx: Tx, tenantId: string, runId: string, end: End): Promise<boolean> {
   const keep = (a: ClosedApproval) => isPermissionQuestion(a) || (end === "FAILED" && a.type === "HANDOFF");
-  for (const a of await closeOpenApprovals(tx, tenantId, runId, keep)) {
+  const closed = await closeOpenApprovals(tx, tenantId, runId, keep);
+  for (const a of closed) {
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: "approval.closed_by_end", resource: "approval", resourceId: a.id,
       details: { runId, closedBy: "system:run_ended", end } } });
   }
+  return closed.length > 0;
 }
 
 /**
@@ -44,7 +48,8 @@ export async function closeCardsOf(tx: Tx, tenantId: string, runId: string, end:
  * was already sent on by another one: the run stays (or becomes) WAITING_APPROVAL, and the job that follows the decision restores
  * the finished steps and ends it. A run that already FAILED is not brought back for one.
  */
-export async function endWithCards(tx: Tx, runId: string, to: End, opts: TransitionOptions): Promise<TransitionOutcome> {
+export async function endWithCards(tx: Tx, runId: string, to: End, opts: TransitionOptions):
+  Promise<TransitionOutcome & { cardsClosed?: true }> {
   const { tenantId } = opts;
   await lockOpenCards(tx, tenantId, runId);
   if (to === "COMPLETED") {
@@ -63,7 +68,7 @@ export async function endWithCards(tx: Tx, runId: string, to: End, opts: Transit
     }
   }
   const o = await transitionRun(tx, runId, to, opts);
-  if (o.ok && !o.noop) await closeCardsOf(tx, tenantId, runId, to);
+  if (o.ok && !o.noop && await closeCardsOf(tx, tenantId, runId, to)) return { ...o, cardsClosed: true };
   return o;
 }
 
@@ -81,27 +86,33 @@ export async function signedAndNotSent(tx: Tx, tenantId: string, runId: string):
  * A run that is refused before its first step: one guarded write of its end (`count` 0: it was not there any more). The record of
  * the reason stands or falls with it: nobody sees the end without it, and a worker that stops in between leaves both for the retry.
  */
-export function refuseWithCards(tenantId: string, runId: string, reason: string, write: Prisma.RunUpdateManyArgs): Promise<{ count: number }> {
-  return tenantTx(async (tx) => {
+export async function refuseWithCards(tenantId: string, runId: string, reason: string, write: Prisma.RunUpdateManyArgs): Promise<{ count: number }> {
+  let closed = false;
+  const refused = await tenantTx(async (tx) => {
     await lockOpenCards(tx, tenantId, runId);
     const { count } = await tx.run.updateMany(write);
     if (count) {
-      await closeCardsOf(tx, tenantId, runId, "FAILED");
+      closed = await closeCardsOf(tx, tenantId, runId, "FAILED");
       await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.failed", resource: "run", resourceId: runId, details: { reason } } });
     }
     return { count };
   });
+  if (closed) wakeAfterClose(tenantId);
+  return refused;
 }
 
 /** Crash recovery of a redelivered job (crash-recovery.ts); when no retry is left the run ends here. */
 export async function recoverOrEnd(runId: string, opts: { tenantId: string; maxRetries: number }): Promise<CrashRecoveryOutcome> {
   if (!isJobStateDualWriteEnabled()) return { action: "none" };
-  return tenantTx(async (tx) => {
+  let closed = false;
+  const recovered = await tenantTx(async (tx) => {
     await lockOpenCards(tx, opts.tenantId, runId);
     const rec = await recoverCrashedRun(tx, runId, opts);
-    if (rec.action === "failed") await closeCardsOf(tx, opts.tenantId, runId, "FAILED");
+    if (rec.action === "failed") closed = await closeCardsOf(tx, opts.tenantId, runId, "FAILED");
     return rec;
   });
+  if (closed) wakeAfterClose(opts.tenantId);
+  return recovered;
 }
 
 /** After the commit of a good end that did not happen: whoever follows the run live is told when it waits for a person instead. */
