@@ -184,6 +184,20 @@ d("spend forecast against real PostgreSQL (BRA-177)", () => {
     }
   });
 
+  // A scheduled digest is skipped at a used-up monthly limit with both switches off.
+  it.each([
+    [{ digest: true }, true], [{ digest: { maxCostUsd: 2 } }, true], [{ digest: false }, false], [{ digest: null }, false],
+    [{ digest: "yes" }, false], [{}, false],
+  ])("counts a digest of the tenant's own as a limit that stops runs (config %j)", async (config, stops) => {
+    await db.pipeline.update({ where: { id: empty.pipelineId }, data: { config } });
+    try {
+      expect((await forecastFor(empty.tenantId)).limitsStopCalls).toBe(stops);
+      expect((await forecastFor(main.tenantId)).limitsStopCalls).toBe(false);
+    } finally {
+      await db.pipeline.update({ where: { id: empty.pipelineId }, data: { config: {} } });
+    }
+  });
+
   it("another tenant's runs never leak in, and a tenant with no runs gets zeros", async () => {
     const f = await forecastFor(empty.tenantId);
     expect(f.currentSpendUsd).toBe(0);

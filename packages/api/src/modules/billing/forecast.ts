@@ -20,6 +20,7 @@
  */
 
 import { prisma, tenantTx } from "../../lib/db";
+import { parseDigestConfig } from "../digest/digest-limit";
 
 export interface SpendForecast {
   /** UTC month start (inclusive) — e.g. 2026-05-01T00:00:00Z. */
@@ -48,8 +49,9 @@ export interface SpendForecast {
    */
   status: "no_budget" | "under_budget" | "nearing_budget" | "over_budget";
   /**
-   * Whether spending limits stop calls on this server: PROVIDER_SPEND_CAP checks every model call against them,
-   * RUN_BUDGET_SOURCE checks them before each step and paid tool of a run. With both off a budget stops nothing.
+   * Whether a spending limit can stop calls or runs of this tenant: PROVIDER_SPEND_CAP checks every model call against
+   * the limits, RUN_BUDGET_SOURCE checks them before each step and paid tool of a run, and a scheduled digest is skipped
+   * at a used-up limit whatever the two say (digest/digest-limit.ts).
    */
   limitsStopCalls: boolean;
   /**
@@ -104,7 +106,8 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
   const startIso = start.toISOString();
   const endIso = end.toISOString();
   const sparklineFromIso = sparklineFrom.toISOString();
-  const { monthAgg, windowAgg, dayRows, toolRows, tenant } = await tenantTx(async (tx) => {
+  const switchedOn = process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_BUDGET_SOURCE === "true";
+  const { monthAgg, windowAgg, dayRows, toolRows, tenant, marked } = await tenantTx(async (tx) => {
     const monthAgg = await tx.run.aggregate({
       where: { ...runScope, createdAt: { gte: start, lt: end } },
       _sum: { costUsd: true },
@@ -152,7 +155,12 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
       where: { id: tenantId },
       select: { monthlyBudgetUsd: true },
     });
-    return { monthAgg, windowAgg, dayRows, toolRows, tenant };
+    // Pipelines with a digest key that is not false; which of them are digests, the parser below says.
+    const marked = switchedOn ? [] : await tx.pipeline.findMany({
+      where: { company: { tenantId }, config: { path: ["digest"], not: false } },
+      select: { config: true },
+    });
+    return { monthAgg, windowAgg, dayRows, toolRows, tenant, marked };
   });
 
   const currentSpendUsd = Number(monthAgg._sum.costUsd ?? 0);
@@ -210,7 +218,7 @@ export async function computeSpendForecast(tenantId: string): Promise<SpendForec
     daysRemaining,
     budgetUsd,
     status,
-    limitsStopCalls: process.env.PROVIDER_SPEND_CAP === "true" || process.env.RUN_BUDGET_SOURCE === "true",
+    limitsStopCalls: switchedOn || marked.some((p) => !!parseDigestConfig(p.config)),
     sparkline,
     topToolsByCost,
   };

@@ -5,12 +5,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // transaction client; the raw queries are told apart by their SQL text, not by order.
 const aggregate = vi.fn();
 const tenantFindUnique = vi.fn();
+const pipelineFindMany = vi.fn(async (_args: unknown) => [] as Array<{ config: unknown }>);
 const rawCalls: Array<{ sql: string; values: unknown[] }> = [];
 let rawDays: Array<{ day: string; cost: number }> = [];
 let rawTools: Array<{ toolName: string; costUsd: number; callCount: number }> = [];
 const tx = {
   run: { aggregate: (...a: unknown[]) => aggregate(...a) },
   tenant: { findUnique: (...a: unknown[]) => tenantFindUnique(...a) },
+  pipeline: { findMany: (args: unknown) => pipelineFindMany(args) },
   $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
     const sql = strings.join("?");
     rawCalls.push({ sql, values });
@@ -109,6 +111,7 @@ describe("computeSpendForecast", () => {
       expect(call[0].where.pipeline).toEqual({ company: { tenantId: TENANT } });
       expect(call[0]._sum).toEqual({ costUsd: true });
     }
+    expect(pipelineFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ company: { tenantId: TENANT } }) }));
     expect(rawCalls).toHaveLength(2);
     for (const call of rawCalls) {
       expect(call.sql).toContain("co.tenant_id = ?");
