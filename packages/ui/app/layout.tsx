@@ -1,3 +1,4 @@
+import { PLAN_PRICING } from "@ai-company-os/core";
 import { SUPPORT_EMAIL } from "../lib/contact";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
@@ -103,7 +104,7 @@ const SCHEMA_LD = {
       description:
         "Inference is not included. Use your own provider keys (BYOK) or local models.",
       featureList: [
-        "Subscriptions are sold in the iOS app through the App Store. Individual $19.99/month (US). Inference is not included.",
+        `Subscriptions are sold in the iOS app through the App Store. Individual $${PLAN_PRICING.INDIVIDUAL.monthlyUsd}/month (US). Inference is not included.`,
         "Private Mode — preview; its complete data-handling and security contract remains in development.",
         "Cloud Agent Mode — in development; its execution, consent, and retention contract is not presented as generally available.",
         "Holding — premium/private preview",
