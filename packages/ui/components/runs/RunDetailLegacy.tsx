@@ -1429,7 +1429,9 @@ function SteerDock({ runId, token }: { runId: string; token: string }) {
 }
 
 /* ── Status label (dot + text) ── */
-function StatusLabel({ status }: { status: string }) {
+function StatusLabel({ status: raw }: { status: string }) {
+  // A step that was taken back, or put aside for a newer attempt.
+  const status = raw === "rolled_back" ? "cancelled" : raw;
   const t = useTranslations();
   const label =
     status === "running"          ? t("app.runAudit.statusRunning") :

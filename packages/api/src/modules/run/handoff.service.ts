@@ -30,7 +30,7 @@
  */
 
 import type { AIProvider, HandoffReason, HandoffLedger } from "@prisma/client";
-import { prisma } from "../../lib/db";
+import { prisma, tenantTx } from "../../lib/db";
 import { logger } from "../../lib/logger";
 import { publishRunEvent } from "../../lib/runEvents";
 import { runWithTenant } from "../../lib/tenant-context";
@@ -38,6 +38,7 @@ import { listTenantProviderLinks, isProviderTripped } from "../../services/provi
 import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import type { TranscriptCheckpoint } from "../agent/claude";
 import { buildContextSummary } from "./handoff-summary";
+import { lockRun } from "./lock";
 import { ownRunStep } from "./own-run-step";
 
 // Re-exported so existing callers/tests keep importing the mechanical summariser
@@ -507,11 +508,26 @@ export async function cancelOpenHandoffForRun(
  * by any other request has a different `claimedAt` and is never reopened. The
  * `claimBaseUrl` annotation on the checkpoint stays (the next claim overwrites
  * it). Returns whether a row was reopened.
+ *
+ * Only while the run stands still. Lost to somebody who started the run again without this offer, or to its end, the offer ends too: open
+ * it would stop the run at its next turn with nobody to go on. Read under the lock of the run, so that /retry and /resume, which end
+ * the open offer after they moved the run, see it or are seen here.
  */
 export async function reopenClaimedHandoff(handoffId: string, claimedAt: Date): Promise<boolean> {
-  const res = await prisma.handoffLedger.updateMany({
-    where: { id: handoffId, status: "CLAIMED", claimedAt },
-    data: { status: "OPEN", toProvider: null, toModel: null, claimedBy: null, claimedAt: null },
-  });
-  return res.count === 1;
+  const ledger = await prisma.handoffLedger.findUnique({ where: { id: handoffId }, select: { tenantId: true, runId: true } });
+  if (!ledger) return false;
+  const { tenantId, runId } = ledger;
+  return runWithTenant(tenantId, () => tenantTx(async (tx) => {
+    await lockRun(tx, runId, tenantId);
+    const run = await tx.run.findFirst({ where: { id: runId, pipeline: { company: { tenantId } } }, select: { status: true } });
+    const still = !!run && ["PAUSED", "FAILED", "WAITING_APPROVAL"].includes(run.status);
+    const { count } = await tx.handoffLedger.updateMany({
+      where: { id: handoffId, tenantId, status: "CLAIMED", claimedAt },
+      data: still ? { status: "OPEN", toProvider: null, toModel: null, claimedBy: null, claimedAt: null } : { status: "CANCELLED", completedAt: new Date() },
+    });
+    if (count === 1 && !still) {
+      await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.handoff_cancelled", resource: "run", resourceId: runId, details: { handoffId, reason: "run moved on" } } });
+    }
+    return still && count === 1;
+  }));
 }

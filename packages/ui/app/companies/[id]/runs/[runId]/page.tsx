@@ -25,7 +25,7 @@ import RunPlace from "../../../../../components/RunPlace";
 import ComputerSteps from "../../../../../components/runs/ComputerSteps";
 import KeptMedia from "../../../../../components/runs/KeptMedia";
 import { saveRunTrail } from "../../../../../lib/run-trail";
-import { shownStepStatus } from "../../../../../lib/step-status";
+import { canRerun, shownStepStatus } from "../../../../../lib/step-status";
 import { useTranslations } from "next-intl";
 import { RefusalText, StoppedAnswerText } from "../../../../../components/RefusalText";
 
@@ -44,6 +44,7 @@ interface RunStep {
   noteReason?: unknown;
   startedAt: string | null;
   completedAt: string | null;
+  createdAt?: string | null;
   toolCalls: Array<{
     id: string;
     toolName: string;
@@ -696,7 +697,7 @@ export default function RunDetailPage() {
                                 {t("app.runDetail.rollback")}
                               </button>
                             )}
-                            {(step.status === "FAILED" || step.status === "ROLLED_BACK") && (
+                            {canRerun(step, run) && (
                               <button
                                 onClick={() => handleStepAction(step.id, "rerun")}
                                 disabled={!!actionLoading}

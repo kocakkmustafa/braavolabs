@@ -37,14 +37,15 @@ export async function endWaitingSteps(db: StepClient, tenantId: string, runId: s
 /**
  * A worker began the step on a new row (after a handoff, or because the older attempt had no answer to go on from): the older attempts
  * that waited are put aside. Not FAILED: the run goes on, and the loop stop counts failed steps. Like the worker (pipeline/goes-on.ts)
- * it asks for the place of the step, not for its name. What they cost and their turns stay.
+ * it asks for the place of the step, not for its name. What they cost and their turns stay. No time of an end, as while they waited: a
+ * signed step that was begun anew is still open (pipeline/ordered-review.ts asks for that time).
  */
 export async function beginInPlaceOf(
   db: StepClient, tenantId: string, begun: { runId: string; stepIndex: number; id: string; createdAt: Date },
 ): Promise<void> {
   await db.runStep?.updateMany?.({
     where: { runId: begun.runId, stepIndex: begun.stepIndex, id: { not: begun.id }, createdAt: { lte: begun.createdAt }, status: "PENDING", ...ownRunStep(tenantId) },
-    data: { ...ended(REPLACED), status: "ROLLED_BACK" },
+    data: { ...ended(REPLACED), status: "ROLLED_BACK", completedAt: null },
   });
 }
 

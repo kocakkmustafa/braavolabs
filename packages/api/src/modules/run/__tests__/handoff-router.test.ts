@@ -43,6 +43,7 @@ vi.mock("../../../lib/db", () => ({
       update: (...a: unknown[]) => runUpdate(...a),
     },
     runStep: {
+      count: async () => 0,
       findUnique: (...a: unknown[]) => runStepFindUnique(...a),
       findFirst: async () => null,
       updateMany: (...a: unknown[]) => runStepUpdate(...a),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shownStepStatus } from "./step-status";
+import { canRerun, shownStepStatus } from "./step-status";
 
 describe("the status a step shows", () => {
   it.each(["CANCELLED", "FAILED", "COMPLETED", "cancelled"])("no step waits once its run has ended as %s", run => {
@@ -15,5 +15,24 @@ describe("the status a step shows", () => {
   });
   it.each(["COMPLETED", "FAILED", "ROLLED_BACK"])("a step that is over keeps its own word (%s)", step => {
     for (const run of ["CANCELLED", "FAILED", "COMPLETED", "RUNNING"]) expect(shownStepStatus(step, run)).toBe(step);
+  });
+});
+
+describe("an attempt that can be repeated", () => {
+  const at = (id: string, status: string, more = {}) => ({ id, name: "s", stepIndex: 0, status, createdAt: `2027-01-02T10:00:0${id}.000Z`, ...more });
+  const old = at("1", "ROLLED_BACK");
+  it.each(["PENDING", "RUNNING"])("not beside a newer one that is %s, until the run is over", status => {
+    const steps = [old, at("2", status)];
+    for (const run of ["RUNNING", "PAUSED", "WAITING_APPROVAL"]) expect(canRerun(old, { status: run, steps })).toBe(false);
+    for (const run of ["FAILED", "COMPLETED"]) expect(canRerun(old, { status: run, steps })).toBe(true);
+    expect(canRerun(at("1", "FAILED"), { status: "RUNNING", steps })).toBe(false);
+  });
+  it("another step, an older attempt and one that is over do not hold it", () => {
+    for (const s of [at("2", "RUNNING", { stepIndex: 1 }), at("2", "RUNNING", { name: "t" }), at("0", "PENDING"), at("2", "FAILED")]) {
+      expect(canRerun(old, { status: "RUNNING", steps: [old, s] })).toBe(true);
+    }
+  });
+  it("only one that failed or was taken back", () => {
+    for (const s of ["PENDING", "RUNNING", "COMPLETED", "CANCELLED"]) expect(canRerun(at("1", s), { status: "FAILED", steps: [] })).toBe(false);
   });
 });

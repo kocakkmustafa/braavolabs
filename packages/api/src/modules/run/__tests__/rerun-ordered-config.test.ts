@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock("../../../lib/db", () => ({
   prisma: {
-    runStep: { findUnique: (...a: unknown[]) => m.stepFindUnique(...a), findFirst: async () => null, updateMany: (...a: unknown[]) => m.stepUpdateMany(...a) },
+    runStep: { count: async () => 0, findUnique: (...a: unknown[]) => m.stepFindUnique(...a), findFirst: async () => null, updateMany: (...a: unknown[]) => m.stepUpdateMany(...a) },
     handoffLedger: { findFirst: (...a: unknown[]) => m.handoffFindFirst(...a) },
     activityLog: { create: (...a: unknown[]) => m.activityCreate(...a) },
   },

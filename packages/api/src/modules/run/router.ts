@@ -602,8 +602,9 @@ runRouter.post("/:id/resume", async (req, res, next) => {
     let oldOffers = 0;
     try {
       await tenantTx(async (tx) => {
-        oldOffers = await endOldOffers(tx, req.auth!.tenantId, run.id, "resume");
+        oldOffers = await endOldCards(tx, req.auth!.tenantId, run.id, "resume");
         started = await resumeToRunning(tx, run.id, req.auth!.tenantId, { rejectIfAlreadyRunning: true, explicit:true });
+        await endOldOffer(tx, req.auth!.tenantId, run.id, "resume");
         await holdRunResumes(tx, run.id, req.auth!.tenantId);
         await recordRunConsent(tx, { tenantId: req.auth!.tenantId, runId: run.id }, req.auth!.userId);
         await tx.activityLog.create({
@@ -660,9 +661,9 @@ class RetryBudgetRace extends Error {}
 /**
  * The offer to go on with another provider belongs to where the run stood. Started again without it, by a retry or a resume, the run ends
  * it: while it is open every step stops at its next turn, and a later yes to its card would bring back where the run stood before.
- * Call it before the run is locked: approvals first, then the run, as on every decision path. Returns how many cards it closed.
+ * The cards: call it before the run is locked, approvals first, then the run, as on every decision path. Returns how many it closed.
  */
-async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runId: string, by: "retry" | "resume"): Promise<number> {
+async function endOldCards(tx: Prisma.TransactionClient, tenantId: string, runId: string, by: "retry" | "resume"): Promise<number> {
   let ended = 0;
   const mine = { runId, type: "HANDOFF" as const, status: "PENDING" as const, run: { pipeline: { company: { tenantId } } } };
   for (const { id } of await tx.approval.findMany({ where: mine, select: { id: true }, orderBy: { id: "asc" } })) {
@@ -673,9 +674,13 @@ async function endOldOffers(tx: Prisma.TransactionClient, tenantId: string, runI
     ended++;
     await tx.activityLog.create({ data: { tenantId, actor: "system", action: `approval.closed_by_${by}`, resource: "approval", resourceId: id, details: { runId } } });
   }
+  return ended;
+}
+
+/** The offer itself: after the run was moved. A `/continue` that lost gives its offer back under the lock of the run (`reopenClaimedHandoff`), so here nothing comes later. */
+async function endOldOffer(tx: Prisma.TransactionClient, tenantId: string, runId: string, by: "retry" | "resume"): Promise<void> {
   const { count } = await tx.handoffLedger.updateMany({ where: { tenantId, runId, status: "OPEN" }, data: { status: "CANCELLED", completedAt: new Date() } });
   if (count > 0) await tx.activityLog.create({ data: { tenantId, actor: "system", action: "run.handoff_cancelled", resource: "run", resourceId: runId, details: { reason: by } } });
-  return ended;
 }
 
 runRouter.post("/:id/retry", async (req, res, next) => {
@@ -737,12 +742,13 @@ runRouter.post("/:id/retry", async (req, res, next) => {
     let oldOffers = 0;
     try {
       await tenantTx(async (tx) => {
-        oldOffers = await endOldOffers(tx, tenantId, run.id, "retry");
+        oldOffers = await endOldCards(tx, tenantId, run.id, "retry");
         const first = await transitionRun(tx, run.id, "RESUMING", { tenantId, dualWrite: true, onlyIfStatus: ["FAILED", "PAUSED"] });
         if (!first.ok) {
           if (first.reason === "not_found") throw new AppError(404, "Run not found");
           throw new RetryConflict(first); // fresh read no longer FAILED/PAUSED, stopped hard, or lost race
         }
+        await endOldOffer(tx, tenantId, run.id, "retry");
         await askForBudget(tx, { tenantId, runId: run.id }, first.from);
         // As in /resume: beside a paused step another one may still be at work.
         found.pause = await leaveToolPause(tx, run.id, tenantId, async (db) => first.from !== "PAUSED" || noStepAtWork(db, run.id, tenantId));
@@ -1544,6 +1550,12 @@ runRouter.post("/steps/:id/rerun", rerunOwned(async (req, res, next) => { // GUV
     if (finished) {
       throw new AppError(409, "A later attempt of this step completed; roll that attempt back before a rerun (step_attempt_superseded)");
     }
+    // On a run that is going the newer attempt is the run's own: it works, or the run goes on with it. Beside it this one would do the
+    // same work a second time.
+    const going = !["COMPLETED", "FAILED", "CANCELLED"].includes(step.run.status) && await prisma.runStep.count({
+      where: { ...attempts, status: { in: ["PENDING", "RUNNING"] }, createdAt: { gt: step.createdAt } },
+    });
+    if (going) throw new AppError(409, "A newer attempt of this step is waiting or at work; read it again (step_rerun_conflict)");
     const newest = await prisma.runStep.findFirst({
       where: { ...attempts, createdAt: { gt: step.createdAt } }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, createdAt: true },
     });

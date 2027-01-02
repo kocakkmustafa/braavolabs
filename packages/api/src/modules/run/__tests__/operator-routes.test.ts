@@ -50,7 +50,15 @@ const tenantRun = () => {
   return { id: "run-1", status: snap.status, state: snap.state, completedAt: (store.row as { completedAt?: Date | null }).completedAt, pipeline: { company: { tenantId: "tenant-1" } } };
 };
 
+type LedgerWrite = { where: { status: string; claimedAt?: Date }; data: { status: string; claimedBy?: null; claimedAt?: null } };
 vi.mock("../../../lib/db", () => {
+  /** Only the give-back of a claim names its token; the other writers find no OPEN offer here. */
+  const ledgerWrite = ({ where, data }: LedgerWrite) => {
+    const l = store.ledger;
+    if (!where.claimedAt || l.status !== where.status || l.claimedAt?.getTime() !== where.claimedAt.getTime()) return { count: 0 };
+    Object.assign(l, { status: data.status, ...("claimedAt" in data ? { claimedBy: data.claimedBy, claimedAt: data.claimedAt } : {}) });
+    return { count: 1 };
+  };
   const txRun = {
     findFirst: async (args: { select: Record<string, boolean> }) => {
       store.selects.push(args.select);
@@ -89,12 +97,7 @@ vi.mock("../../../lib/db", () => {
       },
       handoffLedger: {
         findFirst: (...a: unknown[]) => handoffFindFirst(...a),
-        updateMany: async (args: { where: { status: string; claimedAt: Date }; data: { status: string; claimedBy: null; claimedAt: null } }) => {
-          const l = store.ledger;
-          if (l.status !== args.where.status || l.claimedAt?.getTime() !== args.where.claimedAt.getTime()) return { count: 0 };
-          Object.assign(l, { status: args.data.status, claimedBy: args.data.claimedBy, claimedAt: args.data.claimedAt });
-          return { count: 1 };
-        },
+        findUnique: async () => ({ tenantId: "tenant-1", runId: "run-1" }),
       },
       activityLog: { create: (...a: unknown[]) => activityLogCreate(...a) },
     },
@@ -103,7 +106,7 @@ vi.mock("../../../lib/db", () => {
       store.undo.length = 0;
       const pendingLogs: unknown[][] = [];
       try {
-        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, handoffLedger: { updateMany: async () => ({ count: 0 }) }, activityLog: { findMany: async () => [], create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
+        const out = await fn({ run: txRun, approval: { findMany: (...a: unknown[]) => approvalFindMany(...a), updateMany: (...a: unknown[]) => approvalUpdateMany(...a), update: (...a: unknown[]) => approvalUpdate(...a) }, handoffLedger: { updateMany: async (args: LedgerWrite) => ledgerWrite(args) }, activityLog: { findMany: async () => [], create: async (...a: unknown[]) => { pendingLogs.push(a); return {}; } } });
         for (const a of pendingLogs) await activityLogCreate(...a);
         return out;
       } catch (err) {
@@ -603,7 +606,7 @@ describe("POST /runs/:id/continue", () => {
     noSideEffects();
   });
 
-  it.each([false, true])("flag %s: race (run cancelled between claim and write) → 409, no enqueue, ledger given back (OPEN, not CLAIMED)", async (on) => {
+  it.each([false, true])("flag %s: race (run cancelled between claim and write) → 409, no enqueue, the offer ends with the run (neither OPEN nor CLAIMED)", async (on) => {
     flag(on);
     setRun("PAUSED");
     raceTo("CANCELLED");
@@ -612,8 +615,9 @@ describe("POST /runs/:id/continue", () => {
     expect(res.body).toBeUndefined();
     expect(store.row.status).toBe("CANCELLED");
     expect(claimHandoffMock).toHaveBeenCalledTimes(1);
-    expect(store.ledger).toEqual({ status: "OPEN", claimedBy: null, claimedAt: null });
-    noSideEffects();
+    expect(store.ledger.status).toBe("CANCELLED");
+    expect(activityLogCreate.mock.calls.map(([a]) => (a as { data: { action: string } }).data.action)).toEqual(["run.handoff_cancelled"]);
+    expect(enqueueRunMock).not.toHaveBeenCalled();
   });
 
   it("flag ON: second write loses → 409, first write rolled back, ledger OPEN again", async () => {
@@ -754,6 +758,7 @@ describe("POST /runs/:id/continue", () => {
 
   it("a claim by ANOTHER request is never reopened (token mismatch): reopenClaimedHandoff with a stale token is a no-op", async () => {
     const { reopenClaimedHandoff } = await import("../handoff.service");
+    setRun("PAUSED");
     store.ledger.status = "CLAIMED";
     store.ledger.claimedBy = "user-1";
     store.ledger.claimedAt = new Date(1_700_000_000_999);

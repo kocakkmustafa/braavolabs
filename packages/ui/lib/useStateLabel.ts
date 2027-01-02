@@ -8,7 +8,9 @@ const STATES = new Set(["running", "completed", "paused", "failed", "cancelled",
 export function useStateLabel() {
   const copy = useTranslations("surface.states");
   return (value: unknown): string => {
-    const state = typeof value === "string" ? value.toLowerCase() : "";
+    const raw = typeof value === "string" ? value.toLowerCase() : "";
+    // A step that was taken back, or put aside for a newer attempt.
+    const state = raw === "rolled_back" ? "cancelled" : raw;
     return copy(STATES.has(state) ? state : "unknown");
   };
 }

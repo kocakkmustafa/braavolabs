@@ -14,9 +14,9 @@ const step = {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function open(file: string, params: Record<string, string>, status: string) {
+async function open(file: string, params: Record<string, string>, status: string, steps = [step]) {
   const run = {
-    id: "run-1", status, costUsd: 0, createdAt: "2026-12-23T12:00:00.000Z", completedAt: null, error: null, steps: [step], approvals: [],
+    id: "run-1", status, costUsd: 0, createdAt: "2026-12-23T12:00:00.000Z", completedAt: null, error: null, steps, approvals: [],
     pipeline: { id: PIPELINE, name: "Weekly", company: { id: "co-1", name: "Acme" } },
   };
   const h = mountScreen(file, { params: { ...params }, get: (call) => (call.path === "/runs/run-1" ? run : {}) });
@@ -24,7 +24,7 @@ async function open(file: string, params: Record<string, string>, status: string
   // Everything that marks a step as at work: the pulsing dot, the amber pill and the word itself.
   const marks = () => h.all((n) => /bv-ping|bv-running|bv-pill-amber|animate-blink/.test(String(n.props.className ?? ""))).length;
   const says = (state: "running" | "cancelled") => new RegExp(words.surface.states[state], "i").test(h.text());
-  return { marks, says };
+  return { marks, says, text: () => h.text() };
 }
 
 describe.each(PAGES)("a step whose row says RUNNING (%s)", (file, params) => {
@@ -41,4 +41,10 @@ describe.each(PAGES)("a step whose row says RUNNING (%s)", (file, params) => {
     expect(page.says("running")).toBe(true);
     expect(page.marks()).toBeGreaterThan(0);
   });
+});
+
+it.each(PAGES)("an attempt put aside for a newer one reads Cancelled, not Unknown (%s)", async (file, params) => {
+  const page = await open(file, params, "RUNNING", [{ ...step, status: "ROLLED_BACK" }, { ...step, id: "s2" }]);
+  expect(page.says("cancelled")).toBe(true);
+  expect(page.text()).not.toMatch(new RegExp(words.surface.states.unknown, "i"));
 });

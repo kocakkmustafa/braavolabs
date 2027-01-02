@@ -45,6 +45,8 @@ const activityLogCreate = vi.hoisted(() => vi.fn());
 const TX = vi.hoisted(() => ({
   $queryRaw: vi.fn(),
   activityLog: { findFirst: vi.fn(), createMany: vi.fn(), create: vi.fn() },
+  run: { findFirst: async () => ({ status: "PAUSED" }) },
+  handoffLedger: { updateMany: (...a: unknown[]) => handoffUpdateMany(...a) },
 }));
 vi.mock("../../../lib/db", () => ({
   tenantTx: (fn: (tx: unknown) => Promise<unknown>) => fn(TX),
@@ -467,8 +469,9 @@ describe("claimHandoff", () => {
   it("reopenClaimedHandoff only reopens the claim carrying ITS token (claimedAt)", async () => {
     const { reopenClaimedHandoff } = await import("../handoff.service");
     const t = new Date("2026-11-08T10:00:00.000Z");
+    handoffFindUnique.mockResolvedValue({ tenantId: "tenant-1", runId: "run-1" });
     await reopenClaimedHandoff("hl-1", t);
-    expect(handoffUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "hl-1", status: "CLAIMED", claimedAt: t } }));
+    expect(handoffUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "hl-1", tenantId: "tenant-1", status: "CLAIMED", claimedAt: t } }));
   });
 
   it("a non-OPEN ledger is not claimable", async () => {

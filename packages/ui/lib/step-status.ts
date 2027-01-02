@@ -9,3 +9,13 @@ export function shownStepStatus(step: string, run: string | undefined): string {
   const of = step.toUpperCase(), ended = String(run).toUpperCase();
   return (of === "PENDING" && ENDED.includes(ended)) || (of === "RUNNING" && ended === "CANCELLED") ? "CANCELLED" : step;
 }
+
+type Attempt = { id: string; name: string; stepIndex: number; status: string; createdAt?: string | null };
+
+/** Can this attempt be repeated? Not beside a newer one that waits or works in a run that is going: the run goes on with that one. */
+export function canRerun(step: Attempt, run: { status: string; steps: Attempt[] }): boolean {
+  if (step.status !== "FAILED" && step.status !== "ROLLED_BACK") return false;
+  if (ENDED.includes(run.status.toUpperCase())) return true;
+  return !run.steps.some((s) => s.id !== step.id && s.stepIndex === step.stepIndex && s.name === step.name && ["PENDING", "RUNNING"].includes(s.status)
+    && !(s.createdAt && step.createdAt && s.createdAt < step.createdAt));
+}

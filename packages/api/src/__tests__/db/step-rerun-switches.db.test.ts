@@ -889,7 +889,7 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
         expect(wire.during).toBeUndefined();
         expect(await states(s)).toEqual([AWAY, ["COMPLETED", null]]);
         const [old] = await s.steps();
-        expect([old.costUsd, old.transcript, old.completedAt !== null]).toEqual([first.costUsd, first.transcript, true]);
+        expect([old.costUsd, old.transcript, old.completedAt]).toEqual([first.costUsd, first.transcript, null]);
       }
     }, 60_000);
 
@@ -908,12 +908,39 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       for (const r of rest) expect(await db.runStep.findUniqueOrThrow({ where: { id: r.id } })).toEqual(r);
     }, 30_000);
 
-    it("a person's rerun on a run that is going leaves the attempt of the run's own worker", async () => {
+    it.each([["none"], ["JOB_STATE_DUAL_WRITE"], ["RUN_SINGLE_OWNER"]])("the one put aside is not repeated while the run is at the newer one (%s)", async (name) => {
+      if (name !== "none") on(name);
+      const s = await setup("RUNNING");
+      at.chain = async () => { await s.post(`${s.runId}/pause`); };
+      expect(await s.work()).toMatchObject({ status: "INTERRUPTED" });
+      expect((await s.post(`${s.runId}/resume`)).status).toBe(200);
+      const [first] = await s.steps();
+      let beside: { status: number; body: unknown } | undefined;
+      wire.turns = [['{"to":"a"}']];
+      wire.during = async () => { wire.during = undefined; beside = await s.post(`steps/${first.id}/rerun`); };
+      await s.work();
+      expect(beside).toMatchObject({ status: 409 });
+      expect(JSON.stringify(beside!.body)).toMatch(/newer attempt of this step is waiting or at work|already being rerun|step_rerun_conflict/);
+      expect(act).toHaveBeenCalledTimes(1);
+      expect((await states(s)).map(([status]) => status)).toEqual(["ROLLED_BACK", "COMPLETED"]);
+    }, 30_000);
+
+    it("nor one that failed, while a newer one waits for the run; on a run that is over it is", async () => {
       const s = await setup();
       await s.set({ status: "RUNNING", state: null, completedAt: null });
       const own = await db.runStep.create({ data: { runId: s.runId, stepIndex: 0, name: "s", status: "PENDING", reasoning: "seed", createdAt: new Date(Date.now() - 60_000) } });
+      expect((await s.rerun()).status).toBe(409);
+      expect([await s.steps(), act.mock.calls.length]).toEqual([[own], 0]);
+      await s.set({ status: "FAILED", completedAt: new Date() });
       expect((await s.rerun()).body).toMatchObject({ status: "COMPLETED" });
-      expect(await db.runStep.findUniqueOrThrow({ where: { id: own.id } })).toEqual(own);
+    }, 30_000);
+
+    it("a person's rerun on a run that is going takes the place of an older one that waits", async () => {
+      const s = await setup();
+      await s.set({ status: "RUNNING", state: null, completedAt: null });
+      const old = await db.runStep.create({ data: { runId: s.runId, stepIndex: 0, name: "s", status: "PENDING", reasoning: "seed", createdAt: new Date("2026-12-01T09:00:00Z") } });
+      expect((await s.rerun()).body).toMatchObject({ status: "COMPLETED" });
+      expect(await db.runStep.findUniqueOrThrow({ where: { id: old.id } })).toMatchObject({ status: "ROLLED_BACK", error: AWAY[1], completedAt: null });
     }, 30_000);
 
     it("parked before its first answer by the offer of another step: the run that goes on begins it anew", async () => {
@@ -962,6 +989,53 @@ describe.skipIf(!hasTestDb)("step rerun and early pause with the engine switches
       expect(act).toHaveBeenCalledTimes(1);
       expect((await s.steps()).filter(r => r.status === "PENDING")).toEqual([]);
     }, 30_000);
+
+    const openOffer = (s: Setup) => db.handoffLedger.create({ data: { tenantId: s.tenantId, runId: s.runId, stepIndex: 0, fromProvider: "CEREBRAS", fromModel: "m", reason: "MANUAL", checkpoint: { messages: [] } } });
+
+    it.each(["retry", "resume"])("an offer that is given back while the %s moves the run ends as well", async (how) => {
+      on(DUAL);
+      const s = await offered();
+      const offer = await openOffer(s);
+      await db.handoffLedger.update({ where: { id: offer.id }, data: { status: "CLAIMED", claimedAt: new Date() } });
+      await s.set({ status: "PAUSED", state: null });
+      let start: Promise<{ status: number }> | undefined;
+      await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM runs WHERE id = ${s.runId} FOR UPDATE`;
+        start = s.post(`${s.runId}/${how}`);
+        await new Promise(ok => setTimeout(ok, 800)); // it waits for the run
+        await db.handoffLedger.update({ where: { id: offer.id }, data: { status: "OPEN", claimedAt: null } });
+      }, { timeout: 10_000 });
+      expect((await start!).status).toBe(200);
+      expect([(await s.run()).status, await ledgers(s)]).toEqual(["RUNNING", ["CANCELLED"]]);
+    }, 30_000);
+
+    it.each([["PAUSED", "OPEN"], ["FAILED", "OPEN"], ["WAITING_APPROVAL", "OPEN"], ["RUNNING", "CANCELLED"], ["COMPLETED", "CANCELLED"], ["CANCELLED", "CANCELLED"]])(
+      "a claim that led to no start on a run that is %s leaves the offer %s", async (status, left) => {
+      const s = await offered();
+      const offer = await openOffer(s);
+      const claimedAt = new Date();
+      await db.handoffLedger.update({ where: { id: offer.id }, data: { status: "CLAIMED", claimedAt } });
+      await s.set({ status, state: null });
+      const { reopenClaimedHandoff } = await import("../../modules/run/handoff.service");
+      const { runWithTenant } = await import("../../lib/tenant-context");
+      const giveBack = (token: Date) => runWithTenant(s.tenantId, () => reopenClaimedHandoff(offer.id, token));
+      expect(await giveBack(new Date(claimedAt.getTime() - 1))).toBe(false);
+      expect(await ledgers(s)).toEqual(["CLAIMED"]);
+      expect(await giveBack(claimedAt)).toBe(left === "OPEN");
+      expect(await ledgers(s)).toEqual([left]);
+    }, 30_000);
+
+    it.each(["retry", "resume"])("a %s and the choice of another model at once: the run that goes has no open offer", async (how) => {
+      on(DUAL);
+      for (let i = 0; i < 20; i++) {
+        const s = await offered();
+        await openOffer(s);
+        await s.set({ status: "PAUSED", state: null });
+        const both = await Promise.all([s.post(`${s.runId}/${how}`), new Promise(ok => setTimeout(ok, i % 5)).then(() => s.post(`${s.runId}/continue`, { provider: "GROQ" }))]);
+        expect(both.map(b => b.status)).toContain(200);
+        expect([(await s.run()).status, (await ledgers(s)).includes("OPEN")]).toEqual(["RUNNING", false]);
+      }
+    }, 60_000);
 
     it("another run of the account, an offer that is over and a card that asks something else stay as they are", async () => {
       on(DUAL);

@@ -72,6 +72,7 @@ describe("KaputPanel", () => {
     expect(s).not.toContain("weird_state");
     expect(render(k, true)).toContain("app.jobs.kaput.stepStatus.unknown (weird_state)");
     expect(statusKey("CANCELED")).toBe("cancelled");
+    expect(statusKey("ROLLED_BACK")).toBe("cancelled");
     expect(statusKey("zzz")).toBeNull();
   });
   it("boş adım: 'kayıt yok' metni ve 'sonra gelecek' notu kalır", () => {

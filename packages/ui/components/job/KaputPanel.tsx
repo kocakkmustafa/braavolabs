@@ -25,7 +25,7 @@ const KNOWN = ["completed", "running", "failed", "pending", "skipped", "cancelle
 type KnownStatus = (typeof KNOWN)[number];
 /** Ham durum → bilinen anahtar (yoksa null = "unknown" etiketi). */
 export function statusKey(raw: string): KnownStatus | null {
-  const s = raw.toLowerCase() === "canceled" ? "cancelled" : raw.toLowerCase();
+  const s = ["canceled", "rolled_back"].includes(raw.toLowerCase()) ? "cancelled" : raw.toLowerCase();
   return (KNOWN as readonly string[]).includes(s) ? (s as KnownStatus) : null;
 }
 export { clipText as clip };

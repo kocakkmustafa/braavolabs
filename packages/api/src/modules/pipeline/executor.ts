@@ -707,8 +707,8 @@ export async function executeStep(
   const tenantOfRun = run.pipeline.company.tenantId;
   const endOlder = async () => {
     if (delivery.rerunStand) await runWithTenant(tenantOfRun, () => tenantTx((tx) => endReplacedRepeats(tx, tenantOfRun, runId)));
-    // Nor once a worker of the run has begun the step anew. A person's rerun on a run that is going leaves that to the run's own worker.
-    else if (!resumed && !delivery.rerunOf) await ownedWrite(runId, (db) => beginInPlaceOf(db, tenantOfRun, runStep));
+    // Nor once the step was begun anew on a run that is going.
+    else if (!resumed) await ownedWrite(runId, (db) => beginInPlaceOf(db, tenantOfRun, runStep));
   };
   await endOlder().catch((err) => logger.warn({ runId, runStepId: runStep.id, err }, "an older waiting attempt could not be ended (non-fatal)"));
 
