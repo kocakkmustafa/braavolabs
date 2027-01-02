@@ -125,10 +125,11 @@ function makeFake() {
         return { id: `edge-${edges.length}`, ...args.create };
       }),
     },
-    // the items without a vector: binds [tenantId, companyId, userId]
+    // the items without a vector: binds [tenantId, userId, companyId] for the texts, then [tenantId, companyId]
     $queryRaw: vi.fn(async (sql: { sql: string; values: unknown[] }) => {
       expect(sql.sql).toContain("WHERE c.tenant_id = ");
-      const [tenantId, companyId] = sql.values;
+      const [ownTenant, , ownCompany, tenantId, companyId] = sql.values;
+      expect([ownTenant, ownCompany]).toEqual([tenantId, companyId]);
       return data.items.filter((r) => r.companyId === companyId && companyOf(r)?.tenantId === tenantId
         && ["CANDIDATE", "APPROVED"].includes(r.status) && !r.embedding).slice(0, 50).map(({ id, content }) => ({ id, content }));
     }),

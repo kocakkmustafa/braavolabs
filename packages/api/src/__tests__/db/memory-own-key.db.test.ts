@@ -186,6 +186,35 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory vectors with the person's own k
     expect(await Promise.all(restored.map(hasVector))).toEqual([true, true]);
   });
 
+  it("finds the person's own texts among many long ones in time that grows with their number, not its square", async () => {
+    const mine = await save(alice, "The one without a vector");
+    await settle();
+    // 10,000 memories of 1,600 characters with the same beginning: Alice's half has vectors, Bob's has none.
+    // Not approved yet, so that the step that links approved ones does not count into the time.
+    const [c, n] = [own.companyId, 10_000];
+    await db.$executeRaw`INSERT INTO memory_items (id, company_id, type, status, content, updated_at)
+      SELECT ${c} || '-' || g, ${c}, 'SEMANTIC', 'CANDIDATE', repeat('the same beginning  ', 80) || g, now() FROM generate_series(1, ${n}::int) g`;
+    await db.$executeRaw`INSERT INTO activity_log (id, tenant_id, actor, action, resource, resource_id)
+      SELECT ${c} || '-' || g, ${own.tenantId}, CASE WHEN g % 2 = 0 THEN ${alice} ELSE ${bob} END, 'memory.create', 'memory', ${c} || '-' || g
+      FROM generate_series(1, ${n}::int) g`;
+    await db.$executeRaw`INSERT INTO memory_embeddings (id, memory_item_id, embedding_v2)
+      SELECT ${c} || '-' || g, ${c} || '-' || g, ('[' || repeat('0.1,', 1023) || '0.1]')::vector FROM generate_series(2, ${n}::int, 2) g`;
+    await setKey(alice, "alice-key");
+    const { runConsolidation } = await import("@ai-company-os/memory");
+    const { tenantTx } = await import("../../lib/db");
+    for (const known of [false, true]) {
+      // Also before the planner has counted the new rows.
+      if (known) for (const table of ["memory_items", "activity_log", "memory_embeddings"]) await db.$executeRawUnsafe(`ANALYZE ${table}`);
+      const started = Date.now();
+      const done = await inTenant(() => runConsolidation(own.tenantId, fn => tenantTx(fn as never) as never, { userId: alice, keyFor: async () => "alice-key" }));
+      expect(done.embeddingsGenerated).toBe(known ? 0 : 1);
+      // Compared row by row this takes more than ten seconds.
+      expect(Date.now() - started).toBeLessThan(3_000);
+    }
+    expect(sent).toEqual([["alice-key", "The one without a vector"]]);
+    expect(await hasVector(mine)).toBe(true);
+  }, 60_000);
+
   it("gives no key after it was removed, without AI consent, for another team, another tenant or with the switch off", async () => {
     const key = (userId: string, companyId = own.companyId, tenantId = own.tenantId) =>
       inTenant(() => service.ownMemoryKey({ tenantId, userId }, companyId));

@@ -149,23 +149,28 @@ async function consolidateCompany(
   // member's text. What counts is who wrote exactly this text, by the record of the save or the correction: bringing
   // back an earlier version copies its text and makes nobody its author. A memory whose author is not on record
   // stays without a vector; text search finds it.
+  // The person's texts are collected once, as digests, and IS TRUE keeps both lookups hash tables: compared row by row
+  // the time would grow with the square of the company's memories.
   // Raw SQL: a row may exist with only the retired column filled, and Prisma cannot filter on a vector column.
   const apiKey = embedAs && (await embedAs.keyFor(companyId));
   const withoutEmbeddings = !embedAs || !isMemorySearchEnabled(apiKey) ? [] : await runInTx((tx) =>
     tx.$queryRaw<Array<{ id: string; content: string }>>(Prisma.sql`
+      WITH wrote AS MATERIALIZED (
+        SELECT CASE a.action WHEN 'memory.create' THEN a.resource_id ELSE a.details->>'candidateId' END AS id
+        FROM activity_log a
+        WHERE a.tenant_id = ${tenantId} AND a.actor = ${embedAs.userId}
+          AND a.resource = 'memory' AND a.action IN ('memory.create', 'memory.edit.proposed')
+      ), own AS MATERIALIZED (
+        SELECT sha256(convert_to(o.content, 'UTF8')) AS digest FROM memory_items o
+        WHERE o.company_id = ${companyId} AND (o.id IN (SELECT id FROM wrote)) IS TRUE
+      )
       SELECT mi.id, mi.content
       FROM memory_items mi
       JOIN companies c ON c.id = mi.company_id
       LEFT JOIN memory_embeddings me ON me.memory_item_id = mi.id
       WHERE c.tenant_id = ${tenantId} AND mi.company_id = ${companyId}
         AND mi.status::text IN ('CANDIDATE', 'APPROVED') AND me.embedding_v2 IS NULL
-        AND EXISTS (
-          SELECT 1 FROM memory_items o
-          JOIN activity_log a ON a.resource_id = COALESCE(o.edit_parent_id, o.id)
-          WHERE o.company_id = mi.company_id AND o.content = mi.content
-            AND a.tenant_id = c.tenant_id AND a.actor = ${embedAs.userId} AND a.resource = 'memory'
-            AND CASE WHEN o.edit_parent_id IS NULL THEN a.action = 'memory.create'
-              ELSE a.action = 'memory.edit.proposed' AND a.details->>'candidateId' = o.id END)
+        AND (sha256(convert_to(mi.content, 'UTF8')) IN (SELECT digest FROM own)) IS TRUE
       LIMIT 50`), // batch limit
   );
 
