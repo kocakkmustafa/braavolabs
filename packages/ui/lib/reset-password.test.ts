@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SUPPORT_EMAIL } from "./contact";
 import { messagesOf, mountScreen, type Host } from "./run-cost/harness";
 
 const LOCALES = readdirSync("messages").filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5));
@@ -9,11 +10,11 @@ type Reply = { status: number; body: unknown };
 const dead: Reply = { status: 400, body: { error: "Invalid or expired reset token", message: "x", statusCode: 400, code: "RESET_LINK_INVALID" } };
 afterEach(() => vi.unstubAllGlobals());
 
-async function open(answer: Reply, { locale = "en", search = `token=${randomUUID()}` } = {}) {
+async function open(answer: Reply, { locale = "en", search = `token=${randomUUID()}`, forgot = { message: "ok" } as object } = {}) {
   const h = mountScreen("app/reset-password/page.tsx", { locale, search });
   vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
     h.calls.push({ method: "POST", path: String(url).split("/auth/")[1], body: JSON.parse(init.body) });
-    const { status, body } = h.calls.at(-1)!.path === "forgot-password" ? { status: 200, body: { message: "ok" } } : answer;
+    const { status, body } = h.calls.at(-1)!.path === "forgot-password" ? { status: 200, body: forgot } : answer;
     return new Response(JSON.stringify(body), { status });
   });
   await h.mount();
@@ -139,6 +140,38 @@ describe("a password that breaks the rules", () => {
       await h.submit();
       expect(items(h), locale).toEqual(["min", "upper", "lower", "digit"].map((rule) => say(locale, rule)));
       if (locale !== "en") for (const rule of ["intro", "min", "max", "upper", "lower", "digit"]) expect(say(locale, rule), locale).not.toBe(say("en", rule));
+    }
+  });
+});
+
+describe("after a link was asked for", () => {
+  const ask = async (forgot: object, locale: string) => {
+    const h = await open(dead, { locale, search: "", forgot });
+    await h.type(h.inputs("email")[0], "a@example.test");
+    await h.submit();
+    return h.text();
+  };
+  const own = (locale: string) => {
+    const f = messagesOf(locale).auth.forgot;
+    const fill = (s: string) => s.split("{email}");
+    return { f, noMail: fill(f.noMail), down: fill(f.down) };
+  };
+
+  it("says what to do when nothing arrives; an older server without `mailDown` too", async () => {
+    for (const answer of [{ message: "ok" }, { message: "ok", mailDown: false }]) {
+      const text = await ask(answer, "en");
+      const { f, noMail } = own("en");
+      for (const part of [f.successTitle, f.successDesc, ...noMail, SUPPORT_EMAIL]) expect(text).toContain(part);
+      expect(text).not.toContain(f.downTitle);
+    }
+  });
+
+  it("says in every language that mail cannot be sent now, and promises none", async () => {
+    for (const locale of LOCALES) {
+      const text = await ask({ message: "ok", mailDown: true }, locale);
+      const { f, down } = own(locale);
+      for (const part of [f.downTitle, ...down, SUPPORT_EMAIL]) expect(text, locale).toContain(part);
+      for (const part of [f.successTitle, f.successDesc]) expect(text, locale).not.toContain(part);
     }
   });
 });

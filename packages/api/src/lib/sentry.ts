@@ -492,7 +492,11 @@ function routePattern(source: FaultSource | undefined): string | undefined {
  */
 export function captureException(err: unknown, context: Record<string, unknown> = {}, source: FaultSource | undefined = currentFaultSource()): void {
   if (!initialized) return;
-  const tags = { ...context, code: (err as { code?: unknown } | null | undefined)?.code, route: routePattern(source) } as Record<string, string>;
+  const tags = {
+    ...context, code: (err as { code?: unknown } | null | undefined)?.code, route: routePattern(source),
+    // Nothing leads from a fault of the server back to the request of the person who met it.
+    ...(source && "server" in source ? { requestId: "" } : {}),
+  } as Record<string, string>;
   const send = () => { Sentry.captureException(err, { data: { [DECIDED]: true }, captureContext: { tags } }); };
   const may = mayReport(source);
   if (may === true) send();

@@ -10,12 +10,17 @@ Every other mail is contact mail: written by a customer or an agent, to somebody
 - `GET /api/v1/ops/flags` (platform administrators) shows `accountMail`: `state`, `provider`, `keySet`, counts per kind, the times of the last sent and last refused mail and the last reason.
 - `/health` and `/ready` show `accountMail` with the probe key only: `none-yet`, `ok` or `failing`. It never changes the status, because the site works without mail.
 - With telemetry on: the counter `aicos.account_mail.failed`, with the kind only.
+- With `SENTRY_DSN` set: an alarm `AccountMailNotSent` with a code of the kind and the reason, for example `MAIL_RESET_HTTP_401`. It is a fault of the server: it holds nothing about a person or their request and asks nobody for consent. The same code comes at most once an hour, so a flood of requests is one alarm; the log and the counts hold every mail. `address_cap` is a refusal as intended and raises none.
+- A link that could not be stored (`not_saved`) counts as a mail that did not leave, with every provider.
 
 `failing` means that the newest attempt was refused; an address that asked too often (`address_cap`) does not change it. The counts live in the API process and start at zero after a restart. `ok` means that the provider took the mail, not that it reached the inbox.
 
 ## What people see
 
+- **Mail cannot be sent at the moment.** `POST /auth/forgot-password` answers `mailDown`, and `GET /users/me` too while the address is not verified. The reset screens then say so instead of promising a link, and the note about the address says it above "Send again". It is true when production has no usable mail settings, or when the service refused two mails in a row within the last hour (wrong key, no answer, a 5xx; not a refusal about one address, one mail or the daily number). It is read before the address is looked up and is the same for every address. **Resets never change it, neither refused nor sent:** they go out only where an account exists, so a change after a request would tell that. When only resets fail, the screens keep the sentence with the support address, and the operator sees the failures above.
 - "Send again" (dashboard, settings) answers 503 `EMAIL_NOT_SENT` when the provider did not confirm the mail. After a clear refusal the link sent before stays valid. After an unclear end (no answer in time, a broken connection, a provider error of the 5xx kind) the mail may still arrive, so its link is the valid one.
+- The reset answers after one read of the database, whoever asks: the link is stored and the mail sent after the answer, and a failure of either changes nothing in it.
+- After "Send again" the support address stands below the sentence that the link was sent.
 - Password reset keeps one sentence for everybody, so that it tells no stranger who has an account. Below it, also for everybody, stands the support address.
 - A sign-up is never stopped by a mail that fails.
 

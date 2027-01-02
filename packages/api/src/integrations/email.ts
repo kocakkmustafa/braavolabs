@@ -168,7 +168,8 @@ export async function sendEmail(params: SendEmailParams): Promise<{ messageId: s
     headers: extraHeaders,
     tracking: params.tracking,
   }, params.timeoutMs);
-  logger.info({ to: params.to, messageId }, `Email sent via ${provider.label}`);
+  // Account mail is logged by its kind: no address of an account holder in the log.
+  logger.info(account ? { kind: params.kind, messageId } : { to: params.to, messageId }, `Email sent via ${provider.label}`);
 
   return { messageId };
 }

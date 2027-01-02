@@ -2796,7 +2796,9 @@
       "successTitle": "Verifique seu e-mail",
       "successDesc": "Se o endereço estiver cadastrado, enviamos um link de redefinição. Verifique também a pasta de spam.",
       "backToLogin": "Voltar ao login",
-      "noMail": "O e-mail não chegou após alguns minutos? Escreva para {email} e ajudaremos você."
+      "noMail": "O e-mail não chegou após alguns minutos? Escreva para {email} e ajudaremos você.",
+      "downTitle": "No momento não conseguimos enviar e-mails",
+      "down": "O link que você pediu pode não chegar. Tente mais tarde ou escreva para {email} e ajudaremos você."
     },
     "reset": {
       "title": "Definir nova senha",

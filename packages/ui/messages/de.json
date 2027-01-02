@@ -2796,7 +2796,9 @@
       "successTitle": "Prüfe deine E-Mails",
       "successDesc": "Wenn diese Adresse registriert ist, haben wir einen Reset-Link gesendet. Schau auch im Spam-Ordner nach.",
       "backToLogin": "Zurück zum Login",
-      "noMail": "Nach ein paar Minuten keine E-Mail? Schreib an {email}, wir helfen dir."
+      "noMail": "Nach ein paar Minuten keine E-Mail? Schreib an {email}, wir helfen dir.",
+      "downTitle": "Wir können gerade keine E-Mails senden",
+      "down": "Ein angeforderter Link kommt vielleicht nicht an. Versuch es später erneut oder schreib an {email}, wir helfen dir."
     },
     "reset": {
       "title": "Neues Passwort setzen",

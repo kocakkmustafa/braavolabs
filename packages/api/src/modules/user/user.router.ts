@@ -43,6 +43,7 @@ import { buildPersonalExport } from "./personal-export";
 import { MAX_EXPORT_CURSOR_LENGTH } from "./personal-export-cursor";
 import { appendErasureLedger, recordErasureTombstones } from "./erasure-tombstones";
 import { eraseDetachedTenantData, eraseDetachedUserData } from "./detached-data";
+import { accountMailDown } from "../../integrations/account-mail";
 import { endSubscriptionNow, recordSubscriptionEnd, type OpenSubscriptionEnd, type SubscriptionCancellation } from "../billing/subscription-end";
 
 export const userRouter = Router();
@@ -82,7 +83,9 @@ userRouter.get("/me", async (req, res, next) => {
     // Clients only need to know whether deletion should ask Apple for a fresh
     // authorization code (F04 token revocation); the Apple subject stays private.
     const { appleId, ...profile } = user;
-    res.json({ ...profile, appleLinked: appleId !== null, trial });
+    // Only for somebody who waits for the address check: can account mail not be sent at the moment?
+    const mail = user.emailVerifiedAt ? {} : { mailDown: accountMailDown() };
+    res.json({ ...profile, appleLinked: appleId !== null, trial, ...mail });
   } catch (err) { next(err); }
 });
 

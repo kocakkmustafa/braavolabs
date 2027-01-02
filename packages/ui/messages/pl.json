@@ -2796,7 +2796,9 @@
       "successTitle": "Sprawdź pocztę",
       "successDesc": "Jeśli ten adres jest zarejestrowany, wysłaliśmy link do resetowania hasła. Sprawdź też folder spamu.",
       "backToLogin": "Wróć do logowania",
-      "noMail": "Brak wiadomości po kilku minutach? Napisz na {email}, pomożemy."
+      "noMail": "Brak wiadomości po kilku minutach? Napisz na {email}, pomożemy.",
+      "downTitle": "Nie możemy teraz wysyłać wiadomości e-mail",
+      "down": "Link, o który prosisz, może nie dotrzeć. Spróbuj później lub napisz na {email}, pomożemy."
     },
     "reset": {
       "title": "Ustaw nowe hasło",

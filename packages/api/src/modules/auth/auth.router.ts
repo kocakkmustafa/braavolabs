@@ -26,6 +26,7 @@ import { env } from "../../config/env";
 import { AppError } from "../../middleware/error";
 import { cleanupPushSession } from "../../lib/pushCleanup";
 import { notificationLocaleFromHeader } from "../../lib/notificationLocale";
+import { accountMailDown } from "../../integrations/account-mail";
 import { pairingSessionGate, pairingSessionLimit, issuePairingSession } from "./pairing-session-route";
 
 export const authRouter = Router();
@@ -228,8 +229,10 @@ export const resetSchema = z.object({
 // POST /api/v1/auth/forgot-password
 authRouter.post("/forgot-password", systemScope("route:auth"), forgotRateLimit, validate(forgotSchema), async (req, res, next) => {
   try {
+    // About the mail service as a whole, read before the address is looked up: the same for every address.
+    const mailDown = accountMailDown();
     await requestPasswordReset(req.body.email, notificationLocaleFromHeader(req.headers["accept-language"]));
-    res.json({ message: "If that email exists, a reset link has been sent." });
+    res.json({ message: "If that email exists, a reset link has been sent.", mailDown });
   } catch (err) { next(err); }
 });
 

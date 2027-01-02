@@ -2796,7 +2796,9 @@
       "successTitle": "Check your email",
       "successDesc": "If that address is registered, we sent a reset link. Check your spam folder too.",
       "backToLogin": "Back to login",
-      "noMail": "No email after a few minutes? Write to {email} and we will help."
+      "noMail": "No email after a few minutes? Write to {email} and we will help.",
+      "downTitle": "We can't send emails right now",
+      "down": "A link you asked for may not arrive. Please try again later, or write to {email} and we will help."
     },
     "reset": {
       "title": "Set new password",

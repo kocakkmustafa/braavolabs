@@ -129,6 +129,23 @@ async function forgotten(run: () => unknown) {
   }
 }
 
+describe("a fault of a service behind the server", () => {
+  it("is sent without asking anybody, and nothing in it leads back to the request or the person", async () => {
+    const err = Object.assign(new Error(`refused for ${PRIVATE[0]}`), { code: "MAIL_VERIFY_HTTP_401" });
+    const req = { id: "0123456789abcdef0123456789abcdef", originalUrl: "/api/v1/auth/register", headers: {}, body: { email: PRIVATE[0] } } as never;
+    await new Promise<void>((resolve) => sentryRequestHandler(req, {} as never, () => runWithTenant("t-acme", () => {
+      captureException(err, { source: "account-mail" });
+      captureException(err, { source: "account-mail" }, { server: true });
+      resolve();
+    })));
+    const envelopes = await sent();
+    expect(envelopes).toHaveLength(1); // the first one belongs to somebody
+    expect(reportIn(envelopes[0]!).tags).toEqual({ code: "MAIL_VERIFY_HTTP_401", source: "account-mail" });
+    for (const text of [...PRIVATE, "0123456789abcdef0123456789abcdef"]) expect(envelopes[0]).not.toContain(text);
+    expect(db.reads).toBe(0);
+  });
+});
+
 describe("a fault of a signed-in person", () => {
   const ada = { "x-test-user": "u-ada" };
 

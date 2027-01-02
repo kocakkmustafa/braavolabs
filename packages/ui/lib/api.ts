@@ -378,8 +378,9 @@ export const api = {
     apiFetch<{ url: string }>("/auth/github", { credentials: "include" }),
   appleAuthUrl: () =>
     apiFetch<{ url: string }>("/auth/apple", { credentials: "include" }),
+  /** `mailDown`: account mail cannot be sent at the moment. The same answer for every address. */
   forgotPassword: (email: string) =>
-    apiFetch<{ message: string }>("/auth/forgot-password", {
+    apiFetch<{ message: string; mailDown?: boolean }>("/auth/forgot-password", {
       method: "POST", body: JSON.stringify({ email }),
     }),
   /** Sends the address check again. Refused with EMAIL_NOT_SENT when the mail did not leave. */
@@ -431,6 +432,8 @@ export const api = {
       id: string;
       email: string;
       emailVerifiedAt: string | null;
+      /** Only while the address is not verified: account mail cannot be sent at the moment. */
+      mailDown?: boolean;
       name: string | null;
       avatarUrl: string | null;
       role: string;

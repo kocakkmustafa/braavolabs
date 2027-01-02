@@ -23,6 +23,8 @@ const revokeAllMock = vi.hoisted(() => vi.fn());
 const sessionFromRefreshMock = vi.hoisted(() => vi.fn());
 const passwordResetMock = vi.hoisted(() => vi.fn());
 const resendVerifyMock = vi.hoisted(() => vi.fn());
+const mailDownMock = vi.hoisted(() => vi.fn(() => false));
+vi.mock("../../../integrations/account-mail", () => ({ accountMailDown: mailDownMock }));
 const redeemExchangeMock = vi.hoisted(() => vi.fn());
 
 // Mock the whole service module — only the functions the tested handlers
@@ -206,7 +208,20 @@ describe("transactional auth presentation metadata", () => {
     });
     expect(nextErr).toBeUndefined();
     expect(passwordResetMock).toHaveBeenCalledWith("unknown@example.invalid", "ar");
-    expect(res.body).toEqual({ message: "If that email exists, a reset link has been sent." });
+    expect(res.body).toEqual({ message: "If that email exists, a reset link has been sent.", mailDown: false });
+  });
+  it.each([false, true])("says whether mail can be sent before it looks at the address, so every address hears the same (down: %s)", async (down) => {
+    mailDownMock.mockReturnValue(down);
+    const bodies = [];
+    for (const email of ["known@example.invalid", "unknown@example.invalid"]) {
+      // Whatever a known address changes meanwhile does not reach this answer.
+      passwordResetMock.mockImplementationOnce(async () => { mailDownMock.mockReturnValue(email.startsWith("known") ? !down : down); });
+      bodies.push((await invoke(getHandler(authRouter, "post", "/forgot-password"), { body: { email }, headers: {} })).res.body);
+      mailDownMock.mockReturnValue(down);
+    }
+    expect(bodies[0]).toEqual({ message: expect.any(String), mailDown: down });
+    expect(bodies[1]).toEqual(bodies[0]);
+    mailDownMock.mockReturnValue(false);
   });
   it("binds resend identity to authenticated user rather than caller body or presentation locale", async () => {
     resendVerifyMock.mockResolvedValueOnce({ alreadyVerified: true });

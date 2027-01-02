@@ -2796,7 +2796,9 @@
       "successTitle": "Controlla la tua email",
       "successDesc": "Se l’indirizzo è registrato, abbiamo inviato un link di reimpostazione. Controlla anche la cartella spam.",
       "backToLogin": "Torna all’accesso",
-      "noMail": "Nessuna e-mail dopo qualche minuto? Scrivi a {email} e ti aiuteremo."
+      "noMail": "Nessuna e-mail dopo qualche minuto? Scrivi a {email} e ti aiuteremo.",
+      "downTitle": "Al momento non possiamo inviare e-mail",
+      "down": "Il link richiesto potrebbe non arrivare. Riprova più tardi o scrivi a {email} e ti aiuteremo."
     },
     "reset": {
       "title": "Imposta una nuova password",

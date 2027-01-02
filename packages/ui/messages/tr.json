@@ -2796,7 +2796,9 @@
       "successTitle": "E-postanızı kontrol edin",
       "successDesc": "Bu adres kayıtlıysa sıfırlama bağlantısı gönderdik. Spam klasörüne de bakın.",
       "backToLogin": "Girişe dön",
-      "noMail": "Birkaç dakika içinde e-posta gelmedi mi? {email} adresine yazın, yardımcı olalım."
+      "noMail": "Birkaç dakika içinde e-posta gelmedi mi? {email} adresine yazın, yardımcı olalım.",
+      "downTitle": "Şu anda e-posta gönderemiyoruz",
+      "down": "İstediğiniz bağlantı size ulaşmayabilir. Daha sonra yeniden deneyin ya da {email} adresine yazın, yardımcı olalım."
     },
     "reset": {
       "title": "Yeni şifre belirle",

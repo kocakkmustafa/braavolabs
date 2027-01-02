@@ -10,7 +10,7 @@ import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../integrations/email-templates";
-import { accountMailIsCounted, accountMailMayArrive } from "../../integrations/account-mail";
+import { accountMailIsCounted, accountMailMayArrive, accountMailNotSaved } from "../../integrations/account-mail";
 import { OAuth2Client, type TokenPayload } from "google-auth-library";
 import { prisma, tenantTx } from "../../lib/db";
 import { redis } from "../../lib/redis";
@@ -509,10 +509,10 @@ export async function register(data: {
   // The user can still log in immediately — the UI nags via a banner
   // and trial-pool restrictions apply until they click the link.
   void (async () => {
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7d
     try {
-      const rawToken = crypto.randomBytes(32).toString("hex");
-      const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
-      const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7d
       await prisma.user.update({
         where: { id: result.user.id },
         data: {
@@ -520,13 +520,18 @@ export async function register(data: {
           emailVerifyTokenExpiresAt: expires,
         },
       });
+    } catch {
+      accountMailNotSaved("verify");
+      return;
+    }
+    try {
       // Must point at the API's own public origin — GET /api/v1/auth/verify-email
       // redeems the token and redirects to the UI's /auth/verified page.
       // (`${APP_URL}/auth/verify-email` was a 404: the UI has no such route.)
       const verifyUrl = `${env.API_PUBLIC_URL}/api/v1/auth/verify-email?token=${rawToken}`;
       await sendVerifyEmail({ to: result.user.email, verifyUrl, locale });
     } catch {
-      /* non-critical — user can re-request via /auth/verify-email/resend */
+      /* reported in account-mail.ts; the person can ask again via /auth/verify-email/resend */
     }
   })();
 
@@ -880,9 +885,10 @@ export async function googleCallback(
  * Request password reset — generates token, stores hash, sends email.
  *
  * Constant-time defense against enumeration: the response timing is
- * identical for "user exists" vs "user missing" because the SendGrid
- * call is fired-and-forgotten on the real path. Both paths complete in
- * DB-read-only time (~5-30ms). Earlier decoy-with-jitter approaches
+ * identical for "user exists" vs "user missing" because storing the link
+ * and sending the mail are fired-and-forgotten on the real path. Both paths
+ * complete in DB-read-only time (~5-30ms), and a failed write answers as
+ * everything else does. Earlier decoy-with-jitter approaches
  * leaked when the real path had a warm-connection SendGrid round-trip
  * (~260ms) that the decoy's 400-1000ms jitter overshot.
  *
@@ -914,15 +920,18 @@ export async function requestPasswordReset(email: string, locale?: string): Prom
   // A sender that counts may refuse the mail. The new link then counts only from the moment its mail goes out, so that
   // nobody can take away the link of the last mail by asking again and again, not even in the same moment.
   const beforeSend = accountMailIsCounted() ? save : undefined;
-  if (!beforeSend) await save();
 
   const resetUrl = `${process.env.APP_URL ?? "http://localhost:3001"}/reset-password?token=${token}`;
 
-  // Fire-and-forget the SendGrid call — the HTTP response now returns in
-  // DB-write time regardless of email-existence. SendGrid latency
-  // (200-1100ms warm/cold) used to be the timing oracle.
-  // A refusal is logged and counted in integrations/account-mail.ts, without the address.
-  void sendPasswordResetEmail({ to: email, resetUrl, locale, ...(beforeSend ? { beforeSend } : {}) }).catch(() => { /* reported there */ });
+  // Fire-and-forget: neither the write nor the mail service (200-1100ms) holds the answer, so its time tells nothing.
+  // A refusal is logged, counted and raised as an alarm in integrations/account-mail.ts, without the address.
+  void (async () => {
+    if (!beforeSend) {
+      // Before the mail: the link works from the moment it arrives.
+      try { await save(); } catch { return accountMailNotSaved("reset"); }
+    }
+    await sendPasswordResetEmail({ to: email, resetUrl, locale, ...(beforeSend ? { beforeSend } : {}) }).catch(() => { /* reported there */ });
+  })();
 }
 
 /**

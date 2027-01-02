@@ -203,6 +203,17 @@ describe("DELETE /users/me Apple revocation outcome", () => {
 });
 
 describe("GET /users/me Apple link flag", () => {
+  it.each([[null, true], [new Date(0), undefined]])("says whether account mail can be sent only while the address is not verified (%s)", async (emailVerifiedAt, mailDown) => {
+    vi.stubEnv("EMAIL_PROVIDER", "no-such-service");
+    vi.stubEnv("NODE_ENV", "production");
+    prismaMock.user.findUnique.mockResolvedValue({ id: "u1", email: "synthetic@example.invalid", appleId: null, emailVerifiedAt,
+      tenant: { id: "t1", name: "T", slug: "t", plan: "FREE" } });
+    const json = vi.fn();
+    await getHandler(userRouter, "get", "/me")({ headers: {}, method: "GET", body: {}, query: {}, auth: { userId: "u1", tenantId: "t1" } }, { json }, (err?: unknown) => { throw err; });
+    expect(json.mock.calls[0][0].mailDown).toBe(mailDown);
+    vi.unstubAllEnvs();
+  });
+
   it.each([["apple-sub", true], [null, false]] as const)("reports appleLinked=%s without exposing the Apple subject", async (appleId, linked) => {
     prismaMock.user.findUnique.mockResolvedValue({ id: "u1", email: "synthetic@example.invalid", appleId,
       tenant: { id: "t1", name: "T", slug: "t", plan: "FREE" } });

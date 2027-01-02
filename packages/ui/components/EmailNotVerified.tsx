@@ -18,16 +18,19 @@ const takeFocus = (node: HTMLElement | null) => {
 /**
  * Says that the account's address is not verified and sends the link again.
  * The parent shows it only when the profile was read and `emailVerifiedAt` is null.
+ * `mailDown`: when the profile was read, account mail could not be sent. A mail that left since then ends that note.
  */
-export default function EmailNotVerified({ token, email }: { token: string; email: string }) {
+export default function EmailNotVerified({ token, email, mailDown = false }: { token: string; email: string; mailDown?: boolean }) {
   const t = useTranslations("app.verifyEmail");
   const tSettings = useTranslations("app.settings");
+  const tMail = useTranslations("auth.forgot");
   const locale = useLocale();
   const describeFailure = useLocalizedFailure();
   const busy = useRef(false);
   const [state, setState] = useState<"idle" | "sending" | "sent" | "verified">("idle");
   const [error, setError] = useState<string | null>(null);
   const address = bidiIsolate(email, locale);
+  const support = bidiIsolate(SUPPORT_EMAIL, locale);
 
   async function sendAgain() {
     if (busy.current) return;
@@ -39,7 +42,7 @@ export default function EmailNotVerified({ token, email }: { token: string; emai
       const { alreadyVerified } = await api.resendVerifyEmail(token);
       setState(alreadyVerified ? "verified" : "sent");
     } catch (err) {
-      setError(describeFailure(err, t("failed", { support: bidiIsolate(SUPPORT_EMAIL, locale) })));
+      setError(describeFailure(err, t("failed", { support })));
       setState("idle");
     } finally {
       busy.current = false;
@@ -67,6 +70,12 @@ export default function EmailNotVerified({ token, email }: { token: string; emai
         <div className="flex-1 min-w-0 break-words">
           <p className="font-semibold text-on-surface">{t("title")}</p>
           <p className="mt-1 text-on-surface-variant">{t("body", { email: address })}</p>
+          {mailDown && state !== "sent" && !error && (
+            <div className="mt-2 text-on-surface">
+              <p className="font-semibold">{tMail("downTitle")}</p>
+              <p>{tMail("down", { email: support })}</p>
+            </div>
+          )}
           {/* Keeps the keyboard focus while sending; `busy` stops a second request. */}
           <button
             type="button"
@@ -79,6 +88,7 @@ export default function EmailNotVerified({ token, email }: { token: string; emai
           <p role="status" className="mt-2 text-on-surface-variant empty:mt-0">
             {state === "sent" ? t("sent", { email: address }) : ""}
           </p>
+          {state === "sent" && <p className="mt-1 text-on-surface-variant">{tMail("noMail", { email: support })}</p>}
           {error && <p role="alert" className="mt-2 text-on-surface">{error}</p>}
         </div>
       </div>

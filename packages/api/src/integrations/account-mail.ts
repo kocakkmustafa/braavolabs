@@ -5,6 +5,7 @@
  * The counts live in this process and start at zero with it. The API process is the only sender.
  */
 import { logger } from "../lib/logger";
+import { captureException } from "../lib/sentry";
 import { accountMailFailedCounter } from "../lib/telemetry";
 import { sendEmail, type AccountMailKind } from "./email";
 import { accountMailProviderName, emailProvider, EmailSendError, NOTHING_LEFT } from "./email-providers";
@@ -25,6 +26,26 @@ let lastSentAt: string | null = null;
 let lastFailedAt: string | null = null;
 let lastReason: string | null = null;
 
+/** What an alarm says: the class, the kind of mail and the reason, in fixed words. */
+class AccountMailNotSent extends Error {
+  readonly code: string;
+  constructor(kind: AccountMailKind, reason: string) {
+    super("Account mail was not sent");
+    this.name = "AccountMailNotSent";
+    this.code = `MAIL_${kind}_${reason}`.toUpperCase().replace(/[^A-Z0-9]/g, "_").slice(0, 40);
+  }
+}
+
+/** Anybody can ask for these mails, so the same alarm is raised once in this time, not once per mail. */
+const ALARM_PAUSE_MS = 60 * 60 * 1000;
+const alarmedAt = new Map<string, number>();
+
+/** Refusals that speak of the service or its settings, not of one address, one mail or a number that is used up. */
+const WHOLE_SERVICE = /^(http_(401|402|403|429|5\d\d)|timeout|no_answer|no_key|bad_settings|unknown_provider|cap_unknown|egress_denied|token_\w+|E[A-Z_]{3,}|UND_ERR_\w+)$/;
+/** One refusal can be a hiccup; and an old one says nothing about now. */
+const DOWN = { inARow: 2, forMs: 60 * 60 * 1000 };
+let refused = { inARow: 0, at: 0 };
+
 /** A fixed word, a status or an error name. Never the message: it can hold the address. */
 function reasonOf(err: unknown): string {
   if (err instanceof EmailSendError) return err.reason;
@@ -44,6 +65,30 @@ export function accountMailMayArrive(err: unknown): boolean {
   return !NOTHING_LEFT.test(reasonOf(err));
 }
 
+/** Every account mail that did not leave comes through here: logged, counted, and raised as an alarm. */
+function notSent(kind: AccountMailKind, reason: string): void {
+  counts[kind].failed++;
+  // An address that asks too often is refused as intended: the sender itself is not failing.
+  const intended = reason === "address_cap";
+  if (!intended) last = "failing";
+  const now = Date.now();
+  lastFailedAt = new Date(now).toISOString();
+  lastReason = reason;
+  // A reset is left out: it is sent only where an account exists, see accountMailDown().
+  if (kind !== "reset" && WHOLE_SERVICE.test(reason)) refused = { inARow: refused.inARow + 1, at: now };
+  accountMailFailedCounter.add(1, { kind });
+  logger.error({ kind, reason }, "Account mail was not sent");
+  const alarm = new AccountMailNotSent(kind, reason);
+  if (intended || now - (alarmedAt.get(alarm.code) ?? -Infinity) < ALARM_PAUSE_MS) return;
+  alarmedAt.set(alarm.code, now);
+  try { captureException(alarm, { source: "account-mail" }, { server: true }); } catch { /* it stands in the log */ }
+}
+
+/** The link of a mail could not be stored, so the mail was not even tried. */
+export function accountMailNotSaved(kind: AccountMailKind): void {
+  notSent(kind, "not_saved");
+}
+
 /**
  * Sends one account mail. True: the provider took it. False: no provider is set up here
  * (development, offline mode) and it was only noted in the log. Throws when it was refused.
@@ -56,18 +101,12 @@ export async function sendAccountEmail(
     const { messageId } = await sendEmail({ kind, to: mail.to, subject: mail.subject, body: mail.body, tracking: false, timeoutMs: TIMEOUT_MS, beforeSend: mail.beforeSend });
     if (messageId.startsWith("dev_")) return false;
   } catch (err) {
-    const reason = reasonOf(err);
-    counts[kind].failed++;
-    // An address that asks too often is refused as intended: the sender itself is not failing.
-    if (reason !== "address_cap") last = "failing";
-    lastFailedAt = new Date().toISOString();
-    lastReason = reason;
-    accountMailFailedCounter.add(1, { kind });
-    logger.error({ kind, reason }, "Account mail was not sent");
+    notSent(kind, reasonOf(err));
     throw err;
   }
   counts[kind].sent++;
   last = "ok";
+  if (kind !== "reset") refused = { inARow: 0, at: 0 };
   lastSentAt = new Date().toISOString();
   return true;
 }
@@ -77,14 +116,30 @@ export function accountMailState(): typeof last {
   return last;
 }
 
-/** For platform administrators: no address, no key value. */
-export function accountMailReport() {
+function setup() {
   const provider = accountMailProviderName();
   const google = provider === "google" ? googleMailSetup() : undefined;
+  const keySet = provider === "google" ? !!google?.settings : provider !== undefined && !!process.env[emailProvider(provider).keyName];
+  return { provider, google, keySet };
+}
+
+/**
+ * Can account mail not be sent at the moment, whoever asks? Everybody may read this, also a stranger who has just typed an
+ * address. So resets do not count, neither a refused nor a sent one: a change after a request would tell that the address
+ * has an account. What counts are the settings and the mails of sign-ups and of people who are signed in.
+ */
+export function accountMailDown(): boolean {
+  if (process.env.NODE_ENV === "production" && process.env.OFFLINE_MODE !== "true" && !setup().keySet) return true;
+  return refused.inARow >= DOWN.inARow && Date.now() - refused.at < DOWN.forMs;
+}
+
+/** For platform administrators: no address, no key value. */
+export function accountMailReport() {
+  const { provider, google, keySet } = setup();
   return {
     state: last,
     provider: provider ?? "unknown",
-    keySet: provider === "google" ? !!google?.settings : provider !== undefined && !!process.env[emailProvider(provider).keyName],
+    keySet,
     // Names of settings and numbers only.
     ...(google ? { missing: google.missing, invalid: google.invalid, day: googleMailDay() } : {}),
     counts: structuredClone(counts),
@@ -96,4 +151,6 @@ export function resetAccountMailForTests(): void {
   counts = zero();
   last = "none-yet";
   lastSentAt = lastFailedAt = lastReason = null;
+  refused = { inARow: 0, at: 0 };
+  alarmedAt.clear();
 }

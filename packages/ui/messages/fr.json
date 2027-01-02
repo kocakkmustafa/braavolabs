@@ -2796,7 +2796,9 @@
       "successTitle": "Vérifiez votre email",
       "successDesc": "Si cette adresse est enregistrée, nous avons envoyé un lien. Vérifiez aussi le dossier spam.",
       "backToLogin": "Retour à la connexion",
-      "noMail": "Pas d'e-mail après quelques minutes ? Écrivez à {email}, nous vous aiderons."
+      "noMail": "Pas d'e-mail après quelques minutes ? Écrivez à {email}, nous vous aiderons.",
+      "downTitle": "Nous ne pouvons pas envoyer d'e-mails pour le moment",
+      "down": "Le lien demandé risque de ne pas arriver. Réessayez plus tard ou écrivez à {email}, nous vous aiderons."
     },
     "reset": {
       "title": "Définir un nouveau mot de passe",

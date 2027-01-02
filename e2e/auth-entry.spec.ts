@@ -295,7 +295,7 @@ test("password reset: keyboard focus stays in the Turkish dialog and returns on 
   await expect(trigger).toBeFocused();
 });
 
-async function mockReset(page: Page, respond: () => Promise<number>) {
+async function mockReset(page: Page, respond: () => Promise<number>, answer: object = {}) {
   await page.route(/\/api\/v1\/auth\/forgot-password$/, async (route) => {
     const headers = {
       "Access-Control-Allow-Origin": UI,
@@ -307,7 +307,7 @@ async function mockReset(page: Page, respond: () => Promise<number>) {
     expect(route.request().method()).toBe("POST");
     expect(route.request().postDataJSON()).toEqual({ email: "reset@example.test" });
     const status = await respond();
-    await route.fulfill({ status, headers, json: { message: "Private server detail" } });
+    await route.fulfill({ status, headers, json: { message: "Private server detail", ...answer } });
   });
 }
 
@@ -354,6 +354,22 @@ test("password reset: Enter submits once, announces a localized error and lets t
   await page.keyboard.press("Enter");
   await expect(trigger).toBeFocused();
   expect(attempts).toBe(2);
+});
+
+test("password reset: says that mail cannot be sent at the moment instead of promising a link", async ({ context, page }, testInfo) => {
+  const { fields, forgot } = messagesFor("tr").auth;
+  await context.addCookies([{ name: "NEXT_LOCALE", value: "tr", url: UI }]);
+  await mockReset(page, async () => 200, { mailDown: true });
+  await openLogin(page);
+  await expect(pageLanguage(page)).toHaveValue("tr");
+  await page.getByRole("button", { name: forgot.link, exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: forgot.modalTitle });
+  await dialog.getByRole("textbox", { name: fields.email }).fill("reset@example.test");
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByText(forgot.backToLogin, { exact: true })).toHaveAccessibleDescription(`${forgot.downTitle} ${forgot.down.replace("{email}", "support@yulalab.com")}`);
+  await expect(dialog).not.toContainText(forgot.successTitle);
+  await expect(dialog).not.toContainText(forgot.successDesc);
+  await testInfo.attach("mail-down", { body: await page.screenshot(), contentType: "image/png" });
 });
 
 test("password reset: dismissing a pending request protects the next draft from a late reply", async ({ context, page }) => {

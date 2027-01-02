@@ -67,9 +67,10 @@ vi.mock("jose", () => ({
 
 import {
   appleMobileSignIn, appleWebCallback, githubCallback, githubMobileSignIn,
-  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange, requestPasswordReset, resendVerifyEmail,
+  googleCallback, googleMobileSignIn, googleMobileCodeSignIn, refreshTokens, resetPassword, redeemOAuthExchange, register, requestPasswordReset, resendVerifyEmail,
 } from "../auth.service";
-import { sendPasswordResetEmail, sendVerifyEmail } from "../../../integrations/email-templates";
+import { sendWelcomeEmail, sendPasswordResetEmail, sendVerifyEmail } from "../../../integrations/email-templates";
+import { accountMailReport, resetAccountMailForTests } from "../../../integrations/account-mail";
 import { EmailSendError } from "../../../integrations/email-providers";
 
 type UserRow = {
@@ -255,6 +256,32 @@ describe("sending the address check again", () => {
   });
 });
 
+describe("the mails of a sign-up", () => {
+  const signUp = () => register({ email: "new@example.test", password: "NewPassword1", name: "Synthetic Person", tenantName: "Synthetic Ltd" } as never);
+  const created = { id: "user-new", email: "new@example.test", name: null, role: "OWNER", tokenVersion: 0 };
+  beforeEach(() => {
+    resetAccountMailForTests();
+    db.tenant.create.mockResolvedValue({ id: "tenant-new", name: "Synthetic Ltd", slug: "synthetic", plan: "FREE" });
+    db.user.create.mockResolvedValue(created);
+    vi.mocked(sendWelcomeEmail).mockResolvedValue(undefined);
+  });
+
+  it("a link that cannot be stored sends no mail, is counted, and does not stop the sign-up", async () => {
+    db.user.update.mockRejectedValueOnce(new Error("database away"));
+    expect((await signUp()).user.id).toBe("user-new");
+    await vi.waitFor(() => expect(accountMailReport()).toMatchObject({ lastReason: "not_saved", counts: { verify: { failed: 1 } } }));
+    expect(sendVerifyEmail).not.toHaveBeenCalled();
+  });
+
+  it("a refused mail does not stop the sign-up and is not counted a second time", async () => {
+    db.user.update.mockResolvedValueOnce(created);
+    vi.mocked(sendVerifyEmail).mockRejectedValue(new EmailSendError("http_401", "x")); // counted where it is sent
+    expect((await signUp()).user.id).toBe("user-new");
+    await vi.waitFor(() => expect(sendVerifyEmail).toHaveBeenCalledOnce());
+    expect(accountMailReport().counts.verify.failed).toBe(0);
+  });
+});
+
 describe("refresh token consumption", () => {
   it("allows exactly one of two concurrent redemptions of the same refresh JWT", async () => {
     const token = refreshTokenFor();
@@ -406,12 +433,33 @@ describe("password reset single-use boundary", () => {
     });
   });
 
-  it("without a sender that counts the link is saved before the answer", async () => {
+  it("without a sender that counts the link is saved before its mail goes out", async () => {
     const earlier = users[0].resetTokenHash;
-    vi.mocked(sendPasswordResetEmail).mockResolvedValue(undefined);
+    let atSend: string | null = earlier;
+    vi.mocked(sendPasswordResetEmail).mockImplementation(async () => { atSend = users[0].resetTokenHash; });
     await requestPasswordReset(users[0].email);
-    expect(users[0].resetTokenHash).not.toBe(earlier);
+    await vi.waitFor(() => expect(sendPasswordResetEmail).toHaveBeenCalledOnce());
+    expect(atSend).not.toBe(earlier);
     expect(vi.mocked(sendPasswordResetEmail).mock.calls[0]![0]).not.toHaveProperty("beforeSend");
+  });
+
+  it("the answer waits neither for the link to be saved nor for the mail, so its time tells nothing", async () => {
+    let saved!: () => void;
+    db.user.update.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve; }));
+    vi.mocked(sendPasswordResetEmail).mockReturnValue(new Promise(() => undefined));
+    await requestPasswordReset(users[0].email); // would hang here
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+    saved();
+    await vi.waitFor(() => expect(sendPasswordResetEmail).toHaveBeenCalledOnce());
+  });
+
+  it("a link that cannot be saved answers as an unknown address does; no mail goes out and it is counted", async () => {
+    resetAccountMailForTests();
+    db.user.update.mockRejectedValueOnce(new Error("database away"));
+    await expect(requestPasswordReset(users[0].email)).resolves.toBeUndefined();
+    await expect(requestPasswordReset("unknown@example.test")).resolves.toBeUndefined();
+    await vi.waitFor(() => expect(accountMailReport()).toMatchObject({ lastReason: "not_saved", counts: { reset: { failed: 1 } } }));
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
   });
 
   it("rejects a link superseded during hashing and preserves the newer token", async () => {

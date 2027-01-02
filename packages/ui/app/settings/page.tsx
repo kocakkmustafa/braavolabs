@@ -217,7 +217,7 @@ function SettingsContent() {
 
   // Profile state — loaded from /users/me, saved via PATCH /users/me
   const [profile, setProfile] = useState<{
-    id: string; name: string; email: string; emailVerifiedAt?: string | null;
+    id: string; name: string; email: string; emailVerifiedAt?: string | null; mailDown?: boolean;
     tenantName: string; memberSince: string;
   } | null>(null);
   const [profileName, setProfileName] = useState("");
@@ -286,6 +286,7 @@ function SettingsContent() {
         name: u.name ?? "",
         email: u.email,
         emailVerifiedAt: u.emailVerifiedAt,
+        mailDown: u.mailDown,
         tenantName: u.tenant?.name ?? "Workspace",
         memberSince: memberSinceYear(u.createdAt),
       });
@@ -725,7 +726,7 @@ function SettingsContent() {
                   badge={profile?.emailVerifiedAt ? t("app.settings.verifiedBadge") : undefined}
                 />
                 {token && profile?.emailVerifiedAt === null && (
-                  <div className="mt-3.5"><EmailNotVerified token={token} email={profile.email} /></div>
+                  <div className="mt-3.5"><EmailNotVerified token={token} email={profile.email} mailDown={profile.mailDown} /></div>
                 )}
                 <p className="bv-caption mt-3">{t("auth.adultsOnly")}</p>
                 <ForgeSaveBar onSave={handleSaveProfile} saved={saved} />

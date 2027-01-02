@@ -113,6 +113,7 @@ function ResetPasswordInner() {
   const [reqEmail, setReqEmail] = useState("");
   const [reqStatus, setReqStatus] = useState<"idle" | "loading" | "sent" | "error">("idle");
   const [reqError, setReqError] = useState<string | null>(null);
+  const [mailDown, setMailDown] = useState(false);
 
   async function handleRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -120,7 +121,8 @@ function ResetPasswordInner() {
     setReqError(null);
     setReqStatus("loading");
     try {
-      await api.forgotPassword(reqEmail.trim());
+      const answer = await api.forgotPassword(reqEmail.trim());
+      setMailDown(answer.mailDown === true);
       setReqStatus("sent");
     } catch (err) {
       setReqError(describeFailure(err, t("auth.errors.generic")));
@@ -305,14 +307,14 @@ function ResetPasswordInner() {
                       border: "1px solid rgba(96,165,250,0.3)",
                     }}
                   >
-                    <span className="material-symbols-outlined text-3xl text-primary">mark_email_read</span>
+                    <span className="material-symbols-outlined text-3xl text-primary">{mailDown ? "error" : "mark_email_read"}</span>
                   </div>
                   <h2 className="font-headline font-bold text-lg text-on-surface mb-2">
-                    {t("auth.forgot.successTitle")}
+                    {t(mailDown ? "auth.forgot.downTitle" : "auth.forgot.successTitle")}
                   </h2>
-                  <p className="text-sm text-on-surface-variant mb-3">{t("auth.forgot.successDesc")}</p>
-                  {/* Shown to everybody, so that it tells nobody whether the address has an account. */}
-                  <p className="text-sm text-on-surface-variant mb-6">{t("auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
+                  {/* Either text is shown to everybody, so that it tells nobody whether the address has an account. */}
+                  {!mailDown && <p className="text-sm text-on-surface-variant mb-3">{t("auth.forgot.successDesc")}</p>}
+                  <p className="text-sm text-on-surface-variant mb-6">{t(mailDown ? "auth.forgot.down" : "auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
                   <a
                     href="/login"
                     className="text-sm font-semibold text-primary hover:opacity-80 transition-opacity"

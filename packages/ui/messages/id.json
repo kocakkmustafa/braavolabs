@@ -2796,7 +2796,9 @@
       "successTitle": "Periksa email Anda",
       "successDesc": "Jika alamat tersebut terdaftar, kami telah mengirimkan tautan pengaturan ulang. Periksa juga folder spam.",
       "backToLogin": "Kembali ke halaman masuk",
-      "noMail": "Belum ada email setelah beberapa menit? Tulis ke {email} dan kami akan membantu."
+      "noMail": "Belum ada email setelah beberapa menit? Tulis ke {email} dan kami akan membantu.",
+      "downTitle": "Saat ini kami tidak dapat mengirim email",
+      "down": "Tautan yang Anda minta mungkin tidak sampai. Coba lagi nanti atau tulis ke {email} dan kami akan membantu."
     },
     "reset": {
       "title": "Tetapkan kata sandi baru",

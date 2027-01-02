@@ -11,8 +11,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Request } from "express";
 import { currentTenantContext, runWithTenant } from "./tenant-context";
 
-/** The work a fault came from: a request, or a job of a queue (null: a job that is not known any more). */
-export type FaultSource = { req: Request } | { job: { data?: unknown } | null };
+/**
+ * The work a fault came from: a request, or a job of a queue (null: a job that is not known any more).
+ * `server`: a fault of a service behind the server, whoever's request met it. Only for an error made from fixed words.
+ */
+export type FaultSource = { req: Request } | { job: { data?: unknown } | null } | { server: true };
 
 const working = new AsyncLocalStorage<FaultSource>();
 
@@ -64,6 +67,7 @@ async function saidYes(tenantId: string, find: () => Promise<string | null | und
 
 /** True at once for a fault of the server itself, false for somebody unknown, a promise where an account has to be asked. */
 export function mayReport(source: FaultSource | undefined): boolean | Promise<boolean> {
+  if (source && "server" in source) return true;
   if (source && "req" in source) {
     const { auth } = source.req;
     if (auth) return saidYes(auth.tenantId, async () => auth.userId);

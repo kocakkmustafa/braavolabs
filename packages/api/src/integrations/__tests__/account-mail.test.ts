@@ -1,13 +1,15 @@
 /** Account mail: counted, reported without personal data, through an exchangeable provider. No request leaves. */
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const log = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 const env = vi.hoisted(() => ({ NODE_ENV: "production", OFFLINE_MODE: false, API_PUBLIC_URL: "https://api.example.test" }));
 vi.mock("../../lib/logger", () => ({ logger: log }));
+const alarm = vi.hoisted(() => vi.fn());
 vi.mock("../../config/env", () => ({ env }));
+vi.mock("../../lib/sentry", () => ({ captureException: alarm }));
 
-import { accountMailReport, accountMailState, resetAccountMailForTests, sendAccountEmail } from "../account-mail";
+import { accountMailDown, accountMailNotSaved, accountMailReport, accountMailState, resetAccountMailForTests, sendAccountEmail } from "../account-mail";
 import { sendPasswordResetEmail, sendVerifyEmail, sendWelcomeEmail } from "../email-templates";
 import { emailProvider, emailProviderName } from "../email-providers";
 import { guardedDestinationAllowed } from "../../lib/egress-rules";
@@ -54,6 +56,7 @@ it("is ok again after the next mail that leaves, and keeps the time of the failu
   await expect(sendAccountEmail("reset", mail)).rejects.toThrow();
   expect(accountMailReport().lastReason).toBe("ENOTFOUND");
   await sendAccountEmail("reset", mail);
+  expect(logged()).not.toContain("person@"); // neither a mail that left nor one that did not
   expect(accountMailState()).toBe("ok");
   expect(accountMailReport().lastFailedAt).toEqual(expect.any(String));
 });
@@ -119,4 +122,106 @@ it.each([
 ] as const)("%s gets the reply address and the extra headers in its own form", (name, part) => {
   const body = emailProvider(name).payload({ from: "f@example.test", to: TO, subject: "s", html: "h", tracking: false, replyTo: "r@example.test", headers: { "X-Note": "1" } });
   expect(JSON.parse(JSON.stringify(body))).toMatchObject(part);
+});
+
+describe("the alarm", () => {
+  const refuse = (status: number) => request.mockImplementation(async () => new Response(`${TO} refused`, { status }));
+  const codes = () => alarm.mock.calls.map(([err]) => err.code);
+  afterEach(() => { vi.useRealTimers(); alarm.mockReset(); });
+
+  it("is raised for each of the three mails, in fixed words, as a fault of the server", async () => {
+    refuse(401);
+    await expect(sendPasswordResetEmail({ to: TO, resetUrl: "https://app.example.test/r?token=secret-link" })).rejects.toThrow();
+    await expect(sendVerifyEmail({ to: TO, verifyUrl: "https://app.example.test/v?token=secret-link" })).rejects.toThrow();
+    await sendWelcomeEmail({ to: TO, name: "Synthetic Person", tenantName: "Synthetic Ltd" });
+    expect(codes()).toEqual(["MAIL_RESET_HTTP_401", "MAIL_VERIFY_HTTP_401", "MAIL_WELCOME_HTTP_401"]);
+    for (const [err, context, source] of alarm.mock.calls) {
+      expect([err.name, err.message, err.cause, context, source]).toEqual(["AccountMailNotSent", "Account mail was not sent", undefined, { source: "account-mail" }, { server: true }]);
+      expect(err.stack).not.toMatch(/person@|Synthetic|secret-link/);
+    }
+  });
+
+  it("comes once an hour for the same kind and reason, and every mail is still counted and logged", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    refuse(401);
+    const fail = () => expect(sendAccountEmail("reset", mail)).rejects.toThrow();
+    await fail(); await fail();
+    refuse(500);
+    await fail();
+    expect(codes()).toEqual(["MAIL_RESET_HTTP_401", "MAIL_RESET_HTTP_500"]);
+    vi.setSystemTime(Date.now() + 60 * 60 * 1000);
+    await fail();
+    expect(codes()).toHaveLength(3);
+    expect(accountMailReport().counts.reset.failed).toBe(4);
+    expect(log.error).toHaveBeenCalledTimes(4);
+  });
+
+  it("is raised for a link that could not be stored, and a fault of the alarm itself stops nothing", () => {
+    alarm.mockImplementation(() => { throw new Error("alarm away"); });
+    accountMailNotSaved("verify");
+    expect(codes()).toEqual(["MAIL_VERIFY_NOT_SAVED"]);
+    expect(accountMailReport()).toMatchObject({ state: "failing", lastReason: "not_saved", counts: { verify: { failed: 1 } } });
+    expect(log.error).toHaveBeenCalledOnce();
+  });
+});
+
+describe("what everybody may know: can account mail not be sent at the moment?", () => {
+  const answer = (status: number) => request.mockImplementation(async () => new Response(null, { status }));
+  const send = (kind: Parameters<typeof sendAccountEmail>[0]) => sendAccountEmail(kind, mail).catch(() => undefined);
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("two refusals in a row by the service say yes, the next mail that leaves says no", async () => {
+    expect(accountMailDown()).toBe(false);
+    answer(503);
+    await send("welcome");
+    expect(accountMailDown()).toBe(false);
+    await send("verify");
+    expect(accountMailDown()).toBe(true);
+    answer(202);
+    await send("verify");
+    expect(accountMailDown()).toBe(false);
+  });
+
+  it("a reset changes nothing, refused or sent: it would tell that the address has an account", async () => {
+    answer(401);
+    for (let i = 0; i < 5; i++) await send("reset");
+    expect(accountMailDown()).toBe(false);
+    await send("welcome"); await send("verify");
+    expect(accountMailDown()).toBe(true);
+    answer(202);
+    await send("reset");
+    expect(accountMailDown()).toBe(true);
+  });
+
+  it("a refusal about one address or one mail says nothing about the service", async () => {
+    answer(400);
+    for (let i = 0; i < 3; i++) await send("verify");
+    accountMailNotSaved("verify"); accountMailNotSaved("verify");
+    expect(accountMailDown()).toBe(false);
+  });
+
+  it("an old refusal is forgotten after an hour", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    answer(401);
+    await send("welcome"); await send("verify");
+    vi.setSystemTime(Date.now() + 60 * 60 * 1000 - 1);
+    expect(accountMailDown()).toBe(true);
+    vi.setSystemTime(Date.now() + 1);
+    expect(accountMailDown()).toBe(false);
+  });
+
+  it("without a usable setting it is so before the first mail, but not in development or offline", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SENDGRID_API_KEY", "");
+    expect(accountMailDown()).toBe(true);
+    vi.stubEnv("OFFLINE_MODE", "true");
+    expect(accountMailDown()).toBe(false);
+    vi.stubEnv("OFFLINE_MODE", "false");
+    vi.stubEnv("NODE_ENV", "development");
+    expect(accountMailDown()).toBe(false);
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("SENDGRID_API_KEY", randomUUID());
+    vi.stubEnv("EMAIL_PROVIDER", "sendgird");
+    expect(accountMailDown()).toBe(true);
+  });
 });

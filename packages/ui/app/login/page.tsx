@@ -60,6 +60,7 @@ export default function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotStatus, setForgotStatus] = useState<"idle" | "invalid" | "loading" | "sent" | "error">("idle");
   const [forgotError, setForgotError] = useState<string | null>(null);
+  const [mailDown, setMailDown] = useState(false);
   /** Set when the account is closed: the panel takes the place of the form. */
   const [closed, setClosed] = useState<{ pass: string | null } | null>(null);
   /** Set when the first proof was good and the account asks for a code. */
@@ -111,9 +112,9 @@ export default function LoginPage() {
     setForgotStatus("loading");
     setForgotError(null);
     try {
-      await api.forgotPassword(address);
+      const answer = await api.forgotPassword(address);
       // A reply from a dismissed dialog must not update a new attempt.
-      if (dialog === forgotDialog.current) setForgotStatus("sent");
+      if (dialog === forgotDialog.current) { setMailDown(answer.mailDown === true); setForgotStatus("sent"); }
     } catch (err) {
       if (dialog !== forgotDialog.current) return;
       setForgotStatus("error");
@@ -655,15 +656,15 @@ export default function LoginPage() {
                   className="material-symbols-outlined block mb-3"
                   style={{ fontSize: 40, color: "var(--color-primary)" }}
                 >
-                  mark_email_read
+                  {mailDown ? "error" : "mark_email_read"}
                 </span>
                 <div id="forgot-success">
                   <p className="font-semibold mb-1" style={{ color: "var(--color-on-surface)" }}>
-                    {t("auth.forgot.successTitle")}
+                    {t(mailDown ? "auth.forgot.downTitle" : "auth.forgot.successTitle")}
                   </p>
-                  <p className="bv-caption">{t("auth.forgot.successDesc")}</p>
-                  {/* Shown to everybody, so that it tells nobody whether the address has an account. */}
-                  <p className="bv-caption mt-2">{t("auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
+                  {/* Either text is shown to everybody, so that it tells nobody whether the address has an account. */}
+                  {!mailDown && <p className="bv-caption">{t("auth.forgot.successDesc")}</p>}
+                  <p className="bv-caption mt-2">{t(mailDown ? "auth.forgot.down" : "auth.forgot.noMail", { email: bidiIsolate(SUPPORT_EMAIL, locale) })}</p>
                 </div>
                 <button
                   autoFocus

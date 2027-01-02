@@ -7,6 +7,13 @@ rather than by version tag. PR numbers refer to `kocakkmustafa/braavolabs`.
 
 ## [Unreleased]
 
+- **A mail that could not be sent is noticed, and the person is told what to do.** Every account mail that does not leave
+  raises an alarm for the operator, besides the log line and the count; also one whose link could not be stored. While the
+  mail service as a whole refuses mail, the reset screens and the note about an unverified address say so and name the
+  support address, instead of promising a link. The answer is the same for every address and no longer waits for the link
+  to be stored. New optional field `mailDown` in `POST /auth/forgot-password` and, for an unverified address, in
+  `GET /users/me`. Account mails are logged without the address. `docs/account-mail.md`. No migration.
+
 - **Server settings are complete.** The production compose file also passes `APPLE_NOTIFY_SOURCE_IP_MODE`,
   `APPLE_NOTIFY_MAX_AGE_HOURS`, `APPLE_APP_APPLE_ID` and `SPEND_CAP_LOCAL_FALLBACK`, with the defaults the API has
   without them. `.env.example` names every setting that file takes, every switch off; a test keeps it so. The installer
