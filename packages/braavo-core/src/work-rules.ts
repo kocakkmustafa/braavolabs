@@ -15,11 +15,12 @@ export type StopMode = (typeof p.RUN_STOP_MODES)[number];
 
 /**
  * The state after a claim is over, by its `run-end` or (`lease-over`) without one. `asked`: the strongest `run-stop` of
- * this claim. What a person asked for also holds when the computer never answered.
+ * this claim. What a person asked for also holds when the computer never answered. `atLimit`: a step of this claim said
+ * `stopped` and did not begin again, so a lost `run-end` never lifts a limit.
  */
-export function afterClaim(how: (typeof p.RUN_END_OUTCOMES)[number] | "lease-over", asked: StopMode | null): Exclude<RunState, "claimed"> {
+export function afterClaim(how: (typeof p.RUN_END_OUTCOMES)[number] | "lease-over", asked: StopMode | null, atLimit: boolean): Exclude<RunState, "claimed"> {
   if (asked === "end" || how === "completed" || how === "failed" || how === "cancelled") return "ended";
-  if (how === "stopped") return "limit";
+  if (how === "stopped" || atLimit) return "limit";
   return how === "paused" || asked === "pause" ? "paused" : "offered";
 }
 
@@ -29,9 +30,11 @@ export interface RunNow {
   unknownCall: boolean;
   /** The one computer chosen for it. null: any of the person's computers. */
   computerId: string | null;
-  /** The newest point and the only computer that has it; `computerId` null: the server has it. */
+  /** The newest point and the only one that has it; `computerId` null: the server. No message brings that one to a computer. */
   checkpoint: { checkpointId: string; computerId: string | null } | null;
   finishedSteps: { stepId: string; attempt: number }[];
+  /** The only computer that has the results of the finished steps. null: the server has them, or there are none. */
+  resultsOn: string | null;
   doneCalls: { callId: string; stepId: string; actionHash: string }[];
 }
 type From = { checkpointId: string | null } & Pick<RunNow, "finishedSteps" | "doneCalls">;
@@ -42,10 +45,12 @@ export function decideClaim(run: RunNow, computerId: string): ClaimAnswer {
   if (run.state === "claimed") return { answer: "taken" };
   if (run.state !== "offered") return { answer: run.state };
   if (run.unknownCall) return { answer: "unknown-call" };
-  const { checkpoint: point, finishedSteps, doneCalls } = run;
-  for (const only of [run.computerId, point?.computerId ?? null]) {
+  const { finishedSteps, doneCalls } = run;
+  for (const only of [run.computerId, run.checkpoint?.computerId ?? null]) {
     if (only !== null && only !== computerId) return { answer: "other-computer" };
   }
+  if (finishedSteps.length > 0 && run.resultsOn !== computerId) return { answer: "other-computer" };
+  const point = run.checkpoint?.computerId ? run.checkpoint : null;
   const nothing = !point && finishedSteps.length + doneCalls.length === 0;
   return { answer: "claimed", goesOnFrom: nothing ? null : { checkpointId: point?.checkpointId ?? null, finishedSteps, doneCalls } };
 }
@@ -92,25 +97,29 @@ export function mayEndAs(outcome: string, steps: readonly string[]): boolean {
 
 // ---- the start of a call --------------------------------------------------------------------------------------
 type Call = Extract<ComputerMessage, { type: "run-call" }>;
+export type CardState = keyof typeof p.RUN_CARD_NEXT;
 export interface CardNow {
   stepId: string;
   actionHash: string | null;
   kind: string;
   amountMicros: number | null;
-  /** open, a decision, or how the computer closed it. */
-  state: "open" | (typeof p.CARD_DECISIONS)[number] | "decided-here" | "not-needed";
-  /** Another call has used it. */
-  used: boolean;
+  /** used: a call has used its yes. */
+  state: CardState;
   /** Since the decision, by the server's clock. null: no time is known. */
   decidedAgoMs: number | null;
   /** The person who decided may still do so. */
   deciderStands: boolean;
 }
 
+/** Whether `next` may follow for a card that is `state`. */
+export function cardNext(state: CardState, next: string): boolean {
+  return (p.RUN_CARD_NEXT[state] as readonly string[]).includes(next);
+}
+
 /** Whether a card allows this call now. The yes is used up together with the taken `started`. */
 export function cardAllows(card: CardNow, call: Pick<Call, "stepId" | "actionHash" | "maxMicros">): boolean {
-  if (card.used || card.actionHash === null || card.actionHash !== call.actionHash || card.stepId !== call.stepId) return false;
-  if (card.state !== "approved" && card.state !== "decided-here") return false;
+  if (card.actionHash === null || card.actionHash !== call.actionHash || card.stepId !== call.stepId) return false;
+  if (!cardNext(card.state, "used")) return false;
   if (card.kind === "spend" && card.amountMicros !== null && (call.maxMicros === null || call.maxMicros > card.amountMicros)) return false;
   if (card.kind !== "spend" && call.maxMicros !== 0) return false;
   return card.deciderStands && card.decidedAgoMs !== null && card.decidedAgoMs >= 0 && card.decidedAgoMs < p.CARD_USE_MS;
@@ -162,20 +171,23 @@ export function decideSettle(call: Pick<Call, "stepId" | "attempt" | "cardId"> |
 
 // ---- cards ----------------------------------------------------------------------------------------------------
 /** A decision that comes from another device than the computer that asked. */
-export function mayDecide(card: { kind: string; hidden: boolean; open: boolean }, decision: "approved" | "rejected" | "answered"): boolean {
-  if (!card.open) return false;
+export function mayDecide(card: { kind: string; hidden: boolean; state: CardState }, decision: "approved" | "rejected" | "answered"): boolean {
+  if (!cardNext(card.state, decision)) return false;
   if (decision === "answered") return card.kind === "question";
   return decision === "rejected" || (card.kind !== "question" && !card.hidden);
 }
 
-/** `run-card-close`. `card` null: none of this run. The first decision stays; only a yes nobody used is given back. */
-export function decideClose(card: Pick<CardNow, "state" | "used"> | null, reason: "decided-here" | "not-needed"): "ack" | "conflict" {
-  if (card?.state === "open") return "ack";
-  return card?.state === "approved" && !card.used && reason === "not-needed" ? "ack" : "conflict";
+/** `run-card-close`. `card` null: none of this run. A hidden card may be approved here: the person sees the whole text. */
+export function decideClose(card: { kind: string; state: CardState } | null, reason: Extract<ComputerMessage, { type: "run-card-close" }>["reason"]): "ack" | "conflict" {
+  if (!card || !cardNext(card.state, reason)) return "conflict";
+  if (reason === "approved-here") return card.kind === "question" ? "conflict" : "ack";
+  return reason === "answered-here" && card.kind !== "question" ? "conflict" : "ack";
 }
 
 // ---- going on -------------------------------------------------------------------------------------------------
 export interface StoppedNow {
+  /** Of a run that computers work on, or of a step of it. null: a chat, or work of the server. */
+  state: RunState | null;
   /** null: the work is not stopped. */
   stop: Pick<WorkStop, "stopId" | "limit" | "scope" | "ownerId"> | null;
   /** The value of that limit now and what is used of it now. null: not known. */
@@ -190,6 +202,8 @@ export function decideContinue(now: StoppedNow, c: Pick<ContinueCommand, "stopId
   const say = (result: ContinueAnswer["result"], limitNow: number | null = null): ContinueAnswer => ({ result, limitNow, raise: null });
   const { stop } = now;
   if (!stop || stop.stopId !== c.stopId || stop.limit !== c.limit || stop.scope !== c.scope || stop.ownerId !== c.ownerId) return say("not-newest");
+  // The step has stopped, but its claim lives on: the run stands at the limit only after that claim.
+  if (now.state === "claimed") return say("too-early");
   if (c.limit !== "money") return say("accepted");
   if (c.newLimit !== null && !now.mayRaise) return say("not-allowed");
   // The limit was taken away meanwhile: there is room, but nothing left to raise.

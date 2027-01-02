@@ -111,7 +111,7 @@ describe("relay contract vectors: consumer replay (what every client test does)"
   it("work contract: the server's decisions", () => {
     const r = committed.work.rules;
     for (const c of r.claims) expect(rules.decideClaim(c.input.run, c.input.computerId), c.name).toEqual(c.output);
-    for (const c of r.afterClaim) expect(rules.afterClaim(c.input.how, c.input.asked), c.name).toBe(c.output);
+    for (const c of r.afterClaim) expect(rules.afterClaim(c.input.how, c.input.asked, c.input.atLimit), c.name).toBe(c.output);
     for (const c of r.starts) expect(rules.decideStart(c.input.call, c.input.card, c.input.roomMicros), c.name).toBe(c.output);
     for (const c of r.steps) expect(rules.fitsStep(c.input.message, c.input.last), c.name).toBe(c.output);
     for (const c of r.ends) expect(rules.mayEndAs(c.input.outcome, c.input.steps), c.name).toBe(c.output);
@@ -252,6 +252,7 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
     const agent = (change: object) => ({ agents: [{ ...work.agents[0], ...change }] });
     const rows: [string, boolean, boolean][] = [
       ["input", fits({ input: "x".repeat(L.maxInputLen) }), fits({ input: "x".repeat(L.maxInputLen + 1) })],
+      ["task", fits({ steps: [{ ...work.steps[0], task: "x".repeat(L.maxInstructionsLen) }] }), fits({ steps: [{ ...work.steps[0], task: "x".repeat(L.maxInstructionsLen + 1) }] })],
       ["steps", fits({ steps: many(L.maxSteps, work.steps[0]) }), fits({ steps: many(L.maxSteps + 1, work.steps[0]) })],
       ["agents", fits({ agents: agents(L.maxAgents) }), fits({ agents: agents(L.maxAgents + 1) })],
       ["tools", fits(agent({ tools: many(L.maxTools, "file.write") })), fits(agent({ tools: many(L.maxTools + 1, "file.write") }))],
@@ -259,7 +260,7 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
       ["limits", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, limits: many(L.maxLimits + more, limits[0]) }).success) as [boolean, boolean])],
       ["done calls", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, goesOnFrom: { ...goesOnFrom, doneCalls: many(L.maxCalls + more, goesOnFrom.doneCalls[0]) } }).success) as [boolean, boolean])],
       ["finished steps", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, goesOnFrom: { ...goesOnFrom, finishedSteps: many(L.maxSteps + more, goesOnFrom.finishedSteps[0]) } }).success) as [boolean, boolean])],
-      ["cards", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, cards: many(L.maxCards + more, cards[0]) }).success) as [boolean, boolean])],
+      ["cards", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, cards: many(L.maxClaimCards + more, cards[0]) }).success) as [boolean, boolean])],
     ];
     expect(rows).toEqual(rows.map(([name]) => [name, true, false]));
   });

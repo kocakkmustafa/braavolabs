@@ -22,6 +22,7 @@ const HASH = `v1:${HEX}`;
 const AT = "2027-01-02T07:00:00Z";
 const BIG = Number.MAX_SAFE_INTEGER;
 const MESSAGE = "msg-5f0c2a7d91b34e68", CALL = "call-8d21f6ab03c7e594", CARD = "card-e4b790c65d1f2a38";
+const STOP = "stop-3c9a1f7e5b2d4860";
 const MODEL = "ANTHROPIC/claude-fable-5-2";
 
 /** The wrong forms of one value, by what it is. */
@@ -80,7 +81,7 @@ const each = (key: string, values: readonly string[]): Change[] => values.map(va
 const without = (value: Row, key: string) => Object.fromEntries(Object.entries(value).filter(([k]) => k !== key));
 
 const kept = { checkpointId: "cp_12", finishedSteps: 2, finishedTurns: 25, partialAnswer: false };
-const stop = { reason: p.LIMIT_REACHED, stopId: "stop_1", limit: "turns", scope: "step", ownerId: "step_1", limitValue: 25, used: 25, kept, stoppedAt: AT };
+const stop = { reason: p.LIMIT_REACHED, stopId: STOP, limit: "turns", scope: "step", ownerId: "step_1", limitValue: 25, used: 25, kept, stoppedAt: AT };
 const moneyStop = { ...stop, limit: "money", scope: "run", ownerId: "run_1", limitValue: 5_000_000, used: 4_700_000 };
 const claimed = { messageId: MESSAGE, runId: "run_1", claimId: "claim_1" };
 const ordered = { ...claimed, sequence: 1 };
@@ -159,7 +160,7 @@ export function buildWorkVectors() {
   ];
 
   const K = p.WorkCommandSchema;
-  const goOn = { type: "continue", commandId: "cmd_00000001", target, stopId: "stop_1", limit: "turns", scope: "step", ownerId: "step_1", seenLimit: 25, newLimit: null };
+  const goOn = { type: "continue", commandId: "cmd_00000001", target, stopId: STOP, limit: "turns", scope: "step", ownerId: "step_1", seenLimit: 25, newLimit: null };
   const raise = { limit: "money", scope: "run", ownerId: "run_1", seenLimit: 5_000_000, newLimit: 7_500_000 };
   const commands = [
     ...cases(K, "continue", goOn, ["ownerId", "seenLimit", "newLimit"], [
@@ -275,12 +276,13 @@ export function buildWorkVectors() {
     ...cases(C, "run-heartbeat", { type: "run-heartbeat", ...claimed }, [], [], []),
     ...cases(C, "run-step", step, ["summary", "checkpointId", "stop"], [
       ...each("state", ["waiting", "completed", "failed", "unknown"]),
-      ["stopped at a limit", { state: "stopped", stop }],
+      ["stopped at a limit", { state: "stopped", stop: stoppedHere }],
       ["nothing to say or go on from yet", { summary: null, checkpointId: null }],
       ["a second attempt", { attempt: 2 }],
     ], [
       ["stopped without a limit", { state: "stopped" }],
-      ["completed with a limit", { state: "completed", stop }],
+      ["completed with a limit", { state: "completed", stop: stoppedHere }],
+      ["stopped with two points to go on from", { state: "stopped", stop }],
       ["unknown state", { state: "done" }],
       ["an unreadable stop", { state: "stopped", stop: { reason: p.LIMIT_REACHED } }],
       ["attempt 0", { attempt: 0 }],
@@ -338,7 +340,7 @@ export function buildWorkVectors() {
     ]),
     ...texts(C, "run-card", card, "text"),
     parseCase(C, "run-card: text at 4001 characters", { ...card, text: x("t", p.MAX_TEXT_LEN + 1) }, "invalid"),
-    ...cases(C, "run-card-close", { type: "run-card-close", ...ordered, cardId: CARD, reason: "decided-here" }, [], [["not needed any more", { reason: "not-needed" }]], [["unknown reason", { reason: "approved" }]]),
+    ...cases(C, "run-card-close", { type: "run-card-close", ...ordered, cardId: CARD, reason: "approved-here" }, [], each("reason", ["rejected-here", "answered-here", "not-needed"]), [["closed without saying how", { reason: "decided-here" }], ["unknown reason", { reason: "approved" }]]),
     ...cases(C, "run-end", end, ["summary", "checkpointId", "stop"], [
       ...each("outcome", ["failed", "cancelled", "unknown"]),
       ["paused with the point to go on from", { outcome: "paused", checkpointId: "cp_3" }],
@@ -366,7 +368,9 @@ export function buildWorkVectors() {
   const doneCall = { callId: CALL, stepId: "step_1", actionHash: HASH };
   const from = { checkpointId: "cp_3", finishedSteps: [{ stepId: "step_0", attempt: 1 }], doneCalls: [doneCall] };
   const limitNow = { limit: "turns", scope: "step", ownerId: "step_1", limitValue: 25, used: 3 };
-  const openCard = { cardId: CARD, stepId: "step_1", actionHash: HASH };
+  const openCard = { cardId: CARD, stepId: "step_1", kind: "action", text: "Send the newsletter?", actionHash: HASH, state: "open" };
+  const question = { ...openCard, kind: "question", actionHash: null };
+  const noRoom = { scope: "company", ownerId: "comp_1", limitMicros: 5_000_000, usedMicros: 4_990_000 };
   const planStep = { stepId: "step_1", attempt: 2, name: "Write the page", group: 0, agentId: "agent_1", task: "Write the opening hours." };
   const worker = { id: "agent_1", name: "Ada", role: "Engineer", instructions: "Write short.", model: MODEL, effort: "high", tools: ["file.write"] };
   const work = { input: "{\"topic\":\"hours\"}", steps: [planStep], agents: [worker] };
@@ -391,7 +395,11 @@ export function buildWorkVectors() {
       ["only one call happened", { goesOnFrom: { checkpointId: null, finishedSteps: [], doneCalls: [doneCall] } }],
       ["a limit of the run, no other ones", { limits: [{ ...limitNow, limit: "time", scope: "run", ownerId: "run_1" }] }],
       ["no limits", { limits: [] }],
-      ["a question is open", { cards: [{ ...openCard, actionHash: null }] }],
+      ["a question is open", { cards: [question] }],
+      ...["approved", "approved-here", "rejected", "rejected-here"].map((state): Change => [`a card that is ${state}`, { cards: [{ ...openCard, state }] }]),
+      ...["answered", "answered-here", "rejected"].map((state): Change => [`a question that is ${state}`, { cards: [{ ...question, state }] }]),
+      ["a spend card", { cards: [{ ...openCard, kind: "spend" }] }],
+      ["what is used is not known", { budget: { ...budget, usedMicros: null } }],
       ["the longest lease", { leaseMs: p.MAX_LEASE_MS }],
       ["no input", inWork({ input: null })],
       ["model and effort are left to the computer", withAgent({ model: null, effort: null, tools: [] })],
@@ -400,7 +408,7 @@ export function buildWorkVectors() {
       ["lease of 0", { leaseMs: 0 }],
       ["lease over the longest", { leaseMs: p.MAX_LEASE_MS + 1 }],
       ...OWNER_ERRORS.map(([name, change]): Change => [`budget of ${name}`, { budget: { ...budget, ...change } }]),
-      ...inner("budget", budget, next => ({ budget: next }), []).filter(([name]) => name !== "budget with ownerId null"),
+      ...inner("budget", budget, next => ({ budget: next }), ["usedMicros"]).filter(([name]) => name !== "budget with ownerId null"),
       ["goes on from nothing", { goesOnFrom: { checkpointId: null, finishedSteps: [], doneCalls: [] } }],
       ...inner("goesOnFrom", from, next => ({ goesOnFrom: next }), ["checkpointId"]),
       ...inner("a finished step", { stepId: "step_0", attempt: 1 }, next => ({ goesOnFrom: { ...from, finishedSteps: [next] } }), []),
@@ -409,6 +417,13 @@ export function buildWorkVectors() {
       ["a limit of money", { limits: [{ ...limitNow, limit: "money" }] }],
       ["a limit of a company", { limits: [{ ...limitNow, scope: "company" }] }],
       ...inner("a card", openCard, next => ({ cards: [next] }), ["actionHash"]),
+      ["an action card without its action", { cards: [{ ...openCard, actionHash: null }] }],
+      ["a question with an action", { cards: [{ ...question, actionHash: HASH }] }],
+      ["an approved question", { cards: [{ ...question, state: "approved-here" }] }],
+      ["an answered action", { cards: [{ ...openCard, state: "answered" }] }],
+      ["a used card", { cards: [{ ...openCard, state: "used" }] }],
+      ["a card of unknown kind", { cards: [{ ...openCard, kind: "limit" }] }],
+      ["a card with blank text", { cards: [{ ...openCard, text: " " }] }],
       ...inner("work", work, next => ({ work: next }), ["input"]),
       ...inner("a step", planStep, next => inWork({ steps: [next] }), []),
       ...inner("an agent", worker, next => inWork({ agents: [next] }), ["model", "effort"]),
@@ -421,6 +436,7 @@ export function buildWorkVectors() {
       ["an agent whose name is blank", withAgent({ name: " " })],
       ["an agent whose role is blank", withAgent({ role: " " })],
       ["an unknown effort", withAgent({ effort: "ultra" })],
+      ["a task over the border", withStep({ task: x("t", p.MAX_INSTRUCTIONS_LEN + 1) })],
       ["a step whose name is blank", withStep({ name: " " })],
       ["attempt 0", withStep({ attempt: 0 })],
       ["empty input", inWork({ input: "" })],
@@ -431,12 +447,17 @@ export function buildWorkVectors() {
       ["not of a heartbeat", { leaseMs: null }],
       ["taken before", { duplicate: true }],
     ], [["lease of 0", { leaseMs: 0 }], ["lease over the longest", { leaseMs: p.MAX_LEASE_MS + 1 }]]),
-    ...cases(S, "run-refused", { type: "run-refused", messageId: MESSAGE, runId: "run_1", reason: "refused", expectedSequence: null }, ["expectedSequence"], [
-      ...each("reason", p.RUN_REFUSALS.filter(reason => reason !== "out-of-order")),
+    ...cases(S, "run-refused", { type: "run-refused", messageId: MESSAGE, runId: "run_1", reason: "refused", expectedSequence: null, limit: null }, ["expectedSequence", "limit"], [
+      ...each("reason", p.RUN_REFUSALS.filter(reason => reason !== "out-of-order" && reason !== "no-room")),
+      ["no-room with its limit", { reason: "no-room", limit: noRoom }],
+      ["no-room in the account, a price is not known", { reason: "no-room", limit: { ...noRoom, scope: "account", ownerId: null, usedMicros: null } }],
       ["out-of-order with the missing one", { reason: "out-of-order", expectedSequence: 4 }],
     ], [
       ["out-of-order with 0", { reason: "out-of-order", expectedSequence: 0 }],
       ["out-of-order without the missing one", { reason: "out-of-order" }],
+      ["no-room without its limit", { reason: "no-room" }],
+      ["another reason with a limit", { limit: noRoom }],
+      ...inner("no-room: its limit", noRoom, next => ({ reason: "no-room", limit: next }), ["usedMicros"]),
       ["another reason with a sequence", { expectedSequence: 4 }],
       ["unknown reason", { reason: "other-account" }],
     ]),
@@ -487,7 +508,7 @@ export function buildWorkVectors() {
     ["run-offer: title", S, { ...offer, runId: LONG_ID, title: `t ${KEY}` }, { title: `t ${D}` }],
     ["run-claimed is untouched, its work too", S, { ...runClaimed, work: { ...work, input: KEY } }, {}],
     ["run-ack is untouched", S, { type: "run-ack", ...claimed, duplicate: false, leaseMs: null }, {}],
-    ["run-refused is untouched", S, { type: "run-refused", messageId: LONG_ID, runId: LONG_ID, reason: "refused", expectedSequence: null }, {}],
+    ["run-refused is untouched", S, { type: "run-refused", messageId: LONG_ID, runId: LONG_ID, reason: "refused", expectedSequence: null, limit: null }, {}],
     ["run-decision is untouched: words that would change were refused before", S, answered, {}],
     ["run-stop is untouched", S, { type: "run-stop", ...claimed, mode: "end" }, {}],
     ["work-stop is untouched", E, { type: "work-stop", target, stop }, {}],
@@ -536,9 +557,10 @@ export function buildWorkVectors() {
       workCommandTypes: p.WorkCommandSchema.options.map(o => o.shape.type.value),
       stepNext: p.RUN_STEP_NEXT,
       callNext: p.RUN_CALL_NEXT,
+      cardNext: p.RUN_CARD_NEXT,
       limits: {
         maxLeaseMs: p.MAX_LEASE_MS, maxSteps: p.MAX_WORK_STEPS, maxAgents: p.MAX_WORK_AGENTS, maxTools: p.MAX_WORK_TOOLS,
-        maxCards: p.MAX_WORK_CARDS, maxCalls: p.MAX_WORK_CALLS, maxLimits: p.MAX_WORK_LIMITS, cardUseMs: p.CARD_USE_MS, maxInstructionsLen: p.MAX_INSTRUCTIONS_LEN, maxInputLen: p.MAX_INPUT_LEN,
+        maxCards: p.MAX_WORK_CARDS, maxClaimCards: p.MAX_CLAIM_CARDS, maxCalls: p.MAX_WORK_CALLS, maxLimits: p.MAX_WORK_LIMITS, cardUseMs: p.CARD_USE_MS, maxInstructionsLen: p.MAX_INSTRUCTIONS_LEN, maxInputLen: p.MAX_INPUT_LEN,
       },
     },
     stops, stoppedWork, events, commands, records, computerMessages, serverMessages, redactWork,
@@ -554,7 +576,7 @@ function buildRuleVectors() {
     return { name, input: json(input), output };
   });
 
-  type After = { how: Parameters<typeof rules.afterClaim>[0]; asked: rules.StopMode | null };
+  type After = { how: Parameters<typeof rules.afterClaim>[0]; asked: rules.StopMode | null; atLimit: boolean };
   const AFTER: [After["how"], none: string, end: string, pause: string, handBack: string][] = [
     ["completed", "ended", "ended", "ended", "ended"],
     ["failed", "ended", "ended", "ended", "ended"],
@@ -565,14 +587,18 @@ function buildRuleVectors() {
     ["unknown", "offered", "ended", "paused", "offered"],
     ["lease-over", "offered", "ended", "paused", "offered"],
   ];
-  const afterClaim = table((i: After) => rules.afterClaim(i.how, i.asked) as string,
-    AFTER.flatMap(([how, ...states]) => ([null, ...p.RUN_STOP_MODES] as const).map((asked, i): [string, After, string] => [`${how}, asked ${asked ?? "nothing"}`, { how, asked }, states[i]])));
+  const afterClaim = table((i: After) => rules.afterClaim(i.how, i.asked, i.atLimit) as string, [
+    ...AFTER.flatMap(([how, ...states]) => ([null, ...p.RUN_STOP_MODES] as const).map((asked, i): [string, After, string] => [`${how}, asked ${asked ?? "nothing"}`, { how, asked, atLimit: false }, states[i]])),
+    ...(["lease-over", "unknown", "handed-back", "paused"] as const).map((how): [string, After, string] => [`${how}, a step had stopped at a limit`, { how, asked: null, atLimit: true }, "limit"]),
+    ["lease-over at a limit, the person had asked for the end", { how: "lease-over", asked: "end", atLimit: true }, "ended"],
+    ["failed after a step had stopped at a limit", { how: "failed", asked: null, atLimit: true }, "ended"],
+  ]);
 
-  const free: rules.RunNow = { state: "offered", unknownCall: false, computerId: null, checkpoint: null, finishedSteps: [], doneCalls: [] };
+  const free: rules.RunNow = { state: "offered", unknownCall: false, computerId: null, checkpoint: null, finishedSteps: [], resultsOn: null, doneCalls: [] };
   const done = [{ stepId: "step_0", attempt: 1 }];
   const sent = [{ callId: CALL, stepId: "step_1", actionHash: HASH }];
-  const here = { checkpointId: "cp_3", computerId: COMPUTER }, everywhere = { checkpointId: "cp_12", computerId: null };
-  const begun: rules.RunNow = { ...free, checkpoint: here, finishedSteps: done };
+  const here = { checkpointId: "cp_3", computerId: COMPUTER };
+  const begun: rules.RunNow = { ...free, checkpoint: here, finishedSteps: done, resultsOn: COMPUTER };
   type Claim = { run: rules.RunNow; computerId: string };
   const by = (run: rules.RunNow, computerId = COMPUTER): Claim => ({ run, computerId });
   const claims = table((i: Claim) => rules.decideClaim(i.run, i.computerId), [
@@ -584,10 +610,14 @@ function buildRuleVectors() {
     ["a limit, and a call without a known end", by({ ...begun, state: "limit", unknownCall: true }), { answer: "limit" }],
     ["an ended run with a call without a known end", by({ ...begun, state: "ended", unknownCall: true }), { answer: "ended" }],
     ["the lease was lost after a saved point", by(begun), { answer: "claimed", goesOnFrom: { checkpointId: "cp_3", finishedSteps: done, doneCalls: [] } }],
-    ["an old offer after a continue: the newest point binds", by({ ...free, checkpoint: everywhere }), { answer: "claimed", goesOnFrom: { checkpointId: "cp_12", finishedSteps: [], doneCalls: [] } }],
-    ["only whole steps are finished", by({ ...free, finishedSteps: done }, OTHER_COMPUTER), { answer: "claimed", goesOnFrom: { checkpointId: null, finishedSteps: done, doneCalls: [] } }],
+    ["an old offer after a continue: the newest point binds", by({ ...free, checkpoint: { checkpointId: "cp_12", computerId: COMPUTER } }), { answer: "claimed", goesOnFrom: { checkpointId: "cp_12", finishedSteps: [], doneCalls: [] } }],
+    ["the finished steps lie on another computer", by({ ...free, finishedSteps: done, resultsOn: COMPUTER }, OTHER_COMPUTER), { answer: "other-computer" }],
+    ["the server finished its steps", by({ ...free, finishedSteps: done }), { answer: "other-computer" }],
+    ["a point of the server, no finished steps", by({ ...free, checkpoint: { checkpointId: "cp_12", computerId: null } }), { answer: "claimed", goesOnFrom: null }],
+    ["only whole steps are finished", by({ ...free, finishedSteps: done, resultsOn: COMPUTER }), { answer: "claimed", goesOnFrom: { checkpointId: null, finishedSteps: done, doneCalls: [] } }],
     ["a call outside happened, its step is not finished", by({ ...free, doneCalls: sent }), { answer: "claimed", goesOnFrom: { checkpointId: null, finishedSteps: [], doneCalls: sent } }],
     ["the point lies on another computer", by(begun, OTHER_COMPUTER), { answer: "other-computer" }],
+    ["the point lies on another computer, no step is finished", by({ ...free, checkpoint: here }, OTHER_COMPUTER), { answer: "other-computer" }],
     ["another computer was chosen for it", by({ ...free, computerId: COMPUTER }, OTHER_COMPUTER), { answer: "other-computer" }],
     ["this computer was chosen for it", by({ ...free, computerId: COMPUTER }), { answer: "claimed", goesOnFrom: null }],
     ["a call outside has no known end", by({ ...begun, unknownCall: true }), { answer: "unknown-call" }],
@@ -656,7 +686,7 @@ function buildRuleVectors() {
     ...p.RUN_END_OUTCOMES.filter(o => o !== "completed").map((outcome): [string, { outcome: string; steps: string[] }, boolean] => [`${outcome} while a step has no end`, { outcome, steps: ["running"] }, true]),
   ]);
 
-  const yes: rules.CardNow = { stepId: "step_1", actionHash: HASH, kind: "action", amountMicros: null, state: "approved", used: false, decidedAgoMs: 60_000, deciderStands: true };
+  const yes: rules.CardNow = { stepId: "step_1", actionHash: HASH, kind: "action", amountMicros: null, state: "approved", decidedAgoMs: 60_000, deciderStands: true };
   const paid: rules.CardNow = { ...yes, kind: "spend", amountMicros: 2_500_000 };
   const outside = { stepId: "step_1", kind: "tool" as "tool" | "model", outside: true, actionHash: HASH as string | null, maxMicros: 0 as number | null, cardId: CARD as string | null };
   const buys = { ...outside, maxMicros: 2_500_000 };
@@ -665,16 +695,17 @@ function buildRuleVectors() {
   const starting = (call: typeof outside, card: rules.CardNow | null = null, roomMicros: number | null = null): Start => ({ call, card, roomMicros });
   const starts = table((i: Start) => rules.decideStart(i.call, i.card, i.roomMicros) as string, [
     ["an action with its yes", starting(outside, yes), "ack"],
-    ["a yes the computer got from the person in front of it", starting(outside, { ...yes, state: "decided-here" }), "ack"],
+    ["a yes the computer got from the person in front of it", starting(outside, { ...yes, state: "approved-here" }), "ack"],
+    ["a yes of this moment", starting(outside, { ...yes, decidedAgoMs: 0 }), "ack"],
     ["a yes one millisecond before its end", starting(outside, { ...yes, decidedAgoMs: p.CARD_USE_MS - 1 }), "ack"],
     ["a yes of 30 minutes ago", starting(outside, { ...yes, decidedAgoMs: p.CARD_USE_MS }), "no-approval"],
     ["a yes without a known time", starting(outside, { ...yes, decidedAgoMs: null }), "no-approval"],
     ["a yes from the future", starting(outside, { ...yes, decidedAgoMs: -1 }), "no-approval"],
-    ["a yes that was used", starting(outside, { ...yes, used: true }), "no-approval"],
+    ["a yes that was used", starting(outside, { ...yes, state: "used" }), "no-approval"],
     ["a yes of a person who may not say it any more", starting(outside, { ...yes, deciderStands: false }), "no-approval"],
     ["a yes to another action", starting({ ...outside, actionHash: `v1:${x("0", 64)}` }, yes), "no-approval"],
     ["a yes to another step", starting({ ...outside, stepId: "step_2" }, yes), "no-approval"],
-    ...(["open", "rejected", "answered", "withdrawn", "not-needed"] as const).map((state): [string, Start, string] => [`a card that is ${state}`, starting(outside, { ...yes, state }), "no-approval"]),
+    ...(["open", "rejected", "rejected-here", "answered", "answered-here", "withdrawn", "not-needed"] as const).map((state): [string, Start, string] => [`a card that is ${state}`, starting(outside, { ...yes, state }), "no-approval"]),
     ["a question allows nothing", starting(outside, { ...yes, actionHash: null, kind: "question" }), "no-approval"],
     ["a card nobody knows", starting(outside), "no-approval"],
     ["an action without a cost and without a card: the computer's rule allowed it", starting({ ...outside, cardId: null }), "ack"],
@@ -709,17 +740,17 @@ function buildRuleVectors() {
     ["another end after its end", { call: sends, last: "succeeded", state: "failed" }, "conflict"],
     ["a person said it did not happen", { call: sends, last: "did-not-happen", state: "succeeded" }, "conflict"],
   ]);
-  type Close = { card: Pick<rules.CardNow, "state" | "used"> | null; reason: "decided-here" | "not-needed" };
+  type Close = { card: { kind: string; state: rules.CardState } | null; reason: Parameters<typeof rules.decideClose>[1] };
+  const closing = (kind: string, state: rules.CardState, reason: Close["reason"]): Close => ({ card: { kind, state }, reason });
+  const REASONS = ["approved-here", "rejected-here", "answered-here", "not-needed"] as const;
+  const DECIDED = ["rejected", "rejected-here", "answered", "answered-here", "used", "not-needed", "withdrawn"] as const;
   const closes = table((i: Close) => rules.decideClose(i.card, i.reason) as string, [
-    ["an open card, decided at the computer", { card: { state: "open", used: false }, reason: "decided-here" }, "ack"],
-    ["an open card nobody needs", { card: { state: "open", used: false }, reason: "not-needed" }, "ack"],
-    ["a yes nobody needs", { card: { state: "approved", used: false }, reason: "not-needed" }, "ack"],
-    ["a yes that was used", { card: { state: "approved", used: true }, reason: "not-needed" }, "conflict"],
-    ["a yes came first", { card: { state: "approved", used: false }, reason: "decided-here" }, "conflict"],
-    ...(["rejected", "answered", "withdrawn", "decided-here", "not-needed"] as const).flatMap(state => (["decided-here", "not-needed"] as const).map((reason): [string, Close, string] => [`${reason} after ${state}`, { card: { state, used: false }, reason }, "conflict"])),
-    ["a card that never came", { card: null, reason: "decided-here" }, "conflict"],
-  ]);
-  type Counted = { maxMicros: number | null; resolved: "happened" | "did-not-happen" | null };
+    ...REASONS.map((reason): [string, Close, string] => [`an open action: ${reason}`, closing("action", "open", reason), reason === "answered-here" ? "conflict" : "ack"]),
+    ...REASONS.map((reason): [string, Close, string] => [`an open question: ${reason}`, closing("question", "open", reason), reason === "approved-here" ? "conflict" : "ack"]),
+    ...(["approved", "approved-here"] as const).flatMap(state => REASONS.map((reason): [string, Close, string] => [`${reason} after ${state}`, closing("action", state, reason), reason === "not-needed" ? "ack" : "conflict"])),
+    ...DECIDED.flatMap(state => REASONS.map((reason): [string, Close, string] => [`${reason} after ${state}`, closing(state.startsWith("answered") ? "question" : "action", state, reason), "conflict"])),
+    ["a card that never came", { card: null, reason: "not-needed" }, "conflict"],
+  ]);  type Counted = { maxMicros: number | null; resolved: "happened" | "did-not-happen" | null };
   const counted = table((i: Counted) => rules.countsAsUsed(i.maxMicros, i.resolved), [
     ["an open call", { maxMicros: 90_000, resolved: null }, 90_000],
     ["a person said it happened", { maxMicros: 90_000, resolved: "happened" }, 90_000],
@@ -743,29 +774,34 @@ function buildRuleVectors() {
     ["a card its call did not name", { call: itsCall, booked: null, next: { ...booking, cardId: CARD } }, "conflict"],
     ["a step its call did not name", { call: itsCall, booked: null, next: { ...booking, stepId: "step_2" } }, "conflict"],
     ["an attempt its call did not name", { call: itsCall, booked: null, next: { ...booking, attempt: 2 } }, "conflict"],
+    ["other tokens alone", { call: null, booked: booking, next: { ...booking, outputTokens: 301 } }, "conflict"],
+    ["other input tokens alone", { call: null, booked: booking, next: { ...booking, inputTokens: 1 } }, "conflict"],
+    ["another basis alone", { call: null, booked: booking, next: { ...booking, basis: "worst-case" } }, "conflict"],
     ["another step", { call: null, booked: unknownCost, next: { ...booking, stepId: "step_2" } }, "conflict"],
     ["another attempt", { call: null, booked: unknownCost, next: { ...booking, attempt: 2 } }, "conflict"],
     ["another model", { call: itsCall, booked: unknownCost, next: { ...booking, model: "OLLAMA/llama" } }, "conflict"],
     ["another card", { call: null, booked: unknownCost, next: { ...booking, cardId: CARD } }, "conflict"],
   ]);
 
-  const cardNow = { kind: "action", hidden: false, open: true };
+  const cardNow = { kind: "action", hidden: false, state: "open" as rules.CardState };
   type Decide = { card: typeof cardNow; decision: "approved" | "rejected" | "answered" };
   const decisions = table((i: Decide) => rules.mayDecide(i.card, i.decision), [
     ["a yes to an action", { card: cardNow, decision: "approved" }, true],
     ["a yes to a spend card", { card: { ...cardNow, kind: "spend" }, decision: "approved" }, true],
     ["a yes to a card with hidden text", { card: { ...cardNow, hidden: true }, decision: "approved" }, false],
     ["a no to a card with hidden text", { card: { ...cardNow, hidden: true }, decision: "rejected" }, true],
-    ["a yes to a closed card", { card: { ...cardNow, open: false }, decision: "approved" }, false],
+    ["a yes to a closed card", { card: { ...cardNow, state: "not-needed" }, decision: "approved" }, false],
+    ["a yes after a no at the computer", { card: { ...cardNow, state: "rejected-here" }, decision: "approved" }, false],
+    ["a no after a yes", { card: { ...cardNow, state: "approved" }, decision: "rejected" }, false],
     ["a yes to a question", { card: { ...cardNow, kind: "question" }, decision: "approved" }, false],
     ["an answer to a question", { card: { ...cardNow, kind: "question" }, decision: "answered" }, true],
     ["an answer to an action", { card: cardNow, decision: "answered" }, false],
   ]);
 
   type Going = { now: rules.StoppedNow; command: Parameters<typeof rules.decideContinue>[1] };
-  const stoppedAt = { stopId: "stop_1", limit: "money", scope: "run", ownerId: "run_1" } as const;
-  const now: rules.StoppedNow = { stop: stoppedAt, limitNow: 5_000_000, usedNow: 4_700_000, mayRaise: true };
-  const ask = { stopId: "stop_1", limit: "money", scope: "run", ownerId: "run_1", seenLimit: 5_000_000, newLimit: 7_500_000 } as const;
+  const stoppedAt = { stopId: STOP, limit: "money", scope: "run", ownerId: "run_1" } as const;
+  const now: rules.StoppedNow = { state: "limit", stop: stoppedAt, limitNow: 5_000_000, usedNow: 4_700_000, mayRaise: true };
+  const ask = { stopId: STOP, limit: "money", scope: "run", ownerId: "run_1", seenLimit: 5_000_000, newLimit: 7_500_000 } as const;
   const ofCompany = { scope: "company", ownerId: "comp_1" } as const;
   const no = (result: rules.ContinueAnswer["result"], limitNow: number | null = null): rules.ContinueAnswer => ({ result, limitNow, raise: null });
   const continues = table((i: Going) => rules.decideContinue(i.now, i.command), [
@@ -773,8 +809,11 @@ function buildRuleVectors() {
     ["a late continue for the run's limit does not raise the company's", { now: { ...now, stop: { ...stoppedAt, ...ofCompany } }, command: ask }, no("not-newest")],
     ["the limit of another company", { now: { ...now, stop: { ...stoppedAt, ...ofCompany } }, command: { ...ask, scope: "company", ownerId: "comp_2" } }, no("not-newest")],
     ["a company with the same id as the run", { now: { ...now, stop: { ...stoppedAt, scope: "company" } }, command: ask }, no("not-newest")],
-    ["an earlier stop", { now, command: { ...ask, stopId: "stop_0" } }, no("not-newest")],
-    ["a later stop at the same point and limit", { now: { ...now, stop: { ...stoppedAt, stopId: "stop_2" } }, command: ask }, no("not-newest")],
+    ["the claim of the stopped step still lives", { now: { ...now, state: "claimed" }, command: ask }, no("too-early")],
+    ["an earlier stop, while a claim lives", { now: { ...now, state: "claimed" }, command: { ...ask, stopId: "stop-00000000000000aa" } }, no("not-newest")],
+    ["a chat", { now: { ...now, state: null }, command: { ...ask, newLimit: null } }, no("accepted")],
+    ["an earlier stop", { now, command: { ...ask, stopId: "stop-00000000000000aa" } }, no("not-newest")],
+    ["a later stop at the same point and limit", { now: { ...now, stop: { ...stoppedAt, stopId: "stop-00000000000000bb" } }, command: ask }, no("not-newest")],
     ["another kind of limit", { now: { ...now, stop: { ...stoppedAt, limit: "turns" } }, command: ask }, no("not-newest")],
     ["the work is not stopped any more", { now: { ...now, stop: null }, command: ask }, no("not-newest")],
     ["somebody else changed the limit meanwhile", { now: { ...now, limitNow: 6_000_000 }, command: ask }, no("limit-changed", 6_000_000)],
