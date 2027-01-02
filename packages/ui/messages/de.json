@@ -2233,7 +2233,7 @@
       "risky": "Zweites Modell: riskant",
       "notRead": "Zweites Modell: nicht gelesen",
       "by": "Gelesen von {model}",
-      "opinion": "Das ist die Meinung eines zweiten Modells. Sie beweist nichts und genehmigt nichts.",
+      "opinion": "Das ist die Meinung eines zweiten Modells, kein Beweis und keine Genehmigung.",
       "why": {
         "no_room": "Im Ausgabenlimit ist kein Platz für diesen Aufruf.",
         "price_unknown": "Der Preis dieses Modells ist nicht bekannt, deshalb konnten die Limits den Aufruf nicht abdecken.",
