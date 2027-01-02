@@ -378,3 +378,34 @@ describe("catalog", () => {
     expect((await call("post", "/publish", { body: { ...publishBody, name: "catalog" } })).err?.statusCode).toBe(422);
   });
 });
+
+describe("own versions", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("come in pages of a hundred and say where the next one starts", async () => {
+    vi.stubEnv("SKILL_STORE", "true");
+    db.skillPublisher.findUnique.mockResolvedValue(publisher());
+    const row = (i: number) => ({ id: `v${i}`, version: `1.0.${i}`, state: "APPROVED", sha256: "a".repeat(64), findings: [], reviewedBy: "auto", createdAt: new Date(0), package: { name: "alpha" } });
+    db.skillVersion.findMany.mockResolvedValue(Array.from({ length: 101 }, (_, i) => row(i)));
+    const { res } = await call("get", "/publisher/versions", {});
+    expect([res.body.versions.length, res.body.next]).toEqual([100, "v99"]);
+    db.skillVersion.findMany.mockResolvedValue([row(100)]);
+    expect((await call("get", "/publisher/versions", { query: { after: "v99" } })).res.body).toMatchObject({ next: null, versions: [{ version: "1.0.100" }] });
+    expect(db.skillVersion.findMany.mock.calls[1]![0]).toMatchObject({ where: { package: { publisherId: "pub1" } }, cursor: { id: "v99" }, skip: 1 });
+    expect((await call("get", "/publisher/versions", { query: { after: ["v1", "v2"] } })).err?.name).toBe("ZodError");
+  });
+
+  it("take no address of a skill: one called `publisher` or `admin` stays readable", async () => {
+    vi.stubEnv("SKILL_STORE", "true");
+    const first = (path: string) => {
+      const routes = (skillsRegistryRouter as any).stack.flatMap((l: any) => l.handle?.stack ?? [l]).filter((l: any) => l.route?.methods.get && l.regexp.test(path));
+      return routes[0]?.route.path;
+    };
+    for (const name of ["publisher", "admin"]) {
+      expect(first(`/${name}`)).toBe("/:name");
+      expect(first(`/${name}/versions/1.0.0`)).toBe("/:name/versions/:version");
+    }
+    expect(first("/publisher/versions")).toBe("/publisher/versions");
+    expect(first("/admin/skills/alpha/versions/1.0.0")).toBe("/admin/skills/:name/versions/:version");
+  });
+});

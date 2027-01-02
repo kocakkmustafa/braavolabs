@@ -52,4 +52,11 @@ describe("paid template install gate", () => {
     expect(db.findUnique).not.toHaveBeenCalled();
     expect(db.transaction).not.toHaveBeenCalled();
   });
+
+  it("refuses the ordinary install of a template with a price, and writes nothing", async () => {
+    db.findUnique.mockResolvedValueOnce({ id: "paid-example", visibility: "PUBLIC", isApproved: true, pricing: "PAID", publisherTenantId: "other", snapshot: { name: "Paid", description: null, primitives: [], agents: [], pipelines: [] } });
+    const { installTemplate } = await import("../templates.service");
+    await expect(installTemplate("paid-example", "tenant-test", {}, "user-test", { role: "OWNER" })).rejects.toMatchObject({ statusCode: 503, message: expect.stringContaining("verified checkout") });
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
 });

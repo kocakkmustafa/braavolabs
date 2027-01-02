@@ -25,6 +25,15 @@ If the newest version fails or was revoked, an older one does not take its place
 
 `GET /api/v1/skills/admin/catalog` (platform administrators, also with the switch off) shows both sides: `skills` and `excluded` with the reasons.
 
+## Reading versions that are not offered
+
+Two addresses, both there only with `SKILL_STORE=true` (404 otherwise), change nothing and count no download:
+
+- `GET /api/v1/skills/publisher/versions?after=`: the signed-in publisher's own versions in every state, newest first, a hundred at a time: `{publisher: {handle, verified, status} | null, versions: [{name, version, state, sha256, publishedAt, findings, reasonFrom, reason}], next}`. `next` is the value for `after`, or `null` on the last page. Somebody who is no publisher gets `publisher: null` and an empty list.
+- `GET /api/v1/skills/admin/skills/<name>/versions/<version>` (platform administrators): one version in any state: `{name, version, state, sha256, size, publishedAt, publisher, sourceRepo, sourceRef, license, declaredSource, sourceMatches, findings, reasonFrom, reason, files: [{path, content}]}`. Files that do not fit the digest are refused (409).
+
+`reasonFrom` is `scan` (refused when it was published; `reason` joins the findings that refused it), `reviewer` (rejected by a person; `reason` is "reason not kept"), `revocation` (`reason` as in the public revocation list, or `null`), or `null` for a version that waits or is approved.
+
 ## Today
 
 No skill has been released and signed yet: the registry has no key before the founder's key steps (`skill-registry-key-change.md`), and no package is delivered with the product. So the catalog is empty, and an empty signed list is what the address would answer.
