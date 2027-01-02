@@ -66,6 +66,7 @@ export function firstRunSummary(run: unknown, runId: string): FirstRunSummary | 
     steps: Array.isArray(run.steps) && total ? { done: indexes(written.filter((s) => s.status === "COMPLETED")), total } : null,
     // While the run goes on, the recorded amount is not yet its cost.
     costUsd: ended && Number.isFinite(cost) && cost > 0 ? cost : null,
-    costPartial: written.some((s) => (s.status === "COMPLETED" || s.status === "FAILED") && !(Number(s.costUsd) > 0)),
+    // A run that was stopped by force can leave a step reading RUNNING: that step ran too.
+    costPartial: written.some((s) => (s.status === "COMPLETED" || s.status === "FAILED" || (ended && s.status === "RUNNING")) && !(Number(s.costUsd) > 0)),
   };
 }
