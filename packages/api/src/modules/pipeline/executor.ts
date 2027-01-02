@@ -15,6 +15,7 @@ import {
   ApprovalPauseInterrupt,
   buildHandoffResumeNote,
   type AgentGovContext,
+  type Author,
   type AgentLoopResult,
 } from "../agent/claude";
 import { isHandoffTriggerEligible } from "../../services/provider-chain";
@@ -41,7 +42,7 @@ import { runStepWithModelMode } from "./model-mode-runner";
 import { keptAnswer, stoppedAnswerField } from "./stopped-answer";
 import { isExactActionApprovalEnabled } from "../approval/exact-action";
 import { approvalsWait } from "../approval/wait-switch";
-import { readResult } from "./second-read";
+import { authorsIn, readResult } from "./second-read";
 import { readerOf, secondReadEnabled, stepCapUsd, withoutReader } from "./second-read-choice";
 import { localFallbackNote } from "../spend-cap/local-fallback";
 import { modelAllowanceMicros, runLimitOf, stepAllowanceMicros, type GroupBudget } from "./loop-budget";
@@ -86,6 +87,8 @@ interface StepTakeover {
   /** The model picked for the handoff, when the provider does not list it and `aiConfig.model` runs instead. */
   unknownModel?: string;
   resumeMessages: ChatMessage[];
+  /** KOD-10: who wrote those messages. */
+  wroteBefore: Author[];
 }
 
 /**
@@ -149,7 +152,7 @@ async function resolveStepTakeover(
       : [];
 
   const picked = ledger.toModel?.trim();
-  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages,
+  return { ledgerId: ledger.id, leftStepId: ledger.runStepId, claimedAt: ledger.claimedAt, aiConfig, resumeMessages, wroteBefore: authorsIn(checkpoint),
     ...(picked && picked !== aiConfig.model ? { unknownModel: picked.slice(0, 200) } : {}) };
 }
 
@@ -1182,6 +1185,8 @@ export async function executeStep(
           hardStopped: async () => await (await import("../run/stopped-run")).runStop({ tenantId: run.pipeline.company.tenantId, runId,
             ...(delivery.rerunStand ? { rerun: delivery.rerunStand } : {}) }) === "FAILED",
           onPaid,
+          // A step that paused, or was handed over, goes on with turns that another model may have written.
+          ...(secondReadEnabled() ? { wroteBefore: [...(takeover?.wroteBefore ?? []), ...(resumed ? authorsIn(runStep.transcript) : [])] } : {}),
           // Graduated autonomy (D6): the agent's own setting decides whether
           // non-money tool calls pause for approval. Money tools stay gated.
           autonomy: agent.autonomy,

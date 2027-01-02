@@ -93,9 +93,10 @@ export function publicStepInput(input: unknown): unknown {
 /** What a run's readers see of a step's saved messages: the calls of `computer_action` without their text, and no call with
  * the opaque reasoning data that is kept for its model (`carry`). */
 export function publicTranscript(transcript: unknown): unknown {
-  const saved = transcript as { messages?: unknown } | null | undefined;
+  const saved = transcript as { messages?: unknown; wroteBy?: unknown } | null | undefined;
   if (!Array.isArray(saved?.messages)) return transcript;
-  return { ...saved, messages: saved.messages.map((m: { toolCalls?: unknown } | null) => !Array.isArray(m?.toolCalls) ? m
+  const { wroteBy: _authors, ...shown } = saved; // KOD-10: kept for the second reading only
+  return { ...shown, messages: saved.messages.map((m: { toolCalls?: unknown } | null) => !Array.isArray(m?.toolCalls) ? m
     : { ...m, toolCalls: m.toolCalls.map((call: { name?: unknown; argumentsJson?: unknown; carry?: unknown } | null) => {
       if (!call || typeof call !== "object") return call;
       const { carry: _carry, ...c } = call;

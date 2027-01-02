@@ -102,6 +102,8 @@ export interface AgentGovContext {
    * message to the run, saves nothing over the step's own turns and hands nothing over when the run stops. Limits and stops hold as always.
    */
   secondRead?: boolean;
+  /** KOD-10: who wrote the turns this loop goes on from. Given (also empty): the loop keeps every author with the saved turns. */
+  wroteBefore?: readonly Author[];
   /** Only approval resumes can be taken over on the same running row. */
   assertResumeClaim?: () => Promise<void>;
   /** ONY-05: does a global Stop or an agent lock cover this run? Asked at a turn boundary of a flat step whose run waits
@@ -329,6 +331,8 @@ export interface AgentLoopResult {
    * when this is "trial" (a trial link that failed over mid-run did NOT
    * serve the run and must not burn the slot). */
   servedBy?: ProviderChainSource;
+  /** With `wroteBefore`: those authors and the ones of this loop. */
+  wroteBy?: readonly Author[];
 }
 
 /**
@@ -686,7 +690,12 @@ export interface TranscriptCheckpoint {
    * detect prompt drift between the leaving and the taking provider. */
   systemPromptHash: string;
   truncated: boolean;
+  /** KOD-10: every model that answered a turn of the step so far, also in an earlier leg or one that was cut away above. */
+  wroteBy?: Author[];
 }
+
+/** A model that wrote a part of a step, and who served it. */
+export interface Author { provider: AIProviderType; model: string }
 
 /** Cut the transcript down to the first user message + the last `keepTurns`
  * turns. Turns are anchored on assistant messages, so assistant→tool-result
@@ -715,6 +724,7 @@ export function serializeCheckpoint(
   toolUseMode: "native" | "prompt-fallback",
   costSoFarUsd: number,
   systemPromptHash: string,
+  wroteBy?: readonly Author[],
 ): TranscriptCheckpoint {
   const full: TranscriptCheckpoint = {
     messages,
@@ -723,6 +733,7 @@ export function serializeCheckpoint(
     costSoFarUsd,
     systemPromptHash,
     truncated: false,
+    ...(wroteBy ? { wroteBy: [...wroteBy] } : {}),
   };
   if (Buffer.byteLength(JSON.stringify(full), "utf8") <= CHECKPOINT_MAX_BYTES) return full;
   let candidate: TranscriptCheckpoint = full;
@@ -1596,10 +1607,11 @@ async function runProviderAgentLoopInner(
       if (err instanceof SpendWaits) throw new HandoffInterrupt(govContext.runId, err.runStatus, null, 0);
       throw err;
     }) : 0;
+  const authors = govContext?.wroteBefore ? [...govContext.wroteBefore] : undefined;
   // While a turn is under way: the messages before the steering it took in, which only its answer uses.
   let beforeSteering: ChatMessage[] | null = null;
   const buildCheckpoint = (): TranscriptCheckpoint =>
-    serializeCheckpoint(beforeSteering ?? messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash);
+    serializeCheckpoint(beforeSteering ?? messages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash, authors);
 
   // A stop may land during steering, backoff, capability negotiation or
   // provider failover. Check at each dispatch as well as before the drain.
@@ -1905,6 +1917,10 @@ async function runProviderAgentLoopInner(
     // GOZ-04: an unpriced call has no hold; it is named as in its `model.cost.unknown` row.
     notifyPaidDelta(govContext?.onPaid, costUsd, { runStepId: govContext?.runStepId },
       unpriced ? result.model || callConfig.model : callConfig.model);
+    // The name that was asked for and the one that answered can differ; both count.
+    for (const model of new Set([callConfig.model, result.reportedModel ?? result.model ?? callConfig.model])) {
+      if (authors && !authors.some((a) => a.provider === callConfig.provider && a.model === model)) authors.push({ provider: callConfig.provider, model });
+    }
     if (result.usageIncomplete) notifyUsage(govContext, null, null);
     else notifyUsage(govContext, result.inputTokens, result.outputTokens);
 
@@ -1941,7 +1957,7 @@ async function runProviderAgentLoopInner(
           ...messages,
           { role: "assistant", content: result.content, toolCalls: requestedCalls },
           ...toToolMessages(cutTurnResults(requestedCalls, progress)),
-        ], turnBase + turns.length + 1, toolUseMode, totalCost + costUsd, systemPromptHash);
+        ], turnBase + turns.length + 1, toolUseMode, totalCost + costUsd, systemPromptHash, authors);
         const unknown = await unknownResult(govContext, requestedCalls, progress);
         const save = () => persistTurnCheckpoint(govContext, cut, undefined, taken, unknown);
         if (!await save()) await save();
@@ -2002,7 +2018,7 @@ async function runProviderAgentLoopInner(
           ];
       const save = () => persistTurnCheckpoint(
         govContext,
-        serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash),
+        serializeCheckpoint(checkpointMessages, turnBase + turns.length, toolUseMode, totalCost, systemPromptHash, authors),
         // Tool turns can also end the loop. An approval interrupt takes
         // precedence even on the very last turn (the runner checks its latch).
         !govContext.toolGuard?.paused && !progress.stopped && !notDone && (!continuing || turn + 1 >= effectiveMaxTurns) ? result.content ?? "" : undefined,
@@ -2105,6 +2121,7 @@ async function runProviderAgentLoopInner(
     model: callConfig.model,
     ...(chosen && !chosenRan && chosen !== callConfig.model && !isModelCompatibleWithProvider(callConfig.provider, chosen) ? { unknownModel: chosen.slice(0, 200) } : {}),
     ...(activeSource ? { servedBy: activeSource } : {}),
+    ...(authors ? { wroteBy: authors } : {}),
   };
 }
 

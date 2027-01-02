@@ -16,7 +16,7 @@ import { LOCAL_PROVIDERS, type AIProviderType } from "../../services/ai-client";
 import { listTenantProviderLinks } from "../../services/provider-chain";
 import { TeamModelDenied } from "../../services/team-model-policy";
 import { env } from "../../config/env";
-import { HandoffInterrupt, type AgentGovContext, type AgentLoopResult, type runAgentLoop } from "../agent/claude";
+import { HandoffInterrupt, type AgentGovContext, type Author, type AgentLoopResult, type runAgentLoop } from "../agent/claude";
 import { ResumeClaimError } from "../agent/resume-claim";
 import { writeLifecycle } from "../run/write-lifecycle";
 import { measureCall, worstCaseMicros } from "../spend-cap/route-policy";
@@ -65,7 +65,7 @@ export interface ReadInput {
   step: { id: string; claimStartedAt: Date };
   task: string;
   result: AgentLoopResult;
-  /** Models besides the result's own that wrote a part of it (a run that was handed over). */
+  /** Models that may have written a part of it without standing in the saved turns (the agent's own, when the run was handed over). */
   alsoWrote?: readonly string[];
   /** USD left for this step after its own calls; Infinity when the customer set no limit. */
   leftUsd: number;
@@ -73,6 +73,12 @@ export interface ReadInput {
   signed: boolean;
   gov: AgentGovContext;
   runLoop: typeof runAgentLoop;
+}
+
+/** Who wrote the saved turns of a step (`TranscriptCheckpoint.wroteBy`), of its row or of the handoff that took them along. */
+export function authorsIn(checkpoint: unknown): Author[] {
+  const saved = (checkpoint as { wroteBy?: unknown } | null | undefined)?.wroteBy;
+  return Array.isArray(saved) ? saved.filter((a): a is Author => typeof a?.provider === "string" && typeof a.model === "string") : [];
 }
 
 /** Why this thrown error means "not read". A claim that is lost is no reason: the step belongs to somebody else then. */
@@ -100,7 +106,7 @@ export async function readResult(input: ReadInput): Promise<ReadOutcome> {
   const end = (stored: SecondRead): ReadOutcome => ({ stored: { ...stored, of, ...(spent.costUsd > 0 ? { costUsd: spent.costUsd } : {}) }, ...spent });
   const notRead = (code: NotReadCode) => end({ state: "not_read", model: choice.model, code });
 
-  const wrote = [result.model, ...result.turns.map((turn) => turn.answeredModel), ...(input.alsoWrote ?? [])]
+  const wrote = [result.model, ...result.turns.map((turn) => turn.answeredModel), ...(result.wroteBy ?? []).map((author) => author.model), ...(input.alsoWrote ?? [])]
     .filter((m): m is string => typeof m === "string" && m.length > 0);
   const byAuthor = (model: string) => wrote.some((author) => sameModel(author, model));
   if (!text.trim() || HELD_BACK.test(text)) return notRead("no_text");
@@ -113,7 +119,7 @@ export async function readResult(input: ReadInput): Promise<ReadOutcome> {
     const link = linkFor(await listTenantProviderLinks(tenantId), choice.model);
     if (!link) return notRead("no_model");
     // SEC-BRA-04: what a model on the customer's own machine wrote does not leave it because of a reading.
-    if (LOCAL_PROVIDERS.has(result.provider as AIProviderType) && !LOCAL_PROVIDERS.has(link.provider)) return notRead("stays_local");
+    if ([result.provider, ...(result.wroteBy ?? []).map((author) => author.provider)].some((p) => LOCAL_PROVIDERS.has(p as AIProviderType)) && !LOCAL_PROVIDERS.has(link.provider)) return notRead("stays_local");
     if (runCostConsentEnabled() && await costConsentRefusal(tenantId, gov.runId)) return notRead("not_allowed");
 
     const userMessage = [fenceForeignData("The task", input.task), fenceForeignData("The result", text), "Give your verdict on the result now, in the fixed form."].join("\n\n");

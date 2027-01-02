@@ -577,6 +577,26 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
         expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits]).toEqual(["COMPLETED", false]);
       }, LONG);
 
+      it("twice: the model in the middle wrote a part and does not read the result", async () => {
+        vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+        await db.agent.update({ where: { id: agentId }, data: { tools: ["ask_user"] } });
+        let runId = "";
+        wire.answer = async (_b: Body, nth: number) => {
+          if (nth > 2) return { text: "The report is done." };
+          await hand(runId);
+          return { text: "A part of it.", tool: "no_such_tool" };
+        };
+        runId = await begin([write("only", 0, { reviewModel: target.model })]);
+        await pass(runId);
+        await go(runId);
+        await pass(runId);
+        const back = await call("POST", `/runs/${runId}/continue`, { provider: "DEEPSEEK", model: WRITER });
+        expect(back.status, JSON.stringify(back.body)).toBe(200);
+        await pass(runId);
+        const { run } = await look(runId);
+        expect([asked(), run.status, reading(run.steps.at(-1)!)]).toMatchObject([[WRITER, target.model, WRITER], "COMPLETED", { state: "not_read", code: "same_model" }]);
+      }, LONG);
+
       it("that failed after the reading, or that was taken from its model while it was read: it waits before the next stage", async () => {
         for (const meanwhile of ["failed", "taken"]) {
           let runId = "";
@@ -843,6 +863,40 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     expect([asked(), reading((await look(runId)).step)]).toMatchObject([[READER], { state: "not_read", code: "same_model" }]);
   }, LONG);
 
+  it.each([
+    ["the spare model wrote before the step asked a person", "spare"],
+    ["the agent got another model while the step waited for a person", "changed"],
+    ["nobody else wrote", "alone"],
+  ])("%s: who wrote a part before the pause does not read the result", async (_what, how) => {
+    vi.stubEnv("PROVIDER_SPEND_CAP", "false");
+    vi.stubEnv("EXACT_ACTION_APPROVAL", "true");
+    const first = how === "alone" ? WRITER : READER;
+    await db.agent.update({ where: { id: agentId }, data: { tools: ["ask_user"], ...(how === "changed" ? { model: READER } : {}) } });
+    await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId, provider: "CEREBRAS" }, data: { fallbackOrder: 1 } });
+    let waited = false;
+    wire.answer = (b: Body) => {
+      if (waited) return b.model === READER ? RISKY : { text: "The report is done." };
+      return b.model === first ? { text: "Part one: 812.", tool: "ask_user", args: { question: "Which total?" } } : { status: 402 };
+    };
+    try {
+      const runId = await begin([write("only", 0, READ)]);
+      await pass(runId);
+      const card = await db.approval.findFirstOrThrow({ where: { runId, status: "PENDING" } });
+      expect(JSON.stringify(await detail(runId))).not.toContain("wroteBy");
+      waited = true;
+      (await import("../../services/provider-chain")).resetProviderCircuits();
+      if (how === "changed") await db.agent.update({ where: { id: agentId }, data: { model: WRITER } });
+      expect((await call("POST", `/approvals/${card.id}/decide`, { approved: true, decision: "APPROVED", note: "the second" })).status).toBe(200);
+      const before = asked().length;
+      await pass(runId);
+      const { run, step } = await look(runId);
+      expect([run.status, asked().slice(before), reading(step)], String(run.error ?? step.error)).toMatchObject(how === "alone"
+        ? ["COMPLETED", [WRITER, READER], { state: "risky" }] : ["COMPLETED", [WRITER], { state: "not_read", code: "same_model" }]);
+    } finally {
+      await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId, provider: "CEREBRAS" }, data: { fallbackOrder: null } });
+    }
+  }, LONG);
+
   it("another call of the step is still open: nothing is sent beside it", async () => {
     let runId = "";
     wire.answer = async (body: Body) => {
@@ -919,7 +973,10 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
     expect([(await look(runId)).run.status, (await detail(runId)).secondRead.waits, asked().length]).toEqual(["PAUSED", true, 5]);
   }, LONG);
 
-  it("work of a model on the customer's own machine is not shown to a cloud model", async () => {
+  it.each([
+    ["all of it", { provider: "OLLAMA", model: "house-model" }],
+    ["a part of it, before a cloud model went on", { provider: "DEEPSEEK", model: WRITER, wroteBy: [{ provider: "OLLAMA", model: "house-model" }, { provider: "DEEPSEEK", model: WRITER }] }],
+  ])("work of a model on the customer's own machine is not shown to a cloud model: %s", async (_what, by) => {
     await db.userAIConfig.updateMany({ where: { tenantId: seed.tenantId, provider: "DEEPSEEK" }, data: { isDefault: false } });
     const own = await db.userAIConfig.create({ data: { tenantId: seed.tenantId, provider: "CUSTOM", model: "house-model", isDefault: false, baseUrl: "http://127.0.0.1:9/v1" } });
     try {
@@ -927,7 +984,7 @@ describe.skipIf(!hasTestDb)("a second model reads the result of a step (real Pos
       const { runWithTenant } = await import("../../lib/tenant-context");
       const runLoop = vi.fn();
       const read = await runWithTenant(seed.tenantId, () => readResult({ choice: { model: READER, wait: false }, tenantId: seed.tenantId, step: { id: "s", claimStartedAt: new Date() },
-        task: "t", result: { finalContent: "secret", turns: [], provider: "OLLAMA", model: "house-model" } as never, leftUsd: Infinity, signed: false,
+        task: "t", result: { finalContent: "secret", turns: [], ...by } as never, leftUsd: Infinity, signed: false,
         gov: { tenantId: seed.tenantId, companyId: seed.companyId, runId: "r", runStepId: "s" }, runLoop }));
       expect(read.stored).toMatchObject({ state: "not_read", code: "stays_local" });
       expect(runLoop).not.toHaveBeenCalled();

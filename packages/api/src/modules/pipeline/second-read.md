@@ -41,8 +41,8 @@ second time: the step says `interrupted`. Another result of the same step, as af
 | `price_unknown` | a limit holds and the model has no known price |
 | `not_allowed` | the team's rules, a limit approved for the run that is not guaranteed any more, a run on a member's own key, a step with signed inputs |
 | `no_model` | no link serves the model any more |
-| `same_model` | the model wrote a part of the result |
-| `stays_local` | a model on the customer's own machine wrote it, and the reader is not on that machine |
+| `same_model` | the model wrote a part of the result, also before a pause or a handover: the saved turns keep their authors (`wroteBy`) |
+| `stays_local` | a model on the customer's own machine wrote it or a part of it, and the reader is not on that machine |
 | `no_text`, `too_long` | nothing to read, or more than 120 000 characters |
 | `run_stopped` | the run was paused or stopped before the call |
 | `no_answer`, `unreadable` | the call failed, or its answer had another form |
