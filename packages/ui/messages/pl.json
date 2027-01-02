@@ -2235,7 +2235,7 @@
       "by": "Czytał model {model}",
       "opinion": "To opinia drugiego modelu. Niczego nie dowodzi i niczego nie zatwierdza.",
       "why": {
-        "no_room": "Limit wykonania nie pozostawia miejsca na to wywołanie.",
+        "no_room": "Limit wydatków nie pozostawia miejsca na to wywołanie.",
         "price_unknown": "Cena tego modelu nie jest znana, więc limity nie mogły objąć tego wywołania.",
         "not_allowed": "Zasady tego kroku lub tego zespołu nie pozwalają na to wywołanie.",
         "no_model": "Żaden połączony dostawca nie oferuje tego modelu.",
@@ -2247,7 +2247,7 @@
         "no_answer": "Model nie odpowiedział.",
         "unreadable": "Odpowiedź nie miała uzgodnionej formy.",
         "interrupted": "Czytanie zostało przerwane. Nie płaci się za nie drugi raz.",
-        "delegated": "To zadanie zlecił agentowi menedżer. Takie wyniki nie są jeszcze czytane.",
+        "delegated": "To zadanie zlecił agentowi agent kierownik. Takie wyniki nie są jeszcze czytane.",
         "other": "Wynik nie został przeczytany."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "Drugi model to ten, który wykonuje pracę. Wybierz inny.",
         "notServed": "Żaden połączony dostawca nie oferuje drugiego modelu. Wybierz inny.",
         "invalid": "Nazwy drugiego modelu nie można użyć. Wybierz model z listy.",
-        "step": "Drugi model nie może przeczytać tego kroku: krok ma recenzentów, działa na komputerze albo należy do przepływu prowadzonego przez menedżera. Usuń drugi model.",
+        "step": "Drugi model nie może przeczytać tego kroku: krok ma recenzentów, działa na komputerze albo należy do przepływu prowadzonego przez agenta kierownika. Usuń drugi model.",
         "notAllowed": "Zasady zespołu nie pozwalają na ten drugi model. Wybierz inny.",
         "forbidden": "Drugi model może wybrać tylko administrator."
       }

@@ -2235,7 +2235,7 @@
       "by": "Gelesen von {model}",
       "opinion": "Das ist die Meinung eines zweiten Modells. Sie beweist nichts und genehmigt nichts.",
       "why": {
-        "no_room": "Im Limit des Laufs ist kein Platz für diesen Aufruf.",
+        "no_room": "Im Ausgabenlimit ist kein Platz für diesen Aufruf.",
         "price_unknown": "Der Preis dieses Modells ist nicht bekannt, deshalb konnten die Limits den Aufruf nicht abdecken.",
         "not_allowed": "Die Regeln für diesen Schritt oder dieses Team erlauben den Aufruf nicht.",
         "no_model": "Kein verbundener Anbieter stellt dieses Modell bereit.",
@@ -2247,7 +2247,7 @@
         "no_answer": "Das Modell hat nicht geantwortet.",
         "unreadable": "Die Antwort hatte nicht die vereinbarte Form.",
         "interrupted": "Das Lesen wurde unterbrochen. Es wird kein zweites Mal bezahlt.",
-        "delegated": "Ein Manager hat dem Agenten diese Aufgabe gegeben. Solche Ergebnisse werden noch nicht gelesen.",
+        "delegated": "Ein Manager-Agent hat dem Agenten diese Aufgabe gegeben. Solche Ergebnisse werden noch nicht gelesen.",
         "other": "Das Ergebnis wurde nicht gelesen."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "Das zweite Modell ist dasselbe, das die Arbeit macht. Bitte ein anderes wählen.",
         "notServed": "Kein verbundener Anbieter stellt das zweite Modell bereit. Bitte ein anderes wählen.",
         "invalid": "Der Name des zweiten Modells ist nicht verwendbar. Bitte eines aus der Liste wählen.",
-        "step": "Diesen Schritt kann kein zweites Modell lesen: Er hat prüfende Personen, läuft auf einem Computer oder gehört zu einem Workflow mit Manager. Bitte das zweite Modell entfernen.",
+        "step": "Diesen Schritt kann kein zweites Modell lesen: Er hat prüfende Personen, läuft auf einem Computer oder gehört zu einem Workflow, den ein Manager-Agent leitet. Bitte das zweite Modell entfernen.",
         "notAllowed": "Die Regeln des Teams erlauben dieses zweite Modell nicht. Bitte ein anderes wählen.",
         "forbidden": "Ein zweites Modell darf nur ein Administrator wählen."
       }

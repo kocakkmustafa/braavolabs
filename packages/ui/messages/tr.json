@@ -2235,8 +2235,8 @@
       "by": "Okuyan model: {model}",
       "opinion": "Bu, ikinci bir modelin görüşüdür. Hiçbir şeyi kanıtlamaz ve onaylamaz.",
       "why": {
-        "no_room": "Çalıştırmanın sınırında bu çağrıya yer kalmadı.",
-        "price_unknown": "Bu modelin fiyatı bilinmiyor; sınırlar bu çağrıyı kapsayamadı.",
+        "no_room": "Harcama sınırında bu okumaya yer kalmadı.",
+        "price_unknown": "Bu modelin fiyatı bilinmiyor. Harcama sınırı korunamayacağı için model çağrılmadı.",
         "not_allowed": "Bu adımın ya da ekibin kuralları bu çağrıya izin vermiyor.",
         "no_model": "Bağlı sağlayıcıların hiçbiri bu modeli sunmuyor.",
         "same_model": "Sonucu bu modelin kendisi yazdı.",
@@ -2245,21 +2245,21 @@
         "too_long": "Sonuç tek seferde okunamayacak kadar uzun.",
         "run_stopped": "Sonuç okunmadan önce çalıştırma durduruldu ya da duraklatıldı.",
         "no_answer": "Model yanıt vermedi.",
-        "unreadable": "Yanıt, kararlaştırılan biçimde değildi.",
-        "interrupted": "Okuma yarıda kaldı. İkinci kez ücret ödenmez.",
-        "delegated": "Bu görevi ajana bir yönetici verdi. Böyle sonuçlar henüz okunmuyor.",
+        "unreadable": "Modelin yanıtı beklenen biçimde gelmedi.",
+        "interrupted": "Okuma yarıda kaldı. İkinci bir ücret çıkmasın diye yeniden okunmuyor.",
+        "delegated": "Bu görevi ajana bir yönetici ajan verdi. Böyle sonuçlar henüz okunmuyor.",
         "other": "Sonuç okunmadı."
       },
       "run": {
-        "risky": "İkinci modelin kuşkusu var. Riskli dediği biten adım sayısı: {count}",
+        "risky": "İkinci model kuşkulu. Riskli bulduğu biten adım sayısı: {count}",
         "waits": "Duraklatıldı: ikinci model biten bir adıma riskli dedi. Adımın yanındaki gerekçeyi okuyun, sonra çalıştırmayı sürdürün ya da durdurun."
       },
       "choice": {
         "label": "Sonucu okuyacak ikinci model",
-        "fromAgent": "Ajanda seçildiği gibi",
+        "fromAgent": "Ajan için seçildiği gibi",
         "none": "İkinci model yok",
         "wait": "“Riskli” derse çalıştırma beni beklesin",
-        "note": "Bir adım bitince bu model görevi ve sonucu alır, gerekçesiyle “uygun” ya da “riskli” der. Bu, çalıştırmanın sınırları içinde ücretli bir çağrı daha demektir. Yalnız metni görür; dosyaları ve yapılan işlemleri görmez. Sözü bir görüştür; kanıt ya da onay değildir.",
+        "note": "Bir adım bitince bu model görevi ve sonucu alır, gerekçesini yazıp “uygun” ya da “riskli” der. Bu, çalıştırmanın sınırları içinde ücretli bir çağrı daha demektir. Yalnız metni görür; dosyaları ve yapılan işlemleri görmez. Söylediği bir görüştür; kanıt ya da onay değildir.",
         "empty": "Henüz seçilebilecek model yok. Önce ayarlardan bir sağlayıcı bağlayın.",
         "loadFailed": "Model listesi yüklenemedi. Sayfayı yenileyip tekrar deneyin.",
         "unpriced": "{model} (fiyatı bilinmiyor)",
@@ -2270,7 +2270,7 @@
         "same": "İkinci model, işi yapan modelin aynısı. Başka bir model seçin.",
         "notServed": "Bağlı sağlayıcıların hiçbiri ikinci modeli sunmuyor. Başka bir model seçin.",
         "invalid": "İkinci modelin adı kullanılamıyor. Listeden bir model seçin.",
-        "step": "Bu adımı ikinci bir model okuyamaz: adımın inceleyenleri var, bir bilgisayarda çalışıyor ya da bir yöneticinin yürüttüğü iş akışında. İkinci modeli kaldırın.",
+        "step": "Bu adımı ikinci bir model okuyamaz: adımın inceleyenleri var, adım bir bilgisayarda çalışıyor ya da iş akışını bir yönetici ajan yürütüyor. İkinci modeli kaldırın.",
         "notAllowed": "Ekip kuralları bu ikinci modele izin vermiyor. Başka bir model seçin.",
         "forbidden": "İkinci modeli yalnız bir yönetici hesabı seçebilir."
       }

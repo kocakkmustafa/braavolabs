@@ -2235,7 +2235,7 @@
       "by": "Lu par {model}",
       "opinion": "C’est l’avis d’un second modèle. Il ne prouve rien et n’approuve rien.",
       "why": {
-        "no_room": "La limite de l’exécution ne laisse pas de place pour cet appel.",
+        "no_room": "La limite de dépenses ne laisse pas de place pour cet appel.",
         "price_unknown": "Le prix de ce modèle n’est pas connu ; les limites ne pouvaient donc pas couvrir l’appel.",
         "not_allowed": "Les règles de cette étape ou de cette équipe n’autorisent pas l’appel.",
         "no_model": "Aucun fournisseur connecté ne propose ce modèle.",
@@ -2247,7 +2247,7 @@
         "no_answer": "Le modèle n’a pas répondu.",
         "unreadable": "La réponse n’avait pas la forme convenue.",
         "interrupted": "La lecture a été interrompue. Elle n’est pas payée une seconde fois.",
-        "delegated": "Un manager a confié cette tâche à l’agent. Ces résultats ne sont pas encore lus.",
+        "delegated": "Un agent manager a confié cette tâche à l’agent. Ces résultats ne sont pas encore lus.",
         "other": "Le résultat n’a pas été lu."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "Le second modèle est celui qui fait le travail. Choisissez-en un autre.",
         "notServed": "Aucun fournisseur connecté ne propose le second modèle. Choisissez-en un autre.",
         "invalid": "Le nom du second modèle n’est pas utilisable. Choisissez-en un dans la liste.",
-        "step": "Un second modèle ne peut pas lire cette étape : elle a des réviseurs, s’exécute sur un ordinateur ou fait partie d’un workflow dirigé par un manager. Retirez le second modèle.",
+        "step": "Un second modèle ne peut pas lire cette étape : elle a des réviseurs, s’exécute sur un ordinateur ou fait partie d’un workflow dirigé par un agent manager. Retirez le second modèle.",
         "notAllowed": "Les règles de l’équipe n’autorisent pas ce second modèle. Choisissez-en un autre.",
         "forbidden": "Seul un administrateur peut choisir un second modèle."
       }

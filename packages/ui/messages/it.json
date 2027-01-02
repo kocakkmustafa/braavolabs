@@ -2235,7 +2235,7 @@
       "by": "Letto da {model}",
       "opinion": "È il parere di un secondo modello. Non prova nulla e non approva nulla.",
       "why": {
-        "no_room": "Il limite dell’esecuzione non lascia spazio per questa chiamata.",
+        "no_room": "Il limite di spesa non lascia spazio per questa chiamata.",
         "price_unknown": "Il prezzo di questo modello non è noto, quindi i limiti non potevano coprire la chiamata.",
         "not_allowed": "Le regole di questo passaggio o di questo team non consentono la chiamata.",
         "no_model": "Nessun fornitore collegato offre questo modello.",
@@ -2247,7 +2247,7 @@
         "no_answer": "Il modello non ha risposto.",
         "unreadable": "La risposta non aveva la forma concordata.",
         "interrupted": "La lettura è stata interrotta. Non viene pagata una seconda volta.",
-        "delegated": "Un manager ha affidato questo compito all’agente. Questi risultati non vengono ancora letti.",
+        "delegated": "Un agente manager ha affidato questo compito all’agente. Questi risultati non vengono ancora letti.",
         "other": "Il risultato non è stato letto."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "Il secondo modello è quello che svolge il lavoro. Scegline un altro.",
         "notServed": "Nessun fornitore collegato offre il secondo modello. Scegline un altro.",
         "invalid": "Il nome del secondo modello non è utilizzabile. Scegline uno dall’elenco.",
-        "step": "Un secondo modello non può leggere questo passaggio: ha dei revisori, viene eseguito su un computer o fa parte di un flusso guidato da un manager. Rimuovi il secondo modello.",
+        "step": "Un secondo modello non può leggere questo passaggio: ha dei revisori, viene eseguito su un computer o fa parte di un flusso guidato da un agente manager. Rimuovi il secondo modello.",
         "notAllowed": "Le regole del team non consentono questo secondo modello. Scegline un altro.",
         "forbidden": "Solo un amministratore può scegliere un secondo modello."
       }

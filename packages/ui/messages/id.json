@@ -2235,7 +2235,7 @@
       "by": "Dibaca oleh {model}",
       "opinion": "Ini pendapat model kedua. Pendapat ini tidak membuktikan dan tidak menyetujui apa pun.",
       "why": {
-        "no_room": "Batas eksekusi tidak menyisakan ruang untuk panggilan ini.",
+        "no_room": "Batas pengeluaran tidak menyisakan ruang untuk panggilan ini.",
         "price_unknown": "Harga model ini tidak diketahui, sehingga batas tidak dapat mencakup panggilan ini.",
         "not_allowed": "Aturan langkah atau tim ini tidak mengizinkan panggilan ini.",
         "no_model": "Tidak ada penyedia terhubung yang menyediakan model ini.",
@@ -2247,7 +2247,7 @@
         "no_answer": "Model tidak memberi jawaban.",
         "unreadable": "Jawabannya tidak dalam bentuk yang disepakati.",
         "interrupted": "Pembacaan terputus. Tidak ada pembayaran kedua.",
-        "delegated": "Seorang manajer memberikan tugas ini kepada agen. Hasil seperti ini belum dibaca.",
+        "delegated": "Sebuah agen manajer memberikan tugas ini kepada agen. Hasil seperti ini belum dibaca.",
         "other": "Hasilnya tidak dibaca."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "Model kedua adalah model yang mengerjakan tugasnya. Pilih yang lain.",
         "notServed": "Tidak ada penyedia terhubung yang menyediakan model kedua. Pilih yang lain.",
         "invalid": "Nama model kedua tidak dapat digunakan. Pilih satu dari daftar.",
-        "step": "Model kedua tidak dapat membaca langkah ini: langkah ini memiliki peninjau, berjalan di komputer, atau termasuk alur kerja yang dipimpin manajer. Hapus model kedua.",
+        "step": "Model kedua tidak dapat membaca langkah ini: langkah ini memiliki peninjau, berjalan di komputer, atau termasuk alur kerja yang dipimpin agen manajer. Hapus model kedua.",
         "notAllowed": "Aturan tim tidak mengizinkan model kedua ini. Pilih yang lain.",
         "forbidden": "Hanya administrator yang boleh memilih model kedua."
       }

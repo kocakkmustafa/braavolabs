@@ -2235,7 +2235,7 @@
       "by": "Lido por {model}",
       "opinion": "É a opinião de um segundo modelo. Ela não prova nem aprova nada.",
       "why": {
-        "no_room": "O limite da execução não deixa espaço para esta chamada.",
+        "no_room": "O limite de gastos não deixa espaço para esta chamada.",
         "price_unknown": "O preço deste modelo não é conhecido, por isso os limites não podiam cobrir a chamada.",
         "not_allowed": "As regras desta etapa ou desta equipe não permitem a chamada.",
         "no_model": "Nenhum provedor conectado oferece este modelo.",
@@ -2247,7 +2247,7 @@
         "no_answer": "O modelo não respondeu.",
         "unreadable": "A resposta não estava na forma combinada.",
         "interrupted": "A leitura foi interrompida. Ela não é paga uma segunda vez.",
-        "delegated": "Um gerente passou esta tarefa ao agente. Esses resultados ainda não são lidos.",
+        "delegated": "Um agente gerente passou esta tarefa ao agente. Esses resultados ainda não são lidos.",
         "other": "O resultado não foi lido."
       },
       "run": {
@@ -2270,7 +2270,7 @@
         "same": "O segundo modelo é o que faz o trabalho. Escolha outro.",
         "notServed": "Nenhum provedor conectado oferece o segundo modelo. Escolha outro.",
         "invalid": "O nome do segundo modelo não pode ser usado. Escolha um da lista.",
-        "step": "Um segundo modelo não pode ler esta etapa: ela tem revisores, roda em um computador ou pertence a um fluxo conduzido por um gerente. Remova o segundo modelo.",
+        "step": "Um segundo modelo não pode ler esta etapa: ela tem revisores, roda em um computador ou pertence a um fluxo conduzido por um agente gerente. Remova o segundo modelo.",
         "notAllowed": "As regras da equipe não permitem este segundo modelo. Escolha outro.",
         "forbidden": "Só um administrador pode escolher um segundo modelo."
       }
