@@ -8,21 +8,22 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildRelayVectors, expectSame, parseCase, type RelayVectors } from "../contract-vectors";
+import { serializeVectors } from "../vector-cases";
 import {
+  AgentRecordSchema,
   ComputerMessageSchema,
-  ContinueCommandSchema,
+  ComputerRecordSchema,
+  ConnectionRecordSchema,
   ControlCommandSchema,
   ControlCommandV2Schema,
+  ProjectRecordSchema,
   ServerMessageSchema,
+  SessionRecordSchema,
   SessionEventInputSchema,
   SessionEventInputV2Schema,
   StoppedWorkSchema,
-  WorkAgentSchema,
-  WorkComputerSchema,
-  WorkConnectionSchema,
-  WorkProjectSchema,
-  WorkSessionSchema,
-  WorkStopEventSchema,
+  WorkCommandSchema,
+  WorkEventSchema,
   WorkStopSchema,
   SessionRegistrationSchema,
   deliverableTo,
@@ -35,15 +36,15 @@ import {
 } from "../relay-protocol";
 import { redactClient } from "../redact-client";
 import { RUN_STATUSES } from "../run-status";
+import * as rules from "../work-rules";
 
 const FILE = join(__dirname, "../../vectors/relay-contract.json");
 const SUM = `${FILE}.sha256`;
-const serialize = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
 // Regenerate on purpose only: never in CI (a rewrite there would turn the equality test below into a no-op).
 if (process.env.UPDATE_VECTORS === "1" && !process.env.CI) {
-  const text = serialize(buildRelayVectors());
+  const text = serializeVectors(buildRelayVectors());
   writeFileSync(FILE, text);
   writeFileSync(SUM, `${sha256(text)}  relay-contract.json\n`);
 }
@@ -92,19 +93,30 @@ describe("relay contract vectors: consumer replay (what every client test does)"
     const w = committed.work;
     replayParse(WorkStopSchema, w.stops);
     replayParse(StoppedWorkSchema, w.stoppedWork);
-    replayParse(WorkStopEventSchema, w.workEvents);
-    replayParse(ContinueCommandSchema, w.continueCommands);
-    replayParse(WorkProjectSchema, w.records.project);
-    replayParse(WorkSessionSchema, w.records.session);
-    replayParse(WorkAgentSchema, w.records.agent);
-    replayParse(WorkConnectionSchema, w.records.connection);
-    replayParse(WorkComputerSchema, w.records.computer);
+    replayParse(WorkEventSchema, w.events);
+    replayParse(WorkCommandSchema, w.commands);
+    replayParse(ProjectRecordSchema, w.records.project);
+    replayParse(SessionRecordSchema, w.records.session);
+    replayParse(AgentRecordSchema, w.records.agent);
+    replayParse(ConnectionRecordSchema, w.records.connection);
+    replayParse(ComputerRecordSchema, w.records.computer);
     replayParse(ComputerMessageSchema, w.computerMessages);
     replayParse(ServerMessageSchema, w.serverMessages);
     for (const c of w.redactWork) {
-      const schema = ComputerMessageSchema.safeParse(c.input).success ? ComputerMessageSchema : ServerMessageSchema;
-      expect(JSON.parse(JSON.stringify(redactWorkMessage(schema.parse(c.input)))), c.name).toEqual(c.output);
+      const message = [ComputerMessageSchema, ServerMessageSchema, WorkEventSchema].map(schema => schema.safeParse(c.input)).find(r => r.success);
+      expect(JSON.parse(JSON.stringify(redactWorkMessage(message!.data!))), c.name).toEqual(c.output);
     }
+  });
+
+  it("work contract: the server's decisions", () => {
+    const r = committed.work.rules;
+    for (const c of r.claims) expect(rules.decideClaim(c.input.run, c.input.computerId), c.name).toEqual(c.output);
+    for (const c of r.messages) expect(rules.decideMessage(c.input.claim, c.input.message), c.name).toBe(c.output);
+    for (const c of r.order) expect(rules.decideOrder(c.input.last, c.input.sequence), c.name).toBe(c.output);
+    for (const c of r.follows) expect(rules.mayFollow(c.input.of, c.input.last, c.input.state), c.name).toBe(c.output);
+    for (const c of r.settlements) expect(rules.decideSettle(c.input.booked, c.input.next), c.name).toBe(c.output);
+    for (const c of r.decisions) expect(rules.mayDecide(c.input.card, c.input.decision), c.name).toBe(c.output);
+    for (const c of r.continues) expect(rules.decideContinue(c.input.now, c.input.command), c.name).toEqual(c.output);
   });
 
   it("redact / redactStructuredId", () => {
@@ -156,8 +168,8 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
     ["commands", types(ControlCommandV2Schema as never), [...committed.commands, ...committed.receipts.commands]],
     ["computer messages", types(ComputerMessageSchema as never), w.computerMessages],
     ["server messages", types(ServerMessageSchema as never), w.serverMessages],
-    ["work events", ["work-stop"], w.workEvents],
-    ["continue", ["continue"], w.continueCommands],
+    ["work events", types(WorkEventSchema as never), w.events],
+    ["work commands", types(WorkCommandSchema as never), w.commands],
   ] as [string, string[], Row[]][])("every type of %s has an accepted and a refused example", (_name, all, rows) => {
     for (const type of all) {
       expect(rows.some(r => r.expect === "valid" && typeOf(r) === type), `${type} accepted`).toBe(true);
@@ -175,14 +187,14 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
       if (Array.isArray(v)) v.forEach(row => { if (row.expect === "valid") walk(row.output); });
       else if (v && typeof v === "object") Object.values(v).forEach(visit);
     };
-    visit({ ...w, constants: undefined });
+    visit({ ...w, constants: undefined, rules: undefined });
     for (const [name, list] of Object.entries(w.constants)) {
       if (Array.isArray(list)) for (const value of list) expect(seen.has(value), `${name}: ${value}`).toBe(true);
     }
   });
 
   it("every accepted message of the work contract is refused by the unions the relay reads today", () => {
-    const rows = [...w.computerMessages, ...w.serverMessages, ...w.workEvents, ...w.continueCommands].filter(r => r.expect === "valid");
+    const rows = [...w.computerMessages, ...w.serverMessages, ...w.events, ...w.commands].filter(r => r.expect === "valid");
     expect(rows.length).toBeGreaterThan(40);
     for (const row of rows) {
       for (const schema of [SessionEventInputSchema, SessionEventInputV2Schema, ControlCommandSchema, ControlCommandV2Schema]) {
@@ -194,5 +206,40 @@ describe("work contract: complete, and not accepted anywhere yet", () => {
   it("limit reached is no run status", () => {
     expect(RUN_STATUSES.some(s => /LIMIT/.test(s))).toBe(false);
     for (const status of w.constants.stoppedRunStatuses) expect(RUN_STATUSES).toContain(status);
+  });
+
+  it("the transition tables name every state, and nothing leaves the list of states", () => {
+    for (const [next, states] of [[w.constants.stepNext, w.constants.stepStates], [w.constants.callNext, w.constants.callStates]] as [Record<string, string[]>, string[]][]) {
+      expect(Object.keys(next).sort()).toEqual(["none", ...states].sort());
+      for (const state of Object.values(next).flat()) expect(states).toContain(state);
+    }
+  });
+
+  // Not in the vector file: a strict JSON reader refuses a whole file that holds half a character.
+  it("free text with half a character is refused, a whole one is not", () => {
+    const step = w.computerMessages.find(r => r.name === "run-step")!.input as Record<string, unknown>;
+    for (const summary of ["a\ud83d", "\ude00b", "\ude00\ud83d"]) {
+      expect(ComputerMessageSchema.safeParse({ ...step, summary }).success).toBe(false);
+    }
+    expect(ComputerMessageSchema.safeParse({ ...step, summary: "\ud83d\ude00" }).success).toBe(true);
+  });
+
+  it("the work of a run stays inside its borders", () => {
+    const claimed = w.serverMessages.find(r => r.name === "run-claimed")!.input as { work: { input: string; steps: object[]; agents: { id: string; tools: string[] }[] }; cards: object[] };
+    const { work, cards } = claimed;
+    const fits = (change: object) => ServerMessageSchema.safeParse({ ...claimed, work: { ...work, ...change } }).success;
+    const many = <T,>(n: number, value: T) => Array.from({ length: n }, () => value);
+    const L = w.constants.limits;
+    const agents = (n: number) => Array.from({ length: n }, (_, i) => ({ ...work.agents[0], id: i === 0 ? work.agents[0].id : `a${i}` }));
+    const agent = (change: object) => ({ agents: [{ ...work.agents[0], ...change }] });
+    const rows: [string, boolean, boolean][] = [
+      ["input", fits({ input: "x".repeat(L.maxInputLen) }), fits({ input: "x".repeat(L.maxInputLen + 1) })],
+      ["steps", fits({ steps: many(L.maxSteps, work.steps[0]) }), fits({ steps: many(L.maxSteps + 1, work.steps[0]) })],
+      ["agents", fits({ agents: agents(L.maxAgents) }), fits({ agents: agents(L.maxAgents + 1) })],
+      ["tools", fits(agent({ tools: many(L.maxTools, "file.write") })), fits(agent({ tools: many(L.maxTools + 1, "file.write") }))],
+      ["instructions", fits(agent({ instructions: "x".repeat(L.maxInstructionsLen) })), fits(agent({ instructions: "x".repeat(L.maxInstructionsLen + 1) }))],
+      ["cards", ...([0, 1].map(more => ServerMessageSchema.safeParse({ ...claimed, cards: many(L.maxCards + more, cards[0]) }).success) as [boolean, boolean])],
+    ];
+    expect(rows).toEqual(rows.map(([name]) => [name, true, false]));
   });
 });

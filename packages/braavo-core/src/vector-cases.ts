@@ -21,3 +21,20 @@ export function parseCase(schema: { safeParse(v: unknown): { success: boolean; d
   if (want !== undefined) expectSame(name, r.data, want);
   return { name, input, expect, output: json(r.data) };
 }
+
+/**
+ * The file text. The sections from before stay indented; in `receipts` and `work` every row stands on one line,
+ * so that one changed rule is one changed line.
+ */
+export function serializeVectors(v: Record<string, unknown>): string {
+  const rows: string[] = [];
+  const mark = (value: unknown): unknown => {
+    if (Array.isArray(value) && value.every(row => row && typeof row === "object" && "name" in row)) {
+      return value.map(row => `@row${rows.push(JSON.stringify(row)) - 1}@`);
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, mark(inner)]));
+  };
+  const text = JSON.stringify({ ...v, receipts: mark(v.receipts), work: mark(v.work) }, null, 2);
+  return `${text.replace(/"@row(\d+)@"/g, (_, i) => rows[Number(i)])}\n`;
+}

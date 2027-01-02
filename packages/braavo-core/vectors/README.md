@@ -22,8 +22,11 @@ generator, which throws when the implementation disagrees — it cannot silently
   - Server-only sections (clients need not implement them): `includedTypes`, `deliverable`.
   - `receipts`: the additive types of `relay-commands-v2.md` (`sessionEvents`, `commands`), read by the v2 schemas only.
   - `work`: the shared work contract (`packages/api/src/modules/relay/work-contract.md`): `constants`, `stops`, `stoppedWork`,
-    `workEvents`, `continueCommands`, `records`, `computerMessages`, `serverMessages`, `redactWork`. Nothing accepts these types
-    yet. The rows start from one full example for each type and take every field away once.
+    `events`, `commands`, `records`, `computerMessages`, `serverMessages`, `redactWork`, `rules`. Nothing accepts these types
+    yet. The rows start from one full example for each type; every field is taken away once, set to `null` once where that is
+    not allowed, and given the wrong forms of its kind. `rules` are the server's decisions (`src/work-rules.ts`) as tables: a
+    client replays those it shows or predicts.
+  - In `receipts` and `work` each row stands on one line.
 - **Two redaction profiles** (`redactText[].server` / `.client`): the relay `redact()` (API, this package) and the
   send-side `redactClient()` (CLI, desktop), which also folds `+ / =` into the opaque run. Cases named
   `PROFILES DIFFER` show where they diverge on purpose; whether to unify is a pending product decision.
@@ -49,7 +52,9 @@ generator, which throws when the implementation disagrees — it cannot silently
     Also, `lastOutcome` of a panel snapshot is free text of at most 40 characters that is not redacted (the daemon is trusted to
     fill it; `nextFireAt` is a strict datetime). Changing any of this is a deliberate contract change: fix the code, regenerate,
     review the row diff;
-  - a few strings in the JSON hold raw invisible characters (NBSP, BOM, U+2028, U+0085, U+200B), because `JSON.stringify` does
+  - free text of the work contract that holds half a surrogate pair is refused. No row shows it, because strict JSON readers
+    (Rust's `serde_json`) refuse the whole file then; each implementation tests it on its own;
+  - a few strings in the JSON hold raw invisible characters (NBSP, BOM, U+2028, U+0085, U+200B, U+202E, U+2060, U+2068, U+2069, U+FE0F), because `JSON.stringify` does
     not escape them; the generator source writes them as `\u` escapes, and `.gitattributes` keeps the bytes intact;
 - `redactEvents` / `redactCommands` rows use inputs on which both profiles agree; profile differences live only in `redactText`.
 - `daemonSession` is a definition (decision table), replayed by clients through their own pure decision function.

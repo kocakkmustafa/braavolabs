@@ -18,10 +18,10 @@ describe("work contract parity", () => {
   it("every list of values", () => {
     const c = vectors.constants;
     expect({
-      limitKinds: work.LIMIT_KINDS, limitScopes: work.LIMIT_SCOPES, sessionKinds: work.WORK_SESSION_KINDS, sessionStates: work.WORK_SESSION_STATES,
+      limitKinds: work.LIMIT_KINDS, limitScopes: work.LIMIT_SCOPES, sessionKinds: work.SESSION_RECORD_KINDS, sessionStates: work.SESSION_RECORD_STATES,
       connectionKinds: work.CONNECTION_KINDS, connectionStates: work.CONNECTION_STATES, connectionKeyPlaces: work.CONNECTION_KEY_PLACES,
       connectionBilling: work.CONNECTION_BILLING, computerStates: work.COMPUTER_STATES, computerSurfaces: work.COMPUTER_SURFACES,
-      agentStatuses: work.WORK_AGENT_STATUSES, agentEfforts: work.WORK_AGENT_EFFORTS,
+      agentStatuses: work.AGENT_RECORD_STATUSES, agentEfforts: work.AGENT_RECORD_EFFORTS,
     }).toEqual({
       limitKinds: c.limitKinds, limitScopes: c.limitScopes, sessionKinds: c.sessionKinds, sessionStates: c.sessionStates,
       connectionKinds: c.connectionKinds, connectionStates: c.connectionStates, connectionKeyPlaces: c.connectionKeyPlaces,
@@ -36,8 +36,8 @@ describe("work contract parity", () => {
   });
 
   it.each([
-    ["WorkStop", vectors.stops], ["WorkProject", vectors.records.project], ["WorkSession", vectors.records.session],
-    ["WorkAgent", vectors.records.agent], ["WorkConnection", vectors.records.connection], ["WorkComputer", vectors.records.computer],
+    ["WorkStop", vectors.stops], ["ProjectRecord", vectors.records.project], ["SessionRecord", vectors.records.session],
+    ["AgentRecord", vectors.records.agent], ["ConnectionRecord", vectors.records.connection], ["ComputerRecord", vectors.records.computer],
   ])("%s has the fields of the contract, null where the contract allows it", (name, cases) => {
     const accepted = (cases as { expect: string; output: Record<string, unknown> }[]).filter(c => c.expect === "valid").map(c => c.output);
     const want = Object.fromEntries(Object.keys(accepted[0]).map(key => [key, accepted.some(row => row[key] === null)]));

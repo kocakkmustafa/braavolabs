@@ -56,18 +56,18 @@ describe("API relay protocol replays the shared contract vectors", () => {
     const w = v.work;
     replay(protocol.WorkStopSchema, w.stops);
     replay(protocol.StoppedWorkSchema, w.stoppedWork);
-    replay(protocol.WorkStopEventSchema, w.workEvents);
-    replay(protocol.ContinueCommandSchema, w.continueCommands);
-    replay(protocol.WorkProjectSchema, w.records.project);
-    replay(protocol.WorkSessionSchema, w.records.session);
-    replay(protocol.WorkAgentSchema, w.records.agent);
-    replay(protocol.WorkConnectionSchema, w.records.connection);
-    replay(protocol.WorkComputerSchema, w.records.computer);
+    replay(protocol.WorkEventSchema, w.events);
+    replay(protocol.WorkCommandSchema, w.commands);
+    replay(protocol.ProjectRecordSchema, w.records.project);
+    replay(protocol.SessionRecordSchema, w.records.session);
+    replay(protocol.AgentRecordSchema, w.records.agent);
+    replay(protocol.ConnectionRecordSchema, w.records.connection);
+    replay(protocol.ComputerRecordSchema, w.records.computer);
     replay(protocol.ComputerMessageSchema, w.computerMessages);
     replay(protocol.ServerMessageSchema, w.serverMessages);
     for (const c of w.redactWork) {
-      const schema = protocol.ComputerMessageSchema.safeParse(c.input).success ? protocol.ComputerMessageSchema : protocol.ServerMessageSchema;
-      expect(json(protocol.redactWorkMessage(schema.parse(c.input))), c.name).toEqual(c.output);
+      const message = [protocol.ComputerMessageSchema, protocol.ServerMessageSchema, protocol.WorkEventSchema].map(schema => schema.safeParse(c.input)).find(r => r.success);
+      expect(json(protocol.redactWorkMessage(message!.data!)), c.name).toEqual(c.output);
     }
   });
   it("opt-in types and delivery", () => {
