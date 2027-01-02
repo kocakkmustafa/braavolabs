@@ -23,7 +23,7 @@ const ALLOWED_STATUSES = new Set(["CANDIDATE", "APPROVED", "DEPRECATED"]);
  * 4. Return ranked results with similarity scores
  */
 export async function searchMemory(
-  input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[] },
+  input: TenantScoped<MemorySearchInput> & { queryEmbedding?: number[]; apiKey?: string },
   db: MemoryDb,
 ): Promise<MemorySearchResult[]> {
   const { tenantId, companyId, query, type, status, limit = 10, minConfidence = 0, agentRole } = input;
@@ -43,8 +43,9 @@ export async function searchMemory(
 
   // Query embedding: callers that run this inside a transaction (the API) compute
   // it BEFORE opening the tx and pass it in, so the provider network call never
-  // holds a pooled connection (BRA-202). Without one, generate it here.
-  const queryEmbedding = input.queryEmbedding ?? (await generateEmbedding(query));
+  // holds a pooled connection (BRA-202). Without one, generate it here with the
+  // searching person's own key.
+  const queryEmbedding = input.queryEmbedding ?? (await generateEmbedding(query, input.apiKey));
   assertUsableEmbedding(queryEmbedding, "searchMemory queryEmbedding");
   const vecStr = `[${queryEmbedding.join(",")}]`;
 

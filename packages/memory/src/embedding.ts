@@ -58,16 +58,16 @@ export function assertUsableEmbedding(value: unknown, source: string): asserts v
 }
 
 /**
- * No embedding provider is configured, so memory search is off (BRA-222). Without a key the
- * old fallback produced a meaningless hash vector that looked like a real result; callers now
- * get this explicit, code-carrying error and treat it as "disabled" (empty search + flag/log,
- * write skipped) instead of a silent wrong answer.
+ * The person has no embedding key of their own, so there are no vectors for them (BRA-222). Without
+ * a key the old fallback produced a meaningless hash vector that looked like a real result; callers
+ * get this explicit, code-carrying error and treat it as "disabled" (text search + flag, write
+ * skipped) instead of a silent wrong answer.
  */
 export class MemorySearchDisabledError extends Error {
   readonly code = "MEMORY_SEARCH_DISABLED";
   constructor() {
     super(
-      "Memory search is disabled: no embedding provider key is configured (VOYAGE_API_KEY). " +
+      "Memory search by meaning is disabled: the person has no embedding provider key of their own. " +
         "The deterministic hash embedding is only available in test mode or with " +
         "MEMORY_ALLOW_HASH_EMBEDDING=1.",
     );
@@ -80,21 +80,24 @@ function hashEmbeddingAllowed(): boolean {
   return process.env.NODE_ENV === "test" || process.env.MEMORY_ALLOW_HASH_EMBEDDING === "1";
 }
 
-/** True when an embedding can be produced (provider key set, or hash stand-in allowed). */
-export function isMemorySearchEnabled(): boolean {
-  return Boolean(process.env.VOYAGE_API_KEY) || hashEmbeddingAllowed();
+/** True when an embedding can be produced (the person's key given, or hash stand-in allowed). */
+export function isMemorySearchEnabled(apiKey?: string): boolean {
+  return Boolean(apiKey) || hashEmbeddingAllowed();
 }
 
 /**
  * Generate a vector embedding for text.
  *
- * 1. If VOYAGE_API_KEY is set → Voyage AI (production quality)
+ * The key is always the caller's argument: the key of the person whose text this is. No key of the
+ * server is read here or anywhere else in this package.
+ *
+ * 1. `apiKey` given → Voyage AI (production quality)
  * 2. Test mode or MEMORY_ALLOW_HASH_EMBEDDING=1 → deterministic hash embedding (dev/testing)
  * 3. Otherwise → throws MemorySearchDisabledError (code MEMORY_SEARCH_DISABLED)
  */
-export async function generateEmbedding(text: string): Promise<number[]> {
-  if (process.env.VOYAGE_API_KEY) {
-    return voyageEmbed(text);
+export async function generateEmbedding(text: string, apiKey?: string): Promise<number[]> {
+  if (apiKey) {
+    return voyageEmbed(text, apiKey);
   }
   if (hashEmbeddingAllowed()) {
     return hashEmbed(text);
@@ -111,7 +114,7 @@ function embeddingTimeoutMs(): number {
   return Number.isFinite(raw) && raw >= 100 && raw <= 120_000 ? raw : DEFAULT_EMBEDDING_TIMEOUT_MS;
 }
 
-async function voyageEmbed(text: string): Promise<number[]> {
+async function voyageEmbed(text: string, apiKey: string): Promise<number[]> {
   const timeoutMs = embeddingTimeoutMs();
   let body: unknown;
   try {
@@ -119,7 +122,7 @@ async function voyageEmbed(text: string): Promise<number[]> {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.VOYAGE_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({ input: [text], model: "voyage-3" }),
       // A stalled provider must not hold the caller (and any pool connection it
@@ -205,15 +208,16 @@ export type TenantTxRunner = <T>(fn: (tx: MemoryDb) => Promise<T>) => Promise<T>
  *   1. short tx: read the item's content (tenant-verified);
  *   2. NO tx: generate the embedding (Voyage fetch, bounded by a timeout);
  *   3. short tx: store it (tenant-verified INSERT…SELECT).
- * Throws if the item does not belong to the tenant.
+ * Throws if the item does not belong to the tenant. `apiKey` is the key of the person the item belongs to.
  */
 export async function embedMemoryItemOutsideTx(
   tenantId: string,
   memoryItemId: string,
   runInTx: TenantTxRunner,
+  apiKey?: string,
 ): Promise<void> {
   assertTenantId("embedMemoryItemOutsideTx", tenantId);
-  if (!isMemorySearchEnabled()) throw new MemorySearchDisabledError();
+  if (!isMemorySearchEnabled(apiKey)) throw new MemorySearchDisabledError();
   const content = await runInTx(async (tx) => {
     const item = await tx.memoryItem.findFirst({
       where: { id: memoryItemId, company: { tenantId } },
@@ -222,7 +226,7 @@ export async function embedMemoryItemOutsideTx(
     return item ? item.content : null;
   });
   if (content === null) throw new Error(`Memory item ${memoryItemId} not found`);
-  const embedding = await generateEmbedding(content);
+  const embedding = await generateEmbedding(content, apiKey);
   await runInTx((tx) => storeEmbedding(tenantId, memoryItemId, embedding, tx));
 }
 
@@ -236,12 +240,13 @@ export async function embedMemoryItem(
   tenantId: string,
   memoryItemId: string,
   db: MemoryDb,
+  apiKey?: string,
 ): Promise<void> {
   assertTenantId("embedMemoryItem", tenantId);
   const item = await db.memoryItem.findFirst({
     where: { id: memoryItemId, company: { tenantId } },
   });
   if (!item) throw new Error(`Memory item ${memoryItemId} not found`);
-  const embedding = await generateEmbedding(item.content);
+  const embedding = await generateEmbedding(item.content, apiKey);
   await storeEmbedding(tenantId, memoryItemId, embedding, db);
 }

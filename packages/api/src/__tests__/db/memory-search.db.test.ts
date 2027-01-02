@@ -28,7 +28,7 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
   beforeAll(async () => {
     vi.stubEnv("JWT_SECRET", key);
     vi.stubEnv("REDIS_URL", redisUrl);
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "0");
     vi.stubGlobal("fetch", provider);
     const { memoryRouter } = await import("../../modules/memory/router");
@@ -552,18 +552,24 @@ describe.skipIf(!hasTestDb || !redisUrl)("memory search on PostgreSQL", () => {
     expect(await audits()).toHaveLength(before.length);
   });
 
-  it("reports disabled vector search even with indexed matches when neither provider nor test hash is enabled", async () => {
+  it.each(["vector", "hybrid"])("answers a %s search with text and says so when the person has no key and no test hash is enabled", async mode => {
     const before = await audits();
     // NODE_ENV=test alone opts in to hash embeddings. Change it only after app initialization.
     const previous = process.env.NODE_ENV;
     vi.stubEnv("NODE_ENV", "development");
     try {
-      const response = await search({ mode: "vector" });
+      const response = await search({ mode });
       expect(response.status).toBe(200);
       expect(response.headers.get("x-memory-search-disabled")).toBe("true");
-      expect(await response.json()).toEqual([]);
+      // The match only a vector could find is not in it.
+      const found = await response.json() as Array<{ id: string; similarity: number }>;
+      expect(found.map(r => r.id)).toEqual(expect.arrayContaining([match, textOnly]));
+      expect(found.map(r => r.id)).not.toContain(vectorOnly);
+      expect(found.every(r => r.similarity === 0)).toBe(true);
       expect(provider).not.toHaveBeenCalled();
-      expect(await audits()).toHaveLength(before.length);
+      const after = await audits();
+      expect(after).toHaveLength(before.length + 1);
+      expect(after).toContainEqual({ details: expect.objectContaining({ mode: "text", resultCount: found.length }) });
     } finally {
       vi.stubEnv("NODE_ENV", previous);
     }

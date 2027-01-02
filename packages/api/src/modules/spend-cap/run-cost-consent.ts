@@ -7,6 +7,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db";
 import { runWithTenant } from "../../lib/tenant-context";
 import { AppError } from "../../middleware/error";
+import { MEMORY_KEY_PROVIDER } from "../../services/member-provider-key";
 import type { JobBudget } from "../run/job-budget";
 import {
   checkRunCostConsent, HANDOFF_ADDRESS_PROVIDERS, providerBoundRisks, QUOTE_WINDOW_MS, quoteRunCost, RunCostQuoteError,
@@ -19,7 +20,8 @@ type Actor = { tenantId: string; userId: string };
 export async function tenantProviderRisks(tenantId: string): Promise<string[]> {
   const [links, memberKeys] = await Promise.all([
     prisma.userAIConfig.findMany({ where: { tenantId }, select: { provider: true, baseUrl: true } }),
-    prisma.memberProviderKey.findMany({ where: { tenantId }, select: { provider: true } }),
+    // The memory key pays for no run.
+    prisma.memberProviderKey.findMany({ where: { tenantId, provider: { not: MEMORY_KEY_PROVIDER } }, select: { provider: true } }),
   ]);
   return providerBoundRisks([...links, ...memberKeys]);
 }

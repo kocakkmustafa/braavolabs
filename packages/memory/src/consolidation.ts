@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { assertTenantId } from "./db";
 import { logger } from "./logger";
-import { generateEmbedding, storeEmbedding, type TenantTxRunner } from "./embedding";
+import { generateEmbedding, isMemorySearchEnabled, storeEmbedding, type TenantTxRunner } from "./embedding";
 import { addEdge } from "./graph";
 
 /**
@@ -35,12 +35,20 @@ export interface ConsolidationResult {
   embeddingsGenerated: number;
 }
 
+/** The person who started the consolidation: only their own memories get a vector, with their own key. */
+export interface EmbedAs {
+  userId: string;
+  /** The person's own embedding key for one company, or undefined. Called outside any transaction. */
+  keyFor(companyId: string): Promise<string | undefined>;
+}
+
 /**
- * Run full consolidation for a tenant.
+ * Run full consolidation for a tenant. Without `embedAs` no vector is made.
  */
 export async function runConsolidation(
   tenantId: string,
   runInTx: TenantTxRunner,
+  embedAs?: EmbedAs,
 ): Promise<ConsolidationResult> {
   // An undefined/empty tenantId would turn `where: { tenantId }` into "no filter" in Prisma
   // (every tenant's companies); refuse it here like every other entry point.
@@ -64,7 +72,7 @@ export async function runConsolidation(
   );
 
   for (const company of companies) {
-    const companyResult = await consolidateCompany(tenantId, company.id, runInTx);
+    const companyResult = await consolidateCompany(tenantId, company.id, runInTx, embedAs);
     result.deprecated += companyResult.deprecated;
     result.edgesCreated += companyResult.edgesCreated;
     result.embeddingsGenerated += companyResult.embeddingsGenerated;
@@ -90,6 +98,7 @@ async function consolidateCompany(
   tenantId: string,
   companyId: string,
   runInTx: TenantTxRunner,
+  embedAs: EmbedAs | undefined,
 ): Promise<{
   deprecated: number;
   edgesCreated: number;
@@ -136,8 +145,11 @@ async function consolidateCompany(
   });
 
   // ── 3. Generate missing embeddings ─────────────────────
+  // Only what this person saved or corrected themselves, so their key never pays for, or sends, another
+  // member's text. A memory whose author is not on record stays without a vector; text search finds it.
   // Raw SQL: a row may exist with only the retired column filled, and Prisma cannot filter on a vector column.
-  const withoutEmbeddings = await runInTx((tx) =>
+  const apiKey = embedAs && (await embedAs.keyFor(companyId));
+  const withoutEmbeddings = !embedAs || !isMemorySearchEnabled(apiKey) ? [] : await runInTx((tx) =>
     tx.$queryRaw<Array<{ id: string; content: string }>>(Prisma.sql`
       SELECT mi.id, mi.content
       FROM memory_items mi
@@ -145,6 +157,9 @@ async function consolidateCompany(
       LEFT JOIN memory_embeddings me ON me.memory_item_id = mi.id
       WHERE c.tenant_id = ${tenantId} AND mi.company_id = ${companyId}
         AND mi.status::text IN ('CANDIDATE', 'APPROVED') AND me.embedding_v2 IS NULL
+        AND (mi.edit_proposer_id = ${embedAs.userId} OR (mi.edit_proposer_id IS NULL AND EXISTS (
+          SELECT 1 FROM activity_log a WHERE a.tenant_id = c.tenant_id AND a.resource_id = mi.id
+            AND a.resource = 'memory' AND a.action = 'memory.create' AND a.actor = ${embedAs.userId})))
       LIMIT 50`), // batch limit
   );
 
@@ -152,15 +167,10 @@ async function consolidateCompany(
     try {
       // Provider call with NO transaction open; the store is its own short transaction
       // (tenant re-verified by storeEmbedding's INSERT ... SELECT).
-      const embedding = await generateEmbedding(item.content);
+      const embedding = await generateEmbedding(item.content, apiKey);
       await runInTx((tx) => storeEmbedding(tenantId, item.id, embedding, tx));
       embeddingsGenerated++;
     } catch (err) {
-      if ((err as { code?: unknown }).code === "MEMORY_SEARCH_DISABLED") {
-        // No provider key: every remaining item would fail the same way. Skip, do not spam errors.
-        logger.warn({ companyId }, "Memory search disabled (no embedding key): embedding step skipped");
-        break;
-      }
       logger.error(
         { memoryId: item.id, error: (err as Error).message },
         "Failed to generate embedding during consolidation",

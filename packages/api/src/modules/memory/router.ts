@@ -3,6 +3,7 @@ import { Router } from "express";
 import { requirePermission } from "../../middleware/require-permission";
 import { authMiddleware } from "../../middleware/auth";
 import { prisma, tenantTx } from "../../lib/db";
+import { ownMemoryKey } from "../../services/member-provider-key";
 import { logger } from "../../lib/logger";
 import { AppError } from "../../middleware/error";
 import { rateLimit } from "../../middleware/rateLimit";
@@ -125,37 +126,34 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
     // BRA-202: the query embedding (provider network call) is computed BEFORE the
     // transaction opens, so the call never holds a pooled connection.
     let queryEmbedding: number[] | undefined;
-    if (params.mode !== "text") {
+    let { mode } = params;
+    if (mode !== "text") {
+      // The searching person's own key, or none: the server has no key of its own for this.
+      const key = await ownMemoryKey(req.auth!, params.companyId);
       try {
-        queryEmbedding = await generateEmbedding(params.query);
+        queryEmbedding = await generateEmbedding(params.query, key);
       } catch (err) {
-        // BRA-222: no embedding key -> an explicit "disabled" answer (empty result + flag), not a
+        // BRA-222: no embedding key -> plain text search and a header that says so, not a
         // meaningless hash-vector ranking. Matched by `code` (the package is mocked in API tests).
         const code = (err as { code?: unknown } | null)?.code;
         if (code === "MEMORY_SEARCH_DISABLED") {
-          logger.warn({ tenantId, code: "MEMORY_SEARCH_DISABLED" }, "Memory vector search disabled: no embedding key");
+          mode = "text";
           res.setHeader("X-Memory-Search-Disabled", "true");
-          res.json([]);
-          return;
-        }
-        if (code === "EMBEDDING_DIM_MISMATCH") {
+        } else if (code === "EMBEDDING_DIM_MISMATCH") {
           logger.error({ tenantId, code }, "Embedding dimension does not fit the memory index");
           throw new AppError(503, "Vector search is unavailable. Use text search.", undefined, code);
-        }
-        if (code === "EMBEDDING_TIMEOUT") {
+        } else if (code === "EMBEDDING_TIMEOUT") {
           throw new AppError(504, "The vector search provider timed out.", undefined, code);
-        }
-        if (code === "EMBEDDING_INVALID_RESPONSE" || code === "EMBEDDING_PROVIDER_ERROR") {
+        } else if (code === "EMBEDDING_INVALID_RESPONSE" || code === "EMBEDDING_PROVIDER_ERROR") {
           throw new AppError(502, "The vector search provider failed.", undefined, code);
-        }
-        throw err;
+        } else throw err;
       }
     }
     const results = await tenantTx(async tx => {
       await lockMember(tx, req.auth!, params.companyId);
       const input = { ...params, tenantId, status: "APPROVED" as const };
-      if (params.mode === "text") return searchMemoryText(input, tx);
-      if (params.mode === "vector") return searchMemory({ ...input, queryEmbedding }, tx);
+      if (mode === "text") return searchMemoryText(input, tx);
+      if (mode === "vector") return searchMemory({ ...input, queryEmbedding }, tx);
 
       // Reciprocal rank fusion over bounded candidate lists. Text results
       // have no cosine score. Keep the vector score when both lists agree.
@@ -173,7 +171,7 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
       return [...ranked.values()]
         .sort((a, b) => b.score - a.score || a.item.id.localeCompare(b.item.id))
         .slice(0, params.limit).map(entry => entry.item);
-    }, params.mode === "hybrid" ? { isolationLevel: "RepeatableRead" } : undefined);
+    }, mode === "hybrid" ? { isolationLevel: "RepeatableRead" } : undefined);
 
     await prisma.activityLog.create({
       data: {
@@ -181,7 +179,7 @@ memoryRouter.post("/search", memorySearchLimiter, async (req, res, next) => {
         actor: req.auth!.userId,
         action: "memory.search",
         resource: "memory",
-        details: { query: params.query, mode: params.mode, resultCount: results.length },
+        details: { query: params.query, mode, resultCount: results.length },
       },
     });
 
@@ -318,7 +316,9 @@ memoryRouter.post("/consolidate", memoryConsolidateLimiter, async (req, res, nex
     const result = await runConsolidation(req.auth!.tenantId, fn => tenantTx(async tx => {
       await lockConsolidation(tx, req.auth!);
       return fn(tx);
-    }, { isolationLevel: "RepeatableRead" }));
+    }, { isolationLevel: "RepeatableRead" }), {
+      userId: req.auth!.userId, keyFor: companyId => ownMemoryKey(req.auth!, companyId),
+    });
 
     await prisma.activityLog.create({
       data: {

@@ -2422,6 +2422,8 @@ enum AIProvider {
   // Cerebras + Zhipu GLM — OpenAI-compatible cloud, free tiers. Added 2026-07-09.
   CEREBRAS
   ZHIPU
+  // Memory vectors only (MemberProviderKey). It answers no chat: never a model provider of a tenant or agent.
+  VOYAGE
   // OLLAMA + LMSTUDIO + CUSTOM are OpenAI-compatible local/self-hosted
   // endpoints. The user supplies a baseUrl pointing at their own server
   // (Ollama default: http://localhost:11434/v1). Free, private, runs on

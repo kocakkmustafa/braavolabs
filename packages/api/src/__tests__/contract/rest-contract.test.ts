@@ -124,7 +124,7 @@ describe("openapi-draft.yaml ↔ zod sözleşmesi", () => {
 
   it("sözleşme sabitleri üretimle aynı: inbox kovaları ve CORS exposedHeaders", () => {
     expect([...INBOX_BUCKET_VALUES]).toEqual([...INBOX_BUCKETS]);
-    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}", "X-Result-Truncated", "Idempotency-Replayed"]`);
+    expect(readFileSync(join(__dirname, "../../lib/cors.ts"), "utf8")).toContain(`exposedHeaders: ["${NEXT_CURSOR_HEADER}", "X-Result-Truncated", "Idempotency-Replayed", "X-Memory-Search-Disabled"]`);
   });
 });
 

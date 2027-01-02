@@ -5,7 +5,7 @@
  * No real DB / network: a fake `runInTx` records transaction open/close events
  * and a stubbed global fetch records when the provider is called.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import type { MemoryDb } from "../db";
 import {
   embedMemoryItemOutsideTx,
@@ -18,6 +18,7 @@ import { searchMemory } from "../search";
 
 const TENANT = "tenant-A";
 const ITEM = "item-1";
+const KEY = "test-placeholder-voyage";
 /** A vector with the width of the column (BRA-222: shorter vectors are rejected). */
 const vec = (v = 0.1, n = EMBEDDING_DIM) => Array.from({ length: n }, () => v);
 
@@ -48,9 +49,6 @@ function makeTx(events: string[], opts: { content?: string | null; affected?: nu
 }
 
 describe("embedMemoryItemOutsideTx", () => {
-  beforeEach(() => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
-  });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -65,7 +63,7 @@ describe("embedMemoryItemOutsideTx", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { runInTx } = makeTx(events);
 
-    await embedMemoryItemOutsideTx(TENANT, ITEM, runInTx);
+    await embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY);
 
     expect(events).toEqual([
       "tx:open",
@@ -85,7 +83,7 @@ describe("embedMemoryItemOutsideTx", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { tx, runInTx } = makeTx(events, { content: null });
 
-    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toThrow(/not found/);
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY)).rejects.toThrow(/not found/);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(tx.$executeRaw).not.toHaveBeenCalled();
     // the tenant filter is in the read query itself
@@ -108,16 +106,13 @@ describe("embedMemoryItemOutsideTx", () => {
     );
     const { tx, runInTx } = makeTx(events);
 
-    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toThrow(/Voyage API error: 503/);
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY)).rejects.toThrow(/Voyage API error: 503/);
     expect(tx.$executeRaw).not.toHaveBeenCalled();
     expect(events).toEqual(["tx:open", "tx:read", "tx:close"]);
   });
 });
 
 describe("provider timeout", () => {
-  beforeEach(() => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
-  });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -138,7 +133,7 @@ describe("provider timeout", () => {
     );
 
     const started = Date.now();
-    await expect(generateEmbedding("slow")).rejects.toThrow(/Voyage API timeout after 150ms/);
+    await expect(generateEmbedding("slow", KEY)).rejects.toThrow(/Voyage API timeout after 150ms/);
     expect(seenSignal).toBeDefined();
     expect(Date.now() - started).toBeLessThan(5_000);
   });
@@ -150,7 +145,7 @@ describe("provider timeout", () => {
       "fetch",
       vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ data: [{ embedding: vec(1) }] }) })),
     );
-    await generateEmbedding("x");
+    await generateEmbedding("x", KEY);
     expect(timeoutSpy).toHaveBeenCalledWith(10_000);
     timeoutSpy.mockRestore();
   });
@@ -163,7 +158,6 @@ describe("searchMemory with a precomputed queryEmbedding", () => {
   });
 
   it("does not call the provider and binds the supplied vector", async () => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
     const { tx } = makeTx([]);
@@ -208,17 +202,15 @@ describe("embedding dimension guard (BRA-222)", () => {
     );
 
   it("voyage-3 returns 1024 numbers: they fit and are stored", async () => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
     provider(1024);
     const { tx, runInTx } = makeTx([]);
-    await embedMemoryItemOutsideTx(TENANT, ITEM, runInTx);
+    await embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY);
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
   });
 
   it("another width: generateEmbedding fails with a named, coded error (no silent bad vector)", async () => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
     provider(1536);
-    const err = await generateEmbedding("x").catch((e: unknown) => e);
+    const err = await generateEmbedding("x", KEY).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(EmbeddingDimensionError);
     const e = err as EmbeddingDimensionError;
     expect(e.code).toBe("EMBEDDING_DIM_MISMATCH");
@@ -227,11 +219,10 @@ describe("embedding dimension guard (BRA-222)", () => {
   });
 
   it("embedMemoryItemOutsideTx rejects with the dimension error and opens NO store transaction", async () => {
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
     provider(1536);
     const events: string[] = [];
     const { tx, runInTx } = makeTx(events);
-    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toBeInstanceOf(EmbeddingDimensionError);
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY)).rejects.toBeInstanceOf(EmbeddingDimensionError);
     expect(tx.$executeRaw).not.toHaveBeenCalled();
     expect(events).toEqual(["tx:open", "tx:read", "tx:close"]);
   });
@@ -258,8 +249,7 @@ describe("embedding dimension guard (BRA-222)", () => {
     expect(tx.$queryRaw).not.toHaveBeenCalled();
   });
 
-  it("the default path (no VOYAGE_API_KEY, hash embedding) is exactly the column width and stores", async () => {
-    vi.stubEnv("VOYAGE_API_KEY", "");
+  it("the default path of a test (no key, hash embedding) is exactly the column width and stores", async () => {
     const events: string[] = [];
     const { tx, runInTx } = makeTx(events);
     expect(await generateEmbedding("hello world")).toHaveLength(EMBEDDING_DIM);
@@ -269,7 +259,6 @@ describe("embedding dimension guard (BRA-222)", () => {
 });
 
 describe("BRA-222: malformed provider responses", () => {
-  beforeEach(() => { vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage"); });
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -288,7 +277,7 @@ describe("BRA-222: malformed provider responses", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json(response)));
     const events: string[] = [];
     const { tx, runInTx } = makeTx(events);
-    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx)).rejects.toMatchObject({ code: "EMBEDDING_INVALID_RESPONSE" });
+    await expect(embedMemoryItemOutsideTx(TENANT, ITEM, runInTx, KEY)).rejects.toMatchObject({ code: "EMBEDDING_INVALID_RESPONSE" });
     expect(events).toEqual(["tx:open", "tx:read", "tx:close"]);
     expect(tx.$executeRaw).not.toHaveBeenCalled();
   });

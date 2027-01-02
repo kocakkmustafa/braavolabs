@@ -132,7 +132,7 @@ export async function decideCapture(actor: Actor, body: unknown) {
 async function capture(tenantId: string, s: Scope, data: Draft, manualRequest?: { userId: string; revision: string | undefined }) {
   if (!tenantId || currentTenantId() !== tenantId) deny();
   const resourceId = key(tenantId, s, manualRequest?.userId);
-  const memoryId = await tenantTx(async tx => {
+  const { memoryId, userId } = await tenantTx(async tx => {
     // Preserve the opaque 404 for absent or revoked members, including
     // legacy clients. Never look up a grant for an unauthorized company.
     const manualAuthority = manualRequest
@@ -153,9 +153,9 @@ async function capture(tenantId: string, s: Scope, data: Draft, manualRequest?: 
       tenantId, actor: actor.userId, resource: "memory", resourceId: id, action: "memory.create",
       details: { type: s.type, origin: s.origin, revision: prior.details.revision },
     } });
-    return id;
+    return { memoryId: id, userId: actor.userId };
   });
-  embedInBackground(tenantId, memoryId);
+  embedInBackground(tenantId, memoryId, { userId, companyId: s.companyId });
   return { memoryId, type: s.type, status: "CANDIDATE" };
 }
 

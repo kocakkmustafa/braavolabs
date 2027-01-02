@@ -262,7 +262,6 @@ const NOT_FORWARDED = {
   SELF_HOSTED_SURFACE_HOSTS: "only for a web image of an own domain",
   STRIPE_ENTERPRISE_YEARLY_PRICE_ID: "names no plan of its own: such a price goes to a person either way",
   VAPI_WEBHOOK_SECRET: "used only with VOICE_AGENT_ENABLED, which is not passed either",
-  VOYAGE_API_KEY: "turning on search by meaning sends text to one more company: a decision of its own",
 };
 // Taken by compose, on purpose not in .env.example.
 const EXAMPLE_LEAVES_OUT = {

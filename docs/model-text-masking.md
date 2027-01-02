@@ -62,7 +62,7 @@ Nobody may promise more than the list above.
   non-Latin digits, or split by a line break;
 - values that are encoded: a percent sign and 40 or a JSON escape in place of the @ sign, base64;
 - a value typed with one wrong digit (checksum), or cut in two by another process;
-- text that goes elsewhere: embeddings for the memory search (Voyage), web search and research requests, voice calls, connectors, and
+- text that goes elsewhere: embeddings for the memory search (Voyage, with the person's own key), web search and research requests, voice calls, connectors, and
   the media tools of an agent (`generate_image`, `generate_video` and `text_to_speech` get the real values, because marks in tool
   arguments become values), and work an own computer does with its own coding programs;
 - the definitions of tools (names, descriptions, schemas), pictures, sound and files;

@@ -125,7 +125,7 @@ function makeFake() {
         return { id: `edge-${edges.length}`, ...args.create };
       }),
     },
-    // the items without a vector: binds [tenantId, companyId]
+    // the items without a vector: binds [tenantId, companyId, userId, userId]
     $queryRaw: vi.fn(async (sql: { sql: string; values: unknown[] }) => {
       expect(sql.sql).toContain("WHERE c.tenant_id = ");
       const [tenantId, companyId] = sql.values;
@@ -143,6 +143,9 @@ function makeFake() {
   };
   return { db, data, edges };
 }
+
+/** The person who starts it. In the fake everything is theirs; whose text it is, is proven on PostgreSQL (memory-own-key.db.test.ts). */
+const AS = { userId: "person", keyFor: async () => "test-placeholder-voyage" };
 
 let fake: ReturnType<typeof makeFake>;
 let events: string[];
@@ -168,7 +171,6 @@ beforeEach(() => {
   fake = makeFake();
   events = [];
   depth = 0;
-  vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => {
@@ -184,7 +186,7 @@ afterEach(() => {
 
 describe("runConsolidation (BRA-221)", () => {
   it("tenant A: leaves candidates pending and deprecates/embeds only A's rows; B's twins are untouched", async () => {
-    const result = await runConsolidation("tenant-A", makeRunner());
+    const result = await runConsolidation("tenant-A", makeRunner(), AS);
 
     expect(result.promoted).toBe(0);
     expect(status("a-promote")).toBe("CANDIDATE");
@@ -202,7 +204,7 @@ describe("runConsolidation (BRA-221)", () => {
   });
 
   it("tenant B: the mirror image, A's rows are untouched", async () => {
-    const result = await runConsolidation("tenant-B", makeRunner());
+    const result = await runConsolidation("tenant-B", makeRunner(), AS);
 
     expect(result.promoted).toBe(0);
     expect(status("b-promote")).toBe("CANDIDATE");
@@ -217,7 +219,7 @@ describe("runConsolidation (BRA-221)", () => {
   });
 
   it("every memoryItem query and write carries the tenant itself (company: { tenantId }), not only a companyId", async () => {
-    await runConsolidation("tenant-A", makeRunner());
+    await runConsolidation("tenant-A", makeRunner(), AS);
 
     const calls = [...fake.db.memoryItem.findMany.mock.calls, ...fake.db.memoryItem.updateMany.mock.calls];
     expect(calls.length).toBeGreaterThan(4);
@@ -233,14 +235,14 @@ describe("runConsolidation (BRA-221)", () => {
   it("repeated consolidation never treats confidence, age or usage as human consent", async () => {
     const candidate = fake.data.items.find((row) => row.id === "a-promote")!;
     for (let i = 0; i < 2; i++) {
-      const result = await runConsolidation("tenant-A", makeRunner());
+      const result = await runConsolidation("tenant-A", makeRunner(), AS);
       expect(result.promoted).toBe(0);
       expect(candidate).toMatchObject({ status: "CANDIDATE", promotedAt: null });
     }
   });
 
   it("creates edges only between the tenant's own items (a same-text twin in another tenant is never linked)", async () => {
-    const result = await runConsolidation("tenant-A", makeRunner());
+    const result = await runConsolidation("tenant-A", makeRunner(), AS);
 
     expect(result.edgesCreated).toBeGreaterThanOrEqual(1);
     const ids = fake.edges.flatMap((e) => [e.fromId, e.toId]);
@@ -249,13 +251,13 @@ describe("runConsolidation (BRA-221)", () => {
   });
 
   it("holding-brain check does not count another tenant's company as the second company", async () => {
-    const result = await runConsolidation("tenant-A", makeRunner());
+    const result = await runConsolidation("tenant-A", makeRunner(), AS);
     // the pattern exists in co-A1 (tenant A) and co-B (tenant B): ONE company of A only -> no candidate
     expect(result.holdingBrainCandidates).toBe(0);
   });
 
   it("the provider is called with NO transaction open; each embedding store is its own transaction", async () => {
-    await runConsolidation("tenant-A", makeRunner());
+    await runConsolidation("tenant-A", makeRunner(), AS);
 
     const fetches = events.filter((e) => e.startsWith("fetch@"));
     expect(fetches.length).toBeGreaterThanOrEqual(1);
@@ -264,6 +266,18 @@ describe("runConsolidation (BRA-221)", () => {
     // storeEmbedding hit the DB only for A's item (tenant re-verified by the INSERT ... SELECT)
     const stored = fake.db.$executeRaw.mock.calls.map(([sql]: any) => sql.values[2]);
     expect(stored.every((t: unknown) => t === "tenant-A")).toBe(true);
+  });
+
+  it("without a person, or without their key in production, asks nobody and still does the rest", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
+    for (const as of [undefined, { ...AS, keyFor: async () => undefined }]) {
+      fake = makeFake();
+      expect(await runConsolidation("tenant-A", makeRunner(), as)).toMatchObject({ deprecated: 2, embeddingsGenerated: 0 });
+      expect(hasEmbedding("a-noemb")).toBe(false);
+    }
+    expect(events.filter(e => e.startsWith("fetch@"))).toEqual([]);
   });
 
   it("refuses a missing or empty tenantId before any query (undefined would otherwise mean 'every tenant')", async () => {

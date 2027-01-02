@@ -60,9 +60,12 @@ describe("POST /memory/consolidate (BRA-221)", () => {
 
     expect(nextErr).toBeUndefined();
     expect(runConsolidation).toHaveBeenCalledTimes(1);
-    const [tenantId, runInTx] = runConsolidation.mock.calls[0];
+    const [tenantId, runInTx, embedAs] = runConsolidation.mock.calls[0];
     expect(tenantId).toBe("tenant-1");
     expect(typeof runInTx).toBe("function");
+    // only the caller's own text; MEMBER_PROVIDER_KEYS is off here, so there is no key
+    expect(embedAs.userId).toBe("u-1");
+    expect(await embedAs.keyFor("co-1")).toBeUndefined();
 
     // nothing ran on the unbound client yet; each runner call is its own tenantTx
     expect(tenantTxMock).not.toHaveBeenCalled();

@@ -118,7 +118,7 @@ describe("production CORS options used by the API", () => {
 describe("createCorsOptions exposedHeaders (BRA-P0-04b)", () => {
   it("X-Next-Cursor ve X-Result-Truncated açığa çıkar; origin/methods/allowedHeaders değişmedi", async () => {
     const opts = createCorsOptions("production", APEX, APP);
-    expect(opts.exposedHeaders).toEqual(["X-Next-Cursor", "X-Result-Truncated", "Idempotency-Replayed"]);
+    expect(opts.exposedHeaders).toEqual(["X-Next-Cursor", "X-Result-Truncated", "Idempotency-Replayed", "X-Memory-Search-Disabled"]);
     expect(opts.origin).toEqual([APEX, APP]);
     expect(opts.methods).toEqual(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
     expect(opts.allowedHeaders).toEqual(["Content-Type", "Authorization", "X-Requested-With"]);

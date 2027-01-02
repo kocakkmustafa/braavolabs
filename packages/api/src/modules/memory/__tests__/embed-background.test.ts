@@ -34,7 +34,7 @@ describe("embedInBackground failure logging", () => {
         source: "voyage-3",
       }),
     );
-    embedInBackground("tenant-1", "mem-1");
+    embedInBackground("tenant-1", "mem-1", { userId: "u", companyId: "co-1" });
     await flush();
 
     expect(logError).toHaveBeenCalledTimes(1);
@@ -51,14 +51,14 @@ describe("embedInBackground failure logging", () => {
 
   it("BRA-222: a disabled memory search is a warning, not an error", async () => {
     embedMock.mockRejectedValueOnce(Object.assign(new Error("disabled"), { code: "MEMORY_SEARCH_DISABLED" }));
-    embedInBackground("tenant-1", "mem-3");
+    embedInBackground("tenant-1", "mem-3", { userId: "u", companyId: "co-1" });
     await flush();
     expect(logError).not.toHaveBeenCalled();
   });
 
   it("any other failure keeps the generic log line and is still never thrown", async () => {
     embedMock.mockRejectedValueOnce(new Error("Voyage API timeout after 10000ms"));
-    expect(() => embedInBackground("tenant-1", "mem-2")).not.toThrow();
+    expect(() => embedInBackground("tenant-1", "mem-2", { userId: "u", companyId: "co-1" })).not.toThrow();
     await flush();
 
     expect(logError).toHaveBeenCalledTimes(1);
@@ -70,7 +70,7 @@ describe("embedInBackground failure logging", () => {
 
   it("success logs nothing", async () => {
     embedMock.mockResolvedValueOnce(undefined);
-    embedInBackground("tenant-1", "mem-3");
+    embedInBackground("tenant-1", "mem-3", { userId: "u", companyId: "co-1" });
     await flush();
     expect(logError).not.toHaveBeenCalled();
   });

@@ -274,10 +274,9 @@ describe("memory search provider failures", () => {
       504, "EMBEDDING_TIMEOUT"],
   ] as const)("maps %s without treating it as invalid caller input", async (_, response, expectedStatus, code) => {
     const { generateEmbedding } = await vi.importActual<typeof import("@ai-company-os/memory")>("@ai-company-os/memory");
-    memory.generateEmbedding.mockImplementationOnce(generateEmbedding);
+    memory.generateEmbedding.mockImplementationOnce((text: string) => generateEmbedding(text, "test-placeholder-voyage"));
     db.company.findFirst.mockResolvedValue({ id: "co" });
     const http = globalThis.fetch;
-    vi.stubEnv("VOYAGE_API_KEY", "test-placeholder-voyage");
     const provider = vi.fn(async () => response());
     vi.stubGlobal("fetch", provider);
     try {

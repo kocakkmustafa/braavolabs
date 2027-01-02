@@ -16,10 +16,10 @@ import { searchMemory } from "../search";
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe("generateEmbedding without a provider key", () => {
+describe("generateEmbedding without a key of the person, whatever the server's environment holds", () => {
   it("production, no key: rejects with MemorySearchDisabledError (code MEMORY_SEARCH_DISABLED)", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "");
     expect(isMemorySearchEnabled()).toBe(false);
     const err = await generateEmbedding("hello").catch((e) => e);
@@ -29,22 +29,23 @@ describe("generateEmbedding without a provider key", () => {
 
   it("test mode keeps the deterministic hash embedding at the column width", async () => {
     vi.stubEnv("NODE_ENV", "test");
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     expect(isMemorySearchEnabled()).toBe(true);
     expect(await generateEmbedding("hello world")).toHaveLength(EMBEDDING_DIM);
   });
 
   it("an explicit flag enables the hash embedding outside test mode", async () => {
     vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "1");
     expect(await generateEmbedding("hello world")).toHaveLength(EMBEDDING_DIM);
   });
 
   it("embedMemoryItemOutsideTx rejects before opening any transaction when disabled", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     const runInTx = vi.fn();
+    vi.stubEnv("MEMORY_ALLOW_HASH_EMBEDDING", "");
     await expect(embedMemoryItemOutsideTx("tenant-A", "item-1", runInTx)).rejects.toBeInstanceOf(
       MemorySearchDisabledError,
     );
@@ -53,7 +54,7 @@ describe("generateEmbedding without a provider key", () => {
 
   it("searchMemory without a precomputed embedding rejects as disabled and runs no SQL", async () => {
     vi.stubEnv("NODE_ENV", "production");
-    vi.stubEnv("VOYAGE_API_KEY", "");
+    vi.stubEnv("VOYAGE_API_KEY", "a-key-of-the-server");
     const queryRaw = vi.fn();
     const db = { $queryRaw: queryRaw } as unknown as MemoryDb;
     await expect(
