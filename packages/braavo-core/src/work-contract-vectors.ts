@@ -29,6 +29,16 @@ function cases(schema: Schema, label: string, base: Row, valid: Change[], invali
     ...invalid.map(([name, change]) => parseCase(schema, `${label}: ${name}`, { ...base, ...change }, "invalid")),
   ];
 }
+/** Free text is trimmed before its length is counted, and counted in code points. Without `max`: no border rows (file size). */
+const texts = (schema: Schema, label: string, base: Row, key: string, max?: number): ParseCase[] => [
+  parseCase(schema, `${label}: ${key} is trimmed`, { ...base, [key]: " \u00a0a b\n" }, "valid", { ...base, [key]: "a b" }),
+  parseCase(schema, `${label}: ${key} of spaces only`, { ...base, [key]: " \u00a0 " }, "invalid"),
+  ...(max === undefined ? [] : [
+    parseCase(schema, `${label}: ${key} at ${max} characters inside spaces`, { ...base, [key]: ` ${x("t", max)} ` }, "valid", { ...base, [key]: x("t", max) }),
+    parseCase(schema, `${label}: ${key} of ${max} characters outside the basic plane`, { ...base, [key]: x("😀", max) }, "valid", { ...base, [key]: x("😀", max) }),
+    parseCase(schema, `${label}: ${key} of ${max + 1} characters outside the basic plane`, { ...base, [key]: x("😀", max + 1) }, "invalid"),
+  ]),
+];
 const each = (key: string, values: readonly string[]): Change[] => values.map(value => [`${key} ${value}`, { [key]: value }]);
 
 const kept = { checkpointId: "cp_12", finishedSteps: 2, finishedTurns: 25, partialAnswer: false };
@@ -126,7 +136,7 @@ export function buildWorkVectors() {
       ["computerId is no UUID", { computerId: "laptop" }],
       ["archived as text", { archived: "no" }],
       ["updatedAt without seconds", { updatedAt: "2027-01-02T07:00Z" }],
-    ]),
+    ]).concat(texts(p.WorkProjectSchema, "project", project, "name", 120)),
     session: cases(p.WorkSessionSchema, "session", session, [
       ["code", { kind: "code" }],
       ["run", { kind: "run", runId: "run_1" }],
@@ -142,7 +152,7 @@ export function buildWorkVectors() {
       ["title at 121 characters", { title: x("t", 121) }],
       ["model at 201 characters", { model: x("m", 201) }],
       ["an unreadable stop", { stop: { reason: p.LIMIT_REACHED } }],
-    ]),
+    ]).concat(texts(p.WorkSessionSchema, "session", session, "title", 120), texts(p.WorkSessionSchema, "session", session, "model", 200)),
     agent: cases(p.WorkAgentSchema, "agent", agent, [
       ...each("status", ["idle", "running", "waiting", "error", "paused"]),
       ...each("effort", ["none", "low", "medium", "high", "max"]),
@@ -154,7 +164,7 @@ export function buildWorkVectors() {
       ["name at 81 characters", { name: x("n", 81) }],
       ["role at 81 characters", { role: x("r", 81) }],
       ["of no company", { companyId: null }],
-    ]),
+    ]).concat(texts(p.WorkAgentSchema, "agent", agent, "name", 80), texts(p.WorkAgentSchema, "agent", agent, "role", 80), texts(p.WorkAgentSchema, "agent", agent, "model", 200)),
     connection: cases(p.WorkConnectionSchema, "connection", connection, [
       ...each("kind", p.CONNECTION_KINDS),
       ...each("state", p.CONNECTION_STATES),
@@ -171,7 +181,7 @@ export function buildWorkVectors() {
       ["provider is an address", { provider: "https://example.com" }],
       ["provider at 81 characters", { provider: x("P", 81) }],
       ["label at 121 characters", { label: x("l", 121) }],
-    ]),
+    ]).concat(texts(p.WorkConnectionSchema, "connection", connection, "label", 120)),
     computer: cases(p.WorkComputerSchema, "computer", computer, [
       ...each("surface", p.SURFACES),
       ...each("state", p.COMPUTER_STATES),
@@ -181,7 +191,7 @@ export function buildWorkVectors() {
       ["unknown state", { state: "asleep" }],
       ["name at 81 characters", { name: x("n", 81) }],
       ["lastSeenAt on an impossible date", { lastSeenAt: "2027-02-30T00:00:00Z" }],
-    ]),
+    ]).concat(texts(p.WorkComputerSchema, "computer", computer, "name", 80)),
   };
 
   const C = p.ComputerMessageSchema;
@@ -225,6 +235,7 @@ export function buildWorkVectors() {
       ["a cut call at its highest cost", { basis: "worst-case", inputTokens: null, outputTokens: null, costMicros: 90_000 }],
       ["a local model", { basis: "no-charge", model: "OLLAMA/llama", costMicros: 0 }],
       ["price not known", { basis: "unknown", costMicros: null }],
+      ["a paid tool call without a model", { callId: "call_1", model: null, inputTokens: null, outputTokens: null, costMicros: 5 }],
     ], [
       ["unknown price written as 0", { basis: "unknown", costMicros: 0 }],
       ["known price without a cost", { costMicros: null }],
@@ -233,6 +244,9 @@ export function buildWorkVectors() {
       ["negative cost", { costMicros: -1 }],
       ["cost in parts of a millionth", { costMicros: 0.5 }],
       ["negative tokens", { inputTokens: -1 }],
+      ["input tokens without a model", { model: null, outputTokens: null }],
+      ["output tokens without a model", { model: null, inputTokens: null }],
+      ["model is empty", { model: "" }],
     ]),
     ...cases(C, "run-card", card, [
       ["spend with its amount", { kind: "spend", amountMicros: 2_500_000 }],
@@ -258,6 +272,12 @@ export function buildWorkVectors() {
       ["completed with a limit", { stop }],
       ["unknown outcome", { outcome: "done" }],
     ]),
+    ...texts(C, "run-step", step, "name", 120),
+    ...texts(C, "run-step", step, "reasoning", p.MAX_TEXT_LEN),
+    ...texts(C, "run-step", step, "summary"),
+    ...texts(C, "run-settle", settle, "model", 200),
+    ...texts(C, "run-card", card, "text"),
+    ...texts(C, "run-end", end, "summary"),
     parseCase(C, "a server message is not a computer message", { type: "run-stop", ...claimed }, "invalid"),
     parseCase(C, "unknown type", { type: "run-log", ...claimed }, "invalid"),
   ];
@@ -304,6 +324,8 @@ export function buildWorkVectors() {
       ["unknown decision", { decision: "expired", actionHash: null }],
     ]),
     ...cases(S, "run-stop", { type: "run-stop", ...claimed }, [], [["claimId is empty", { claimId: "" }]]),
+    ...texts(S, "run-offer", offer, "title", 120),
+    ...texts(S, "run-decision", { ...decision, decision: "answered", actionHash: null, answer: "Blue." }, "answer"),
     parseCase(S, "a computer message is not a server message", { type: "run-heartbeat", ...claimed, sequence: 1 }, "invalid"),
     parseCase(S, "unknown type", { type: "run-pause", ...claimed }, "invalid"),
   ];
@@ -318,6 +340,7 @@ export function buildWorkVectors() {
     ["run-step: no summary stays null", C, step, {}],
     ["run-tool is untouched", C, { ...tool, callId: LONG_ID }, {}],
     ["run-settle: a long model name stays, a key does not", C, { ...settle, model: `P/${x("m", 40)} ${KEY}` }, { model: `P/${x("m", 40)} ${D}` }],
+    ["run-settle: no model stays null", C, { ...settle, model: null, inputTokens: null, outputTokens: null }, {}],
     ["run-card: text, never the hash", C, { ...card, text: `Use ${KEY}?` }, { text: `Use ${D}?` }],
     ["run-end: summary", C, { ...end, summary: `s ${KEY}` }, { summary: `s ${D}` }],
     ["run-offer: title", S, { ...offer, runId: LONG_ID, title: `t ${KEY}` }, { title: `t ${D}` }],
@@ -350,6 +373,9 @@ export function buildWorkVectors() {
       connectionKeyPlaces: [...p.CONNECTION_KEY_PLACES],
       connectionBilling: [...p.CONNECTION_BILLING],
       computerStates: [...p.COMPUTER_STATES],
+      computerSurfaces: [...p.SURFACES],
+      agentStatuses: [...p.WorkAgentSchema.shape.status.options],
+      agentEfforts: [...p.WorkAgentSchema.shape.effort.unwrap().options],
       stepStates: [...p.RUN_STEP_STATES],
       toolStates: [...p.RUN_TOOL_STATES],
       spendBases: [...p.SPEND_BASES],

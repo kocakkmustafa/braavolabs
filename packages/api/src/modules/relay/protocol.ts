@@ -522,7 +522,7 @@ export const RunStepSchema = z.object({
 }).refine(s => (s.state === "stopped") === (s.stop !== null), "A stopped step, and only that, says which limit");
 
 export const RUN_TOOL_STATES = ["started", "succeeded", "failed", "unknown"] as const;
-/** One tool call, without its input and output: they stay on the computer. */
+/** One tool call, without its input and output: they stay on the computer. Its states come as separate messages with one `callId`. */
 export const RunToolSchema = z.object({
   type: z.literal("run-tool"),
   ...ofStep,
@@ -540,9 +540,10 @@ export const SPEND_BASES = ["provider", "worst-case", "no-charge", "unknown"] as
 export const RunSettleSchema = z.object({
   type: z.literal("run-settle"),
   ...ofStep,
-  /** One model or tool call. Booked once, whatever `messageId` brings it. */
+  /** One paid call. Booked once, whatever `messageId` brings it. A tool call keeps the `callId` of its `run-tool`. */
   callId: ContractId,
-  model: ModelName,
+  /** null: a tool call that used no model. It has no tokens either. */
+  model: ModelName.nullable(),
   inputTokens: Count.nullable(),
   outputTokens: Count.nullable(),
   /** Millionths of a US dollar, rounded up. */
@@ -550,7 +551,8 @@ export const RunSettleSchema = z.object({
   basis: z.enum(SPEND_BASES),
   at: Instant,
 }).refine(s => (s.basis === "unknown") === (s.costMicros === null), "An unknown cost, and only that, is null")
-  .refine(s => s.basis !== "no-charge" || s.costMicros === 0, "No charge means 0");
+  .refine(s => s.basis !== "no-charge" || s.costMicros === 0, "No charge means 0")
+  .refine(s => s.model !== null || (s.inputTokens === null && s.outputTokens === null), "Without a model there are no tokens");
 
 export const RUN_CARD_KINDS = ["action", "spend", "question"] as const;
 /** A card for the person. Work that stopped at a limit needs none: `run-end` says it. The same `cardId` never opens a second one. */
@@ -598,12 +600,12 @@ export const RunOfferSchema = z.object({
 export const RunClaimedSchema = z.object({
   type: z.literal("run-claimed"),
   ...claimed,
-  /** From the moment the claim was sent, on the computer's own monotonic clock. */
+  /** From the moment this claim was sent for the FIRST time, on the computer's own monotonic clock. Sending it again does not start it anew. */
   leaseMs: z.number().int().min(1).max(MAX_LEASE_MS),
   /** What may still be spent, in millionths of a US dollar. null: the person set no limit. */
   budgetMicros: Count.nullable(),
 });
-/** The message was taken. `duplicate`: it had been taken before. `leaseMs`: only the answer to a heartbeat. */
+/** The message was taken. `duplicate`: it had been taken before. `leaseMs`: only the answer to a heartbeat, from its first sending. */
 export const RunAckSchema = z.object({
   type: z.literal("run-ack"),
   ...claimed,
@@ -613,7 +615,8 @@ export const RunAckSchema = z.object({
 /**
  * refused: also for a run or computer that does not exist or belongs to somebody else, without saying which.
  * taken: another computer of the same person holds it. stale-claim: the claim ended. stopped: the person stopped the run.
- * conflict: this `messageId`, `callId` or `cardId` was taken with other content.
+ * conflict: this `messageId` was taken with other content, this `callId` was booked with other content, this `cardId` opened another
+ * card, or a `run-tool` names a state that cannot follow the last one of its `callId` (work-contract.md, "Tools").
  */
 export const RUN_REFUSALS = ["refused", "taken", "stale-claim", "stopped", "conflict"] as const;
 export const RunRefusedSchema = z.object({ type: z.literal("run-refused"), ...message, reason: z.enum(RUN_REFUSALS) });
@@ -650,7 +653,7 @@ export function redactWorkMessage(msg: ComputerMessage | ServerMessage): Compute
     case "run-step":
       return { ...msg, name: redact(msg.name), reasoning: redact(msg.reasoning), summary: text(msg.summary) };
     case "run-settle":
-      return { ...msg, model: redactStructuredId(msg.model) };
+      return { ...msg, model: msg.model === null ? null : redactStructuredId(msg.model) };
     case "run-card":
       return { ...msg, text: redact(msg.text) };
     case "run-end":

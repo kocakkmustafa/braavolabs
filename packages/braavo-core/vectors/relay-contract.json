@@ -6173,6 +6173,24 @@
         "offline",
         "unknown"
       ],
+      "computerSurfaces": [
+        "desktop",
+        "cli"
+      ],
+      "agentStatuses": [
+        "idle",
+        "running",
+        "waiting",
+        "error",
+        "paused"
+      ],
+      "agentEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
       "stepStates": [
         "running",
         "waiting",
@@ -9306,6 +9324,90 @@
             "updatedAt": "2027-01-02T07:00Z"
           },
           "expect": "invalid"
+        },
+        {
+          "name": "project: name is trimmed",
+          "input": {
+            "id": "proj_1",
+            "name": "  a b\n",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "proj_1",
+            "name": "a b",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "project: name of spaces only",
+          "input": {
+            "id": "proj_1",
+            "name": "   ",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "project: name at 120 characters inside spaces",
+          "input": {
+            "id": "proj_1",
+            "name": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "proj_1",
+            "name": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "project: name of 120 characters outside the basic plane",
+          "input": {
+            "id": "proj_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "proj_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "project: name of 121 characters outside the basic plane",
+          "input": {
+            "id": "proj_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "companyId": "comp_1",
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "archived": false,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
         }
       ],
       "session": [
@@ -10074,6 +10176,254 @@
             "updatedAt": "2027-01-02T07:00:00Z"
           },
           "expect": "invalid"
+        },
+        {
+          "name": "session: title is trimmed",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "  a b\n",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "a b",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: title of spaces only",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "   ",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "session: title at 120 characters inside spaces",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: title of 120 characters outside the basic plane",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: title of 121 characters outside the basic plane",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "session: model is trimmed",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "  a b\n",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "a b",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: model of spaces only",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "   ",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "session: model at 200 characters inside spaces",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: model of 200 characters outside the basic plane",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "session: model of 201 characters outside the basic plane",
+          "input": {
+            "id": "chat_1",
+            "kind": "chat",
+            "title": "Opening hours",
+            "projectId": "proj_1",
+            "agentId": "agent_1",
+            "runId": null,
+            "computerId": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "idle",
+            "stop": null,
+            "updatedAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
         }
       ],
       "agent": [
@@ -10573,6 +10923,306 @@
             "role": "Engineer",
             "managerId": "agent_2",
             "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: name is trimmed",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "  a b\n",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "a b",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: name of spaces only",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "   ",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: name at 80 characters inside spaces",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: name of 80 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: name of 81 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: role is trimmed",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "  a b\n",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "a b",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: role of spaces only",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "   ",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: role at 80 characters inside spaces",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: role of 80 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: role of 81 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "managerId": "agent_2",
+            "model": "ANTHROPIC/claude-fable-5-2",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: model is trimmed",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "  a b\n",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "a b",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: model of spaces only",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "   ",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "agent: model at 200 characters inside spaces",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: model of 200 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "effort": "high",
+            "status": "idle"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "effort": "high",
+            "status": "idle"
+          }
+        },
+        {
+          "name": "agent: model of 201 characters outside the basic plane",
+          "input": {
+            "id": "agent_1",
+            "companyId": "comp_1",
+            "name": "Ada",
+            "role": "Engineer",
+            "managerId": "agent_2",
+            "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
             "effort": "high",
             "status": "idle"
           },
@@ -11252,6 +11902,106 @@
             "billing": "unknown"
           },
           "expect": "invalid"
+        },
+        {
+          "name": "connection: label is trimmed",
+          "input": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "  a b\n",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "a b",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          }
+        },
+        {
+          "name": "connection: label of spaces only",
+          "input": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "   ",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "connection: label at 120 characters inside spaces",
+          "input": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          }
+        },
+        {
+          "name": "connection: label of 120 characters outside the basic plane",
+          "input": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          }
+        },
+        {
+          "name": "connection: label of 121 characters outside the basic plane",
+          "input": {
+            "id": "conn_1",
+            "companyId": "comp_1",
+            "kind": "tool",
+            "provider": "GITHUB",
+            "label": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "state": "ready",
+            "keyPlace": "computer",
+            "billing": "unknown"
+          },
+          "expect": "invalid"
         }
       ],
       "computer": [
@@ -11491,6 +12241,82 @@
             "surface": "cli",
             "state": "online",
             "lastSeenAt": "2027-02-30T00:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "computer: name is trimmed",
+          "input": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "  a b\n",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "a b",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "computer: name of spaces only",
+          "input": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "   ",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "invalid"
+        },
+        {
+          "name": "computer: name at 80 characters inside spaces",
+          "input": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "computer: name of 80 characters outside the basic plane",
+          "input": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          },
+          "expect": "valid",
+          "output": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
+          }
+        },
+        {
+          "name": "computer: name of 81 characters outside the basic plane",
+          "input": {
+            "id": "3f2b8a40-5c1d-8e6f-9a7b-0d1e2f3a4b5c",
+            "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "surface": "cli",
+            "state": "online",
+            "lastSeenAt": "2027-01-02T07:00:00Z"
           },
           "expect": "invalid"
         }
@@ -12968,6 +13794,40 @@
         }
       },
       {
+        "name": "run-settle: a paid tool call without a model",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_1",
+          "model": null,
+          "inputTokens": null,
+          "outputTokens": null,
+          "costMicros": 5,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_1",
+          "model": null,
+          "inputTokens": null,
+          "outputTokens": null,
+          "costMicros": 5,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
         "name": "run-settle: without type",
         "input": {
           "messageId": "msg_00000001",
@@ -13327,6 +14187,63 @@
           "callId": "call_2",
           "model": "ANTHROPIC/claude-fable-5-2",
           "inputTokens": -1,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-settle: input tokens without a model",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": null,
+          "inputTokens": 1200,
+          "outputTokens": null,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-settle: output tokens without a model",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": null,
+          "inputTokens": null,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-settle: model is empty",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "",
+          "inputTokens": 1200,
           "outputTokens": 300,
           "costMicros": 8100,
           "basis": "provider",
@@ -14187,6 +15104,545 @@
           "claimId": "claim_1",
           "outcome": "done",
           "summary": "The page is written.",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-step: name is trimmed",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "  a b\n",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "a b",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: name of spaces only",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "   ",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-step: name at 120 characters inside spaces",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: name of 120 characters outside the basic plane",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: name of 121 characters outside the basic plane",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-step: reasoning is trimmed",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "  a b\n",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "a b",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: reasoning of spaces only",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "   ",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-step: reasoning at 4000 characters inside spaces",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: reasoning of 4000 characters outside the basic plane",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: reasoning of 4001 characters outside the basic plane",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "summary": null,
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-step: summary is trimmed",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": "  a b\n",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": "a b",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-step: summary of spaces only",
+        "input": {
+          "type": "run-step",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "name": "Write the page",
+          "state": "running",
+          "reasoning": "The page is missing.",
+          "summary": "   ",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-settle: model is trimmed",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "  a b\n",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "a b",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-settle: model of spaces only",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "   ",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-settle: model at 200 characters inside spaces",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-settle: model of 200 characters outside the basic plane",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-settle: model of 201 characters outside the basic plane",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "inputTokens": 1200,
+          "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-card: text is trimmed",
+        "input": {
+          "type": "run-card",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "cardId": "card_1",
+          "kind": "action",
+          "text": "  a b\n",
+          "actionHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "amountMicros": null
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-card",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "cardId": "card_1",
+          "kind": "action",
+          "text": "a b",
+          "actionHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "amountMicros": null
+        }
+      },
+      {
+        "name": "run-card: text of spaces only",
+        "input": {
+          "type": "run-card",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "cardId": "card_1",
+          "kind": "action",
+          "text": "   ",
+          "actionHash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "amountMicros": null
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-end: summary is trimmed",
+        "input": {
+          "type": "run-end",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "outcome": "completed",
+          "summary": "  a b\n",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-end",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "outcome": "completed",
+          "summary": "a b",
+          "stop": null,
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-end: summary of spaces only",
+        "input": {
+          "type": "run-end",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "outcome": "completed",
+          "summary": "   ",
           "stop": null,
           "at": "2027-01-02T07:00:00Z"
         },
@@ -15330,6 +16786,131 @@
         "expect": "invalid"
       },
       {
+        "name": "run-offer: title is trimmed",
+        "input": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "  a b\n",
+          "checkpointId": null
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "a b",
+          "checkpointId": null
+        }
+      },
+      {
+        "name": "run-offer: title of spaces only",
+        "input": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "   ",
+          "checkpointId": null
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-offer: title at 120 characters inside spaces",
+        "input": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": " tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt ",
+          "checkpointId": null
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "checkpointId": null
+        }
+      },
+      {
+        "name": "run-offer: title of 120 characters outside the basic plane",
+        "input": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "checkpointId": null
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "checkpointId": null
+        }
+      },
+      {
+        "name": "run-offer: title of 121 characters outside the basic plane",
+        "input": {
+          "type": "run-offer",
+          "runId": "run_1",
+          "companyId": "comp_1",
+          "projectId": "proj_1",
+          "title": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "checkpointId": null
+        },
+        "expect": "invalid"
+      },
+      {
+        "name": "run-decision: answer is trimmed",
+        "input": {
+          "type": "run-decision",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "cardId": "card_1",
+          "decision": "answered",
+          "actionHash": null,
+          "answer": "  a b\n",
+          "decidedAt": "2027-01-02T07:00:00Z"
+        },
+        "expect": "valid",
+        "output": {
+          "type": "run-decision",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "cardId": "card_1",
+          "decision": "answered",
+          "actionHash": null,
+          "answer": "a b",
+          "decidedAt": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-decision: answer of spaces only",
+        "input": {
+          "type": "run-decision",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "cardId": "card_1",
+          "decision": "answered",
+          "actionHash": null,
+          "answer": "   ",
+          "decidedAt": "2027-01-02T07:00:00Z"
+        },
+        "expect": "invalid"
+      },
+      {
         "name": "a computer message is not a server message",
         "input": {
           "type": "run-heartbeat",
@@ -15501,6 +17082,39 @@
           "model": "P/mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm «redacted»",
           "inputTokens": 1200,
           "outputTokens": 300,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        }
+      },
+      {
+        "name": "run-settle: no model stays null",
+        "input": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": null,
+          "inputTokens": null,
+          "outputTokens": null,
+          "costMicros": 8100,
+          "basis": "provider",
+          "at": "2027-01-02T07:00:00Z"
+        },
+        "output": {
+          "type": "run-settle",
+          "messageId": "msg_00000001",
+          "runId": "run_1",
+          "claimId": "claim_1",
+          "stepId": "step_1",
+          "attempt": 1,
+          "callId": "call_2",
+          "model": null,
+          "inputTokens": null,
+          "outputTokens": null,
           "costMicros": 8100,
           "basis": "provider",
           "at": "2027-01-02T07:00:00Z"

@@ -57,6 +57,8 @@ export interface WorkSession {
   updatedAt: string;
 }
 
+export const WORK_AGENT_EFFORTS = ["none", "low", "medium", "high", "max"] as const;
+export const WORK_AGENT_STATUSES = ["idle", "running", "waiting", "error", "paused"] as const;
 export interface WorkAgent {
   id: string;
   companyId: string;
@@ -64,8 +66,8 @@ export interface WorkAgent {
   role: string;
   managerId: string | null;
   model: string | null;
-  effort: "none" | "low" | "medium" | "high" | "max" | null;
-  status: "idle" | "running" | "waiting" | "error" | "paused";
+  effort: (typeof WORK_AGENT_EFFORTS)[number] | null;
+  status: (typeof WORK_AGENT_STATUSES)[number];
 }
 
 export const CONNECTION_KINDS = ["model", "tool", "automation"] as const;
@@ -85,10 +87,11 @@ export interface WorkConnection {
 }
 
 export const COMPUTER_STATES = ["online", "offline", "unknown"] as const;
+export const COMPUTER_SURFACES = ["desktop", "cli"] as const;
 export interface WorkComputer {
   id: string;
   name: string;
-  surface: "desktop" | "cli";
+  surface: (typeof COMPUTER_SURFACES)[number];
   state: (typeof COMPUTER_STATES)[number];
   lastSeenAt: string | null;
 }

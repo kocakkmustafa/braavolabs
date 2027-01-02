@@ -20,12 +20,19 @@ describe("work contract parity", () => {
     expect({
       limitKinds: work.LIMIT_KINDS, limitScopes: work.LIMIT_SCOPES, sessionKinds: work.WORK_SESSION_KINDS, sessionStates: work.WORK_SESSION_STATES,
       connectionKinds: work.CONNECTION_KINDS, connectionStates: work.CONNECTION_STATES, connectionKeyPlaces: work.CONNECTION_KEY_PLACES,
-      connectionBilling: work.CONNECTION_BILLING, computerStates: work.COMPUTER_STATES,
+      connectionBilling: work.CONNECTION_BILLING, computerStates: work.COMPUTER_STATES, computerSurfaces: work.COMPUTER_SURFACES,
+      agentStatuses: work.WORK_AGENT_STATUSES, agentEfforts: work.WORK_AGENT_EFFORTS,
     }).toEqual({
       limitKinds: c.limitKinds, limitScopes: c.limitScopes, sessionKinds: c.sessionKinds, sessionStates: c.sessionStates,
       connectionKinds: c.connectionKinds, connectionStates: c.connectionStates, connectionKeyPlaces: c.connectionKeyPlaces,
-      connectionBilling: c.connectionBilling, computerStates: c.computerStates,
+      connectionBilling: c.connectionBilling, computerStates: c.computerStates, computerSurfaces: c.computerSurfaces,
+      agentStatuses: c.agentStatuses, agentEfforts: c.agentEfforts,
     });
+  });
+
+  it("no list is written inside an interface, where the test above cannot see it", () => {
+    const literals = [...source.matchAll(/^ {2,}\w+: .*"[^"\n]+".*;$/gm)].map(m => m[0].trim());
+    expect(literals).toEqual(['reason: "limit-reached";']);
   });
 
   it.each([
